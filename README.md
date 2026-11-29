@@ -42,6 +42,12 @@ Press "M" in the menus to mute menu music.
 
 When reporting a problem, include your build number, macOS version, map, mod, game mode and what you were doing. Please keep CD keys and private server details out of issues. [Report an issue](https://github.com/Toresu45/openbf42-client/issues)
 
+So far, this has only been tested on an M3 Max running MacOS 27.2, so I have no idea how well it will run on your hardware or if it even will.
+
+## Missing Features
+
+Please report these, too. Particularly small things I may not have noticed.
+
 ## Build from source
 
 Install the Apple Command Line Tools (`xcode-select --install`) on an Apple Silicon Mac. From the repository root, run the following command.
