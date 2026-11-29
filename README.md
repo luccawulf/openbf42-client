@@ -20,7 +20,7 @@ This is a preview. Co-op and online (conquest only) play work, with differences 
 
 ## Settings
 
-Many settings are disabled because they are not needed or irrelevant. Many are just there for show. This may change.
+Many settings and options are disabled because they are not needed or irrelevant. This may change.
 
 ## Mods
 
