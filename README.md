@@ -2,7 +2,7 @@
 
 # OpenBF42 Client
 
-Play **Battlefield 1942** natively on an Apple Silicon Mac. OpenBF42 uses Metal and loads maps, vehicles, sounds and menus from your own copy of the game. You can play co-op with bots, join compatible community servers and activate installed mods.
+Play **Battlefield 1942** natively on an Apple Silicon Mac. OpenBF42 uses Metal and loads maps, vehicles, sounds and menus from your own copy of the game. You can play co-op with bots, join existing legacy servers and activate installed mods.
 
 **[Download the Apple Silicon app](https://github.com/Toresu45/openbf42-client/releases/download/v0.50.44/OpenBF42-Client-192-arm64.zip)** · [Installation guide](INSTALL.md) · [Release notes](https://github.com/Toresu45/openbf42-client/releases/tag/v0.50.44)
 
@@ -16,7 +16,7 @@ For online play, open **Multiplayer → Internet**. Use your own multiplayer key
 
 ## What to expect
 
-This is a preview. Co-op and online play work, with differences in physics, bot behavior and network synchronization. Compatibility varies by map, mod and server. The optional **Game → Use Radio Wheel** setting lets you hold **Q** to call for help or spot an enemy using the existing BF1942 radio commands.
+This is a preview. Co-op and online play work, with differences in bot behavior and possibly network synchronization. Compatibility varies mod. The optional **Game → Use Radio Wheel** setting lets you hold **Q** to call for help or spot an enemy using the existing BF1942 radio commands.
 
 When reporting a problem, include your build number, macOS version, map, mod, game mode and what you were doing. Please keep CD keys and private server details out of issues. [Report an issue](https://github.com/Toresu45/openbf42-client/issues)
 
