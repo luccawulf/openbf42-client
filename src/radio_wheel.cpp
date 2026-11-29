@@ -13,14 +13,6 @@ const char* callLabel(unsigned id){
         "Cover me","Hold position","Attack flag","Fall back","Stick together","Follow me","Go","Nearest flag","Get in","Check your six","Abandon ship","Repairs","Attack flag","Protect flag","Recover flag","Protect carrier"};
     return id<std::size(labels)?labels[id]:"";
 }
-const char* callIcon(unsigned id){
-    static const char* const names[]={"","roger","negative","","","","","","pickup","reinforcement","at_support","naval_support","air_support","art_ready","apc_support",
-        "armor_spotted","inf_spotted","unit_spotted","ship_spotted","sub_spotted","air_spotted","scout_spotted","controlpoint_1","controlpoint_2","controlpoint_3",
-        "controlpoint_4","controlpoint_5","controlpoint_6","controlpoint_7","defending","attacking","roger","negative","","","","wait","fire","hold_fire",
-        "fire_hole","medic","take_cover","bail_out","cover_me","hold","get_enemy_flag","fall_back","stick_together","follow","go","controlpoint_closest",
-        "get_in","check_your_six","abandon_ship","need_repairs","get_enemy_flag","defend","get_flag","protect_carrier"};
-    return id<std::size(names)?names[id]:"";
-}
 simd::float2 radial(float angle,float radius){return {400+std::sin(angle)*radius,300-std::cos(angle)*radius};}
 }
 unsigned vehicleSpottedCall(int type,int category){
@@ -64,8 +56,8 @@ SpawnMenuFrame RadioWheel::paint(const RadioControls& controls,const RadioContex
     SpawnMenuFrame frame;
     if(!open||font.empty())return frame;
     using Color=std::array<float,4>;
-    const Color metal{.18f,.185f,.13f,.95f},field{.125f,.15f,.102f,.92f},brass{.78f,.67f,.40f,.97f};
-    const Color selected{.35f,.34f,.18f,.96f},ink{.93f,.91f,.79f,1},gold{1,.86f,.47f,1};
+    const Color metal{.18f,.185f,.13f,.95f},field{.085f,.115f,.082f,.9f},brass{.78f,.67f,.40f,.97f};
+    const Color selected{.25f,.29f,.175f,.96f},ink{.93f,.91f,.79f,1},gold{1,.86f,.47f,1};
     auto quad=[&](simd::float2 a,simd::float2 b,simd::float2 c,simd::float2 d,Color color){
         SpawnMenuDraw draw;draw.rgba=color;draw.corners=std::array<std::array<float,2>,4>{{{a.x,a.y},{b.x,b.y},{c.x,c.y},{d.x,d.y}}};
         frame.draws.push_back(std::move(draw));
@@ -81,34 +73,55 @@ SpawnMenuFrame RadioWheel::paint(const RadioControls& controls,const RadioContex
         text.style="CenterAlignedStyle";text.rectangle={at.x-59,at.y-8,118,20};text.rgba=color;text.textOutline=true;
         frame.draws.push_back(std::move(text));
     };
-    auto icon=[&](const std::string& name,simd::float2 at,float size){
-        const auto found=icons.find(name);if(found==icons.end())return false;
-        SpawnMenuDraw d;d.texture=found->second;d.rectangle={at.x-size/2,at.y-size/2,size,size};
-        frame.draws.push_back(std::move(d));return true;
+    // The wheel uses continuous strokes at HUD resolution, including its target reticle.
+    auto stroke=[&](simd::float2 a,simd::float2 b,float width,Color color){
+        const auto v=simd_normalize(b-a);
+        const auto edge=simd::float2{-v.y,v.x}*(width*.5f);
+        quad(a+edge,b+edge,b-edge,a-edge,color);
+    };
+    auto mark=[&](simd::float2 center,int symbol,Color color){
+        auto line=[&](float x,float y,float u,float v){
+            stroke(center+simd::float2{x,y},center+simd::float2{u,v},2.25f,color);
+        };
+        switch(symbol){
+        case 0: line(-8,0,-3,5);line(-3,5,8,-6);break;        // Acknowledge
+        case 1: line(-7,4,7,4);line(0,-7,0,4);line(-5,-2,0,-7);line(0,-7,5,-2);break;
+        case 2: line(-8,0,8,0);line(0,-8,0,8);break;          // Medic
+        case 3: line(-6,6,0,0);line(0,0,6,6);line(-6,0,0,-6);line(0,-6,6,0);break;
+        case 4: line(-6,-6,6,6);line(-6,6,6,-6);break;
+        case 5: line(-7,-6,0,-8);line(0,-8,7,-6);line(7,-6,6,2);line(6,2,0,8);line(0,8,-6,2);line(-6,2,-7,-6);break;
+        case 6: line(-8,5,0,-3);line(0,-3,8,5);line(-5,8,0,3);line(0,3,5,8);break;
+        case 7: for(float y:{-5.f,0.f,5.f})line(-7,y,7,y);break;
+        case 8: line(6,0,-6,0);line(-6,0,0,-6);line(-6,0,0,6);break;
+        default:
+            for(float x:{-1.f,1.f})for(float y:{-1.f,1.f}){
+                line(9*x,8*y,4*x,8*y);line(9*x,8*y,9*x,3*y);
+            }
+            line(-2,0,2,0);break;
+        }
     };
     const auto entries=choices(controls,context);const int hot=sector();
     for(int i=0;i<8;++i){
         const float mid=i*pi/4,start=mid-pi/8+.007f,end=mid+pi/8-.007f;
         const bool available=!entries[i].label.empty(),on=i==hot&&available;
         arc(start,end,inner+3,outer,8,available?(on?selected:field):metal);
-        arc(start,end,outer-2,outer,8,on?gold:brass);
+        arc(start,end,on?outer-4:outer-1,outer,8,on?gold:brass);
         const float seam=mid-pi/8;
         quad(radial(seam-.008f,inner+3),radial(seam-.004f,outer-2),
              radial(seam+.004f,outer-2),radial(seam+.008f,inner+3),{.39f,.38f,.25f,.85f});
         if(!available)continue;
         auto position=radial(mid,115);
-        std::string glyph;
-        if(auto cmd=controls.resolve(entries[i].group,entries[i].key,context))glyph=callIcon(cmd->message);
-        else if(entries[i].nextPage>0&&entries[i].nextPage<8)glyph="f"+std::to_string(entries[i].nextPage);
-        else glyph=entries[i].label=="Back"?"cancel":"f1";
-        if(icon(glyph,position-simd::float2{0,9},23))position.y+=13;
+        if(page==0||entries[i].label=="Back"){
+            mark(position-simd::float2{0,9},page==0?i:8,on?gold:brass);
+            position.y+=12;
+        }
         label(position,entries[i].label,on?gold:ink);
     }
-    arc(0,pi*2,0,inner-1,48,hot<0&&spot?selected:field);
-    arc(0,pi*2,inner-2,inner,48,hot<0&&spot?gold:brass);
-    const bool spottedIcon=icon(callIcon(spot?spot:17),simd::float2{400,spot?275.f:285.f},26);
-    label(simd::float2{400,spottedIcon?(spot?301.f:312.f):(spot?290.f:300.f)},"Spotted",hot<0&&spot?gold:ink);
-    if(spot)label(simd::float2{400,spottedIcon?320.f:310.f},callLabel(spot),ink);
+    arc(0,pi*2,0,inner-1,40,field);
+    arc(0,pi*2,inner-2,inner,40,hot<0?gold:brass);
+    mark(simd::float2{400,spot?277.f:288.f},9,hot<0?gold:brass);
+    label(simd::float2{400,spot?300.f:311.f},"Spotted",hot<0?gold:ink);
+    if(spot)label(simd::float2{400,320},callLabel(spot),ink);
     // A compact pointer uses the same warm stock HUD colors and leaves the center label legible.
     const auto p=simd::float2{400,300}+cursor;
     if(simd_length(cursor)>4){

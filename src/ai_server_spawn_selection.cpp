@@ -272,6 +272,18 @@ bool AiServerPlacedSpawnWorld::seatOccupied(const VehicleCollisionGraph& graph,s
     const auto it=vehicle.controls.find(owner);
     return it!=vehicle.controls.end()&&it->second.occupied;
 }
+const SoldierPlayerOwner* AiServerPlacedSpawnWorld::mapVehicleOccupant(const VehicleDynamics& body) const{
+    const auto index=impl_->graphIndices.find(&body.graph);
+    if(index==impl_->graphIndices.end())return nullptr;
+    const auto& controls=impl_->vehicles.at(index->second)->controls;
+    // findPlayerControlObjects exposes seats in ascending PCO ID order. Map
+    // paint retains the last occupied player. Empty stations never add a marker.
+    for(auto i=body.controlObjectIds.rbegin();i!=body.controlObjectIds.rend();++i){
+        const auto seat=controls.find(i->second);
+        if(seat!=controls.end()&&seat->second.occupied&&seat->second.player)return seat->second.player;
+    }
+    return nullptr;
+}
 SoldierPlayerOwner* AiServerPlacedSpawnWorld::occupiedEntryCandidate(V3 position,float searchRadius)const{
     const auto candidates=originalFlag400SphereObjects(position,searchRadius,nullptr,impl_->grid,impl_->traversal);
     float nearest=0x1.fffffep+127f;SoldierPlayerOwner* result=nullptr;

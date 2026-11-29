@@ -2,6 +2,7 @@
 #pragma once
 #include "mod_extension.hpp"
 #include "vehicle_projectile_world.hpp"
+#include "land_sea_controls.hpp"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -24,7 +25,20 @@ inline std::optional<ModProjectileProfile> localModProjectileProfile(ModExtensio
         profile.lockedActor=command.numbers.count("lockedActor")&&command.numbers.at("lockedActor")==1;
         profile.hostileOnly=command.numbers.count("hostileOnly")&&command.numbers.at("hostileOnly")==1;
         profile.linearOnly=command.numbers.count("linearOnly")&&command.numbers.at("linearOnly")==1;
+        if(auto tag=command.strings.find("impactProfile");tag!=command.strings.end())profile.impactProfile=tag->second;
         return profile;
+    }
+    return {};
+}
+
+inline std::optional<float> localModDirectHitFraction(ModExtensionRuntime& runtime,const std::string& profile,const VehicleNode& root){
+    if(profile.empty()||root.type!="playercontrolobject")return {};
+    ModExtensionEvent event;event.strings={{"profile",profile},{"root",canonical(root.name)}};
+    event.numbers["vehicleCategory"]=vehicleCategory(root);
+    for(const auto& command:runtime.dispatch("projectileImpact",event)){
+        const auto op=command.strings.find("op");const auto fraction=command.numbers.find("fraction");
+        if(op!=command.strings.end()&&op->second=="damageHullFraction"&&fraction!=command.numbers.end()&&
+           fraction->second>0&&fraction->second<=1)return float(fraction->second);
     }
     return {};
 }

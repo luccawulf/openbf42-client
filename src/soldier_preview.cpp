@@ -612,9 +612,7 @@ struct SoldierPreview::Impl {
             action=soldierJumpAction(jump?1:0,originalFlags,frame.support,[&]{return soldierSoundTrigger(false,[&]{return upper->sound();},[&]{return lower->sound();});});
             if(parachute) {
                 auto p=soldier.worldPosition();
-                // This preview has no active-kit gameplay parts. Their separate
-                // authored fall-inhibition flag is an explicit future input.
-                if(soldierStartsParachuteFall(frame.support.flags&0x10,lower->name()=="Lb_ParachuteFall",false,
+                if(soldierStartsParachuteFall(frame.support.flags&0x10,lower->name()=="Lb_ParachuteFall",controls&&controls->overrideAirMovement,
                     frame.physics.velocity.y,p.y-terrain.facetedCollisionSurfaceAt(p.x,p.z).height)) {
                     lower->setCurrent(definitions.find("Lb_ParachuteFall"));
                     setUpperState(definitions.find("Ub_ParachuteFall"));
@@ -675,6 +673,7 @@ struct SoldierPreview::Impl {
             else applyRootSoldierLandRequest(frame,request);
             if(swimInput)applyRootSoldierSwimRequest(frame,request);
         }
+        if(controls)frame.physics.acceleration+=originalTransformDirection(soldier.worldTransform(),controls->equipmentAcceleration);
         frame.support.finishInput(1.0f/parameters.simulationFps);
         // +0x3d8 is the ladder target, not the ordinary ground contact flag.
         // HandFireArms reads the post-transition pose and the gated jump action.

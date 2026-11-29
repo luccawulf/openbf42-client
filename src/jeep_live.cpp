@@ -26,6 +26,10 @@ JeepLiveWorld::Mount::Mount(size_t i,const VehicleModels& models,PassiveVehicleP
 JeepLiveWorld::Mount::Mount(size_t i,const VehicleModel& model,PassiveVehiclePhysics& body):modelIndex(i),physics(body) {
     for(auto position:vehiclePositions(physics.graph))positions.emplace_back(position,model,physics);
 }
+const SoldierPlayerOwner* JeepLiveWorld::mapVehicleOccupant(size_t model) const {
+    if(!hostedPlacements)return drivenModel()==model?&localPlayerOwner():nullptr;
+    return hostedPlacements->mapVehicleOccupant(dynamics(model));
+}
 VehicleDynamics& JeepLiveWorld::occupiedDynamics() const {demand(driving(),"No occupied vehicle");if(mounted)return mounts[*mounted]->physics;return driver?static_cast<VehicleDynamics&>(jeeps[*driver]->physics):planes[*pilot]->physics;}
 JeepLiveWorld::Jeep::Position& JeepLiveWorld::occupiedPosition() const {
     demand(driving(),"No occupied vehicle position");

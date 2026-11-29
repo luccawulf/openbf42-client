@@ -65,7 +65,9 @@ public:
     // A stable object's setGeometry changes bindings, not its identity or
     // children. The owner first updates the retained model node metadata.
     void refreshGeometry(size_t,const std::map<std::string,Mesh>&);
+    void alignEquipmentSupport(const std::string& displayPart,const std::map<std::string,Mesh>&);
 private:
+    std::unique_ptr<Mesh> equipmentSupport;
     void bindGeometry(size_t,const std::map<std::string,Mesh>&);
     // Reverse bindings only. Never cache a resolver result or traversal order:
     // those depend on live flags, selector calls and shared collision LODs.

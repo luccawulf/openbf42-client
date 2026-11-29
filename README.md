@@ -4,11 +4,11 @@
 
 Play **Battlefield 1942** natively on an Apple Silicon Mac. OpenBF42 uses Metal and loads maps, vehicles, sounds and menus from your own copy of the game. You can play co-op with bots, join existing legacy servers and use legacy mods.
 
-**[Download the Apple Silicon app](https://github.com/Toresu45/openbf42-client/releases/download/v0.50.44/OpenBF42-Client-192-arm64.zip)** · [Installation guide](INSTALL.md) · [Release notes](https://github.com/Toresu45/openbf42-client/releases/tag/v0.50.44)
+**[Download the Apple Silicon app](https://github.com/Toresu45/openbf42-client/releases/download/v0.50.45/OpenBF42-Client-193-arm64.zip)** · [Installation guide](INSTALL.md) · [Release notes](https://github.com/Toresu45/openbf42-client/releases/tag/v0.50.45)
 
 ## Install and play
 
-1. On an Apple Silicon Mac running macOS 14 or later, extract the app and move it to a folder named `OpenBF42`.
+1. On an Apple Silicon Mac, extract the app and move it to a folder named `OpenBF42`.
 2. Copy your installed game's `Data` folder into that folder. Add your original `Battlefield 1942.app` or supported `BF1942.exe` beside it. OpenBF42 reads game settings from that file. [Supported files and folder layout](INSTALL.md#game-files)
 3. Open **OpenBF42 Client**, create or select a profile. To play locally, choose **Multiplay → Create Game**. Select a map, and click **Start Local**.
 
@@ -49,7 +49,7 @@ Press "M" in the menus to mute menu music.
 
 When reporting a problem, include your build number, macOS version, map, mod, game mode and what you were doing. [Report an issue](https://github.com/Toresu45/openbf42-client/issues)
 
-So far, this has only been tested on an M3 Max running MacOS 27.2, so I have no idea how well it will run on your hardware or if it even will.
+The app targets macOS 14 or later. Gameplay has been tested on an M3 Max running macOS 27.2.1. Compatibility with macOS 14 is unverified.
 
 ## Missing Features
 

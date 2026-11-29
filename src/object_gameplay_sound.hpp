@@ -115,7 +115,8 @@ public:
         return api;
     }
     void update(float seconds,const M4& listener,std::optional<V3> managerCamera={},
-        const std::function<V3(ObjectNode&)>& rootVelocity={}){
+        const std::function<V3(ObjectNode&)>& rootVelocity={},
+        const std::function<M4(ObjectNode&)>& displayPose={}){
         std::lock_guard<std::mutex> lock(sceneMutex);
         for(const auto& [id,binding]:bindings){
             if(!binding.area||!managerCamera)continue;
@@ -130,7 +131,7 @@ public:
             const auto binding=bindings.find(id);
             if(binding==bindings.end()||binding->second.area)return {};
             auto& object=*binding->second.owner;
-            return BoundSoundSource{object.worldTransform(),rootVelocity?std::optional<V3>(rootVelocity(object.root())):std::nullopt};
+            return BoundSoundSource{displayPose?displayPose(object):object.worldTransform(),rootVelocity?std::optional<V3>(rootVelocity(object.root())):std::nullopt};
         });
     }
     std::vector<SoundVoiceSnapshot> audibleSources(const ObjectNode& owner,size_t slot){

@@ -5,6 +5,7 @@
 #import <CoreGraphics/CoreGraphics.h>
 #include <simd/simd.h>
 #include <ctime>
+#include "aircraft_surface_wash.hpp"
 #include "system_exact_time.hpp"
 static bf::SystemExactTime clientSystemClock(bf::nativeAiPerformanceCounter());
 #include <mach-o/dyld.h>
@@ -382,17 +383,58 @@ fragment float4 particleFragment(ParticleOut in [[stage_in]],texture2d<float> te
     // ParticleSystem::renderParticles: alpha GREATER than reference zero.
     if(color.a<=0)discard_fragment();color.rgb=mix(fogColor.rgb,color.rgb,saturate(in.fog));return color;
 }
-fragment float4 waterFragment(Out in [[stage_in]], texture2d<float> layer1 [[texture(0)]], texture2d<float> layer2 [[texture(1)]],
-    constant float4& settings [[buffer(0)]], constant float4& offset [[buffer(1)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]], sampler waterSampler [[sampler(0)]]) {
-
-    // Original fixed-function two-layer pass: texture * diffuse, then texture * current.
-    return worldFog(in.color*layer1.sample(waterSampler,in.uv.xy*settings.x+offset.xy)*layer2.sample(waterSampler,in.uv.xy*settings.y+offset.zw),in.fogDepth,fogRange,fogColor);
+struct WaterOut { float4 position [[position]]; float4 color,uv; float2 xz; float fogDepth; };
+float shoreBand(float distance,float depth){
+    return (1.f-smoothstep(6.f,28.f,distance))*smoothstep(0.f,1.1f,depth);
+}
+float surfPhase(float2 xz,float distance,float time){
+    return distance*.49f+time*1.65f+.38f*sin(dot(xz,float2(.062f,-.048f)));
+}
+float3 surfacePoint(Vertex v,float4x4 world,float4 seaState){
+    float3 p=v.position.xyz;
+    if(seaState.y>0||seaState.z>0){
+        float2 xz=(world*v.position).xz;
+        float longChop=.62f*sin(dot(xz,float2(.073f,.036f))+seaState.x*.93f)
+                     +.38f*sin(dot(xz,float2(-.029f,.088f))-seaState.x*1.12f);
+        p.y+=seaState.y*longChop*smoothstep(0.f,1.3f,v.uv.w)
+            +seaState.z*shoreBand(v.uv.z,v.uv.w)*sin(surfPhase(xz,v.uv.z,seaState.x));
+    }
+    return p;
+}
+vertex WaterOut waterVertex(uint id [[vertex_id]],const device Vertex* vertices [[buffer(0)]],
+    constant float4x4& mvp [[buffer(1)]],constant float4x4& modelView [[buffer(6)]],
+    constant float4x4& world [[buffer(7)]],constant float4& seaState [[buffer(8)]]){
+    Vertex v=vertices[id];float4 p=float4(surfacePoint(v,world,seaState),1);
+    WaterOut out;out.position=mvp*p;out.color=v.color;out.uv=v.uv;out.xz=(world*p).xz;out.fogDepth=(modelView*p).z;return out;
+}
+fragment float4 waterFragment(WaterOut in [[stage_in]], texture2d<float> layer1 [[texture(0)]], texture2d<float> layer2 [[texture(1)]],
+    constant float4& settings [[buffer(0)]], constant float4& offset [[buffer(1)]],constant float4& seaState [[buffer(2)]],
+    constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]], sampler waterSampler [[sampler(0)]]) {
+    float2 uv=in.uv.xy;
+    float ripples=0;
+    if(seaState.y>0){
+        float2 phase=float2(dot(in.xz,float2(.55f,.81f)),dot(in.xz,float2(-.87f,.28f)))+seaState.x*float2(1.5f,-1.12f);
+        // Suppress detail below a pixel at grazing angles.
+        float2 detail=1.f-smoothstep(.4f,2.8f,fwidth(phase));
+        float2 perturb=sin(phase)*detail;
+        uv+=seaState.y*.09f*perturb;ripples=seaState.y*.21f*(perturb.x+perturb.y);
+    }
+    float4 c=in.color*layer1.sample(waterSampler,uv*settings.x+offset.xy)*layer2.sample(waterSampler,uv*settings.y+offset.zw);
+    c.rgb*=1.f+ripples;
+    if(seaState.z>0){
+        float phase=surfPhase(in.xz,in.uv.z,seaState.x);
+        float crest=smoothstep(.58f,.98f,sin(phase))*(1.f-smoothstep(.6f,2.5f,fwidth(phase)));
+        float broken=.62f+.20f*sin(dot(in.xz,float2(.34f,-.21f)))+.15f*sin(dot(in.xz,float2(.18f,.64f))+seaState.x*.4f);
+        float foam=saturate(1.9f*seaState.z)*shoreBand(in.uv.z,in.uv.w)*crest*broken;
+        c.rgb=mix(c.rgb,float3(.79f,.85f,.80f),foam);c.a=mix(c.a,1.f,foam*.7f);
+    }
+    return worldFog(c,in.fogDepth,fogRange,fogColor);
 }
 struct WaterHighlight { float4 position [[position]]; float4 color; float2 uv; float3 lookup; float fogDepth; };
 vertex WaterHighlight waterHighlightVertex(uint id [[vertex_id]], const device Vertex* vertices [[buffer(0)]],
     constant float4x4& mvp [[buffer(1)]], constant float4& eye [[buffer(3)]], constant float4x4& lookupRotation [[buffer(4)]],
-    constant float4x4& modelView [[buffer(6)]],constant float4x4& world [[buffer(7)]]) {
-    Vertex v=vertices[id];WaterHighlight out;out.position=mvp*v.position;out.color=v.color;out.uv=v.uv.xy;
+    constant float4x4& modelView [[buffer(6)]],constant float4x4& world [[buffer(7)]],constant float4& seaState [[buffer(8)]]) {
+    Vertex v=vertices[id];v.position.xyz=surfacePoint(v,world,seaState);WaterHighlight out;out.position=mvp*v.position;out.color=v.color;out.uv=v.uv.xy;
     // Zero-wave water: camera-space reflection, inverse view rotation, then
     // retail Y rotation 180 degrees. Compute at vertices, as fixed-function did.
     float3 incident=normalize((world*v.position).xyz-eye.xyz);out.fogDepth=(modelView*v.position).z;
@@ -736,7 +778,11 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     bf::WaterSurface waterSurface;
     bf::WorldFog fog;
     std::vector<id<MTLBuffer>> waterCells;
-    id<MTLBuffer> waterIndices;
+    id<MTLBuffer> waterIndices,shoreIndices;
+    float4 surfaceState;
+    bf::AircraftSurfaceWash aircraftWash;
+    bool hasAircraftWash;
+    std::map<std::string,bf::SurfaceWashProfile> washProfiles;
     bf::WaterScroll waterScroll;
     bf::SkyAppearance skyAppearance;
     bf::AuthoredEnvironmentMap authoredEnvironment;
@@ -983,6 +1029,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     colorAttachment.destinationRGBBlendFactor=MTLBlendFactorOneMinusSourceAlpha;colorAttachment.destinationAlphaBlendFactor=MTLBlendFactorOneMinusSourceAlpha;
     colorAttachment.sourceAlphaBlendFactor=MTLBlendFactorOne;
     descriptor.fragmentFunction=[lib newFunctionWithName:@"waterFragment"];
+    descriptor.vertexFunction=[lib newFunctionWithName:@"waterVertex"];
     waterPipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
     if(!waterPipeline||!skyPipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
     descriptor.vertexFunction=[lib newFunctionWithName:@"waterHighlightVertex"];
@@ -1114,6 +1161,9 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     for(const auto& issue:cameraShakes.issues)std::cout<<"Camera shake import: "<<issue<<'\n';
     kitProfile=bf::KitMenuProfile::load(assets,t.prefix);
     std::vector<std::string> kitNames;for(const auto& [team,kits]:kitProfile.teams){(void)team;for(const auto& [index,kit]:kits){(void)index;kitNames.push_back(kit.objectTemplate);}}
+    for(const auto& [name,object]:vehicleModels.spawnTemplates)
+        if(!object.nodes.empty()&&object.nodes.front().type=="kit"&&std::find(kitNames.begin(),kitNames.end(),name)==kitNames.end())
+            kitNames.push_back(name);
     soldierInventoryCatalog=bf::SoldierInventoryCatalog::load(assets,kitNames);
     for(const auto& warning:soldierInventoryCatalog.consoleWarnings)std::clog<<"Kit console: "<<warning<<'\n';
     for(const auto& issue:soldierInventoryCatalog.issues)std::cout<<"Kit import: "<<issue<<'\n';
@@ -1233,6 +1283,8 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         return tex;
     };
     whiteTexture=texture(bf::Image{1,1,{255,255,255,255}});
+    hasAircraftWash=modExtensions&&modExtensions->handles("aircraftWash");
+    if(hasAircraftWash)particleTextures[bf::AircraftSurfaceWash::textureKey]=texture(bf::AircraftSurfaceWash::texture());
     for(const auto& [name,image]:particleEffects.textures)particleTextures[name]=texture(image);
     spawnMenuProfile=bf::SpawnMenuProfile::load(assets);
     conquestHudProfile=bf::SpawnMenuProfile::conquestFromMenu(assets.read("menu/ingame"));
@@ -1308,10 +1360,6 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
             uiNames.push_back(bf::scoreboardKitPicture(bf::originalAiKitType(kit.type),bot,true));
     }
     for(const auto& list:{hitIndicationProfile.textures(),remoteBannerProfile.textures(),remoteVoteProfile.textures(),scoreboardProfile.textures(),kitProfile.textures(),hudProfile.textures(),damageHudProfile.textures(),submarineHudProfile.textures(),submarineBeforeMapProfile.textures(),combatWarningProfile.textures(),radioMenuProfile.textures(),conquestHudProfile.textures(),debriefingHeadingProfile.textures(),debriefingProfile.textures(),messageProfile.textures(),ingameChat.profiles()[0].textures(),ingameChat.profiles()[1].textures(),artilleryProfile.textures(),bf::personalDebriefingTextures()})uiNames.insert(uiNames.end(),list.begin(),list.end());
-    for(const auto& texture:radioMenuProfile.textures()){
-        const auto stem=bf::canonical(std::filesystem::path(texture).stem().string());
-        if(stem.rfind("icon_",0)==0)radioWheel.icons[stem.substr(5)]=texture;
-    }
     for(const auto& name:uiNames)[self ensureMenuTexture:name];
     auto fontNames=spawnMenuProfile.fonts();for(const auto& name:hudProfile.fonts())fontNames.push_back(name);
     for(const auto& name:combatWarningProfile.fonts())fontNames.push_back(name);
@@ -1414,7 +1462,16 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     // PatchTerrain::drawWater returns immediately for maps with zero water level.
     const bool visibleWater=bf::WaterSurface::hasVisibleCells(t);
     waterAppearance=visibleWater?bf::WaterAppearance::load(assets.text(t.prefix+"/init.con")):bf::WaterAppearance{};
-    waterSurface=bf::WaterSurface::load(terrain,waterAppearance);
+    if(modExtensions&&modExtensions->handles("waterSurface")){
+        bf::ModExtensionEvent event;event.strings["level"]=t.name;
+        for(const auto& cmd:modExtensions->dispatch("waterSurface",event)){
+            const auto op=cmd.strings.find("op");if(op==cmd.strings.end()||op->second!="seaState")continue;
+            auto strength=[&](const char* key){auto found=cmd.numbers.find(key);
+                return found==cmd.numbers.end()?0.f:float(std::clamp(found->second,0.,1.));};
+            surfaceState.y=strength("chop");surfaceState.z=strength("surf");
+        }
+    }
+    waterSurface=bf::WaterSurface::load(terrain,waterAppearance,surfaceState.z>0);
     fog=bf::WorldFog::load(assets.text(t.prefix+"/init.con"));
     authoredEnvironment=bf::AuthoredEnvironmentMap::load(assets,t.prefix);
     standardMeshLighting=bf::StandardMeshLighting::load(assets,t.prefix);
@@ -1565,14 +1622,17 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     // the camera, including beyond the terrain. No expanding CPU mesh.
     for(const auto& cell:waterSurface.cells) {
         std::vector<Vertex> data;data.reserve(cell.vertices.size());
-        for(const auto& v:cell.vertices)data.push_back({{v.position.x,v.position.y,v.position.z,1},v.color,{v.uv.x,v.uv.y,0,0},{0,0,0,0}});
+        for(const auto& v:cell.vertices)data.push_back({{v.position.x,v.position.y,v.position.z,1},v.color,{v.uv.x,v.uv.y,v.shoreDistance,v.depth},{0,0,0,0}});
         waterCells.push_back(data.empty()?nil:[device newBufferWithBytes:data.data() length:data.size()*sizeof(Vertex) options:MTLResourceStorageModeShared]);
     }
-    std::vector<uint32_t> waterIndexData;
-    for(uint32_t z=0;z<16;++z)for(uint32_t x=0;x<16;++x) {
-        uint32_t a=z*17+x,b=a+1,c=a+17,d=c+1;waterIndexData.insert(waterIndexData.end(),{d,b,c,c,b,a});
-    }
-    waterIndices=[device newBufferWithBytes:waterIndexData.data() length:waterIndexData.size()*sizeof(uint32_t) options:MTLResourceStorageModeShared];
+    auto indicesForWater=[&](uint32_t n){
+        std::vector<uint32_t> data;data.reserve(n*n*6);
+        for(uint32_t z=0;z<n;++z)for(uint32_t x=0;x<n;++x){
+            uint32_t a=z*(n+1)+x,b=a+1,c=a+n+1,d=c+1;data.insert(data.end(),{d,b,c,c,b,a});
+        }
+        return [device newBufferWithBytes:data.data() length:data.size()*sizeof(uint32_t) options:MTLResourceStorageModeShared];
+    };
+    waterIndices=indicesForWater(16);if(surfaceState.z>0)shoreIndices=indicesForWater(64);
     if (!queue || !vertices || !indices || !waterIndices || !depthState) throw std::runtime_error("Metal resource allocation failed");
     std::cout << t.name << ": " << t.side << "x" << t.side << " terrain, " << indexCount/3 << " triangles, GPU=" << device.name.UTF8String << '\n';
     previous=std::chrono::steady_clock::now();
@@ -1599,7 +1659,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     for(auto& [key,track]:vehicleTracks){const auto& model=jeepWorld->modelDefinition(key.first);
         track.animation=std::make_unique<bf::VehicleTrackMesh>(*modelAssets,model,key.second,vehicleModels.meshes.at(model.nodes.at(key.second).mesh));}
     conquestFeedback={};conquestHudNumbers=conquestHudProfile.numericDefaults();conquestFlags.clear();
-    conquestMessages.clear();scoutMapState={};scoutMapIcons.clear();radarMapState={};radarMapFrame={};debriefingNumbers=debriefingProfile.numericDefaults();
+    conquestMessages.clear();gameplayMap.radio={};scoutMapState={};scoutMapIcons.clear();radarMapState={};radarMapFrame={};debriefingNumbers=debriefingProfile.numericDefaults();
     scoreboardHeld=committedMapFullscreen=scoreHudFullscreen=false;scoreboardOffset={};
     const auto& local=jeepWorld->playerState();
     if(auto* record=personalScores.player(local.id)){record->team=local.team;record->name=localPlayerName;}
@@ -1955,6 +2015,28 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
             // emitter inheritance consumes it, particle gravity is separate.
             float gravity=-14.729999542236328f;bf::V3 wind={0,0,0};
             if(!r->vehicleModels.vehicles.empty()){const auto& p=r->jeepWorld->dynamics(0).parameters;gravity=p.gravity;wind=p.wind;}
+            if(r->hasAircraftWash){
+                r->aircraftWash.advance(dt);
+                for(size_t i=0;i<r->jeepWorld->modelCount();++i){
+                    auto* body=dynamic_cast<bf::PassiveVehiclePhysics*>(&r->jeepWorld->dynamics(i));
+                    if(!body||!body->aircraft()||body->removed()||body->destroyed())continue;
+                    const auto& pose=body->graph.nodes.front()->object.worldTransform();
+                    if(simd_distance_squared(pose.columns[3].xyz,r->objectManagerCameraPosition)>400.f*400.f)continue;
+                    const auto& name=body->graph.model.name;
+                    auto [profile,added]=r->washProfiles.try_emplace(name);
+                    if(added){
+                        bf::ModExtensionEvent event;event.strings["root"]=name;
+                        for(const auto& cmd:r->modExtensions->dispatch("aircraftWash",event)){
+                            auto op=cmd.strings.find("op");if(op==cmd.strings.end()||op->second!="surfaceWash")continue;
+                            auto meters=[&](const char* k){auto v=cmd.numbers.find(k);
+                                return v==cmd.numbers.end()?0.f:float(std::clamp(v->second,0.,64.));};
+                            profile->second={meters("ceiling"),meters("radius"),meters("aft")};
+                        }
+                    }
+                    if(profile->second.ceiling>0)r->aircraftWash.emit(i,profile->second,pose,body->body.linear.velocity,
+                        std::abs(body->aircraftRPM()),dt,r->terrain);
+                }
+            }
             r->particles->update(dt,gravity,wind);
         }catch(const std::exception& e){r->particleProblem=e.what();r->particles.reset();}
     };
@@ -2054,6 +2136,11 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
             return bf::localModProjectileProfile(*runtime,projectile);
         };
     }
+    if(modExtensions&&modExtensions->handles("projectileImpact")){
+        jeepWorld->weaponProjectiles().modDirectHitFraction=[runtime=modExtensions.get()](const std::string& profile,const bf::VehicleNode& root){
+            return bf::localModDirectHitFraction(*runtime,profile,root);
+        };
+    }
     if(modExtensions&&modExtensions->handles("weaponLock")){
         jeepWorld->weaponProjectiles().modWeaponLockRules=[runtime=modExtensions.get()](const std::string& projectile){
             return bf::localModWeaponLockRules(*runtime,projectile);
@@ -2077,7 +2164,8 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
                 const float worldHeightOffset=lift==command.numbers.end()?0.f:float(lift->second);
                 if(std::isfinite(worldHeightOffset)&&std::isfinite(simd_length(offset))&&std::isfinite(checkDepth)&&checkDepth>=0&&
                    std::isfinite(pickupRadius)&&pickupRadius>=0)
-                    return bf::ModItemPlacement{vehicle->second,offset,checkDepth,pickupRadius,worldHeightOffset};
+                    return bf::ModItemPlacement{vehicle->second,offset,checkDepth,pickupRadius,worldHeightOffset,
+                        command.strings.count("supportMeshNode")?bf::canonical(command.strings.at("supportMeshNode")):std::string{}};
             }
             return {};
         };
@@ -2215,7 +2303,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     eraseLater(vehicleTracks);eraseLater(mountedCrosshairs);eraseLater(vehicleHudDefinitions);
     for(auto i=vehicleMapIcons.begin();i!=vehicleMapIcons.end();)if(i->first>=initialCount)i=vehicleMapIcons.erase(i);else ++i;
     outsideWarningArmed=true;
-    if(particles)particles->reset();particleOwners.clear();attachedParticleOwners.clear();engineParticleOwners.clear();particleProblem.clear();
+    if(particles)particles->reset();aircraftWash.clear();particleOwners.clear();attachedParticleOwners.clear();engineParticleOwners.clear();particleProblem.clear();
     weaponParticleVelocities.clear();muzzleParticleParents.clear();projectileEffects.clear();muzzleEffects.clear();weaponEffectSerial=0;
     primaryMouseHeld=alternateMouseHeld=false;pendingReload=false;
     lockFeedback.reset();
@@ -2436,6 +2524,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     [self updateSubmarineMenu:dt crosshair:(p.alive&&jeepWorld->driving()&&
         (int(jeepWorld->vehicleCameraMode())==0||int(jeepWorld->vehicleCameraMode())==3))];
     gameplayMap.update(spawnMap,dt,controlled.columns[3].xyz,controlled.columns[2].xyz,p.alive,spawnMenu.visible,staticMinimap);
+    gameplayMap.radio.advance(gameplayMapProfile,dt);
     scoutMapState.advance(dt);
     spawnMenu.updateLostPointTimeout(dt);[self syncMenuVisibility:wasVisible];
     if(const auto* game=jeepWorld->conquestState())
@@ -2660,12 +2749,11 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         const auto& model=jeepWorld->modelDefinition(index);const auto& definition=model.nodes.front();
         bf::GameplayMapVehicle marker;marker.pose=node.worldTransform();marker.icon=texture;
         marker.root=node.parent==nullptr;marker.flags=node.flags;marker.destroyed=node.destroyed;
-        marker.occupied=jeepWorld->drivenModel()==index;
+        const bool localVehicle=jeepWorld->drivenModel()==index;
         marker.team=model.spawnPlacement&&model.spawnPlacement->teamOnVehicle?int(model.team):0;
-        if(wakeRoster)for(size_t i=0;i<wakeRoster->botCount();++i){
-            const auto& bot=wakeRoster->bot(i);
-            if(bot.player.alive&&bot.soldier()&&bot.soldier()->seated()&&
-                &bot.soldier()->state().object.root()==&node){marker.occupied=true;marker.remoteOccupantTeam=bot.player.team;break;}
+        if(const auto* crew=jeepWorld->mapVehicleOccupant(index)){
+            marker.occupied=true;marker.iconPlayer=crew->player.id;
+            if(!localVehicle)marker.remoteOccupantTeam=crew->player.team; // Local root uses queue 11.
         }
         if(auto* armor=body.armorFor(0))marker.hitPoints=armor->hitpoints;
         if(definition.properties.count("setminimapiconsize"))marker.iconSize=int(definition.scalar("setminimapiconsize"));
@@ -2982,6 +3070,8 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     local.pose=jeepWorld->controlledObjectWorld(*physicsPreview);
     if(auto model=jeepWorld->drivenModel()){
         if(vehicleMapIcons.count(*model))local.vehicleIcon=vehicleMapIcons.at(*model);
+        if(const auto* crew=jeepWorld->mapVehicleOccupant(*model))local.vehicleIconPlayer=crew->player.id;
+        local.vehicleIconPose=jeepWorld->dynamics(*model).graph.nodes.front()->object.worldTransform();
         const auto& root=jeepWorld->modelDefinition(*model).nodes.front();
         local.vehicleIconSize=root.properties.count("setminimapiconsize")?int(root.scalar("setminimapiconsize")):16;
     }
@@ -2998,7 +3088,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         if(!bot.player.alive||!actor||bot.controlledObject()!=&actor->state().object)continue;
         const auto* armor=actor->obstacleArmor();
         if(armor&&armor->hitpoints==0)continue;
-        otherInfantry.push_back({bot.player.team,actor->state().object.worldTransform()});
+        otherInfantry.push_back({bot.player.team,actor->state().object.worldTransform(),bot.player.id});
     }
     auto mapFrame=bf::paintGameplayMap(gameplayMapProfile,currentMap,displayMap,gameplayMap,local,spawnMenu.visible,
         jeepWorld->spawnMenuGroups(),spawnMenu.chosenGroup,mapVehicles,scoutMapIcons,otherInfantry,radarMapFrame);
@@ -3378,7 +3468,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
 - (void)updateMovement {
     auto now=std::chrono::steady_clock::now();double dt=std::chrono::duration<double>(now-previous).count();previous=now;
     cameraFrameSeconds=0;
-    waterScroll.advance(float(dt),waterAppearance);
+    waterScroll.advance(float(dt),waterAppearance);surfaceState.x+=float(dt);
     if(remoteWorld){[self updateRemoteMenu:dt];return;}
     if(infantryEncounter) {
         encounterFrameSeconds=0;
@@ -3455,6 +3545,9 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
                     pendingControls={};
                 }else {
                     sample.soldier=pendingControls.sample(held,driving?vehicleViewSettings.mouseSensitivity:mouseSettings.sensitivity,driving?vehicleViewSettings.invert:mouseSettings.invert);
+                    const auto* inventory=jeepWorld->soldierInventory();
+                    if(hardwareInputs&&inventory&&inventory->hasActiveParts())
+                        sample.soldier.equipmentActions=bf::activeKitActions(gameplayBindings.sample("Infantry",deviceHeld,devicePresses,0,0));
                     // User-requested swimming control restriction. Kept at
                     // the native input boundary: the inspected Mac simulation
                     // accepts side input, so do not relabel this as recovered.
@@ -3550,6 +3643,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     bf::RadioGridInput grid;grid.worldMapSize={terrain.worldSize,terrain.worldSize};grid.setupWorldSize=int(terrain.worldSize);
     grid.battleAreaEnabled=combatAreaSettings.useActiveArea;grid.battleAreaMinimum=combatAreaSettings.minimum;grid.battleAreaSize=combatAreaSettings.size;
     const auto output=bf::originalRadioMessage(message,input,grid,lexicon);if(!output)return;
+    if(output->blinkPlayer)gameplayMap.radio.receive(gameplayMapProfile,*output->blinkPlayer);
     if(output->text)conquestMessages.radio(*output->text,output->team);
     if(output->soundPatch&&vehicleAudio)try{
         bf::GameplaySoundEvent event;event.owner=(uint64_t(4)<<60)+3;event.performance="menu/menuradiosound.ssc";
@@ -3619,7 +3713,9 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
 }
 - (void)encodeParticles:(id<MTLRenderCommandEncoder>)enc view:(bf::M4)view projection:(bf::M4)projection camera:(bf::M4)camera {
     if(!particles)return;
-    auto sprites=particles->sprites(camera);if(sprites.empty())return;
+    auto sprites=particles->sprites(camera);
+    if(hasAircraftWash)aircraftWash.appendSprites(sprites,camera);
+    if(sprites.empty())return;
     struct Run {std::string texture;bool additive,inverseSourceAlpha,destinationAlpha;NSUInteger first,count;};
     std::vector<ParticleVertex> data;std::vector<Run> runs;data.reserve(sprites.size()*6);
     for(const auto& sprite:sprites) {
@@ -4238,7 +4334,8 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     struct WaterDraw { size_t sourceCell;float4x4 world,modelView,clip; };
     std::vector<WaterDraw> visibleWater;
     visibleWater.reserve(waterInstances.size());
-    const bf::GeometryBounds waterBounds{{0,0,0},{256,0,256}};
+    const float displacement=surfaceState.y+surfaceState.z;
+    const bf::GeometryBounds waterBounds{{0,-displacement,0},{256,displacement,256}};
     for(const auto& instance:waterInstances){
         auto world=matrix_identity_float4x4;world.columns[3].xyz=instance.origin-float3{extent/2,0,extent/2};
         const auto modelView=view*world,clip=waterProjection*modelView;
@@ -4246,12 +4343,15 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
             visibleWater.push_back({instance.sourceCell,world,modelView,clip});
     }
     waterCellsAvailable=waterInstances.size();waterCellsDrawn=visibleWater.size();
+    [enc setVertexBytes:&surfaceState length:sizeof(surfaceState) atIndex:8];
+    [enc setFragmentBytes:&surfaceState length:sizeof(surfaceState) atIndex:2];
     auto drawWater=[&] {
         for(const auto& [sourceCell,world,modelView,cellMvp]:visibleWater) {
             [enc setVertexBytes:&cellMvp length:sizeof(cellMvp) atIndex:1];[enc setVertexBytes:&modelView length:sizeof(modelView) atIndex:6];
             [enc setVertexBytes:&world length:sizeof(world) atIndex:7];
             [enc setVertexBuffer:waterCells.at(sourceCell) offset:0 atIndex:0];
-            [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:1536 indexType:MTLIndexTypeUInt32 indexBuffer:waterIndices indexBufferOffset:0];
+            const auto n=waterSurface.cells[sourceCell].divisions;
+            [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:n*n*6 indexType:MTLIndexTypeUInt32 indexBuffer:(n==16?waterIndices:shoreIndices) indexBufferOffset:0];
         }
     };
     [enc setRenderPipelineState:waterPipeline];[enc setDepthStencilState:transparentDepthState];
@@ -4272,6 +4372,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         drawWater();
     }
     [enc setFragmentBytes:&fogColor length:sizeof(fogColor) atIndex:4];
+    float fullOpacity=1;[enc setFragmentBytes:&fullOpacity length:sizeof(fullOpacity) atIndex:2];
     // StandardMeshRenderer's transparent world phase follows water for static
     // scenery as well as vehicles. Material state remains authored per batch.
     for(const auto* batch:transparentScenery)drawScenery(*batch);

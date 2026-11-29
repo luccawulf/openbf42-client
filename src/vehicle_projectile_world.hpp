@@ -14,6 +14,7 @@ struct ModProjectileProfile {
     bool lockedActor=false,hostileOnly=false,linearOnly=false;
     int shooterTeam=0;
     std::optional<uint32_t> shooterRoot,targetId;
+    std::string impactProfile;
 };
 struct ModWeaponLockRules {float seconds=0,screenRadius=0,rangeScale=1;};
 struct ModWeaponLock {
@@ -84,6 +85,7 @@ public:
     std::function<void(uint64_t,const VehicleModel&,VehicleCollisionGraph&)> childSpawnersCreated;
     std::function<void(uint64_t)> childSpawnersRemoved;
     std::function<std::optional<ModProjectileProfile>(const std::string& projectile)> modProjectileProfile;
+    std::function<std::optional<float>(const std::string& profile,const VehicleNode& root)> modDirectHitFraction;
     // A local mod can select BFV's game-object behavior at birth. All candidates
     // originate in the current host's vehicle world and use its live game poses.
     std::function<std::vector<ModRunningEngine>()> modRunningEngines;
@@ -136,6 +138,8 @@ public:
         float activationWorldTime=0;
         std::string damageTemplate;
         std::optional<uint32_t> modLockedActor;
+        std::string modImpactProfile;
+        VehicleDynamics* proximityTarget=nullptr; // Borrowed during the synchronous detonation callback.
         DamageAttribution damageSource(double worldTime) const{
             const float delay=definition->timeToRemoveTK;
             return {firingPlayer.value_or(-1),firingWeapon!=nullptr,delay==-1.f||worldTime-double(activationWorldTime)<delay,

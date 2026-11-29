@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "../src/environment.hpp"
+#include "../src/aircraft_surface_wash.hpp"
 template<class Test> void waterExtentTests(Test&& test) {
     using namespace bf;
     test("Authored water directions use original console extraction and normalization",[]{
@@ -102,6 +103,34 @@ template<class Test> void waterExtentTests(Test&& test) {
         check(water.cells[0].vertices.back().color.w==0);
         check(water.cells[1].vertices.front().color.w==0);
         check(water.cells[1].vertices.back().color.w==170.f/255);
+    });
+    test("Optional surf uses distance to real land across a wrapped cell boundary",[=]{
+        auto t=terrain();t.waterLevel=6;
+        for(unsigned z=0;z<t.side;++z)for(unsigned x=95;x<101;++x)t.heightSamples[z*t.side+x]=2560;
+        auto water=WaterSurface::load(t,appearance(),true);
+        const auto& a=water.cells.at(0);const auto& b=water.cells.at(1);
+        check(a.divisions==64&&b.divisions==64);
+        check(a.vertices[64].shoreDistance==b.vertices[0].shoreDistance);
+        check(a.vertices[64].shoreDistance==0&&a.vertices[61].shoreDistance>0&&a.vertices[61].shoreDistance<16);
+        check(a.vertices[0].shoreDistance==32);
+        auto open=WaterSurface::load(terrain(),appearance(),true);
+        check(open.cells[0].divisions==16&&open.cells[0].vertices[0].shoreDistance==32);
+    });
+    test("Powered low aircraft emit dust on land and spray over water; detached puffs expire",[=]{
+        SurfaceWashProfile profile{20,4,0};AircraftSurfaceWash wash;
+        auto camera=matrix_identity_float4x4,plane=matrix_identity_float4x4;
+        plane.columns[3]=simd::float4{0,12,50,1};auto wet=terrain(),dry=terrain(true);
+        auto sprites=[&](){std::vector<ParticleSprite> s;wash.appendSprites(s,camera);return s;};
+        wash.emit(0,profile,plane,V3{},0,1.f/30,wet);
+        auto high=plane;high.columns[3].y=33;wash.emit(1,profile,high,V3{},1,1.f/30,wet);
+        check(sprites().empty());
+        for(int i=0;i<30;++i){wash.advance(1.f/30);wash.emit(1,profile,plane,V3{},1,1.f/30,wet);}
+        auto spray=sprites();check(!spray.empty()&&spray.front().color.z>spray.front().color.x);
+        wash.clear();
+        for(int i=0;i<30;++i){wash.advance(1.f/30);wash.emit(2,profile,plane,V3{},1,1.f/30,dry);}
+        auto dust=sprites();check(!dust.empty()&&dust.front().color.x>dust.front().color.z);
+        for(int i=0;i<120;++i)wash.advance(1.f/30);
+        check(sprites().empty());
     });
     test("Original water instances wrap negative and positive source cells without edge clamp",[=]{
         auto water=WaterSurface::load(terrain(),appearance());auto instances=water.instances({0,10,0},.65f,1,200);

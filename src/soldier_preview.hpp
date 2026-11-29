@@ -34,6 +34,9 @@ struct SoldierPreviewInput {
     bool walk=false,jump=false,crouch=false,prone=false,parachute=false;
     bool fire=false,alternateFire=false;
     float recoilX=0,recoilY=0;
+    uint64_t equipmentActions=0;
+    V3 equipmentAcceleration{};
+    bool overrideAirMovement=false;
 };
 // Cocoa integration adapter. Edges and relative deltas remain pending until a
 // physics/input tick samples them; catch-up ticks do not replay them. Original

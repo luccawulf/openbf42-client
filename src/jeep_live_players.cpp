@@ -172,7 +172,9 @@ bool JeepLiveWorld::attemptIndependentSpawn(RespawnPlayer& player){
 }
 bool JeepLiveWorld::beginIndependentPlayerNormal(SoldierPlayerOwner& owner,const AiPlayerInput& packet,double gameTime){
     auto& actor=*owner.soldier();actor.setWorldTime(gameTime);actor.advanceVehicleMessages(1.f/30);
-    auto input=movementInput(packet);input.fire=packet.test(8);prepareIndependentWeaponInput(owner,input,gameTime);
+    auto input=movementInput(packet);
+    if(owner.hand.inventory&&owner.hand.inventory->hasActiveParts())input.equipmentActions=activeKitActions(packet);
+    input.fire=packet.test(8);prepareIndependentWeaponInput(owner,input,gameTime);
     const bool updated=actor.beginPlayerSimulation(input);
     updateIndependentWeaponNormal(owner);
     return updated;

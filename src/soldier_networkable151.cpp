@@ -185,6 +185,7 @@ void SoldierNetworkable151::receive(net::NetworkBitReader& source,const std::arr
         if(u.field3c8)forceItem(*u.field3c8);
         if(u.stateBits)setSoldierState(*u.stateBits);
     }
+    owner_.setSoldierWornPartActive(u.itemFlag.value_or(false)); // 0x69154..69190.
     source=next;
 }
 void SoldierNetworkable151::predict(float time,uint32_t interpolation,uint32_t extrapolation,uint32_t globalMode){

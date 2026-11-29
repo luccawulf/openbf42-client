@@ -387,23 +387,54 @@ bool WaterSurface::hasVisibleCells(const Terrain& terrain){
             if(terrain.facetedCollisionSurfaceAt(128.f+float(x*256+vx*16),128.f+float(z*256+vz*16)).height<=terrain.waterLevel)return true;
     return false;
 }
-WaterSurface WaterSurface::load(const Terrain& terrain,const WaterAppearance& appearance) {
+WaterSurface WaterSurface::load(const Terrain& terrain,const WaterAppearance& appearance,bool shorelineDetail) {
     WaterSurface out;
     float count=terrain.worldSize*(1.f/256.f);
     demand(std::isfinite(count)&&count>=1&&count<=256&&count==std::floor(count),"Unsupported original water grid");
     out.side_=unsigned(count);demand(!(out.side_&(out.side_-1)),"Water grid must be a power of two");
     out.level_=terrain.waterLevel;out.cells.resize(size_t(out.side_)*out.side_);
     if(out.level_==0)return out; // PatchTerrain::drawWater original gate.
+    // Each detailed cell searches a shared halo. Adjacent and wrapped cells
+    // therefore agree on the distance to land, even across the map seam.
+    constexpr int fine=64, halo=8, sampleSide=fine+1+2*halo;
+    struct Offset {int index;float distance;};
+    std::vector<Offset> search;
+    if(shorelineDetail){
+        for(int dz=-halo;dz<=halo;++dz)for(int dx=-halo;dx<=halo;++dx){
+            const float meters=4.f*std::hypot(float(dx),float(dz));
+            if(meters<=32)search.push_back({dx+dz*sampleSide,meters});
+        }
+        std::sort(search.begin(),search.end(),[](auto a,auto b){return a.distance<b.distance;});
+    }
     for(unsigned z=0;z<out.side_;++z)for(unsigned x=0;x<out.side_;++x) {
-        auto& cell=out.cells[size_t(z)*out.side_+x];cell.vertices.reserve(17*17);
-        // WaterPatch::init and PatchWaterCell::setPosition retain the +128
-        // translation; source vertices themselves run 0..256, not -128..128.
-        float originX=128.f+float(x*256),originZ=128.f+float(z*256);
-        for(unsigned vz=0;vz<=16;++vz)for(unsigned vx=0;vx<=16;++vx) {
-            float localX=float(vx*16),localZ=float(vz*16);
-            float ground=terrain.facetedCollisionSurfaceAt(originX+localX,originZ+localZ).height;
+        auto& cell=out.cells[size_t(z)*out.side_+x];
+        const float originX=128.f+float(x*256),originZ=128.f+float(z*256);
+        auto groundAt=[&](float dx,float dz){return terrain.facetedCollisionSurfaceAt(originX+dx,originZ+dz).height;};
+        std::vector<float> heights;
+        if(shorelineDetail){
+            heights.resize(sampleSide*sampleSide);
+            bool wet=false,dry=false;
+            for(int j=0;j<sampleSide;++j)for(int i=0;i<sampleSide;++i){
+                const auto h=groundAt((i-halo)*4.f,(j-halo)*4.f);
+                heights[j*sampleSide+i]=h;
+                if(h>out.level_)dry=true;
+                else if(i>=halo&&i<=fine+halo&&j>=halo&&j<=fine+halo)wet=true;
+            }
+            if(!wet)continue;
+            if(dry)cell.divisions=fine;
+        }
+        const auto n=cell.divisions;cell.vertices.reserve((n+1)*(n+1));
+        for(unsigned vz=0;vz<=n;++vz)for(unsigned vx=0;vx<=n;++vx){
+            const float localX=float(vx)*(256.f/n),localZ=float(vz)*(256.f/n);
+            const auto index=(vz*(fine/n)+halo)*sampleSide+vx*(fine/n)+halo;
+            const float ground=heights.empty()?groundAt(localX,localZ):heights[index];
+            float shore=32;
+            if(n==fine)for(const auto& offset:search)if(heights[int(index)+offset.index]>out.level_){
+                shore=offset.distance;break;
+            }
             cell.visible|=ground<=out.level_;
-            cell.vertices.push_back({{localX,0,localZ},appearance.vertexColor(out.level_,ground),{float(vx),float(vz)}});
+            cell.vertices.push_back({{localX,0,localZ},appearance.vertexColor(out.level_,ground),
+                {localX/16,localZ/16},shore,out.level_-ground});
         }
     }
     return out;

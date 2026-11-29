@@ -74,6 +74,16 @@ GameplayMapProfile GameplayMapProfile::load(Vfs& v,const std::string& levelPrefi
             if(command=="beginrem"){comment=true;continue;}if(command=="endrem"){comment=false;continue;}
             if(comment||command.empty()||command=="rem")continue;
             demand(command!="run"&&command!="include"&&command!="if"&&command!="else"&&command!="endif",("Unsupported minimap script control flow: "+path).c_str());
+            if(command=="game.setplayerblink"){
+                std::array<float,2> phases;
+                demand(bool(in>>phases[0]>>phases[1])&&std::isfinite(phases[0])&&std::isfinite(phases[1]),"Invalid player blink intervals");
+                out.playerBlink=phases;
+            }
+            if(command=="game.setradioflashtime"){
+                float cycles;
+                demand(bool(in>>cycles)&&std::isfinite(cycles),"Invalid radio flash count");
+                out.radioFlashCycles=cycles;
+            }
             if(command=="game.setcamerablink"){std::array<float,2> value;demand(bool(in>>value[0]>>value[1]),"Invalid original camera blink declaration");out.cameraBlink=value;}
             if(command=="game.setsonarrotationspeed"){float value;demand(bool(in>>value)&&std::isfinite(value),"Invalid original sonar rotation declaration");out.sonarRotationSpeed=value;}
         }
@@ -82,6 +92,25 @@ GameplayMapProfile GameplayMapProfile::load(Vfs& v,const std::string& levelPrefi
     return out;
 }
 std::vector<std::string> GameplayMapProfile::textures() const {return {border,soldier,localRing,scoutCamera,sonarSweep,sonarDot};}
+void GameplayMapRadioState::receive(const GameplayMapProfile& profile,int sender){
+    if(!profile.radioFlashCycles)return;
+    // Each call adds another entry to the original flash list. Only membership
+    // is queried at paint time, so retaining the longest remaining entry is equivalent.
+    const auto [i,added]=cyclesRemaining_.emplace(sender,*profile.radioFlashCycles);
+    if(!added)i->second=std::max(i->second,*profile.radioFlashCycles);
+}
+void GameplayMapRadioState::advance(const GameplayMapProfile& profile,float seconds){
+    if(!profile.playerBlink)return;
+    elapsed_+=seconds;
+    lit_=elapsed_<=(*profile.playerBlink)[0];
+    if(lit_||elapsed_<=(*profile.playerBlink)[1])return;
+    elapsed_=0;
+    for(auto i=cyclesRemaining_.begin();i!=cyclesRemaining_.end();){
+        i->second-=1.f;
+        if(i->second<=0)i=cyclesRemaining_.erase(i);
+        else ++i;
+    }
+}
 void GameplayMapScoutState::advance(float seconds){
     demand(std::isfinite(seconds)&&seconds>=0,"Invalid scout-map update interval");clock_+=seconds;
 }
@@ -176,12 +205,15 @@ GameplayMapFrame paintGameplayMap(const GameplayMapProfile& profile,const SpawnM
                                   std::array<float,4>{.328125f,.5585938096046448f,.9140625f,1};
     ringColor[3]=spawn?.5f:1.f;
     icon(frame,map,state,profile.localRing,p,32,map.mapAngle-angleOf(ringForward),ringColor,full);
+    auto playerColor=[&](int id,int team,float alpha){
+        return state.radio.flashes(id)?std::array<float,4>{1,1,0,1}:teamColor(team,alpha);
+    };
     // A remote teammate in a station shares queue 2 with empty PCOs. The
     // seat walk at 0x557768..0x5578fc replaces the initial team's visibility.
     for(const auto& vehicle:vehicles) {
         const bool friendlyCrew=vehicle.occupied&&vehicle.remoteOccupantTeam==player.team;
         if(!(friendlyCrew?vehicleMapCandidate(player,vehicle):originalEmptyVehicleMapAdmission(player,vehicle)))continue;
-        const auto color=friendlyCrew?teamColor(player.team,.9f):
+        const auto color=friendlyCrew?playerColor(vehicle.iconPlayer,player.team,.9f):
             std::array<float,4>{.5742189884185791f,.5742189884185791f,.5742189884185791f,.9f};
         int side=vehicle.iconSize;
         if(map.zoomExponent!=1.5f&&!full)side=int(float(side)*(.5f+float(state.zoomLevel)));
@@ -193,7 +225,7 @@ GameplayMapFrame paintGameplayMap(const GameplayMapProfile& profile,const SpawnM
     // test. Only the local queue 11 uses translateIconPos's edge clamp.
     for(const auto& ally:otherInfantry)if(ally.team==player.team)
         icon(frame,map,state,profile.soldier,ally.pose.columns[3].xyz,16,map.mapAngle-angleOf(ally.pose.columns[2].xyz),
-            teamColor(ally.team,spawn?.45f:.9f),full);
+            playerColor(ally.playerId,ally.team,spawn?.45f:.9f),full);
     for(const auto& cp:level.controlPoints)
         icon(frame,map,state,cp.icon,cp.position,cp.takeable?16:32,0,{1,1,1,spawn?.5f:1.f},full);
     // Scout cameras use queue9, after control-point queues and before the
@@ -214,7 +246,7 @@ GameplayMapFrame paintGameplayMap(const GameplayMapProfile& profile,const SpawnM
             if(map.zoomExponent!=1.5f&&!full)side=int(float(side)*(.5f+float(state.zoomLevel)));
             const auto& vehicle=player.vehicleIconPose?*player.vehicleIconPose:player.pose;
             icon(frame,map,state,player.vehicleIcon,vehicle.columns[3].xyz,float(side),
-                 map.mapAngle-angleOf(vehicle.columns[2].xyz),teamColor(player.team,.9f),full,true);
+                 map.mapAngle-angleOf(vehicle.columns[2].xyz),playerColor(player.vehicleIconPlayer,player.team,.9f),full,true);
         }
     }
     if(spawn)for(const auto& group:groups)if(group.active&&group.team==player.team){

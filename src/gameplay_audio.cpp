@@ -380,7 +380,12 @@ void GameplaySoundScene::update(float dt,M4 listener,const BoundSoundLookup& sou
             }else if(volume<=0){
                 if(l.finishSample&&voice.active)voice.finishAfterSample=true;
                 else voice.active=false;
-                if((!sound.loop&&!l.volumeTrigger&&!sound.release)||(p.controls.release>=0&&!sound.release))voice.finished=true;
+                // The release trigger fires once even when distance gives its
+                // stop recording zero gain. Otherwise a silent stop keeps the
+                // patch enabled forever and continuous engine play cannot restart.
+                const bool waitingForRelease=sound.release&&p.controls.release<0;
+                if((!sound.loop&&!l.volumeTrigger&&!waitingForRelease)||(p.controls.release>=0&&!sound.release))
+                    voice.finished=true;
             }
             any|=voice.active||(sound.loop&&p.controls.release<0)||(!voice.finished&&(l.volumeTrigger||sound.release));
         }

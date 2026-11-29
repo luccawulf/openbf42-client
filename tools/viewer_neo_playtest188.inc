@@ -99,6 +99,20 @@ if(const char* requestedAircraft=std::getenv("OPENBF42_AUDIT_FLIGHT_HUD188")){
         }
         if(gainedHeight>8)flightInput.aircraft.roll=.65f;
         step(flightInput);
+        if(std::getenv("OPENBF42_AUDIT_AIRWASH193")){
+            const auto pos=world.modelWorld(model,0).columns[3].xyz;
+            const auto eye=pos+bf::V3{14,7,-18};
+            const auto observer=bf::originalRigidInverse(bf::viewMatrix(eye,pos));
+            active->objectManagerCameraPosition=eye;
+            std::vector<bf::ParticleSprite> visible;
+            active->aircraftWash.appendSprites(visible,observer);
+            if(visible.size()>=15){
+                active->snapshotCamera=observer;image(@"aircraft-wash");
+                const bool enabled=active->hasAircraftWash;active->hasAircraftWash=false;image(@"aircraft-no-wash");active->hasAircraftWash=enabled;
+                std::cout<<"PASS "<<name<<" emitted "<<visible.size()<<" wash particles under pilot power"<<std::endl;return;
+            }
+        }
+
         if(std::abs(world.modelWorld(model,0).columns[0].y-start.columns[0].y)>.28f)break;
     }
     auto end=world.modelWorld(model,0);
@@ -108,6 +122,7 @@ if(const char* requestedAircraft=std::getenv("OPENBF42_AUDIT_FLIGHT_HUD188")){
         <<" right.y="<<start.columns[0].y<<" to "<<end.columns[0].y<<std::endl;
     bf::demand(world.piloting()&&world.playerState().alive&&std::abs(end.columns[0].y-start.columns[0].y)>.28f,
         "Hosted flight did not reach a measurable bank under pilot input");
+    bf::demand(!std::getenv("OPENBF42_AUDIT_AIRWASH193"),"Low powered aircraft produced too few visible wash particles");
     compare(@"pilot-bank");
     if(std::getenv("OPENBF42_AUDIT_AIRCRAFT_CREW188")){
         bf::JeepLiveInput number;number.seat=2;step(number);

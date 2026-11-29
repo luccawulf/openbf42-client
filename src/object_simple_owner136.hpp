@@ -27,6 +27,7 @@ struct ObjectRotationalConstruction149;
 struct ObjectEngineState;
 struct ObjectLandingGear153;
 struct ObjectKitItem151;
+struct ActiveKitState;
 struct ObjectFirearmLife151;
 struct BoneAnimation;
 class AnimationInstance;
@@ -161,6 +162,7 @@ public:
     const SkeletalPose* skeleton()const;
     const AnimationInstance* animationInstance()const;
     void selectSoldierParachutePose(const char* suffix);
+    void setSoldierWornPartActive(bool);
     void setSoldierParachuting(bool open);
     void selectAnimatedState(std::shared_ptr<const AnimationStates>,int);
     void animatedVisualUpdate(float);
@@ -175,6 +177,7 @@ public:
     StandardMeshInstance* geometryInstance()const;
     ObjectSoldierLife151* soldier()const;
     ObjectKitItem151* kitItem()const;
+    ActiveKitState* activeWornPart()const;
     void setKitPartTeam(int team);
     ObjectFirearmLife151* firearm()const;
     ObjectStationCamera150* camera()const;

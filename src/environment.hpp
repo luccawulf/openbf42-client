@@ -87,8 +87,10 @@ struct WaterSurfaceVertex {
     simd::float3 position; // 0..256 local X/Z, Y=0
     simd::float4 color;
     simd::float2 uv; // 0..16 original per-cell texture coordinates
+    float shoreDistance=32,depth=0;
 };
 struct WaterSurfaceCell {
+    unsigned divisions=16;
     bool visible=false;
     std::vector<WaterSurfaceVertex> vertices;
 };
@@ -104,7 +106,7 @@ class WaterSurface {
 public:
     std::vector<WaterSurfaceCell> cells;
     static bool hasVisibleCells(const Terrain&);
-    static WaterSurface load(const Terrain&,const WaterAppearance&);
+    static WaterSurface load(const Terrain&,const WaterAppearance&,bool shorelineDetail=false);
     unsigned side() const{return side_;}
     static float visibleRadius(float fieldOfView,float aspect,float farPlane);
     // Conservative original camera range; renderer clipping may remove extra

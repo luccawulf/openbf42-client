@@ -5,13 +5,25 @@
 #include "artillery_hud.hpp"
 #include "vehicle_sonar.hpp"
 #include <array>
+#include <map>
 
 namespace bf {
+struct GameplayMapProfile;
+class GameplayMapRadioState {
+    std::map<int,float> cyclesRemaining_;
+    float elapsed_=0;
+    bool lit_=false;
+public:
+    void receive(const GameplayMapProfile&,int sender);
+    void advance(const GameplayMapProfile&,float seconds);
+    bool flashes(int sender) const {return lit_&&cyclesRemaining_.count(sender);}
+};
 // BfMenu's M/N toggles are independent of the spawn interface. The latter
 // temporarily forces expansion; it does not replace the persistent map flag.
 struct GameplayMapState {
     bool fullscreen=false;
     int zoomLevel=1;
+    GameplayMapRadioState radio;
     void toggleFullscreen(bool modalMapLock=false);
     void toggleZoom();
     bool expanded(bool spawnInterface) const {return fullscreen||spawnInterface;}
@@ -44,6 +56,7 @@ struct GameplayMapPlayer {
     // The root vehicle draws the occupied icon. The local ring and map center
     // still track the player's current PCO, which may be a passenger station.
     std::optional<M4> vehicleIconPose;
+    int vehicleIconPlayer=-1;
 };
 struct GameplayMapVehicle {
     M4 pose=matrix_identity_float4x4;
@@ -53,11 +66,12 @@ struct GameplayMapVehicle {
     bool root=true,destroyed=false,occupied=false;
     std::optional<float> hitPoints; // Candidate's OWN Armor component.
     std::optional<int> remoteOccupantTeam; // A player whose current control is a station on this vehicle.
-
+    int iconPlayer=-1;
 };
 struct GameplayMapInfantry {
     int team;
     M4 pose;
+    int playerId=-1;
 };
 // PCO template ctor0x159250..0x159274 supplies this even without an authored
 // setter. Explicitly empty/transparent icons remain authored choices.
@@ -68,6 +82,8 @@ struct GameplayMapProfile {
     // Set by Game.setCameraBlink; the constructor does not invent defaults.
     std::optional<std::array<float,2>> cameraBlink;
     std::optional<float> sonarRotationSpeed;
+    std::optional<std::array<float,2>> playerBlink;
+    std::optional<float> radioFlashCycles;
     static GameplayMapProfile load(Vfs&,const std::string& levelPrefix={});
     std::vector<std::string> textures() const;
 };

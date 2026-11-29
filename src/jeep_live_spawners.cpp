@@ -221,6 +221,8 @@ bool JeepLiveWorld::placeItemVehicle(const VehicleWeaponShot& shot,SoldierPrevie
     // settle the equipment after creation and remain live when it is entered.
     model->world=pose;
     const auto id=addSpawnedVehicle(std::move(model));
+    if(!placement->supportMeshNode.empty())
+        bodies.at(id)->graph.alignEquipmentSupport(placement->supportMeshNode,vehicleCatalog.meshes);
     if(placement->pickupRadius>0)bodies.at(id)->graph.nodes.front()->object.flags|=0x400u;
     if(hostedVehicleCreated)hostedVehicleCreated(id);
     if(vehicleSpawned)vehicleSpawned(id);
@@ -335,7 +337,8 @@ void JeepLiveWorld::updateVehicleSpawners(float seconds) {
             if(node->destroyed||(node->flags&1)){calls.frameEnabled=false;break;}
         calls.position=vehicleSpawnerWorld(live).columns[3].xyz;
         calls.lookup=[this](uint64_t id)->std::optional<ObjectSpawnerObject>{
-            if(id>=bodies.size()||modelRemoved(id))return {};
+            if(id>=bodies.size())return {};
+            if(modelRemoved(id))return lookupClaimedKit(id);
             const auto& body=*bodies[id];const auto* armor=body.armorFor(0);
             return ObjectSpawnerObject{body.graph.nodes.front()->object.worldPosition(),armor?std::optional<bool>{armor->destroyed}:std::nullopt};
         };

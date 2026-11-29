@@ -66,6 +66,21 @@ static void gameplayAudioTests(const std::function<void(const char*,const std::f
             check(epcm==gpcm&&epcm[0]==expected&&epcm[1]==expected);
         }
     });
+    test("A silent release recording cannot keep a returning engine stopped",[=]{
+        auto b=bank();auto& layers=b.performances.at("loop").patches[0].layers;
+        auto stop=layers.front();stop.sound.loop=false;stop.sound.release=true;stop.sound.volume=0;
+        layers.push_back(stop);
+        GameplaySoundScene audio(std::move(b),[]{return 0u;});
+        EngineSoundInput input;input.running=true;input.rpm=.85f;
+        const auto sample=[&]{
+            audio.sampleEngine(5,"loop",input);
+            audio.update(.1f,matrix_identity_float4x4);
+            std::array<float,8> pcm{};audio.mix(pcm.data(),4,44100);
+            return std::any_of(pcm.begin(),pcm.end(),[](float v){return v!=0;});
+        };
+        check(sample());input.running=false;check(!sample());check(!sample());
+        input.running=true;sample();check(sample());
+    });
     test("Native gameplay mixer preserves separate stereo source channels",[=]{
         auto b=bank();auto sample=std::make_shared<SoundSample>();sample->rate=44100;
         sample->mono={.5f,.25f};sample->right={-.25f,-.5f};b.performances.at("one").patches[0].layers[0].sound.sample=sample;

@@ -12,6 +12,7 @@ if(const char* launcher=std::getenv("OPENBF42_AUDIT_COOP_HOMING189")){
         human.finishAnimationFrame();world.finishSoldierWeaponFrame(1.f/30);roster.finishDisplayFrame(1.f/30);
     };
     const auto wanted=bf::canonical(launcher);
+    const auto infantryStart=human.state().object.worldTransform();
     std::string kitName;int slot=0;
     for(const auto& [number,row]:active->kitProfile.teams.at(world.playerState().team)){
         const auto& kit=active->soldierInventoryCatalog.kits.at(bf::canonical(row.objectTemplate));
@@ -30,14 +31,20 @@ if(const char* launcher=std::getenv("OPENBF42_AUDIT_COOP_HOMING189")){
     const char* pilot=std::getenv("OPENBF42_AUDIT_LOCK_PILOT190");
     active->gameplayMap.fullscreen=false;active->spawnMenu.activate(false);active->spawnMenu.visible=false;
     if(pilot){
-        size_t own=0;while(own<world.modelCount()&&bf::canonical(world.modelDefinition(own).name)!=bf::canonical(pilot))++own;
-        bf::demand(own<world.modelCount(),"Requested hosted player aircraft missing");
-        auto& plane=world.dynamics(own);
-        const auto door=bf::vehicleEntryPoint(plane.graph,0);
-        bf::demand(door.has_value(),"Requested pilot seat lacks entry");
-        human.state().object.setPhysicsPosition(plane.graph.nodes[*door]->object.worldPosition());
-        bf::JeepLiveInput enter;enter.use=true;step(enter);
-        bf::demand(world.drivenModel()==own&&world.piloting(),"Human did not take the aircraft's ordinary pilot seat");
+        bool entered=false;
+        for(size_t own=0;own<world.modelCount()&&!entered;++own){
+            if(bf::canonical(world.modelDefinition(own).name)!=bf::canonical(pilot)||world.modelRemoved(own)||world.modelDestroyed(own))continue;
+            auto& graph=world.dynamics(own).graph;
+            const auto door=bf::vehicleEntryPoint(graph,0);
+            if(!door)continue;
+            step({});
+            auto pose=human.state().object.worldTransform();pose.columns[3].xyz=graph.nodes[*door]->object.worldPosition();
+            human.relocateLiving(pose);
+            bf::JeepLiveInput enter;enter.use=true;step(enter);
+            entered=world.drivenModel()==own&&world.piloting();
+            if(!entered&&world.driving()){step({});step(enter);}
+        }
+        bf::demand(entered,"Human did not take an available hosted aircraft's ordinary pilot seat");
     }
     size_t model=0,bot=0;bool found=false;
     const bool requireAir=std::getenv("OPENBF42_AUDIT_AIR_TARGET189")!=nullptr;
@@ -228,12 +235,25 @@ if(const char* launcher=std::getenv("OPENBF42_AUDIT_COOP_HOMING189")){
         if(std::getenv("OPENBF42_AUDIT_REQUIRE_DAMAGE190"))
             bf::demand((contact->direct||contact->explosionDistance)&&armor&&armor->hitpoints<beforeHealth,
                 "The launched round did not contact or detonate and damage the selected aircraft");
+        if(std::getenv("OPENBF42_AUDIT_NEO_HIT_BALANCE")){
+            const auto rule=projectiles.modProjectileProfile(round);
+            bf::demand(armor&&rule&&projectiles.modDirectHitFraction,"Local impact rules were not installed");
+            const auto fraction=projectiles.modDirectHitFraction(rule->impactProfile,body.graph.model.nodes.front());
+            bf::demand(fraction&&std::abs(armor->hitpoints-std::max(0.f,beforeHealth-*fraction*armor->maxHitpoints))<.01f,
+                "The hit aircraft received the wrong health loss");
+        }
     }
     if(checkLock){
         bf::JeepLiveInput release;
         if(pilot&&world.piloting()){
             release.use=true;step(release);step({});
             bf::demand(!world.piloting()&&!world.modWeaponLock().acquired,"Exiting the pilot station kept the old lock");
+            // Inventory input is disabled while falling. Stage the dismounted
+            // pilot on the airfield before the independent hand-weapon check.
+            if(auto inventory=world.soldierInventory();inventory&&world.playerState().alive){
+                human.relocateLiving(infantryStart);
+                for(unsigned n=0;n<60&&world.playerState().alive;++n)step({});
+            }
         }
         if(world.playerState().alive&&world.soldierInventory()){
             // A deployed sidearm makes cue loss unambiguous even if the Stinger

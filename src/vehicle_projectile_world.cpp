@@ -14,6 +14,7 @@ struct VehicleProjectileWorld::Entry {
     std::optional<int> firingPlayer;
     const VehicleWeaponDefinition* firingWeapon=nullptr;
     std::optional<ModProjectileProfile> modProfile;
+    VehicleDynamics* proximityTarget=nullptr;
     std::string damageTemplate;
     ObjectIdentityRegistry* registry=nullptr;
     ObjectIdentityEntry registered;
@@ -29,7 +30,7 @@ struct VehicleProjectileWorld::Entry {
     float activationTimer=0,activationWorldTime=0,immersion=0;
     ProjectileObject observation(ObjectNode& object) const {
         return {identity,definition,&object,firingPlayer,objectId(),firingWeapon,activationWorldTime,damageTemplate,
-                modProfile?modProfile->targetId:std::nullopt};
+                modProfile?modProfile->targetId:std::nullopt,modProfile?modProfile->impactProfile:std::string{},proximityTarget};
     }
     bool childSpawnersRegistered=false,persistentChildEffects=false;
     bool active=false,tracerFinished=false,ended=false,pooled=false,destroyPending=false,listed=false,stopAtDestruction=false;
@@ -390,7 +391,7 @@ std::optional<VehicleProjectileWorld::AiInitialization> VehicleProjectileWorld::
 }
 void VehicleProjectileWorld::detonate(Entry& e){
     if(!e.active||e.ended)return;
-    e.ended=true;detonation(e.identity,*e.definition,root(e));
+    e.ended=true;detonation(e.identity,*e.definition,root(e));e.proximityTarget=nullptr;
     e.listed=false; // 0x15bab4: startEndEffect precedes map removal.
     if(e.pooled)post(e,.20000000298023224f,0x18);else reset(e);
     if(aiTimeout)aiTimeout(e.observation(root(e)));
@@ -536,7 +537,9 @@ void VehicleProjectileWorld::updateNormal(float seconds,double timer,std::option
                     // StaticPhysicsNode's actual getters: mass1e12f, speed0.
                     candidate.mass=node.mobile?target.parameters.mass:1e12f;
                     candidate.velocity=node.mobile?target.body.linear.velocity:V3{0,0,0};
-                    return accepts(candidate);
+                    if(!accepts(candidate))return false;
+                    if(e.modProfile&&!e.modProfile->impactProfile.empty())e.proximityTarget=&target;
+                    return true;
                 });
                 if(hit)detonate(e);
             }

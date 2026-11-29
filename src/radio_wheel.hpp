@@ -12,7 +12,6 @@ struct RadioWheelChoice {
 struct RadioWheel {
     bool enabled=false,open=false;
     unsigned page=0,spot=0;
-    std::map<std::string,std::string> icons; // Already loaded retail radio artwork keyed by filename stem.
     simd::float2 cursor{};
     void begin(){page=0;cursor={};spot=0;open=true;}
     int sector()const;

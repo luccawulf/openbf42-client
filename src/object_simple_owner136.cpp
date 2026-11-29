@@ -58,6 +58,7 @@ struct ObjectSimpleOwner136::Impl {
     std::optional<SoldierSoundState> soldierSound;
     std::optional<ObjectKitItem151> kit;
     std::optional<int> kitPartTeam;
+    std::optional<ActiveKitState> activeWornPart;
     std::optional<ObjectFirearmLife151> firearm;
     std::optional<ObjectStationCamera150> camera;
     std::optional<ObjectRotationalConstruction149> rotational;
@@ -524,6 +525,7 @@ struct ObjectSimpleOwner136::Impl {
             };
             spawnPoint=ObjectSpawnPoint153{p.rotation,object.worldPosition()+p.offset,p.offset,p.preventionDelay,-p.preventionDelay,p.id,p.active};
         }
+        if(d.kitPart&&d.kitPart->active)activeWornPart.emplace(*d.kitPart->active);
         if(d.firearms)firearm.emplace(*d.firearms).construct(d.templateClass==0x9497,services,tail->sound);
         if(d.kit)originalConstructKit151(object,*d.kit,kit.emplace(),services.itemIndex,services.objectDiagnostic);
         if(d.soldierSkeleton){
@@ -955,6 +957,16 @@ void ObjectSimpleOwner136::selectSoldierParachutePose(const char* suffix){
         if(id>=0&&machines[i])machines[i]->setCurrent(id);
     }
 }
+void ObjectSimpleOwner136::setSoldierWornPartActive(bool firing){
+    for(const auto& worn:impl_->soldier->wornParts){
+        if(auto* member=impl_->services.simpleOwner(*worn.object)){
+            if(auto* part=member->activeWornPart()){
+                part->mode=firing?0:1;
+                break; // BFSoldierNetworkable reads the first active part.
+            }
+        }
+    }
+}
 void ObjectSimpleOwner136::setSoldierParachuting(bool open){
     auto& life=*soldier();
     if(bool(life.stateBits&0x10)==open)return;
@@ -1050,6 +1062,7 @@ ObjectPrecacheInstance136 ObjectSimpleOwner136::precacheInstance(){
 const std::vector<std::pair<ObjectNode*,int>>& ObjectSimpleOwner136::animationBindings()const{return impl_->animationBindings;}
 ObjectFirearmLife151* ObjectSimpleOwner136::firearm()const{return impl_->firearm?&*impl_->firearm:nullptr;}
 ObjectSoldierLife151* ObjectSimpleOwner136::soldier()const{return impl_->soldier.get();}
+ActiveKitState* ObjectSimpleOwner136::activeWornPart()const{return impl_->activeWornPart?&*impl_->activeWornPart:nullptr;}
 ObjectKitItem151* ObjectSimpleOwner136::kitItem()const{return impl_->kit?&*impl_->kit:nullptr;}
 void ObjectSimpleOwner136::setKitPartTeam(int team){
     const auto& part=impl_->definition->kitPart;demand(bool(part),"Team geometry requires an actual KitPart");

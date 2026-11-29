@@ -4,8 +4,7 @@
 #include "ai_template_registry.hpp"
 #include "console_reused_float.hpp"
 namespace bf {
-namespace {
-bool activePartProperty(ObjectKitPartTemplate151::ActiveProperties& part,const std::string& name,
+bool applyActiveKitProperty(ObjectKitPartTemplate151::ActiveProperties& part,const std::string& name,
                         const std::vector<std::string>& args,std::map<std::string,std::string>& arguments){
     using Part=ObjectKitPartTemplate151::ActiveProperties;
     const auto key="activekitpart."+name;
@@ -72,7 +71,6 @@ bool activePartProperty(ObjectKitPartTemplate151::ActiveProperties& part,const s
     else part.burstInterval=1.f/value;
     return true;
 }
-}
 bool applyOriginalKitProperty151(ObjectTemplateDeclaration& definition,const std::string& prop,
     const AiStartupCommand& command,std::map<std::string,std::string>& retained,OriginalConsoleBoolArgument& teamChange){
     const auto& args=command.args;
@@ -112,7 +110,7 @@ bool applyOriginalKitProperty151(ObjectTemplateDeclaration& definition,const std
         else if(prop=="setbonename"){count(1);part.bone=word(0);}
         else if(prop=="setcopylinkscount"){count(1);part.copyLinksCount=integer(0);}
         else if(prop=="setteamgeometry"){count(2);part.teamGeometry.emplace(integer(0),word(1));}
-        else if(!part.active||!activePartProperty(*part.active,prop,args,retained))return false;
+        else if(!part.active||!applyActiveKitProperty(*part.active,prop,args,retained))return false;
     }else return false;
     definition.propertySources[prop]=command.source;return true;
 }

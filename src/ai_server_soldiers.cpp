@@ -201,6 +201,7 @@ void AiServerSoldiers::bindProjectileEvents(std::vector<AiRegisteredBot*> roster
         // mod and running engines belong to this same live match.
         if(shots.modProjectileProfile){
             projectiles.modProjectileProfile=shots.modProjectileProfile;
+            projectiles.modDirectHitFraction=shots.modDirectHitFraction;
             projectiles.modRunningEngines=shots.modRunningEngines;
             projectiles.bindModLaunch=shots.bindModLaunch;
         }

@@ -24,6 +24,15 @@ if(std::getenv("OPENBF42_AUDIT_COOP_EQUIPMENT190")){
     // Start clear of the real dropped kit. The ordinary pickup action gives that kit priority.
     auto pose=human.state().object.worldTransform();const auto at=pose.columns[3].xyz;
     auto spot=at+bf::V3{8,0,8};spot.y=active->terrain.heightAt(spot.x,spot.z)+1.3f;
+    if(std::getenv("OPENBF42_AUDIT_EQUIPMENT_BARE_GROUND")){
+        bool found=false;
+        for(int x=-32;x<=32&&!found;x+=4)for(int z=-32;z<=32&&!found;z+=4){
+            auto p=at+bf::V3{float(x),0,float(z)};const float h=active->terrain.heightAt(p.x,p.z);p.y=h+1.3f;
+            if(h>active->terrain.waterLevel+.5f&&active->terrain.collisionNormalAt(p.x,p.z).y>.995f&&
+               std::abs(active->scene.floorAt(p,h)-h)<.01f){spot=p;found=true;}
+        }
+        bf::demand(found,"No bare ground near the co-op spawn for equipment validation");
+    }
     pose.columns[3].xyz=spot;human.relocateLiving(pose);
     bf::JeepLiveInput equip;equip.seat=slot;step(equip);for(unsigned i=0;i<70;++i)step();
     auto* item=world.soldierInventory()->selectedItem();
@@ -37,6 +46,29 @@ if(std::getenv("OPENBF42_AUDIT_COOP_EQUIPMENT190")){
     bf::demand(model<world.modelCount()&&roster.vehicle(model)==&world.dynamics(model),"Hosted placement failed to register the deployed mortar");
     auto* original=roster.vehicle(model);
     auto& graph=original->graph;auto* root=&graph.nodes.front()->object;
+    const auto p=root->worldPosition();
+    const float terrainHeight=active->terrain.heightAt(p.x,p.z);
+    const float floor=active->scene.floorAt(p,terrainHeight);
+    auto support=std::find_if(graph.model.nodes.begin(),graph.model.nodes.end(),[&](const auto& node){
+        return node.name==deploy->supportMeshNode;
+    });
+    const size_t supportIndex=support==graph.model.nodes.end()?0:size_t(support-graph.model.nodes.begin());
+    bool checkedSupport=false;
+    for(size_t n=0;n<graph.nodes.size();++n){
+        const auto& part=graph.model.nodes[n];
+        if(!part.initiallyVisible()||part.mesh.empty())continue;
+        const auto& mesh=active->vehicleModels.meshes.at(part.mesh);
+        float low=INFINITY,high=-INFINITY;
+        for(const auto& material:mesh.parts)for(const auto& vertex:material.vertices){
+            const auto point=simd_mul(world.modelWorld(model,n),simd_make_float4(vertex.position*part.meshScale,1)).xyz;
+            float clearance=point.y-std::max(floor,active->terrain.heightAt(point.x,point.z));
+            low=std::min(low,clearance);high=std::max(high,clearance);
+        }
+        if(std::isfinite(low))std::cout<<"EQUIPMENT_GROUND "<<part.name<<" bottom="<<low<<" top="<<high<<" root="<<p.y-floor
+            <<" surfaceAboveTerrain="<<floor-terrainHeight<<std::endl;
+        if(n==supportIndex){bf::demand(std::abs(low)<.05f,"Deployed equipment base is buried or floating");checkedSupport=true;}
+    }
+    bf::demand(checkedSupport,"The deployed equipment base was never observed");
     std::cout<<"COOP_EQUIPMENT placed="<<model<<" next="<<world.modelCount()<<" tick="<<roster.ticks()<<std::endl;
     bf::JeepLiveInput use;use.use=true;auto door=bf::vehicleEntryPoint(graph,0);
     bf::demand(door.has_value(),"Mortar has no authored entry");

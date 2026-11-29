@@ -68,6 +68,7 @@ public:
     bool borrowsVehicleBodies() const;
     JeepLiveWorld* localWorld() const;
     bool seatOccupied(const VehicleCollisionGraph&,size_t owner) const;
+    const SoldierPlayerOwner* mapVehicleOccupant(const VehicleDynamics&) const;
     // BFfindEntryPoint's separate occupied fallback. The caller first tries
     // its empty result; team/AI/liveness belong to BotManager, after selection.
     SoldierPlayerOwner* occupiedEntryCandidate(V3 position,float searchRadius=3) const;

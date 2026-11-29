@@ -117,4 +117,33 @@ static void gameplayMapTests(const std::function<void(const char*,const std::fun
         ally.team=1;f=paint(false);check(f.draws.size()==3);
     });
 
+    test("Radio flashes the speaking player's normal icon on the shared authored cycle",[]{
+        GameplayMapProfile profile{"border","arrow","ring","",{}};
+        profile.playerBlink=std::array<float,2>{1.f,2.f};profile.radioFlashCycles=2;
+        SpawnMapProfile level;level.background="map";SpawnMenuMap map;GameplayMapState state;
+        GameplayMapPlayer local;local.hasControlObject=local.alive=true;local.team=2;
+        local.pose.columns[3]={1024,0,1024,1};map.setCameraCenter(local.pose.columns[3].xyz);
+        GameplayMapInfantry sender{2,local.pose,7},observer{2,local.pose,8},enemy{1,local.pose,9};
+        GameplayMapVehicle tank;tank.pose=local.pose;tank.icon="tank";tank.occupied=true;tank.remoteOccupantTeam=2;
+        tank.hitPoints=100;tank.iconPlayer=10;
+        auto paint=[&](bool spawn){return paintGameplayMap(profile,level,map,state,local,spawn,{},0,{tank},{},{sender,observer,enemy});};
+        state.radio.receive(profile,7);state.radio.receive(profile,9);state.radio.receive(profile,10);
+        auto initial=paint(false);state.radio.advance(profile,1.f);auto lit=paint(false);
+        const std::array<float,4> yellow{1,1,0,1};
+        check(lit.draws.size()==initial.draws.size()&&lit.draws.size()==7);
+        check(lit.draws[2].texture=="tank"&&lit.draws[2].rgba==yellow&&lit.draws[3].texture=="arrow"&&lit.draws[3].rgba==yellow);
+        check(lit.draws[4].rgba==initial.draws[4].rgba&&lit.draws[5].rgba==initial.draws[5].rgba);
+        for(int i:{2,3})for(int j=0;j<4;++j)check(simd::length(lit.draws[i].corners[j]-initial.draws[i].corners[j])==0);
+        state.fullscreen=true;map.expansion=1;
+        check(paint(false).draws[3].rgba==yellow&&paint(true).draws[3].rgba==yellow);
+        state.radio.advance(profile,1.f);check(!state.radio.flashes(7)); // 2.0 exactly: dark, no decrement.
+        state.radio.advance(profile,.125f);check(!state.radio.flashes(7)); // Rollover frame stays dark.
+        state.radio.advance(profile,.125f);check(state.radio.flashes(7));
+        state.radio.receive(profile,10);state.radio.advance(profile,2.f);state.radio.advance(profile,0);
+        check(!state.radio.flashes(7)&&state.radio.flashes(10));
+        local.onFoot=false;local.vehicleIcon="localTank";local.vehicleIconPlayer=10;
+        auto aboard=paint(false);check(aboard.draws.back().texture=="localTank"&&aboard.draws.back().rgba==yellow);
+        state.radio.advance(profile,3.f);state.radio.advance(profile,0);check(!state.radio.flashes(10));
+    });
+
 }

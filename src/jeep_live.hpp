@@ -48,6 +48,7 @@ struct ModItemPlacement {
     std::string vehicleTemplate;
     V3 rootOffset{};
     float vehicleCheckDepth=0,pickupRadius=0,worldHeightOffset=0;
+    std::string supportMeshNode;
 };
 struct IndependentPlayerSpawnProviders {
     // Must construct the requested authored root and bind its health, body,
@@ -236,6 +237,7 @@ public:
     std::optional<size_t> occupiedControlNode() const;
     std::optional<VehicleControlMap> occupiedControlMap() const;
     std::optional<int> seatNumber() const;
+    const SoldierPlayerOwner* mapVehicleOccupant(size_t model) const;
     M4 cameraWorld(float renderSeconds=0);
     M4 cameraObjectWorld() const;
     // HUD map uses the controlled PCO, independent of the selected view.
@@ -470,6 +472,7 @@ private:
     RepairResult useOwnedRepairPack(SoldierPreview&,const SoldierRepairParameters&,const RespawnPlayer&,const SoldierInventory*);
     void configureRepairUser(RepairUser&,const SoldierInventory*);
     void describeRepairProjectile(RepairTarget&,ObjectNode&);
+    void prepareWornEquipment(SoldierInventory&,SoldierPreview&,SoldierPreviewInput&);
     void prepareSoldierWeaponInput(SoldierPreviewInput&,bool fire,bool alternateFire);
     void projectileIntegrate();
     void projectileGatherPoints();
@@ -490,6 +493,7 @@ private:
     bool placementObstructed(const VehicleWeaponDefinition&,SoldierPreview&);
     bool pickUpItemVehicle(SoldierPlayerOwner&);
     void releaseStowedItemVehicle(uint64_t itemOwner);
+    std::optional<ObjectSpawnerObject> lookupClaimedKit(size_t model) const;
     float itemPickupRadius(const SoldierInventory&);
     std::map<std::pair<std::string,std::string>,std::optional<ModItemPlacement>> itemPlacements;
     std::map<uint64_t,size_t> stowedItemVehicles;

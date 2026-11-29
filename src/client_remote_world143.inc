@@ -46,6 +46,7 @@
         const auto output=bf::originalLocalRadioMessage(event.message,input,local->team(),controlled==soldier,
             remoteLevel->runtime().game().teamSkin(sender->team()),lexicon);
         if(!output)return;
+        if(output->blinkPlayer)gameplayMap.radio.receive(gameplayMapProfile,*output->blinkPlayer);
         if(output->text)conquestMessages.radio(*output->text,output->team);
         if(output->voicePatch&&soldier)world->playSoldierVoice(*soldier,*output->voicePatch);
         return;
@@ -229,6 +230,7 @@
     const float dt=remoteFrameSeconds=float(std::min(elapsed,.25));
     remoteSubmarineFrameSeconds=float(elapsed);
     [self updateRemoteResults:dt];
+    gameplayMap.radio.advance(gameplayMapProfile,dt);
     scoutMapState.advance(dt);
     remoteHud={};remoteCombatWarning={};
     radioControls.updateMessageTime(dt);[self advanceRadioMenu:dt];
@@ -288,7 +290,8 @@
         if(hasCamera||remoteManagerCamera){
             if(!hasCamera)listener=remoteManagerCamera->worldTransform();
             remoteSounds->update(dt,listener,remoteManagerCamera?std::optional<bf::V3>(remoteManagerCamera->worldPosition()):std::nullopt,
-                [&](bf::ObjectNode& root)->bf::V3{return remoteCameraWorld?remoteCameraWorld->soundRootVelocity(root):bf::V3{0,0,0};});
+                [&](bf::ObjectNode& root)->bf::V3{return remoteCameraWorld?remoteCameraWorld->soundRootVelocity(root):bf::V3{0,0,0};},
+                [&](bf::ObjectNode& source){return remoteCameraWorld?remoteCameraWorld->displayTransform(source):source.worldTransform();});
             if(vehicleAudio)try{vehicleAudio->updateRemote(dt,listener,remoteCameraWorld?remoteCameraWorld->environmentSoundEnabled():std::nullopt);}
             catch(const std::exception& error){audioProblem=error.what();vehicleAudio.reset();}
         }

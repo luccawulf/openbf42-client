@@ -19,6 +19,7 @@
 #include "remote_world_managers133.hpp"
 #include "simple_object_networkable.hpp"
 #include "remote_actor_world143.hpp"
+#include "active_kit_part.hpp"
 #include "remote_vehicle_prediction175.hpp"
 #include "soldier_look.hpp"
 #include "soldier_swim.hpp"
@@ -31,6 +32,13 @@
 namespace bf {
 struct RemoteGameWorld::Impl {
     ObjectTemplateRegistry& templates;
+    const PlayerConstruction* mapVehicleOccupant(const ObjectPcoConstruction143& root) const {
+        for(auto i=root.pcos.rbegin();i!=root.pcos.rend();++i){
+            const auto* station=actors->directPlayerControl(*i->second);
+            if(station&&station->player)return static_cast<const PlayerConstruction*>(station->player);
+        }
+        return nullptr;
+    }
     RemoteGameWorldSettings settings;
     std::optional<net::ServerGameRulesEvent> cameraRules;
     struct ReceivedScout{ObjectNode* object;uint16_t networkId;float activated;};
@@ -72,6 +80,7 @@ struct RemoteGameWorld::Impl {
         bool terrainIntersection;
         std::shared_ptr<const RemoteLadderHistory178> ladder;
         std::array<int,2> bodyStates;
+        std::vector<std::pair<ObjectNode*,ActiveKitState>> wornParts;
     };
     std::deque<std::pair<uint32_t,GroundSample>> groundSamples;
     std::optional<uint32_t> lastGroundInput;
@@ -79,11 +88,17 @@ struct RemoteGameWorld::Impl {
         auto* body=actor.dynamicPhysics();auto* response=actor.dynamicResponse();auto* life=actor.soldier();
         groundSamples.emplace_back(sequence,GroundSample{actor.object().worldTransform(),body->linear,response->contacts,
             life->groundSupport,body->sleepiness,life->motionBytes,life->verticalLook,life->horizontalLook,body->underwater,response->intersectsTerrain,actors->captureLadder(actor),
-            {life->stateMachines[0]?life->stateMachines[0]->current:-1,life->stateMachines[1]?life->stateMachines[1]->current:-1}});
+            {life->stateMachines[0]?life->stateMachines[0]->current:-1,life->stateMachines[1]?life->stateMachines[1]->current:-1},{}});
+        for(const auto& part:life->wornParts)if(auto* active=actors->owner(*part.object)->activeWornPart())
+            groundSamples.back().second.wornParts.emplace_back(part.object,*active);
         groundSamples.back().second.support.flags=life->stateBits;
     }
     void restoreGround(ObjectSimpleOwner136& actor,const GroundSample& sample){
         auto* body=actor.dynamicPhysics();auto* response=actor.dynamicResponse();auto* life=actor.soldier();
+        for(const auto& [object,saved]:sample.wornParts){
+            const auto worn=std::find_if(life->wornParts.begin(),life->wornParts.end(),[&](const auto& part){return part.object==object;});
+            if(worn!=life->wornParts.end())*actors->owner(*worn->object)->activeWornPart()=saved;
+        }
         const auto& graph=actor.definition()->soldierSkeleton->animations;
         auto& lower=life->stateMachines[0];
         const int recorded=sample.bodyStates[0];
@@ -1881,6 +1896,8 @@ GameplayMapPlayer RemoteGameWorld::localMapPlayer()const{
         map.vehicleIcon=definition->pco->minimapIcon;
         map.vehicleIconSize=definition->pco->minimapIconSize;
         map.vehicleIconPose=root.worldTransform();
+        if(const auto* pco=impl_->actors->directPlayerControl(root))
+            if(const auto* crew=impl_->mapVehicleOccupant(*pco))map.vehicleIconPlayer=crew->identity().id();
     }
     return map;
 }
@@ -1910,7 +1927,7 @@ std::vector<GameplayMapInfantry> RemoteGameWorld::friendlyMapInfantry()const{
         if(!object||player->identity().defaultVehicle()!=object||!soldierLife(*object))continue;
         auto* armor=impl_->actors->owner(*object)->directArmorState();
         if(armor&&armor->hitpoints==0)continue;
-        infantry.push_back({player->team(),object->worldTransform()});
+        infantry.push_back({player->team(),object->worldTransform(),player->identity().id()});
     }
     return infantry;
 }
@@ -1934,13 +1951,9 @@ std::vector<GameplayMapVehicle> RemoteGameWorld::mapVehicles(const GameplayMapPl
         vehicle.destroyed=root.destroyed;vehicle.hitPoints=armor->hitpoints;
         vehicle.icon=owner->definition()->pco->minimapIcon;vehicle.iconSize=owner->definition()->pco->minimapIconSize;
         vehicle.menuVisibleForTeam=owner->networkByte().value_or(0);
-        for(const auto& entry:pco->pcos){
-            const auto* seat=impl_->actors->directPlayerControl(*entry.second);
-            const auto* crew=static_cast<const PlayerConstruction*>(seat->player);
-            if(!crew)continue;
-            vehicle.occupied=true;
-            if(crew->controlState().controlled==crew->identity().defaultVehicle())vehicle.remoteOccupantTeam.reset();
-            else vehicle.remoteOccupantTeam=crew->team();
+        if(const auto* crew=impl_->mapVehicleOccupant(*pco)){
+            vehicle.occupied=true;vehicle.iconPlayer=crew->identity().id();
+            if(crew->controlState().controlled!=crew->identity().defaultVehicle())vehicle.remoteOccupantTeam=crew->team();
         }
         if(vehicle.remoteOccupantTeam==local->team()||originalEmptyVehicleMapAdmission(observer,vehicle))
             vehicles.push_back(std::move(vehicle));

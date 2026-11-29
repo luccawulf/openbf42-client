@@ -1447,6 +1447,7 @@
                 auto& world=*active->jeepWorld;auto& soldier=*active->physicsPreview;
                 world.step(soldier,{});world.finishCameraFrame(1.f/30);soldier.finishAnimationFrame();world.finishSoldierWeaponFrame(1.f/30);
             }
+#include "../tools/viewer_surface193.inc"
 #include "../tools/viewer_neo_playtest188.inc"
             if(std::getenv("OPENBF42_AUDIT_VISUAL_COMPONENTS"))auditVisualComponents120(active,output);
             if(std::getenv("OPENBF42_AUDIT_HANDHELD121"))auditHandheld121(active,output);

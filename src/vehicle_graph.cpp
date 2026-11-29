@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "vehicle_graph.hpp"
+#include "collision_transform.hpp"
 #include "vehicle_sonar.hpp"
+#include <algorithm>
+#include <limits>
 #include <sstream>
 namespace bf {
 void VehicleCollisionGraph::setStationSonar(size_t owner,bool occupied){
@@ -43,6 +46,7 @@ VehicleCollisionGraph::VehicleCollisionGraph(const VehicleModel& m,const std::ma
         // selects StaticResponse. The response factory reads template bits 3/0.
         n.dynamicResponse=enabled("hasmobilephysics")&&!enabled("haspointphysics");
         object.flags=(source.initiallyVisible()?2u:0u)|(i==0?ObjectNode::rootFlag:0)|(enabled("hascollisionphysics")?0x200:0)|ObjectNode::boundsDirty;
+        if(source.type=="kit")object.flags|=0x400; // Kit constructor pickup-query flag.
         object.cachedBoundingRadius=.01f; // BObject constructor, invalidated by placement/child creation.
         object.world=originalMatrixMultiply(source.model,m.world);object.relative=source.relative;
         object.refreshGrid=[](ObjectNode&){}; // No world grid exists in this projection.
@@ -59,7 +63,7 @@ VehicleCollisionGraph::VehicleCollisionGraph(const VehicleModel& m,const std::ma
             {"floatingbundle",0x9478},{"rotationalbundle",0x947d},{"simpleobject",0x947e},
             {"wing",0x9483},{"animatedbundle",0x949c},{"lodobject",lodObjectTemplateClass},
             {"playercontrolobject",playerControlTemplateClass},{"seatobject",0xc4c6},
-            {"spring",0x9481},{"firearms",0x9494},{"firearmsbundle",0x9499},
+            {"kit",0x9496},{"spring",0x9481},{"firearms",0x9494},{"firearmsbundle",0x9499},
             {"landinggear",0x94ae},{"sonarobject",0xc4c9},{"supplydepot",0x94a4},
             // BFSpawnPointTemplate::getClassID8876ac reads CID949d at8f02d4.
             // Child spawn points still participate in canonical control walks.
@@ -91,7 +95,7 @@ VehicleCollisionGraph::~VehicleCollisionGraph() {
 void VehicleCollisionGraph::bindGeometry(size_t index,const std::map<std::string,Mesh>& meshes) {
     auto& n=*nodes.at(index);const auto& source=model.nodes.at(index);
     if(source.mesh.empty())return;
-    n.mesh=&meshes.at(source.mesh);
+    n.mesh=index==0&&equipmentSupport?equipmentSupport.get():&meshes.at(source.mesh);
     n.binding=std::make_unique<MeshCollisionBinding>(n.mesh->collisionLods,selections[source.mesh]);
     n.binding->standardScale=source.meshScale;
     // BStandardMesh copies template scale before its first same-scale setter.
@@ -102,6 +106,41 @@ void VehicleCollisionGraph::bindGeometry(size_t index,const std::map<std::string
     n.binding->geometry.queryScale=[scale=source.meshScale]()->std::optional<V3>{return scale;};
     n.object.geometry=&n.binding->geometry;
     vertexIndices.emplace(&n.binding->vertices,index);geometryIndices.emplace(&n.binding->geometry,index);
+}
+void VehicleCollisionGraph::alignEquipmentSupport(const std::string& displayPart,const std::map<std::string,Mesh>& meshes) {
+    const auto& base=model.nodes.front();
+    const auto* physical=nodes.front()->mesh;
+    if(!physical||physical->collisionLods.empty()||physical->collisionLods.front().vertices.empty()||!(base.meshScale.y>0))return;
+    auto part=std::find_if(model.nodes.begin(),model.nodes.end(),[&](const auto& n){return n.name==displayPart;});
+    const auto& support=part==model.nodes.end()?base:*part;
+    if(support.mesh.empty())return;
+    float lowest=std::numeric_limits<float>::infinity();
+    const auto local=originalMatrixMultiply(support.model,originalRigidInverse(base.model));
+    for(const auto& material:meshes.at(support.mesh).parts)for(auto index:material.indices){
+        const auto p=material.vertices[index].position*support.meshScale;
+        lowest=std::min(lowest,simd_mul(local,simd_make_float4(p,1)).y);
+    }
+    if(!std::isfinite(lowest))return;
+    const auto& points=physical->collisionLods.front().vertices;
+    const auto bottom=std::min_element(points.begin(),points.end(),[](const auto& a,const auto& b){return a.position.y<b.position.y;});
+    const float shift=lowest/base.meshScale.y-bottom->position.y;
+    if(std::abs(shift)<0.0001f)return;
+    // Translate the collision plate in the equipment's local frame. Terrain,
+    // buildings and moving decks then use their ordinary contact response.
+    auto mesh=std::make_unique<Mesh>(*physical);
+    for(auto& lod:mesh->collisionLods){
+        lod.minimum=lod.maximum=V3{};
+        for(auto& vertex:lod.vertices){
+            vertex.position.y+=shift;
+            lod.minimum=simd_min(lod.minimum,vertex.position);lod.maximum=simd_max(lod.maximum,vertex.position);
+        }
+        for(auto& node:lod.bspNodes)if(node.faces.empty())node.planePoint.y+=shift;
+        mesh->bounds.minimum=simd_min(mesh->bounds.minimum,lod.minimum);
+        mesh->bounds.maximum=simd_max(mesh->bounds.maximum,lod.maximum);
+    }
+    for(auto& triangle:mesh->collision){triangle.a.y+=shift;triangle.b.y+=shift;triangle.c.y+=shift;}
+    equipmentSupport=std::move(mesh);
+    refreshGeometry(0,meshes);
 }
 void VehicleCollisionGraph::refreshGeometry(size_t index,const std::map<std::string,Mesh>& meshes) {
     auto& n=*nodes.at(index);

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "soldier_inventory.hpp"
+#include "object_kit151.hpp"
 #include "template_child_transform.hpp"
 #include "soldier_kit_world.hpp"
 #include "soldier_kit_geometry.hpp"
@@ -16,6 +17,7 @@ struct Template {
     std::string name,type,source;size_t sourceLine=0;
     std::map<std::string,std::string> properties;
     std::vector<Child> children;
+    std::shared_ptr<ActiveKitProperties> activeKit;
     int activeChild=-1;
     std::vector<std::string> icons;
 };
@@ -23,7 +25,7 @@ struct Template {
 }
 SoldierInventoryCatalog SoldierInventoryCatalog::load(Vfs& assets,const std::vector<std::string>& names) {
     SoldierInventoryCatalog out;std::map<std::string,Template> templates;
-    std::string active;
+    std::string active;std::map<std::string,std::string> kitArguments;
     auto warning=[&](const AiStartupSource& source,const std::string& message){
         out.consoleWarnings.push_back(source.file+":"+std::to_string(source.line)+": "+message);
     };
@@ -41,6 +43,7 @@ SoldierInventoryCatalog SoldierInventoryCatalog::load(Vfs& assets,const std::vec
                     previous->second.source+":"+std::to_string(previous->second.sourceLine)+" and clearing active template");
             }else {
                 Template value;value.name=args[1];value.type=canonical(args[0]);value.source=command.source.file;
+                if(value.type=="activekitpart")value.activeKit=std::make_shared<ActiveKitProperties>();
                 value.sourceLine=command.source.line;active=name;templates.emplace(name,std::move(value));
             }
         }else if(key=="objecttemplate.active") {
@@ -50,6 +53,7 @@ SoldierInventoryCatalog SoldierInventoryCatalog::load(Vfs& assets,const std::vec
             }
         }else if(key.rfind("objecttemplate.",0)==0&&!active.empty()) {
             auto& t=templates.at(active);const auto property=key.substr(15);
+            if(t.activeKit&&applyActiveKitProperty(*t.activeKit,property,args,kitArguments))return {AiStartupCommandStatus::Applied,{}};
             std::string value;for(const auto& arg:args){if(!value.empty())value+=' ';value+=arg;}
             if(property=="addtemplate") {
                 // ConsoleClass::addTemplate at 0x182f90 rejects the command
@@ -157,6 +161,9 @@ SoldierInventoryCatalog SoldierInventoryCatalog::load(Vfs& assets,const std::vec
                     }
                     if(auto i=partSource.properties.find("geometry");i!=partSource.properties.end())part.geometry=canonical(i->second);
                     if(auto i=partSource.properties.find("setcopylinkscount");i!=partSource.properties.end())part.copyLinksCount=std::stoi(i->second);
+                    part.active=partSource.activeKit;
+                    if(auto it=partSource.properties.find("overrideairmovementinhibitations");it!=partSource.properties.end())
+                        part.overrideAirMovementInhibitations=it->second=="1";
                     std::set<std::string> parents;
                     std::function<void(const Template&,M4)> children=[&](const Template& parent,M4 root){
                         require(parents.insert(parent.name).second,"Recursive worn object "+parent.name);
@@ -192,6 +199,7 @@ void SoldierInventory::observeItems(std::function<void(HandWeaponState&)> create
     require(bool(created)==bool(removing),"Incomplete item lifecycle hooks");itemCreated_=std::move(created);itemRemoving_=std::move(removing);
 }
 void SoldierInventory::clearItems(){
+    activeParts_.clear();
     // Native component removal is tied to the owned item, never deselection or
     // drop. The observer cannot retain a freed FireArms pointer after this call.
     if(itemRemoving_)for(auto& [slot,item]:items_){(void)slot;itemRemoving_(*item);}items_.clear();
@@ -225,6 +233,9 @@ void SoldierInventory::constructKitItems(const std::string& name) {
         while(part<next.kitParts.size()&&next.kitParts[part].precedingItems==i){
             const auto& worn=next.kitParts[part++];
             wornPartNames_.push_back(originalBundleVariantName(worn.base,worn.variants,*bundleOrdinal_));
+            const auto def=next.kitPartDefinitions.find(wornPartNames_.back());
+            if(def!=next.kitPartDefinitions.end()&&def->second.active)
+                activeParts_.push_back({&def->second,ActiveKitState(*def->second.active)});
         }
         if(i==next.priority.size())break;
         const int slot=next.priority[i];auto key=next.items.at(slot);
@@ -236,6 +247,15 @@ void SoldierInventory::constructKitItems(const std::string& name) {
             if(itemCreated_)itemCreated_(*actual);
         }
     }
+}
+V3 SoldierInventory::updateActiveParts(uint64_t actions,uint32_t flags,const std::function<bool()>& room,bool& overrideAirMovement){
+    V3 acceleration{};
+    for(auto& part:activeParts_){
+        const auto value=part.state.advance(*part.definition->active,actions,flags,room);
+        if(simd_length_squared(value)>1.f)acceleration+=value;
+        overrideAirMovement|=part.definition->overrideAirMovementInhibitations;
+    }
+    return acceleration;
 }
 void SoldierInventory::pickup(const std::string& name,double time,const std::function<uint32_t()>& resetAnimationDefaults) {
     constructKitItems(name);pickupRetained(time,0,resetAnimationDefaults);

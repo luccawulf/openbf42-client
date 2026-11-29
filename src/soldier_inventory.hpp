@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "hand_weapon.hpp"
+#include "active_kit_part.hpp"
 #include "bundle_child_variant.hpp"
 namespace bf {
 struct SoldierKitWorldGeometry;
@@ -9,6 +10,8 @@ struct SoldierKitPartDefinition {
     std::string type,source,bone,geometry;
     size_t sourceLine=0;
     int copyLinksCount=0;
+    std::shared_ptr<const ActiveKitProperties> active;
+    bool overrideAirMovementInhibitations=false;
     struct Child {std::string name,type,geometry;M4 relative=matrix_identity_float4x4;};
     std::vector<Child> children;
 };
@@ -51,6 +54,8 @@ class SoldierInventory {
     std::map<int,std::unique_ptr<HandWeaponState>> items_;
     int selected_=-1;
     std::vector<std::string> wornPartNames_;
+    struct ActiveWearable {const SoldierKitPartDefinition* definition;ActiveKitState state;};
+    std::vector<ActiveWearable> activeParts_;
     std::function<void(int)> selectionObserver_;
     std::function<void(HandWeaponState&)> itemCreated_,itemRemoving_;
     ObjectNode* objectOwner_=nullptr;
@@ -95,6 +100,8 @@ public:
     const SoldierKitDefinition* kit() const{return kit_;}
     int selectedIndex() const{return selected_;}
     const auto& wornPartNames() const{return wornPartNames_;}
+    bool hasActiveParts() const{return !activeParts_.empty();}
+    V3 updateActiveParts(uint64_t actions,uint32_t flags,const std::function<bool()>& room,bool& overrideAirMovement);
     V3 handOffsetTarget() const;
     std::string itemName() const;
     const std::map<int,std::unique_ptr<HandWeaponState>>& items() const{return items_;}

@@ -1078,6 +1078,40 @@
                     };
                     bf::demand(waitFor([&]{return count(otherName)==1;})&&count(localName)==1,
                                "Echo duplicated the local call or suppressed the teammate's matching call");
+                    bf::demand(waitFor([&]{return renderer->gameplayMap.radio.flashes(38);})&&
+                        !renderer->gameplayMap.radio.flashes(player->identity().id()),
+                        "Received spotted call did not flash its actual sender");
+                    const auto observer=world->localMapPlayer();
+                    const auto vehicles=world->mapVehicles(observer);
+                    auto source=std::find_if(vehicles.begin(),vehicles.end(),[](const auto& vehicle){return vehicle.iconPlayer==38;});
+                    bf::demand(source!=vehicles.end(),"Radio sender was not bound to the occupied vehicle map icon");
+                    const bf::UiViewport radioViewport(960,640);
+                    auto display=renderer->spawnMap;display.compactRightOffset=radioViewport.rightGutter();
+                    const auto painted=bf::paintGameplayMap(renderer->gameplayMapProfile,renderer->spawnMapProfile,
+                        display,renderer->gameplayMap,observer,false,{},0,vehicles);
+                    const std::array<float,4> yellow{1,1,0,1};
+                    bf::demand(std::any_of(painted.draws.begin(),painted.draws.end(),[&](const auto& draw){
+                        return draw.texture==source->icon&&draw.rgba==yellow;
+                    }),"Actual received radio sender did not tint its authored vehicle icon");
+                    picture(@"-map-radio-sender.png");
+                    const auto originalRadio=renderer->gameplayMap.radio;
+                    renderer->gameplayMap.radio={};
+                    picture(@"-map-radio-normal.png");
+                    renderer->gameplayMap.radio=originalRadio;
+                    auto mapImage=[&](NSString* suffix){
+                        NSString* path=[output.stringByDeletingPathExtension stringByAppendingString:suffix];
+                        return [[NSBitmapImageRep alloc] initWithData:[NSData dataWithContentsOfFile:path]];
+                    };
+                    auto flashing=mapImage(@"-map-radio-sender.png"),normal=mapImage(@"-map-radio-normal.png");
+                    const auto marker=radioViewport.project(bf::originalGameplayMapMarker(display,renderer->gameplayMap,source->pose.columns[3].xyz,false));
+                    unsigned highlighted=0;
+                    for(int y=std::max(0,int(marker.y)-20);y<std::min(640,int(marker.y)+21);++y)
+                        for(int x=std::max(0,int(marker.x)-20);x<std::min(960,int(marker.x)+21);++x){
+                            NSUInteger on[4]{},off[4]{};[flashing getPixel:on atX:x y:y];[normal getPixel:off atX:x y:y];
+                            if(on[1]>off[1]+12&&off[2]>on[2]+12)++highlighted;
+                        }
+                    bf::demand(highlighted>0,"Remote radio tint did not reach the Metal minimap at the occupied vehicle");
+                    std::cout<<"Remote spotted call flashed "<<highlighted<<" pixels on the sender's occupied vehicle icon"<<std::endl;
                     world->applyEvent(bf::net::ServerSetTeamEvent{uint8_t(3-team),38});
                 }
             };

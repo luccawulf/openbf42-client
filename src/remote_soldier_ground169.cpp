@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "remote_actor_world143.hpp"
 #include "remote_vehicle_body175.hpp"
+#include "object_kit151.hpp"
+#include "soldier_kit_world.hpp"
 #include "object_soldier151.hpp"
 #include "player.hpp"
 #include "soldier_frame.hpp"
@@ -79,6 +81,18 @@ bool RemoteActorWorld143::advanceGroundInfantry(ObjectNode& node,const Terrain& 
         if(before.jumpAction!=0)applyRootSoldierJumpRequest(frame,request,fps);
         else applyRootSoldierLandRequest(frame,request);
         if(before.priorPoseFlags&8)applyRootSoldierSwimRequest(frame,request);
+    }
+    for(const auto& part:life->wornParts){
+        auto* member=owner(*part.object);
+        if(auto* active=member->activeWornPart()){
+            const auto acceleration=active->advance(*member->definition()->kitPart->active,activeKitActions(input),before.priorPoseFlags,[&]{
+                const V3 up{0,5,0};
+                GridSegmentResults hits;world_->collisionQuad().querySegment(start,up,hits);
+                queryBinSegment(world_->collisionBinary().root(),start,up,hits);sortGridSegmentResults(hits,dropSort_);
+                return !originalRootObjectIntersection(start,up,hits,traversal_,[&](ObjectNode& object){return &object.root()!=&node;});
+            });
+            if(simd_length_squared(acceleration)>1.f)frame.physics.acceleration+=originalTransformDirection(previous,acceleration);
+        }
     }
     frame.support.finishInput(dt);
     basis=advanceAliveSoldierOrientation(basis,lower.flags(),frame.support.terrain,frame.support.normal,

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "object_template_registry.hpp"
+#include "active_kit_part.hpp"
 namespace bf {
 struct ObjectKitTemplate151 {
     int type=6,kitTeam=0,itemType=-1,itemIndex=-1,itemTeam=-1;
@@ -19,22 +20,14 @@ struct ObjectKitPartTemplate151 {
     std::optional<int> copyLinksCount; // The template ctor does not initialize this word.
     std::map<int,std::string> teamGeometry;
     bool overrideAirMovementInhibitations=false; // ActiveKitPartTemplate +1c8.
-    struct ActiveProperties {
-        simd::float3 activeAcceleration{},passiveAcceleration{};
-        int trigger=55,activater=55;
-        uint32_t positiveMask=0,negativeMask=0;
-        std::optional<float> burstTime,burstInterval; // Unwritten by the original constructor.
-        float activeHeatPerTick=0,passiveHeatPerTick=0,coolingPerTick=0,damping=1,effectPersistenceFrames=0;
-        std::string defaultEffect;
-        struct Animations { std::string fallback,lower,upper; };
-        Animations standing,airborne,crouching,lying;
-    };
+    using ActiveProperties=ActiveKitProperties;
     std::shared_ptr<ActiveProperties> active;
 };
 struct ObjectKitItem151 {
     int team=-1,ownerId=-1,type=-1,index=-1;
     bool enabled=true;
 };
+bool applyActiveKitProperty(ActiveKitProperties&,const std::string&,const std::vector<std::string>&,std::map<std::string,std::string>&);
 bool applyOriginalKitProperty151(ObjectTemplateDeclaration&,const std::string&,const AiStartupCommand&,
     std::map<std::string,std::string>& retained,OriginalConsoleBoolArgument&);
 void originalConstructKit151(ObjectNode&,const ObjectKitTemplate151&,ObjectKitItem151&,

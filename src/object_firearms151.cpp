@@ -67,6 +67,7 @@ bool applyOriginalFireArmsProperty151(ObjectTemplateDeclaration& definition,cons
             *flag=bools[name].extract(args[0]);
             if(name=="fireonce")hand.fireOnce=*flag;
             else if(name=="altfireonce")hand.altFireOnce=*flag;
+            else if(name=="hasmag")hud.hasMag=*flag;
         }else *text=word();
     }else if(name=="soldierzoomposition"||name=="soldiercameraposition"||name=="rotationalspeed"){
         count(0,1);if(args.empty())return true;
