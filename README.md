@@ -18,6 +18,10 @@ For online play, open **Multiplayer → Internet**. Use your own multiplayer key
 
 This is a preview. Co-op and online play work, with differences in bot behavior and possibly network synchronization. 
 
+## Settings
+
+Many settings are disabled because they are not needed or irrelevant. Many are just there for show. This may change.
+
 ## Mods
 
 Compatibility varies by mod. So far Desert Combat 0.7 and final are 100% working, Forgotten Hope, Eve of Destruction, and Interstate 82 run, but are only partially tested and may not work in coop or online. 
