@@ -28,7 +28,7 @@ Compatibility varies by mod. So far Desert Combat 0.7 and final are 100% working
 
 ## Expansion Packs
 
-The Road to Rome and Secret Weapons of World War are functioning but visual glitches remain with some vehicles. 
+Both are functioning but visual glitches remain with some vehicles. 
 
 ## New Functions
 
