@@ -16,7 +16,7 @@ For online play, open **Multiplayer → Internet**. Use your own multiplayer key
 
 ## What to expect
 
-This is a preview. Co-op and online play work, with differences in bot behavior and possibly network synchronization. 
+This is a preview. Co-op and online (conquest only) play work, with differences in bot behavior and possibly network synchronization. 
 
 ## Settings
 
