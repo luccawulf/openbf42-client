@@ -16,7 +16,25 @@ For online play, open **Multiplayer → Internet**. Use your own multiplayer key
 
 ## What to expect
 
-This is a preview. Co-op and online play work, with differences in bot behavior and possibly network synchronization. Compatibility varies mod. The optional **Game → Use Radio Wheel** setting lets you hold **Q** to call for help or spot an enemy using the existing BF1942 radio commands.
+This is a preview. Co-op and online play work, with differences in bot behavior and possibly network synchronization. 
+
+## Mods
+
+Compatibility varies by mod. So far Desert Combat 0.7 and final are 100% working, Forgotten Hope, Eve of Destruction, and Interstate 82 run, but are only partially tested and may not work in coop or online. 
+
+## Expansion Packs
+
+The Road to Rome and Secret Weapons of World War are functioning but visual glitches remain with some vehicles. 
+
+## New Functions
+
+The optional **Game → Use Radio Wheel** setting lets you hold **Q** to call for help or spot an enemy using the existing BF1942 radio commands.
+
+When playing in widescreen, the minimap and health/ammo bars, etc., are shifted to the edges of the display.
+
+Press "M" in the menus to mute menu music.
+
+## Problems
 
 When reporting a problem, include your build number, macOS version, map, mod, game mode and what you were doing. Please keep CD keys and private server details out of issues. [Report an issue](https://github.com/Toresu45/openbf42-client/issues)
 
