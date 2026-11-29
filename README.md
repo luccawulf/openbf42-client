@@ -12,7 +12,7 @@ Play **Battlefield 1942** natively on an Apple Silicon Mac. OpenBF42 uses Metal 
 2. Copy your installed game's `Data` folder into that folder. Add your original `Battlefield 1942.app` or supported `BF1942.exe` beside it. OpenBF42 reads game settings from that file. [Supported files and folder layout](INSTALL.md#game-files)
 3. Open **OpenBF42 Client**, select a profile, then choose **Singleplay → Instant Battle**. Select a map, click **Start** and **Ready**, then choose a kit and spawn point.
 
-For online play, open **Multiplayer → Internet**. Use your own multiplayer key when prompted. To use a mod, put its folder under `Data/Mods`, restart and choose **Custom Game → Activate**.
+For online play, open **Multiplayer → Internet**. Input CD keys when prompted. To use a mod, put its folder under `Data/Mods`, restart and choose **Custom Game → Activate**.
 
 ## What to expect
 
@@ -24,7 +24,7 @@ Many settings and options are disabled because they are not needed or irrelevant
 
 ## Mods
 
-Compatibility varies by mod. So far Desert Combat 0.7 and final are 100% working, Forgotten Hope, Eve of Destruction, and Interstate 82 run, but are only partially tested and may not work in coop or online. 
+Compatibility varies by mod. So far **Desert Combat 0.7 and final are 100% working**, Forgotten Hope, Eve of Destruction, and Interstate 82 run, but are only partially tested and may not work in co-op or online. 
 
 ## Expansion Packs
 
@@ -40,7 +40,7 @@ Press "M" in the menus to mute menu music.
 
 ## Problems
 
-When reporting a problem, include your build number, macOS version, map, mod, game mode and what you were doing. Please keep CD keys and private server details out of issues. [Report an issue](https://github.com/Toresu45/openbf42-client/issues)
+When reporting a problem, include your build number, macOS version, map, mod, game mode and what you were doing. [Report an issue](https://github.com/Toresu45/openbf42-client/issues)
 
 So far, this has only been tested on an M3 Max running MacOS 27.2, so I have no idea how well it will run on your hardware or if it even will.
 
