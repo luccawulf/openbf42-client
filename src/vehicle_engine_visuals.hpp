@@ -7,10 +7,12 @@ namespace bf {
 struct VehicleEngineVisual {
     size_t engineNode=0,lodNode=0,selected=0;
     uint64_t updates=0;
+    bool modDriven=false;
     std::vector<float> comparisons;
     std::vector<M4> relative;
     explicit VehicleEngineVisual(const VehicleEngineRender&);
     void update(float rpm);
+    void update(float rpm,float degrees);
     static float increment(float rpm);
     static M4 rollSelected(M4,float rpm);
 };

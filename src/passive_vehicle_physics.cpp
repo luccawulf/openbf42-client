@@ -291,7 +291,7 @@ void PassiveVehiclePhysics::integrateNode(size_t i) {
             else if(e==aircraftEngines.begin()){
                 auto replacement=propellerStep(*this,sampledPropellerInput,e->second.state.running,terrain.waterLevel,dt);
                 if(replacement)for(const auto& contribution:*replacement)apply(contribution);
-                else {propellerStep={};apply(force);}
+                else {setPropellerFactory({});apply(force);}
             }
         }else if(auto e=rocketEngines.find(i);e!=rocketEngines.end()) {
             body.engineWake(e->second.state.rpm,parameters.framesBeforeSleep);

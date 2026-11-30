@@ -33,13 +33,29 @@ inline void applyLocalAircraftControlExtension(ModExtensionRuntime* runtime,cons
 
 inline PassiveVehiclePhysics::PropellerFactory localPropellerFactory(ModExtensionRuntime* runtime){
     if(!runtime||!runtime->handles("vehicleForces"))return {};
-    return [runtime](const VehicleModel& model)->PassiveVehiclePhysics::PropellerStep{
+    return [runtime](const VehicleModel& model,VehicleEngineVisuals& visuals)->PassiveVehiclePhysics::PropellerStep{
         ModExtensionEvent request;
         request.strings={{"phase","selectPropellers"},{"root",model.nodes.front().name}};
+        request.numbers["canBindPropellerVisual"]=1;
         const auto selected=runtime->dispatch("vehicleForces",request);
-        if(selected.size()!=1||selected.front().strings.find("op")==selected.front().strings.end()||
+        if(selected.empty()||selected.front().strings.find("op")==selected.front().strings.end()||
             selected.front().strings.at("op")!="replacePropellers")return {};
-        return [runtime,state=ModExtensionEvent{}](const PassiveVehiclePhysics& flight,const VehicleTurretInput& pilot,
+        struct RotorBinding {VehicleEngineVisual* visual;std::string rpm,degrees;};
+        std::vector<RotorBinding> bindings;
+        std::set<std::string> boundEngines;
+        for(size_t i=1;i<selected.size();++i){
+            const auto& fields=selected[i].strings;
+            const auto op=fields.find("op"),engine=fields.find("engine"),rpm=fields.find("rpm"),degrees=fields.find("degrees");
+            if(op==fields.end()||op->second!="bindPropellerVisual"||engine==fields.end()||rpm==fields.end()||degrees==fields.end())return {};
+            const auto name=canonical(engine->second);
+            if(!boundEngines.insert(name).second)return {};
+            const auto start=bindings.size();
+            for(auto& visual:visuals.engines)if(model.nodes.at(visual.engineNode).name==name)
+                bindings.push_back({&visual,rpm->second,degrees->second});
+            if(bindings.size()==start)return {};
+        }
+        for(const auto& binding:bindings)binding.visual->modDriven=true;
+        return [runtime,bindings=std::move(bindings),state=ModExtensionEvent{}](const PassiveVehiclePhysics& flight,const VehicleTurretInput& pilot,
                 bool running,float water,float seconds) mutable -> std::optional<std::vector<PassiveVehicleForce>> {
             const auto& pose=flight.graph.nodes.front()->object.worldTransform();
             const V3 origin=pose.columns[3].xyz;
@@ -71,6 +87,14 @@ inline PassiveVehiclePhysics::PropellerFactory localPropellerFactory(ModExtensio
                 forces.push_back({origin+transform(arm),transform(force),true,false});
             }
             if(!next)return {};
+            // Validate the complete frame before changing any retained blade phases.
+            for(const auto& binding:bindings){
+                const auto rpm=next->numbers.find(binding.rpm),degrees=next->numbers.find(binding.degrees);
+                if(rpm==next->numbers.end()||degrees==next->numbers.end()||
+                   !std::isfinite(float(rpm->second))||!std::isfinite(float(degrees->second)))return {};
+            }
+            for(const auto& binding:bindings)
+                binding.visual->update(float(next->numbers.at(binding.rpm)),float(next->numbers.at(binding.degrees)));
             state.numbers=std::move(next->numbers);return forces;
         };
     };

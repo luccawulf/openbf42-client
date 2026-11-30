@@ -16,20 +16,22 @@ float VehicleEngineVisual::increment(float rpm) {
     // The following fmuls takes 400.f or 20.f. There is no dt multiplier.
     return rpm*(double(std::abs(rpm))<.08?400.f:20.f);
 }
-void VehicleEngineVisual::update(float rpm) {
-    demand(std::isfinite(rpm),"Nonfinite propeller RPM");
-    // CompareLodSelector calls lower_bound: equality retains the lower LOD.
-    selected=size_t(std::lower_bound(comparisons.begin(),comparisons.end(),std::abs(rpm))-comparisons.begin());
-    relative.at(selected)=rollSelected(relative.at(selected),rpm);
-    ++updates;
-}
-M4 VehicleEngineVisual::rollSelected(M4 pose,float rpm){
+static M4 advanceBlade(M4 pose,float degrees){
     simd::float3x3 basis{pose.columns[0].xyz,pose.columns[1].xyz,pose.columns[2].xyz};
     // roll(current, increment): same setRotateAboutLine/makeOrthonormalBasis/
     // setRotateZDeg/rotMult arithmetic already recovered for object placement.
-    basis=originalRotateAboutAxis(basis,basis.columns[2],increment(rpm));
+    basis=originalRotateAboutAxis(basis,basis.columns[2],degrees);
     for(unsigned i=0;i<3;++i)pose.columns[i].xyz=basis.columns[i];
     return pose;
+}
+M4 VehicleEngineVisual::rollSelected(M4 pose,float rpm){return advanceBlade(pose,increment(rpm));}
+void VehicleEngineVisual::update(float rpm){update(rpm,increment(rpm));}
+void VehicleEngineVisual::update(float rpm,float degrees) {
+    demand(std::isfinite(rpm)&&std::isfinite(degrees),"Nonfinite propeller animation");
+    // CompareLodSelector calls lower_bound: equality retains the lower LOD.
+    selected=size_t(std::lower_bound(comparisons.begin(),comparisons.end(),std::abs(rpm))-comparisons.begin());
+    relative.at(selected)=advanceBlade(relative.at(selected),degrees);
+    ++updates;
 }
 std::vector<M4> vehicleEngineLevelWorld(const VehicleEngineRender& definition,const VehicleEngineVisual& state,
     size_t level,M4 lodWorld) {
@@ -44,6 +46,6 @@ VehicleEngineVisuals::VehicleEngineVisuals(const VehicleModel& model) {
     for(const auto& definition:model.engineRender)engines.emplace_back(definition);
 }
 void VehicleEngineVisuals::update(size_t node,float rpm) {
-    for(auto& state:engines)if(state.engineNode==node)state.update(rpm);
+    for(auto& state:engines)if(state.engineNode==node&&!state.modDriven)state.update(rpm);
 }
 }

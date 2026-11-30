@@ -39,9 +39,10 @@ public:
     // retaining the installed engine sounds, model animation, wheels and armor.
     using PropellerStep=std::function<std::optional<std::vector<PassiveVehicleForce>>(
         const PassiveVehiclePhysics&,const VehicleTurretInput&,bool,float,float)>;
-    using PropellerFactory=std::function<PropellerStep(const VehicleModel&)>;
+    using PropellerFactory=std::function<PropellerStep(const VehicleModel&,VehicleEngineVisuals&)>;
     void setPropellerFactory(const PropellerFactory& factory){
-        propellerStep=(factory&&!aircraftEngines.empty())?factory(graph.model):PropellerStep{};
+        for(auto& visual:engineVisuals.engines)visual.modDriven=false;
+        propellerStep=(factory&&!aircraftEngines.empty())?factory(graph.model,engineVisuals):PropellerStep{};
     }
     // Empty result means the model has fixed gear. A local pilot override
     // drives the same articulated gear components until the pilot leaves.

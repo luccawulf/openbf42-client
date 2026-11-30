@@ -88,6 +88,7 @@ if(const char* requestedAircraft=std::getenv("OPENBF42_AUDIT_FLIGHT_HUD188")){
         return;
     }
     bf::JeepLiveInput flightInput;flightInput.aircraft.throttle=1;
+#include "viewer_huey_rotor_speed_check.inc"
     const bool fixedWing=std::getenv("OPENBF42_AUDIT_FIXED_WING188")!=nullptr;
     for(unsigned tick=0;tick<600&&world.piloting()&&world.playerState().alive;++tick){
         const auto pose=world.modelWorld(model,0);
