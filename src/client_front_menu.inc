@@ -356,12 +356,10 @@
     using Page=bf::RetailFrontPage;
     if(page==Page::Home||page==Page::Profile||(page==Page::InstantBattle&&frontListPictures.returningToSkirmish))frontListPictures.sawMain=true;
     else if(page==Page::Internet)frontListPictures.sawInternet=true;
-    else if(page!=Page::Multiplayer&&page!=Page::Loading&&frontListPictures.unsupportedVisit.empty()){
-        switch(page){
-            case Page::CustomGame:frontListPictures.unsupportedVisit="a custom-game change";break;
-            default:frontListPictures.unsupportedVisit="a visit outside the startup multiplayer menu";break;
-        }
-    }
+    // Custom Game requests the installed icons below and records its paints in
+    // refreshFront. Only activating a game replaces the menu and its history.
+    else if(page!=Page::Multiplayer&&page!=Page::CustomGame&&page!=Page::Loading&&frontListPictures.unsupportedVisit.empty())
+        frontListPictures.unsupportedVisit="a visit outside the startup multiplayer menu";
     if(frontPage==bf::RetailFrontPage::Internet&&page!=frontPage){
         [self cancelFrontDiscovery];
         if(frontServerConnecting&&![self ownsFrontRemoteSession]&&page!=Page::Loading)

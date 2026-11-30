@@ -474,6 +474,24 @@
         }
         [self goFront:Page::Multiplayer];[self draw];
     }
+    if(std::getenv("OPENBF42_AUDIT_CUSTOM_GAME_VISIT")){
+        using Page=bf::RetailFrontPage;
+        const auto active=frontMod->mod().id;
+        [self frontAction:"MainNavigationCustomGame"];
+        bf::demand(frontPage==Page::CustomGame,"Custom Game did not open");
+        auto list=std::find_if(frontLayout.widgets.begin(),frontLayout.widgets.end(),[](const auto& widget){
+            return widget.enabled&&widget.binding=="CustomGame/CustomGameList";
+        });
+        bf::demand(list!=frontLayout.widgets.end(),"Missing Custom Game list");
+        const auto& games=frontMods->mods();
+        const size_t end=std::min(games.size(),frontModFirst+list->visibleRows);
+        size_t row=frontModFirst;
+        while(row<end&&games[row].id==active)++row;
+        bf::demand(row<end,"Install a second game for the Custom Game browsing check");
+        [self clickFront:bf::V2{list->rectangle[0]+22,list->firstRowY+list->rowHeight*(float(row-frontModFirst)+.5f)}];
+        bf::demand(frontModSelection==row&&frontMod->mod().id==active,"Highlighting a game changed the active content");
+        [self frontAction:"MainNavigationMultiplayer"];
+    }
     [self goFront:bf::RetailFrontPage::Internet];
     const char* soldierTemplate=std::getenv("OPENBF42_AUDIT_DEPLOY161");
     auto join=[&](uint16_t gamePort,bool deploy=false){

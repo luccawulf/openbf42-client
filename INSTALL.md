@@ -4,7 +4,7 @@ You need an Apple Silicon Mac (M-series) and your own copy of Battlefield 1942. 
 
 ## Game files
 
-1. Download **OpenBF42-Client-195-arm64.zip**, double-click it in Finder and move **OpenBF42 Client.app** to a permanent, writable folder, such as **Applications → OpenBF42**. [Download build 195](https://github.com/Toresu45/openbf42-client/releases/download/v0.50.47/OpenBF42-Client-195-arm64.zip)
+1. Download **OpenBF42-Client-196-arm64.zip**, double-click it in Finder and move **OpenBF42 Client.app** to a permanent, writable folder, such as **Applications → OpenBF42**. [Download build 196](https://github.com/Toresu45/openbf42-client/releases/download/v0.50.48/OpenBF42-Client-196-arm64.zip)
 2. Open the app. When setup asks where to find Battlefield 1942, choose the option that matches your copy.
    - **Mac Disc Image…** — select the Mac game disc’s ISO or DMG file. Setup can open the image itself or use it if it is already mounted.
    - **Installed Game Folder…** — select the folder where Battlefield 1942 is installed on Mac or Windows. For a Windows copy, choose the folder containing `BF1942.exe` and `Mods`.
@@ -44,7 +44,7 @@ For private use, select that folder directly in the installer. To serve a curate
 
 ## Client updates
 
-If you are upgrading from build 193 or earlier, download build 195 manually once and replace the old app. Build 195 checks the OpenBF42 GitHub release feed in the background each time you launch it. You can also use **OpenBF42 Client → Check for Updates**. When a newer build is available, choose **Download Update**, then **Restart and Update**. Setup checks the published SHA-256 digest, application identity, build number and macOS code signature before replacing the app. Data and settings are stored separately. The update requires a writable app location.
+If you are upgrading from build 193 or earlier, download the current ZIP manually once and replace the old app. From build 195 onward, the client checks the OpenBF42 GitHub release feed in the background each time you launch it. You can also use **OpenBF42 Client → Check for Updates**. When a newer build is available, choose **Download Update**, then **Restart and Update**. Setup checks the published SHA-256 digest, application identity, build number and macOS code signature before replacing the app. Data and settings are stored separately. The update requires a writable app location.
 
 ## Optional Desert Combat Neo overlay
 

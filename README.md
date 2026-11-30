@@ -4,7 +4,7 @@
 
 Play **Battlefield 1942** natively on an Apple Silicon Mac. OpenBF42 uses Metal and loads maps, vehicles, sounds and menus from your own copy of the game. You can play co-op with bots, join existing legacy servers and use legacy mods.
 
-**[Download the Apple Silicon app](https://github.com/Toresu45/openbf42-client/releases/download/v0.50.47/OpenBF42-Client-195-arm64.zip)** · [Installation guide](INSTALL.md) · [Release notes](https://github.com/Toresu45/openbf42-client/releases/tag/v0.50.47)
+**[Download the Apple Silicon app](https://github.com/Toresu45/openbf42-client/releases/download/v0.50.48/OpenBF42-Client-196-arm64.zip)** · [Installation guide](INSTALL.md) · [Release notes](https://github.com/Toresu45/openbf42-client/releases/tag/v0.50.48)
 
 ## Install and play
 
@@ -12,7 +12,7 @@ Play **Battlefield 1942** natively on an Apple Silicon Mac. OpenBF42 uses Metal 
 2. Open the app. Choose **Mac Disc Image…** for a Mac game ISO or DMG, or **Installed Game Folder…** for a Mac or Windows installation. Setup copies and verifies the files. Existing portable installations can keep their **Data** folder beside the app. [Installation guide](INSTALL.md#game-files)
 3. Choose **Play**, then select or create a profile. To play locally, choose **Multiplay → Create Game**, select a map and click **Start Local**.
 
-Build 195 checks for updates on launch and asks before downloading and restarting. You can also choose **OpenBF42 Client → Check for Updates…**. Users on build 193 or earlier can upgrade by replacing the app with this download.
+From build 195 onward, the client checks for updates on launch and asks before downloading and restarting. You can also choose **OpenBF42 Client → Check for Updates…**. Users on build 193 or earlier can upgrade by replacing the app with this download.
 
 For online play, open **Multiplayer → Internet**. Input CD keys when prompted. To use a mod, put its folder under `Data/Mods`, restart and choose **Custom Game → Activate**.
 
