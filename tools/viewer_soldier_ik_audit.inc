@@ -8,7 +8,7 @@ static void auditSoldierIk(Renderer* r,NSString* prefix) {
             if(vehicle.nodes[binding.weaponNode].name=="browning_unlimited"&&names.empty()){names.push_back(vehicle.name);break;}
     }
     names.push_back("sbd");
-    bf::demand(names.size()==2,"Native IK has no Browning fixture");names.push_back("daihatsu");
+    bf::demand(names.size()==2,"Native IK has no Browning fixture");names.push_back("daihatsu");names.push_back("willy");
     for(const auto& name:names){
         [r visitVehicle:name];bf::demand(r->jeepWorld&&r->physicsPreview&&r->previewProblem.empty(),"Native IK setup failed");
         auto& world=*r->jeepWorld;auto& soldier=*r->physicsPreview;
@@ -17,7 +17,7 @@ static void auditSoldierIk(Renderer* r,NSString* prefix) {
         auto& graph=world.dynamics(model).graph;const auto& bindings=r->mountedSoldierIk.at(model);
         bf::demand(bindings.issues.empty()&&!bindings.bindings.empty(),"Native IK targets unresolved");
         auto entry=bf::vehicleEntryPoint(graph,0);bf::demand(bool(entry),"Native IK entry absent");
-        soldier.respawn(world.modelWorld(model,*entry),{0,0,0});
+        soldier.relocateLiving(world.modelWorld(model,*entry));
         auto tick=[&](bf::JeepLiveInput input={}){
             soldier.setFirstPersonAnimation(false);world.update(1.0/30,soldier,[&](bool){return input;});
             [r updateSoldierModels];world.finishCameraFrame(1.f/30);soldier.finishAnimationFrame();[r finishSoldierModelFrame];

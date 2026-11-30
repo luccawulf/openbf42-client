@@ -311,8 +311,8 @@ void RemoteActorWorld143::updateMountedHands(ObjectNode& producer,const ObjectAn
             const auto bone=life->visual->find(binding.bone);if(bone<0)continue;
             auto* target=&producer;
             if(binding.childIndex>=0){
-                for(target=child(producer);target;target=target->sibling)
-                    if(owner(*target)->childId()==int8_t(binding.childIndex))break;
+                target=child(producer);
+                for(int i=0;target&&i<binding.childIndex;++i)target=target->sibling;
                 if(!target)continue;
             }
             const auto grip=mountedSoldierIkTarget(binding.position,placementTransform(V3{},binding.rotation),

@@ -27,10 +27,11 @@ if(const char* launcher=std::getenv("OPENBF42_AUDIT_COOP_HOMING189")){
     bf::demand(item&&bf::canonical(item->definition().name)==wanted,"Co-op did not equip requested launcher");
     auto round=item->firearms().definition().projectile;
     bf::demand(projectiles.modProjectileProfile(round).has_value(),"Selected ammunition has no active mod profile");
-    const bool checkLock=std::getenv("OPENBF42_AUDIT_WEAPON_LOCK190")!=nullptr;
     const char* pilot=std::getenv("OPENBF42_AUDIT_LOCK_PILOT190");
     active->gameplayMap.fullscreen=false;active->spawnMenu.activate(false);active->spawnMenu.visible=false;
     const auto handRule=projectiles.modWeaponLockRules?projectiles.modWeaponLockRules(round,bf::ModWeaponStation::Hand):std::nullopt;
+    const auto activeRule=pilot&&projectiles.modWeaponLockRules?projectiles.modWeaponLockRules("aim9",bf::ModWeaponStation::Aircraft):handRule;
+    const bool checkLock=std::getenv("OPENBF42_AUDIT_WEAPON_LOCK190")||(activeRule&&activeRule->requireLockToFire);
     if(!pilot&&handRule&&handRule->requireScope){
         const auto ammo=item->firearms().totalAmmo();
         const auto serial=item->firearms().fireSerial();
