@@ -25,7 +25,7 @@ All gameplay functionality should be present. **Only conquest and co-op gameplay
 ## Known Problems
 
 - Bots are working and matches can be completed, but not all bot functions/strategies are fully implemented.
-- Visual glitches are present in some vehicle cockpits when played in widescreen, but this also happens in the original. I have fixed these on some vehicles and plan to fix it on the rest.
+- Visual glitches are present in some vehicle cockpits when played in widescreen, but this also happens in the original. I have fixed this on some vehicles and plan to fix it on the rest.
 
 ## Settings
 
