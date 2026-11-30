@@ -10,7 +10,17 @@ FRONT = build/viewer.o build/native_credentials.o build/mod_extension.o build/na
 FRAMEWORKS = -framework JavaScriptCore -framework Cocoa -framework QuartzCore -framework Metal -framework MetalKit -framework AudioToolbox -framework Accelerate
 .PHONY: all app release-zip test
 all: build/bfview
-app: build/bfview Info.plist
+build/OpenBF42Setup: $(wildcard src/setup/*.swift) | build
+	swiftc -swift-version 5 -target arm64-apple-macos$(MACOSX_DEPLOYMENT_TARGET) -O -module-cache-path build/swift-module-cache $^ -o $@
+build/setup-picker-tests: $(wildcard src/setup/*.swift) tests/setup_picker.swift | build
+	swiftc -swift-version 5 -DSETUP_UI_TEST -target arm64-apple-macos$(MACOSX_DEPLOYMENT_TARGET) -module-cache-path build/swift-module-cache $^ -o $@
+build/setup-restart-tests: src/setup/Install.swift src/setup/Replace.swift tests/update_restart.swift | build
+	swiftc -swift-version 5 -target arm64-apple-macos$(MACOSX_DEPLOYMENT_TARGET) -module-cache-path build/swift-module-cache $^ -o $@
+.PHONY: setup-check
+setup-check: build/OpenBF42Setup build/setup-restart-tests
+	./build/setup-restart-tests
+	python3 tests/setup_install.py
+app: build/OpenBF42Setup build/bfview Info.plist
 	sh tools/package_client.sh
 release-zip: app
 	python3 tools/archive_client.py

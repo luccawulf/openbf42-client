@@ -10,6 +10,7 @@
 static bf::SystemExactTime clientSystemClock(bf::nativeAiPerformanceCounter());
 #include <mach-o/dyld.h>
 #include "client_data.hpp"
+#include "setup_bridge.inc"
 #include "retail_ai_curves.hpp"
 #include "ai_infantry_encounter.hpp"
 #include "ai_hosted_round.hpp"
@@ -4699,7 +4700,7 @@ struct FrontRemoteLoadResult {
     std::unique_ptr<bf::FrontMusic> frontMusic;
     NSTimer* frontIntroEnd;
     std::unique_ptr<bf::FrontFeedback> frontFeedback;
-    BOOL frontAuditMuted,singleMatchCheck;
+    BOOL frontAuditMuted,frontMenuMusicMuted,singleMatchCheck;
     dispatch_group_t frontConnectionWorker;
     std::vector<bf::FrontLevel> frontLevels;
     std::optional<bf::FrontSkirmishSettings> frontSettings;
@@ -4944,7 +4945,7 @@ static NSURL* onlineMovementDirectory(){
 - (void)changeGraphics:(NSMenuItem*)item {[clientPreferences setInteger:item.tag forKey:item.representedObject];}
 - (BOOL)validateMenuItem:(NSMenuItem*)item {
     if(item.action==@selector(toggleMenuMusic:)){
-        item.state=[clientPreferences boolForKey:@"OpenBF42MenuMusicMuted"]?NSControlStateValueOn:NSControlStateValueOff;
+        item.state=frontMenuMusicMuted?NSControlStateValueOn:NSControlStateValueOff;
         return frontMenu&&!frontIntroEnd;
     }
     if(frontLoadActive)return NO;
@@ -5389,8 +5390,20 @@ static NSURL* onlineMovementDirectory(){
 
 @interface AppDelegate : NSObject<NSApplicationDelegate,NSWindowDelegate>
 @property(nonatomic,strong) NSWindow* window;
+@property(nonatomic,copy) NSString* gameData;
+@property(nonatomic,strong) NSTask* modTask;
+@property(nonatomic,strong) NSTask* updateTask;
 @end
 @implementation AppDelegate
+- (void)installMods:(id)sender {
+    (void)sender;
+    if(!self.modTask.running) self.modTask=startSetupTask(@[@"mods",self.gameData]);
+}
+- (void)checkUpdates:(id)sender {
+    if(self.updateTask.running)return;
+    self.updateTask=startSetupTask(@[@"updates",NSBundle.mainBundle.bundlePath,
+        [@(NSProcessInfo.processInfo.processIdentifier) stringValue],sender?@"manual":@"auto"]);
+}
 - (void)windowDidResignKey:(NSNotification*)notification {
     (void)notification;TerrainView* view=(TerrainView*)self.window.contentView;[view setGameFocused:NO];
 }
@@ -5426,12 +5439,49 @@ int main(int argc,char** argv) {
                 std::cout.write(reinterpret_cast<const char*>(data.data()),std::streamsize(data.size()));
                 return std::cout?0:1;
             }
-            auto defaultLevel=[] {
+            if(argc==3&&std::string(argv[1])=="--verify-install-data"){
+                const std::filesystem::path data=argv[2];
+                const auto level=bf::gameModFile(data,"Mods/BF1942/Archives/bf1942/levels/Wake.rfa");
+                bf::demand(!level.empty(),"Installed game is missing Wake");
+                bf::initializeRetailValuesForLevel(level);
+                bf::Vfs resources;
+                bf::GameModCatalog::discover(data).activate("BF1942").mountShared(resources);
+                bf::Archive map(level);
+                std::cout<<"Verified original gameplay tables, shared archives and Wake.\n";
+                return 0;
+            }
+            std::filesystem::path setupData;
+            if(argc==1 && hasSetupHelper() && !std::getenv("OPENBF42_DATA_DIR")){
+                std::vector<std::filesystem::path> candidates;
+                try { candidates.push_back(bf::clientDataDirectory(NSBundle.mainBundle.executablePath.fileSystemRepresentation)); }
+                catch(const std::exception&) { /* First launch without adjacent data. */ }
+                candidates.emplace_back(managedGameData().fileSystemRepresentation);
+                for(const auto& candidate:candidates){
+                    try{
+                        auto level=bf::gameModFile(candidate,"Mods/BF1942/Archives/bf1942/levels/Wake.rfa");
+                        if(level.empty())continue;
+                        bf::initializeRetailValuesForLevel(level);
+                        setupData=candidate;
+                        break;
+                    }catch(const std::exception& e){std::clog<<e.what()<<'\n';}
+                }
+                if(setupData.empty()){
+                    NSTask* setup=startSetupTask(@[@"setup",managedGameData().path,NSBundle.mainBundle.executablePath]);
+                    if(!setup)return 1;
+                    [setup waitUntilExit];
+                    if(setup.terminationStatus!=0)return setup.terminationStatus==2?0:1;
+                    setupData=managedGameData().fileSystemRepresentation;
+                    const auto level=bf::gameModFile(setupData,"Mods/BF1942/Archives/bf1942/levels/Wake.rfa");
+                    bf::demand(!level.empty(),"The installer closed before it finished copying Battlefield 1942. Reopen OpenBF42 to resume setup.");
+                    bf::initializeRetailValuesForLevel(level);
+                }
+            }
+            auto defaultLevel=[&setupData] {
                 uint32_t size=0;_NSGetExecutablePath(nullptr,&size);
                 std::vector<char> executable(size);
                 bf::demand(_NSGetExecutablePath(executable.data(),&size)==0,"Cannot locate the native client executable");
                 const char* configured=std::getenv("OPENBF42_DATA_DIR");
-                const auto data=bf::clientDataDirectory(executable.data(),configured?configured:"");
+                const auto data=setupData.empty()?bf::clientDataDirectory(executable.data(),configured?configured:"",managedGameData().fileSystemRepresentation):setupData;
                 const auto level=bf::gameModFile(data,"Mods/BF1942/Archives/bf1942/levels/Wake.rfa");
                 bf::demand(!level.empty(),("Base game startup map missing from "+data.string()).c_str());
                 std::cout<<"Game data: "<<data.string()<<std::endl;
@@ -6494,7 +6544,15 @@ int main(int argc,char** argv) {
             // must keep reaching the view for the entire application run.
             __attribute__((objc_precise_lifetime)) AppDelegate* delegate=[AppDelegate new]; app.delegate=delegate;
             auto menu=[NSMenu new]; auto item=[NSMenuItem new]; [menu addItem:item];
-            auto submenu=[NSMenu new]; [submenu addItemWithTitle:@"Quit OpenBF42 Client" action:@selector(terminate:) keyEquivalent:@"q"];
+            auto submenu=[NSMenu new];
+            if(argc==1 && hasSetupHelper()){
+                const auto& data=menuGame->dataDirectory();
+                delegate.gameData=[NSString stringWithUTF8String:data.c_str()];
+                [submenu addItemWithTitle:@"Install Mods…" action:@selector(installMods:) keyEquivalent:@""].target=delegate;
+                [submenu addItemWithTitle:@"Check for Updates…" action:@selector(checkUpdates:) keyEquivalent:@""].target=delegate;
+                [submenu addItem:[NSMenuItem separatorItem]];
+            }
+            [submenu addItemWithTitle:@"Quit OpenBF42 Client" action:@selector(terminate:) keyEquivalent:@"q"];
             item.submenu=submenu; app.mainMenu=menu;
             delegate.window=[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,1200,820) styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskResizable|NSWindowStyleMaskMiniaturizable backing:NSBackingStoreBuffered defer:NO];
             delegate.window.delegate=delegate;
@@ -6527,11 +6585,12 @@ int main(int argc,char** argv) {
                 }];
                 [app run];return result;
             }
+            if(argc==1 && hasSetupHelper() && !std::getenv("OPENBF42_TEST_SILENT"))[delegate checkUpdates:nil];
             [app run];
         } catch (const std::exception& e) {
             std::cerr << "Error: " << e.what() << '\n';
             if (argc==1) { auto alert=[NSAlert new]; alert.messageText=@"Unable to start OpenBF42 Client";
-                alert.informativeText=[NSString stringWithFormat:@"Check the local Data folder beside OpenBF42 Client.\n\n%s",e.what()]; [alert runModal]; }
+                alert.informativeText=[NSString stringWithFormat:@"%s",e.what()]; [alert runModal]; }
             return 1;
         }
     }

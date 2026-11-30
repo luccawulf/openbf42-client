@@ -39,7 +39,7 @@ def archive():
         restored = Path(verify) / app.name
         subprocess.run(["ditto", "-x", "-k", "--noextattr", zipped, restored.parent], check=True)
         subprocess.run(["codesign", "--verify", "--deep", "--strict", restored], check=True)
-        for name, source in (("MacOS/bfview", "bfview"),
+        for name, source in (("MacOS/bfview", "bfview"), ("MacOS/OpenBF42Setup", "OpenBF42Setup"),
                              ("Frameworks/libOpenBF42Movie.dylib", "libOpenBF42Movie.dylib")):
             executable = restored / "Contents" / name
             if subprocess.check_output(["lipo", "-archs", executable], text=True).strip() != "arm64":

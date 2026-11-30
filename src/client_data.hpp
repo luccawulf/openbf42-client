@@ -7,7 +7,8 @@ namespace bf {
 // Native installation adapter, not a change to the original mod search order.
 // Keep assets beside the app, outside its signed and redistributable bundle.
 inline std::filesystem::path clientDataDirectory(const std::filesystem::path& executable,
-                                                const std::filesystem::path& configured={}) {
+                                                const std::filesystem::path& configured={},
+                                                const std::filesystem::path& managed={}) {
     namespace fs=std::filesystem;
     fs::path data;
     if(!configured.empty())data=fs::absolute(configured).lexically_normal();
@@ -23,6 +24,8 @@ inline std::filesystem::path clientDataDirectory(const std::filesystem::path& ex
             if(!fs::exists(data))data=checkout/"Data";
         }else data=binary.parent_path()/"Data";
     }
+    if(configured.empty()&&!managed.empty()&&fs::is_directory(managed/"Mods")&&
+       !fs::is_directory(data/"Mods"))data=managed;
     if(!fs::is_directory(data/"Mods"))
         throw std::runtime_error("Game data not found at "+data.string()+
             ". Place your Battlefield 1942 Data folder beside OpenBF42 Client.app "

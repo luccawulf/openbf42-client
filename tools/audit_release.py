@@ -109,7 +109,7 @@ RESOURCES = {
 }
 FFMPEG = "Resources/FFmpeg/ffmpeg-7.1.5.tar.xz"
 FFMPEG_SHA = "de668509caf9e35e3cd162473441fdb29538c6d96ed080292b3cf9e6fc5d558f"
-SIGNED = {"MacOS/bfview", "Frameworks/libOpenBF42Movie.dylib", "_CodeSignature/CodeResources"}
+SIGNED = {"MacOS/bfview", "MacOS/OpenBF42Setup", "Frameworks/libOpenBF42Movie.dylib", "_CodeSignature/CodeResources"}
 
 def bundle(archive):
     prefix = "OpenBF42 Client.app/Contents/"

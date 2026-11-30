@@ -4,13 +4,15 @@
 
 Play **Battlefield 1942** natively on an Apple Silicon Mac. OpenBF42 uses Metal and loads maps, vehicles, sounds and menus from your own copy of the game. You can play co-op with bots, join existing legacy servers and use legacy mods.
 
-**[Download the Apple Silicon app](https://github.com/Toresu45/openbf42-client/releases/download/v0.50.45/OpenBF42-Client-193-arm64.zip)** · [Installation guide](INSTALL.md) · [Release notes](https://github.com/Toresu45/openbf42-client/releases/tag/v0.50.45)
+**[Download the Apple Silicon app](https://github.com/Toresu45/openbf42-client/releases/download/v0.50.47/OpenBF42-Client-195-arm64.zip)** · [Installation guide](INSTALL.md) · [Release notes](https://github.com/Toresu45/openbf42-client/releases/tag/v0.50.47)
 
 ## Install and play
 
-1. On an Apple Silicon Mac, extract the app and move it to a folder named `OpenBF42`.
-2. Copy your installed game's `Data` folder into that folder. Add your original `Battlefield 1942.app` or supported `BF1942.exe` beside it. OpenBF42 reads game settings from that file. [Supported files and folder layout](INSTALL.md#game-files)
-3. Open **OpenBF42 Client**, create or select a profile. To play locally, choose **Multiplay → Create Game**. Select a map, and click **Start Local**.
+1. Extract **OpenBF42 Client.app** from the ZIP and move it to a permanent, writable folder such as **Applications → OpenBF42**.
+2. Open the app. Choose **Mac Disc Image…** for a Mac game ISO or DMG, or **Installed Game Folder…** for a Mac or Windows installation. Setup copies and verifies the files. Existing portable installations can keep their **Data** folder beside the app. [Installation guide](INSTALL.md#game-files)
+3. Choose **Play**, then select or create a profile. To play locally, choose **Multiplay → Create Game**, select a map and click **Start Local**.
+
+Build 195 checks for updates on launch and asks before downloading and restarting. You can also choose **OpenBF42 Client → Check for Updates…**. Users on build 193 or earlier can upgrade by replacing the app with this download.
 
 For online play, open **Multiplayer → Internet**. Input CD keys when prompted. To use a mod, put its folder under `Data/Mods`, restart and choose **Custom Game → Activate**.
 
@@ -31,11 +33,11 @@ Many settings and options are disabled because they are not needed or irrelevant
 
 ## Mods
 
-Compatibility varies by mod. So far **Desert Combat 0.7 and final appear to be 100% working**, Forgotten Hope, Eve of Destruction, and Interstate 82 run, but are only partially tested and may not work in co-op or online. 
+Compatibility varies by mod. So far **Desert Combat 0.7 and final appear to be 100% working**, Forgotten Hope, Eve of Destruction, and Interstate 82 run, but are only partially tested and may not work in co-op or online.
 
 ## Expansion Packs
 
-Both are functioning but visual glitches remain with some vehicles. 
+Both are functioning but visual glitches remain with some vehicles.
 
 ## New Functions
 

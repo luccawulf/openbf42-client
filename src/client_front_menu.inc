@@ -151,16 +151,15 @@
         frontMusic=std::make_unique<bf::FrontMusic>();
         const auto mod=self.renderer->levelArchive.parent_path().parent_path().parent_path().parent_path();
         const bool configured=frontMod?frontMusic->configure(*frontMod):frontMusic->configure(mod);
-        frontMusic->setMenuMuted([clientPreferences boolForKey:@"OpenBF42MenuMusicMuted"]);
+        frontMusic->setMenuMuted(frontMenuMusicMuted);
         if(!configured)std::cerr<<"Menu music: "<<frontMusic->lastError()<<'\n';
     }
     return *frontMusic;
 }
 - (void)toggleMenuMusic:(id)sender {
     (void)sender;
-    const BOOL muted=![clientPreferences boolForKey:@"OpenBF42MenuMusicMuted"];
-    [clientPreferences setBool:muted forKey:@"OpenBF42MenuMusicMuted"];
-    [self musicPlayer].setMenuMuted(muted);
+    frontMenuMusicMuted=!frontMenuMusicMuted;
+    [self musicPlayer].setMenuMuted(frontMenuMusicMuted);
 }
 - (void)playFrontMusic:(bf::FrontMusicTrack)track {
     if(![self musicPlayer].play(track))std::cerr<<"Menu music: "<<frontMusic->lastError()<<'\n';
@@ -1601,7 +1600,10 @@
     if(std::getenv("OPENBF42_AUDIT_FRONT_SETUP")){[self auditFrontSetup:output];return;}
     using Page=bf::RetailFrontPage;
     using Track=bf::FrontMusicTrack;
-    frontAuditMuted=YES;[self musicPlayer].setVolume(0);
+    const bool auditMenuMute=std::getenv("OPENBF42_AUDIT_MENU_MUTE")!=nullptr;
+    frontAuditMuted=YES;
+    if(auditMenuMute)[clientPreferences setBool:YES forKey:@"OpenBF42MenuMusicMuted"]; // Older clients persisted the M shortcut.
+    else [self musicPlayer].setVolume(0);
     auto capture=[&](NSString* label){
         auto path=label.length?[output.stringByDeletingPathExtension stringByAppendingFormat:@"-%@.png",label]:output;
         [self.renderer snapshot:path width:960 height:640];
@@ -1628,12 +1630,13 @@
     };
     const bool startedWithoutWorld=self.renderer->menuOnly;
     [self showStartupMenu];
-    if(std::getenv("OPENBF42_AUDIT_MENU_MUTE")){
+    if(auditMenuMute){
         auto& menu=[self musicPlayer];
-        menu.setVolume(.01f);
         const auto effects=menu.effectsVolume();
+        bf::demand(!frontMenuMusicMuted&&menu.playing(Track::Menu)&&menu.playbackVolume()>0,
+            "A saved mute from an earlier launch silenced the new menu session");
         key(46,@"m");
-        bf::demand(menu.playing(Track::Menu)&&menu.playbackVolume()==0&&[clientPreferences boolForKey:@"OpenBF42MenuMusicMuted"],
+        bf::demand(menu.playing(Track::Menu)&&menu.playbackVolume()==0&&frontMenuMusicMuted,
             "M did not silence the playing menu track");
         key(46,@"m",0,YES);key(46,@"m",NSEventModifierFlagCommand);
         bf::demand(menu.playbackVolume()==0&&menu.effectsVolume()==effects,"Key repeat, command-M or mute changed the wrong audio state");
@@ -1645,8 +1648,8 @@
         bf::demand(frontMusic->playing(Track::Loading)&&frontMusic->playbackVolume()==0,"A new music player lost the mute setting");
         frontLoadActive=YES;key(46,@"m");frontLoadActive=NO;
         bf::demand(frontMusic->playing(Track::Loading)&&std::abs(frontMusic->playbackVolume()-.01f)<.0001f&&
-            ![clientPreferences boolForKey:@"OpenBF42MenuMusicMuted"],"M did not restore the configured volume during loading");
-        std::cout<<"PASS real AudioQueue mute, held M, profile editing, menu-player recreation and unmute during loading\n";
+            !frontMenuMusicMuted,"M did not restore the configured volume during loading");
+        std::cout<<"PASS startup music at configured volume despite legacy mute, M toggle, player recreation and unmute during loading\n";
         return;
     }
     if(startedWithoutWorld){

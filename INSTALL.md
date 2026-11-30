@@ -1,13 +1,19 @@
 # Install OpenBF42 on a Mac
 
-You need an Apple Silicon Mac (M-series) and an installed copy of Battlefield 1942. The app targets macOS 14 or later. Gameplay has been tested on an M3 Max running macOS 27.2.1. Compatibility with macOS 14 is unverified. The download contains the native app. Your installation supplies the game content.
+You need an Apple Silicon Mac (M-series) and your own copy of Battlefield 1942. Setup accepts the Mac game disc image or a game folder from an existing Mac or Windows installation. The app targets macOS 14 or later. Gameplay has been tested on an M3 Max running macOS 27.2.1. Compatibility with macOS 14 is unverified.
 
 ## Game files
 
-1. Download **OpenBF42-Client-193-arm64.zip** from the [release page](https://github.com/Toresu45/openbf42-client/releases/tag/v0.50.45). Double-click it in Finder to extract **OpenBF42 Client.app**.
-2. Create a permanent folder such as **Applications → OpenBF42**. Move the extracted app there before opening it.
-3. Copy the original game's whole **Data** folder alongside the app. If your installation has **Mods** directly in its top-level folder, create **Data** and copy the installed content into it so the original **Mods**, menu and movie directories retain their relative paths.
-4. Put your original **Battlefield 1942.app** or **BF1942.exe** next to **Data**. OpenBF42 reads a small set of numeric settings for AI and weapon recoil from the file on your Mac. Only the native OpenBF42 app runs.
+1. Download **OpenBF42-Client-195-arm64.zip**, double-click it in Finder and move **OpenBF42 Client.app** to a permanent, writable folder, such as **Applications → OpenBF42**. [Download build 195](https://github.com/Toresu45/openbf42-client/releases/download/v0.50.47/OpenBF42-Client-195-arm64.zip)
+2. Open the app. When setup asks where to find Battlefield 1942, choose the option that matches your copy.
+   - **Mac Disc Image…** — select the Mac game disc’s ISO or DMG file. Setup can open the image itself or use it if it is already mounted.
+   - **Installed Game Folder…** — select the folder where Battlefield 1942 is installed on Mac or Windows. For a Windows copy, choose the folder containing `BF1942.exe` and `Mods`.
+3. Wait for **Battlefield 1942 is installed**, then choose **Play** or **Install Mods…**. Setup copies and verifies your game files in `~/Library/Application Support/OpenBF42/Data`. You can eject the disc after installation.
+4. Select or create your player profile. OpenBF42 remembers your profiles in your Mac user account between installations.
+
+### Existing portable installations
+
+If you already keep a working **Data** folder beside the app, replace the app in that same location. OpenBF42 will use those files and skip the import.
 
 With the Mac game, your folder should look as shown below.
 
@@ -23,6 +29,22 @@ OpenBF42/
 ```
 
 With a Windows installation, use its original game executable in place of **Battlefield 1942.app** beside **Data**. Verified inputs include the original PowerPC Mac release, the four-disc Windows release and the official Windows 1.61b patch. The game executable can also live directly inside your personal **Data** folder. For community multiplayer, use game data matching the server's patch and mod.
+
+## Optional mods
+
+Open **OpenBF42 Client → Install Mods**. **Import Folders** accepts one or more unpacked mod folders. Select the directory that directly contains each mod's `init.con`. **Browse Mod Library** accepts a local catalog folder or an HTTPS catalog supplied by the library owner. Choose the mods you want. Setup shows their dependencies and total size, verifies each file, and installs complete folders under the active **Data/Mods**. An interrupted install can be retried. Already installed mods are preserved. Restart and select **Custom Game → Activate**.
+
+A library contains `catalog.json` and the unpacked `Mods/<id>/...` trees. Original RFA archives stay intact. To prepare a library from unpacked folders, use the included source tool, for example:
+
+```sh
+python3 tools/prepare_mod_library.py "$HOME/OpenBF42 Mod Library" /path/to/Mods/DesertCombat /path/to/Mods/DC_Final
+```
+
+For private use, select that folder directly in the installer. To serve a curated collection, publish the same directory layout on storage you control, with the catalog uploaded last. Include only files you have permission to distribute. Keep the commercial game, expansion data and locally imported Battlefield Vietnam assets out of public catalogs.
+
+## Client updates
+
+If you are upgrading from build 193 or earlier, download build 195 manually once and replace the old app. Build 195 checks the OpenBF42 GitHub release feed in the background each time you launch it. You can also use **OpenBF42 Client → Check for Updates**. When a newer build is available, choose **Download Update**, then **Restart and Update**. Setup checks the published SHA-256 digest, application identity, build number and macOS code signature before replacing the app. Data and settings are stored separately. The update requires a writable app location.
 
 ## Optional Desert Combat Neo overlay
 
@@ -44,4 +66,4 @@ shasum -a 256 -c --ignore-missing SHA256SUMS.txt
 - **Online:** Open **Multiplayer → Internet**, select a server and join. Enter your own CD key in the client. Keys are stored locally in an owner-readable file under `~/Library/Application Support/OpenBF42/`.
 - **Mods:** Copy the actual mod folder under `Data/Mods`. Restart the client, select **Custom Game → Activate**, then choose a map for that mod. Some mod maps and behaviors are still incomplete.
 
-If startup reports missing game data, check that **Data** is beside the app and that **Data/Mods/BF1942/Archives** contains the original archives. A second nested **Data** or **Mods** folder prevents discovery. To update, quit the game and replace **OpenBF42 Client.app** in the same folder.
+If setup rejects the source, select the installation containing the original supported executable and `Mods/BF1942/Archives`, or select the Mac disc image itself. The game does not need to stay mounted after a successful import.
