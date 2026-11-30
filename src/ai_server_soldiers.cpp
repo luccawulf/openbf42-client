@@ -56,7 +56,7 @@ AiServerSoldiers::AiServerSoldiers(Vfs& assets,const Terrain& terrain,const Sold
         auto& actor=soldier.state().object;
         const auto attachment=graph.findIndex(*actor.parent);
         if(!attachment)return;
-        auto [entry,inserted]=mountedBindings_.try_emplace(&graph,graph.model,weapons_);
+        auto entry=mountedBindings_.try_emplace(&graph,graph.model,weapons_).first;
         entry->second.update([&](const auto& bone,const auto& target){return body.applyIk(bone,target);},
             graph.index(*owner->controlledObject()),*attachment,phase,actor.worldTransform(),
             [&](size_t n){return graph.nodes[n]->object.worldTransform();},

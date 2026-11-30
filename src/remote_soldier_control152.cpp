@@ -323,17 +323,17 @@ void RemoteActorWorld143::updateMountedHands(ObjectNode& producer,const ObjectAn
     }
 }
 void RemoteActorWorld143::updateSoldierVisual(ObjectNode& node,float seconds){
-        auto* life=soldierLife(node);if(!life)return;
-        if(!life->firstPerson)updateThirdPersonSoldier(node,seconds);
-        if(!(life->stateBits&0x10)||!life->parachute)return;
-        // The canopy can open after first-person view was selected. The
-        // soldier's frame callback refreshes visibility at 0xd49ec.
-        if(life->firstPerson)updateSoldierVisibleSets(node);
-        auto& canopy=*life->parachute;
-        if((canopy.flags&0x2003)==0x2002){
-            auto* part=owner(canopy);
-            if(part->definition()->animated)part->animatedVisualUpdate(seconds);
-        }
+    auto* life=soldierLife(node);if(!life)return;
+    if(!life->firstPerson)updateThirdPersonSoldier(node,seconds);
+    if(!(life->stateBits&0x10)||!life->parachute)return;
+    // The canopy can open after first-person view was selected. The
+    // soldier's frame callback refreshes visibility at 0xd49ec.
+    if(life->firstPerson)updateSoldierVisibleSets(node);
+    auto& canopy=*life->parachute;
+    if((canopy.flags&0x2003)==0x2002){
+        auto* part=owner(canopy);
+        if(part->definition()->animated)part->animatedVisualUpdate(seconds);
+    }
 }
 void RemoteActorWorld143::updateThirdPersonSoldier(ObjectNode& node,float seconds){
     auto* object=owner(node);auto& soldier=*object->soldier();const auto& data=*object->definition()->soldierSkeleton;

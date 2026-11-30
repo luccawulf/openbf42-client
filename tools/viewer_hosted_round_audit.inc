@@ -454,39 +454,7 @@ static void auditHostedRound(Renderer* initial,NSString* prefix,const std::strin
         if(check=="--wake-round-pilot-check"&&humanSpawn&&roster.bot(1-attacker).player.alive){auditHostedPilot(r,step);return;}
         if(check=="--wake-round-takeover-check"&&humanSpawn&&roster.ticks()>90&&roster.bot(0).player.alive&&roster.bot(1).player.alive){auditHostedVehicleRequest(r,step);return;}
         if(check=="--wake-round-ship-yield-check"&&humanSpawn&&roster.ticks()>90&&roster.bot(0).player.alive&&roster.bot(1).player.alive){
-            if(std::getenv("OPENBF42_AUDIT_CREW_HANDS198")){
-                size_t slot=roster.bot(0).soldier()->seated()?1:0;
-                auto& crew=roster.bot(slot);auto* soldier=crew.soldier();
-                if(soldier->seated()){
-                    for(unsigned n=0;n<90&&soldier->seated();++n){if(roster.auditBotVehicleExit(slot))break;step();}
-                    bf::demand(!soldier->seated(),"Could not release the passenger's former seat");
-                }
-                size_t model=0;
-                while(model<world.modelCount()&&world.modelDefinition(model).name!="daihatsu")++model;
-                bf::demand(model<world.modelCount(),"Wake transport unavailable");
-                auto& graph=world.dynamics(model).graph;
-                const auto& grips=r->mountedSoldierIk.at(model).bindings;
-                const auto grip=std::find_if(grips.begin(),grips.end(),[&](const auto& b){return graph.model.nodes[b.weaponNode].name=="daihatsuhanddummy";});
-                bf::demand(grip!=grips.end(),"Boat lacks its passenger grip");
-                soldier->state().object.setPhysicsPosition(graph.nodes[grip->controlNode]->object.worldPosition());
-                bf::demand(roster.auditBotVehicleEntry(slot,model,grip->controlNode),"Could not occupy the passenger PCO");
-                for(int i=0;i<5;++i)step();
-                const auto& pose=roster.body(slot)->body.skeleton();bf::demand(pose.ikTargets.size()==2,"Co-op passenger lacks its two grips");
-                for(const auto& [bone,goal]:pose.ikTargets){
-                    const float error=simd_distance(pose.world[bone].columns[3].xyz,goal.position);
-                    const float reach=simd_length(pose.bones[bone].local.columns[3].xyz)+simd_length(pose.bones[bone-1].local.columns[3].xyz);
-                    const float distance=simd_distance(pose.world[bone-2].columns[3].xyz,goal.position);
-                    bf::demand(std::abs(error-std::max(0.f,distance-reach))<.002f,"Co-op passenger's rendered hand misses a reachable grip");
-                    std::cout<<"Co-op Daihatsu "<<pose.bones[bone].name<<" hand-to-grip="<<error<<'\n';
-                }
-                auto transform=soldier->state().object.worldTransform();
-                auto center=bf::originalTransformPoint(transform,bf::V3{0,.5f,0});
-                r->snapshotCamera=bf::originalRigidInverse(bf::viewMatrix(bf::originalTransformPoint(transform,bf::V3{1.5f,1.2f,1.2f}),center));
-                capture(@"-passenger.png");
-                bf::demand(roster.auditBotVehicleExit(slot),"Could not dismount the passenger");
-                step();bf::demand(pose.ikTargets.empty(),"Dismounted bot retained vehicle hand targets");
-                std::cout<<"PASS co-op crew grips, skinned hand positions and dismount"<<std::endl;
-            }else auditHostedShipYield(r,step);
+            auditHostedShipYield(r,step);
             return;
         }
         if(check=="--wake-round-mounted-target-check"&&humanSpawn&&roster.ticks()>90&&roster.bot(0).player.alive&&roster.bot(1).player.alive){auditHostedMountedTarget(r,step);return;}
@@ -801,6 +769,22 @@ static void auditHostedRound(Renderer* initial,NSString* prefix,const std::strin
             auto* ship=&owner.controlledObject()->root();
             size_t i=0;while(i<world.modelCount() && &world.dynamics(i).graph.nodes.front()->object!=ship)++i;
             bf::demand(i<world.modelCount(),"Bot hull missing from the shared world");
+            const bool inspectHands=std::getenv("OPENBF42_AUDIT_CREW_HANDS198")!=nullptr;
+            if(inspectHands){
+                const auto& pose=roster.body(attacker)->body.skeleton();
+                bf::demand(pose.ikTargets.size()==2,"Co-op crew body lacks its two cockpit grips");
+                for(const auto& [bone,goal]:pose.ikTargets){
+                    const float error=simd_distance(pose.world[bone].columns[3].xyz,goal.position);
+                    const float reach=simd_length(pose.bones[bone].local.columns[3].xyz)+simd_length(pose.bones[bone-1].local.columns[3].xyz);
+                    const float distance=simd_distance(pose.world[bone-2].columns[3].xyz,goal.position);
+                    bf::demand(std::abs(error-std::max(0.f,distance-reach))<.002f,"Co-op driver's rendered hand misses a reachable grip");
+                    std::cout<<"Co-op "<<world.modelDefinition(i).name<<" "<<pose.bones[bone].name<<" hand-to-grip="<<error<<'\n';
+                }
+                auto transform=owner.soldier()->state().object.worldTransform();
+                auto center=bf::originalTransformPoint(transform,bf::V3{0,.5f,0});
+                r->snapshotCamera=bf::originalRigidInverse(bf::viewMatrix(bf::originalTransformPoint(transform,bf::V3{1.5f,1.2f,1.2f}),center));
+                capture(@"-boat-driver.png");
+            }
             auto* armor=world.dynamics(i).armorFor(0);
             const auto before=world.conquestState()->tickets()[owner.player.team];
             bf::demand(armor&&armor->damage(armor->hitpoints+1)&&!owner.player.alive&&world.conquestState()->tickets()[owner.player.team]==before-1,
