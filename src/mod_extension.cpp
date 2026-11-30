@@ -167,6 +167,7 @@ struct Module {
 
 struct ModExtensionRuntime::Impl {
     std::vector<fs::path> localArchives;
+    std::vector<ModMusicTrack> vehiclePlaylist;
     std::vector<std::unique_ptr<Module>> modules;
     std::map<std::string,std::vector<uint8_t>> hudImages;
     std::vector<std::string> diagnostics;
@@ -183,10 +184,56 @@ std::unique_ptr<ModExtensionRuntime> ModExtensionRuntime::load(const fs::path& m
     std::istringstream input(readBounded(manifest,4096));std::string line;
     std::set<std::string> filenames,imageHandles;
     auto result=std::unique_ptr<ModExtensionRuntime>(new ModExtensionRuntime);
-    size_t number=0;bool version=false;
+    size_t number=0;bool version=false,playlistDeclared=false;
     while(std::getline(input,line)){
         ++number;std::istringstream fields(line);std::string key,value,extra;
         if(!(fields>>key)||key[0]=='#')continue;
+        if(version&&key=="optional-local-playlist"){
+            if(playlistDeclared||!(fields>>value)||fields>>extra)
+                throw std::runtime_error("invalid optional playlist declaration in "+manifest.string());
+            playlistDeclared=true;
+            const fs::path relative(value);
+            if(relative.is_absolute()||relative.extension()!=".tsv"||value.size()>160||
+               value.find("..")!=value.npos||value.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./-")!=value.npos)
+                throw std::runtime_error("invalid optional playlist path: "+value);
+            try{
+                auto parent=directory;
+                for(const auto& part:relative.parent_path()){
+                    parent/=part;
+                    if(fs::is_symlink(fs::symlink_status(parent)))throw std::runtime_error("symlink in playlist path");
+                }
+                const auto path=directory/relative;
+                if(!fs::exists(fs::symlink_status(path)))continue;
+                std::istringstream list(readBounded(path,8192));
+                std::vector<ModMusicTrack> tracks;
+                std::string row;
+                while(std::getline(list,row)){
+                    if(!row.empty()&&row.back()=='\r')row.pop_back();
+                    if(row.empty())continue;
+                    const auto tab=row.find('\t');
+                    if(tab==row.npos||!tab||tab>140||tracks.size()>=26)
+                        throw std::runtime_error("expected one title and WAV filename per letter");
+                    auto title=row.substr(0,tab),file=row.substr(tab+1);
+                    if(std::any_of(title.begin(),title.end(),[](unsigned char c){return c<32||c==127;})||
+                       file.size()<5||file.size()>96||file.find("..")!=file.npos||fs::path(file).extension()!=".wav"||
+                       file.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-. ")!=file.npos)
+                        throw std::runtime_error("invalid playlist title or WAV filename");
+                    auto label=JSStringCreateWithUTF8CString(title.c_str());
+                    if(!label)throw std::runtime_error("invalid UTF-8 in playlist title");
+                    char encoded[141]{};
+                    const size_t length=JSStringGetUTF8CString(label,encoded,sizeof(encoded));
+                    JSStringRelease(label);
+                    if(length!=title.size()+1||title!=encoded)throw std::runtime_error("invalid UTF-8 in playlist title");
+                    const auto wave=parent/file;
+                    if(!fs::is_regular_file(fs::symlink_status(wave)))throw std::runtime_error("missing local WAV: "+file);
+                    tracks.push_back({std::move(title),wave});
+                }
+                result->impl_->vehiclePlaylist=std::move(tracks);
+            }catch(const std::exception& error){
+                result->impl_->diagnostics.push_back("Optional vehicle playlist: "+std::string(error.what()));
+            }
+            continue;
+        }
         if(version&&key=="optional-local-archive"){
             if(!(fields>>value)||fields>>extra||value.size()<5||value.size()>80||value.substr(value.size()-4)!=".rfa"||
                 value.find("..")!=value.npos||value.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.")!=value.npos)
@@ -237,6 +284,7 @@ std::unique_ptr<ModExtensionRuntime> ModExtensionRuntime::load(const fs::path& m
     return result;
 }
 const std::vector<fs::path>& ModExtensionRuntime::localArchives()const{return impl_->localArchives;}
+const std::vector<ModMusicTrack>& ModExtensionRuntime::vehiclePlaylist()const{return impl_->vehiclePlaylist;}
 const std::map<std::string,std::vector<uint8_t>>& ModExtensionRuntime::hudImages()const{return impl_->hudImages;}
 bool ModExtensionRuntime::handles(const std::string& hook)const{
     std::lock_guard guard(impl_->lock);

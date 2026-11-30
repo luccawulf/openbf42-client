@@ -48,6 +48,23 @@ AiServerSoldiers::AiServerSoldiers(Vfs& assets,const Terrain& terrain,const Sold
         time_(services.time),path_(path),actors(assets,terrain,scene_,contacts_.materials,damage_,ids),
         soldiers(live,templates_,path,aiKits,hand_,std::move(services)){
     declarationIssues_=loadAiObjectDeclarations(assets,templates_,&weaponTemplates_);
+    actors.mountedPose=[this](int id,SoldierPreview& soldier,SoldierBodyPose& body,MountedSoldierIkBindings::Phase phase){
+        auto* owner=players_.find(id);
+        if(!owner||owner->soldier()!=&soldier||!owner->controlledObject())return;
+        auto* vehicleOwner=vehicle(*owner->controlledObject());if(!vehicleOwner)return;
+        const auto& graph=vehicleOwner->graph();
+        auto& actor=soldier.state().object;
+        const auto attachment=graph.findIndex(*actor.parent);
+        if(!attachment)return;
+        auto [entry,inserted]=mountedBindings_.try_emplace(&graph,graph.model,weapons_);
+        entry->second.update([&](const auto& bone,const auto& target){return body.applyIk(bone,target);},
+            graph.index(*owner->controlledObject()),*attachment,phase,actor.worldTransform(),
+            [&](size_t n){return graph.nodes[n]->object.worldTransform();},
+            [&](size_t n){
+                for(auto* part=&graph.nodes[n]->object;part;part=part->parent)if(part->flags&1)return false;
+                return true;
+            });
+    };
     kits_.configureWeapons(weapons_,word,time_,&random,&ids);
     kits_.configureSoldierInventory(inventory_,assets.text("objects/soldiers/common/commonsoldierdata.inc"));
     kits_.soldierItemCreated=[this](HandWeaponState& item){return bool(hand_.initialize(item));};
@@ -104,6 +121,7 @@ AiServerVehiclePositions* AiServerSoldiers::initializeVehicleIfPresent(AiServerP
     return record;
 }
 void AiServerSoldiers::removeVehicle(VehicleCollisionGraph& graph){
+    mountedBindings_.erase(&graph);
     auto* owner=vehicle(graph.nodes.front()->object);
     if(!owner)return;
     auto i=std::find_if(vehicles_.begin(),vehicles_.end(),[owner](const auto& v){return v.get()==owner;});

@@ -4,7 +4,7 @@
 
 Play **Battlefield 1942** natively on an Apple Silicon Mac. OpenBF42 uses Metal and loads maps, vehicles, sounds and menus from your own copy of the game. You can play co-op with bots, join existing legacy servers and use legacy mods.
 
-**[Download the Apple Silicon app](https://github.com/Toresu45/openbf42-client/releases/download/v0.50.48/OpenBF42-Client-196-arm64.zip)** · [Installation guide](INSTALL.md) · [Release notes](https://github.com/Toresu45/openbf42-client/releases/tag/v0.50.48)
+**[Download the Apple Silicon app](https://github.com/Toresu45/openbf42-client/releases/download/v0.50.50/OpenBF42-Client-198-arm64.zip)** · [Installation guide](INSTALL.md) · [Release notes](https://github.com/Toresu45/openbf42-client/releases/tag/v0.50.50)
 
 ## Install and play
 
@@ -46,6 +46,8 @@ The optional **Game → Use Radio Wheel** setting lets you hold **Q** to call fo
 When playing in widescreen, the minimap and health/ammo bars, etc., are shifted to the edges of the display.
 
 Press "M" in the menus to mute menu music.
+
+The optional Desert Combat Neo download adds a playable Desert Shield variant with an armed Huey, plus an in-vehicle music selector. Import the helicopter and recordings from your own Battlefield Vietnam installation. [Neo setup](INSTALL.md#optional-desert-combat-neo-overlay)
 
 ## Reporting Problems
 

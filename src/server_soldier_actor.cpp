@@ -55,8 +55,15 @@ std::unique_ptr<SoldierPreview> ServerSoldierActors::create(const IndependentSol
     actor->setFirstPersonAnimation(false);
     auto life=std::make_unique<Life>(ids_,assets_,*actor,it->second,animations_.definitions,nextVariant_);
     const auto model=life->body;
-    actor->observeBodyVisual([s=actor.get(),model](float dt,const AnimationRandom&){
+    actor->observeBodyVisual([this,s=actor.get(),model,id=request.playerId,seat=uint64_t(0),clear=uint64_t(0)](float dt,const AnimationRandom&) mutable {
+        if(seat!=s->seatAnimationSerial()){
+            seat=s->seatAnimationSerial();model->body.setPelvisDisabled(s->pelvisAnimationDisabled());
+        }
+        if(clear!=s->ikClearSerial()){clear=s->ikClearSerial();model->body.clearAllIk();}
+        const bool mounted=s->seated()&&!s->dead()&&mountedPose;
+        if(mounted)mountedPose(id,*s,model->body,MountedSoldierIkBindings::Phase::BeforeBody);
         model->updateBody(*s->lowerAnimation(),*s->upperAnimation(),{s->look(),s->state().support.flags,dt,false},s->overlayAnimation());
+        if(mounted)mountedPose(id,*s,model->body,MountedSoldierIkBindings::Phase::AfterBody);
     });
     actor->observeBoundVisual([s=actor.get(),model](float dt,const AnimationRandom& random){
         model->updateBound(dt,0,s->seated(),random);

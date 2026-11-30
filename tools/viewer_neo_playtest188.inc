@@ -37,6 +37,7 @@ if(const char* requestedAircraft=std::getenv("OPENBF42_AUDIT_FLIGHT_HUD188")){
         "Hosted player did not enter the aircraft pilot seat");
     const auto start=flight.graph.nodes.front()->object.worldTransform();
     compare(@"pilot-level");
+#include "viewer_vehicle_radio_check.inc"
     if(const char* expected=std::getenv("OPENBF42_AUDIT_PILOT_GEAR190")){
         const bool fixed=std::string(expected)=="fixed";
         auto sendG=[&](NSEventType type,BOOL repeat=NO){
@@ -124,6 +125,57 @@ if(const char* requestedAircraft=std::getenv("OPENBF42_AUDIT_FLIGHT_HUD188")){
         "Hosted flight did not reach a measurable bank under pilot input");
     bf::demand(!std::getenv("OPENBF42_AUDIT_AIRWASH193"),"Low powered aircraft produced too few visible wash particles");
     compare(@"pilot-bank");
+    auto checkPilotRound=[&](const char* requested,bool alternate){
+        if(!requested)return;
+        const auto before=world.weaponShots();
+        auto& projectiles=world.weaponProjectiles();
+        const auto expected=bf::canonical(requested);
+        uint64_t identity=0;bf::V3 muzzle{};
+        const auto notify=projectiles.aiFired;
+        projectiles.aiFired=[&](const auto& shot){
+            if(notify)notify(shot);
+            if(!identity&&shot.firingPlayer==world.playerState().id&&bf::canonical(shot.definition->name)==expected){
+                identity=shot.identity;muzzle=shot.object->worldPosition();
+            }
+        };
+        bf::JeepLiveInput trigger;trigger.aircraft.throttle=1;
+        trigger.fire=!alternate;trigger.altFire=alternate;
+        try{
+            for(int tick=0;tick<45&&!identity;++tick)step(trigger);
+        }catch(...){projectiles.aiFired=notify;throw;}
+        projectiles.aiFired=notify;
+        const auto rule=projectiles.modWeaponLockRules?projectiles.modWeaponLockRules(expected,bf::ModWeaponStation::Aircraft):std::nullopt;
+        if(rule&&rule->requireLockToFire){
+            bf::demand(!world.modWeaponLock().acquired&&!identity&&world.weaponShots()==before,
+                "Unopposed aircraft launched a missile that requires a lock");
+            std::cout<<"PASS pilot held fire without a lock and kept "<<expected<<" on its rack"<<std::endl;
+            return;
+        }
+        bf::demand(identity&&world.weaponShots()>before,("Pilot did not launch "+expected).c_str());
+        bf::JeepLiveInput coast;coast.aircraft.throttle=1;
+        float distance=0;
+        for(int tick=0;tick<15&&distance<1;++tick){
+            step(coast);
+            for(const auto& visual:world.projectileVisuals())if(visual.owner==identity)
+                distance=simd_length(visual.world.columns[3].xyz-muzzle);
+        }
+        bf::demand(distance>=1,("No moving visible projectile for "+expected).c_str());
+        std::cout<<"PASS pilot "<<(alternate?"alternate":"primary")<<" launched "<<expected
+            <<" and its rendered projectile moved "<<distance<<" world units"<<std::endl;
+    };
+    checkPilotRound(std::getenv("OPENBF42_AUDIT_PILOT_PRIMARY_ROUND"),false);
+    checkPilotRound(std::getenv("OPENBF42_AUDIT_PILOT_ALTERNATE_ROUND"),true);
+    if(std::getenv("OPENBF42_AUDIT_PILOT_PRIMARY_ROUND")){
+        world.selectCamera(bf::VehicleCameraCommand::Chase);
+        step({});
+        const auto hull=world.modelWorld(model,0);
+        const auto eye=bf::originalTransformPoint(hull,{14,6,17});
+        const auto target=bf::originalTransformPoint(hull,{0,1,0});
+        active->snapshotCamera=bf::originalRigidInverse(bf::viewMatrix(eye,target));
+        image(@"external-flight");
+        active->snapshotCamera.reset();
+        world.selectCamera(bf::VehicleCameraCommand::Cockpit);
+    }
     if(std::getenv("OPENBF42_AUDIT_AIRCRAFT_CREW188")){
         bf::JeepLiveInput number;number.seat=2;step(number);
         bf::demand(world.drivenModel()==model&&world.occupiedControlNode()&&*world.occupiedControlNode()!=0,

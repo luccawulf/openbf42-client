@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "jeep_live.hpp"
 #include "mod_weapon_lock.hpp"
+#include "land_sea_controls.hpp"
 #include "emitted_object_world.hpp"
 #include "particle_effects.hpp"
 #include "ai_server_spawn_selection.hpp"
@@ -558,6 +559,7 @@ struct JeepLiveWorld::Weapons {
     void updateIndependentHandFire(SoldierPlayerOwner& owner,bool released) {
         auto& h=owner.hand;if(!h.inventory||!owner.soldier())return;
         auto* item=h.inventory->selectedItem();if(!item||!item->enabled())return;
+        if(!modShotAllowed(owner,item,item->firearms().definition(),ModWeaponStation::Hand))return;
         auto& soldier=*owner.soldier();auto context=independentHandContext(owner);
         const float beforeFire=item->firearms().fireRemaining(),beforeHeat=item->firearms().overheatRemaining();
         const auto beforeSerial=item->firearms().fireSerial();
@@ -620,6 +622,7 @@ struct JeepLiveWorld::Weapons {
     void updateHandFire(bool released) {
         if(!inventory||!world.currentSoldier)return;
         auto* item=inventory->selectedItem();if(!item||!item->enabled())return;
+        if(!modShotAllowed(world.localPlayerOwner(),item,item->firearms().definition(),ModWeaponStation::Hand))return;
         auto& soldier=*world.currentSoldier;auto context=handContext();
         const float beforeFire=item->firearms().fireRemaining(),beforeHeat=item->firearms().overheatRemaining();
         const auto beforeSerial=item->firearms().fireSerial();
@@ -700,7 +703,7 @@ struct JeepLiveWorld::Weapons {
         // GameServer::checkPlayerTriggers0x3f63e0: primary6, alternate7,
         // pickup, reload9, then numbered item messages10..17. In particular,
         // primary targets the previously equipped item on a selection tick.
-        if(in.fire) {
+        if(in.fire&&(!item||modShotAllowed(world.localPlayerOwner(),item,item->firearms().definition(),ModWeaponStation::Hand))) {
             recovery.beginMessage();
             item=inventory->selectedItem();
             if(item&&item->enabled()) {
@@ -743,7 +746,11 @@ struct JeepLiveWorld::Weapons {
                 // repeatedly swapping the pack and detonator.
                 const bool special=item->ready()&&
                     (canonical(presentedItem)=="exppack"||canonical(presentedItem)=="detonator");
-                if(!special){auto context=handContext();item->alternateFire(true,true,&context);}
+                if(!special){
+                    auto context=handContext();item->alternateFire(true,true,&context);
+                    if(const auto rule=lockRules(item->firearms().definition().projectile,ModWeaponStation::Hand);
+                       rule&&rule->requireScope&&item->zoom().savedFieldOfView()<=0)modLocks.erase(world.player.id);
+                }
                 else if(item->canChange(recoil.remaining)){
                     const int target=canonical(presentedItem)=="exppack"?11:4;
                     inventory->select(target,lower,simulationTime(),recoil.remaining);
@@ -765,6 +772,12 @@ struct JeepLiveWorld::Weapons {
         const auto& definition=m.state.definition();
         uint32_t priorReload=m.state.reloadSerial();if(reload)m.state.reload();
         bool held=shooter&&(definition.input=="c_pifire"?primary:definition.input=="c_pialtfire"?alternate:false);
+        const bool allowed=!(held||fromUpdate)||!shooter||!projectiles.modWeaponLockRules||
+            modShotAllowed(*shooter,&body.graph.nodes.at(station)->object,definition,mountedStation(body));
+        if(!allowed){
+            if(definition.input=="c_pifire")primary=false;else alternate=false;
+            held=false;
+        }
         float priorFire=m.state.fireRemaining(),priorOverheat=m.state.overheatRemaining();
         VehicleWeaponFireContext context;context.inputIndex=index.value_or(0);
         const auto& rootTemplate=body.graph.model.nodes.front();
@@ -819,7 +832,7 @@ struct JeepLiveWorld::Weapons {
         if(shooter&&m.delayedShooter==shooter){m.delayedCamera=camera;m.delayedInputIndex=index;}
         // PCO input forwards both message channels in order. The firearm
         // records each timestamp even when setInputFire selects the other.
-        if(fromUpdate)m.state.fireFromUpdate(pose,body.body.linear.velocity,body.parameters.gravity,30,&context);
+        if(fromUpdate){if(allowed)m.state.fireFromUpdate(pose,body.body.linear.velocity,body.parameters.gravity,30,&context);}
         else {
             if(shooter&&primary)m.state.triggerMessage(false,pose,body.body.linear.velocity,body.parameters.gravity,30,&context);
             if(shooter&&alternate)m.state.triggerMessage(true,pose,body.body.linear.velocity,body.parameters.gravity,30,&context);
@@ -1347,7 +1360,7 @@ void JeepLiveWorld::prepareIndependentWeaponInput(SoldierPlayerOwner& owner,Sold
     auto* item=h.inventory->selectedItem();
     weapons->presentIndependentHandItem(owner);
     if(!item->enabled())item->enable(gameTime);h.wasActive=true;
-    soldier.setItemReady(item->ready());input.fire=input.fire&&item->animationReady();input.alternateFire=false;
+    soldier.setItemReady(item->ready());input.fire=input.fire&&item->animationReady()&&weapons->modShotAllowed(owner,item,item->firearms().definition(),ModWeaponStation::Hand);input.alternateFire=false;
     const auto recoil=h.recoil.sample(item->definition().poseDeviation.at(soldier.pose()));input.recoilX=recoil[0];input.recoilY=recoil[1];
     if(item->definition().changeWeaponWhenEmpty&&item->firearms().totalAmmo()==0){
         h.inventory->selectBestLoaded(soldier.lowerAnimation()->flags(),gameTime,h.recoil.remaining);
@@ -1366,6 +1379,13 @@ void JeepLiveWorld::fireIndependentHand(SoldierPlayerOwner& owner,bool pressed,s
     if(actor.dead()||(actor.lowerAnimation()->flags()&2)||!item||!item->enabled())return;
     if(pressed)actor.recoveryState().beginMessage();
     auto& state=item->firearms();
+    if(pressed){
+        auto& host=weapons->hostedKitWorld?*weapons->hostedKitWorld:*weapons;
+        const auto rule=host.lockRules(state.definition().projectile,ModWeaponStation::Hand);
+        if(rule&&rule->requireScope&&item->definition().zoom.useScope&&item->zoom().savedFieldOfView()<=0)
+            item->alternateFire(true,true,nullptr);
+        pressed=host.modShotAllowed(owner,item,state.definition(),ModWeaponStation::Hand);
+    }
     const auto held=item->objectPose().worldTransform();
     hand.world=held;
     auto& sound=*hand.sounds.at(hand.inventory->selectedIndex());
@@ -1446,7 +1466,7 @@ void JeepLiveWorld::prepareSoldierWeaponInput(SoldierPreviewInput& input,bool fi
     prepareWornEquipment(*weapons->inventory,*currentSoldier,input);
     auto* item=weapons->inventory->selectedItem();
     currentSoldier->setItemReady(item&&item->ready());
-    input.fire=fire&&item&&item->animationReady();
+    input.fire=fire&&item&&item->animationReady()&&weapons->modShotAllowed(localPlayerOwner(),item,item->firearms().definition(),ModWeaponStation::Hand);
     // BFSoldier0xd7b4c..d7b70 retains alternate channel23 only while the
     // original alternate-animation predicate is true. Raw message7 has
     // already reached the weapon before ordinary update, independently.

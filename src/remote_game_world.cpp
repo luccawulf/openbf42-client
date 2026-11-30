@@ -1630,10 +1630,7 @@ M4 RemoteGameWorld::displayTransform(ObjectNode& object)const{
 RemoteInfantryView RemoteGameWorld::updateLocalInfantryView(float seconds){
     if(impl_->actors)impl_->actors->weaponSelection.update(seconds);
     if(impl_->settings.presentationTime)impl_->renderTime=impl_->settings.presentationTime();
-    if(impl_->actors){
-        impl_->actors->updateThirdPersonSoldiers(seconds);
-        impl_->actors->updateAnimatedWorldMeshes(seconds);
-    }
+    if(impl_->actors)impl_->actors->updateWorldVisuals(seconds);
     auto* local=localPlayer();
     if(!local||!impl_->actors)return {};
     const auto& control=local->controlState();

@@ -41,6 +41,8 @@ class RemoteActorWorld143 {
     void selectBestLoadedWeapon(ObjectNode&);
     void updateSoldierVisibleSets(ObjectNode&);
     void updateThirdPersonSoldier(ObjectNode&,float);
+    void updateSoldierVisual(ObjectNode&,float);
+    void updateMountedHands(ObjectNode&,const ObjectAnimatedTemplate150&);
     void updateHeldModel(ObjectNode&,const SkeletalPose&,float);
     bool useResourceTool(ObjectNode&,const ObjectTemplateDeclaration&);
     bool enableHandItem(ObjectNode&,bool);
@@ -102,8 +104,7 @@ public:
         const std::function<simd::float4x4(ObjectNode&)>& displayed={})const;
     void soldierEntry(ObjectNode&,PlayerConstruction&);
     void mountStationObject(ObjectNode& station,ObjectNode& previous);
-    void updateThirdPersonSoldiers(float seconds);
-    void updateAnimatedWorldMeshes(float seconds);
+    void updateWorldVisuals(float seconds);
     simd::float3 physicsWind()const{return runtime_.physicsWind();}
     void updateAircraftParts(float,ObjectNode* separatelySimulated=nullptr);
     void updateLandingGear(ObjectNode&,ObjectSimpleOwner136&,float);

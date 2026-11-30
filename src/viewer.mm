@@ -44,6 +44,7 @@ static bf::SystemExactTime clientSystemClock(bf::nativeAiPerformanceCounter());
 #include "menu_edit.hpp"
 #include "ingame_chat.hpp"
 #include "front_music.hpp"
+#include "vehicle_music_player.hpp"
 #include "game_mods.hpp"
 #include "mod_extension.hpp"
 #include "mod_lock_feedback.hpp"
@@ -543,6 +544,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     std::shared_ptr<bf::Vfs> levelAssetsOwner; // Selected levels outlive all lazy readers.
     std::optional<bf::GameModActivation> gameMod;
     std::unique_ptr<bf::ModExtensionRuntime> modExtensions;
+    bf::VehicleMusicPlayer vehicleMusic;
     bf::ModLockFeedback lockFeedback;
     float yaw, pitch, distance, extent, sea;
     bool walking;
@@ -856,6 +858,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
 - (void)stepInfantryEncounter;
 - (bf::M4)infantryCamera;
 - (void)updateMovement;
+- (void)updateVehicleMusicOwner;
 - (void)sampleRadioInput;
 - (void)deliverRadioMessage:(unsigned)message;
 - (void)submitRemoteRadio:(const bf::net::ServerRadioMessageEvent&)event;
@@ -2143,8 +2146,8 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         };
     }
     if(modExtensions&&modExtensions->handles("weaponLock")){
-        jeepWorld->weaponProjectiles().modWeaponLockRules=[runtime=modExtensions.get()](const std::string& projectile){
-            return bf::localModWeaponLockRules(*runtime,projectile);
+        jeepWorld->weaponProjectiles().modWeaponLockRules=[runtime=modExtensions.get()](const std::string& projectile,bf::ModWeaponStation station){
+            return bf::localModWeaponLockRules(*runtime,projectile,station);
         };
     }
     if(modExtensions&&modExtensions->handles("itemDeploy")){
@@ -2311,6 +2314,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     if(vehicleAudio)try{vehicleAudio->reset();}catch(const std::exception& e){audioProblem=e.what();vehicleAudio.reset();}
 }
 - (void)unloadLocalRound {
+    vehicleMusic.updateVehicle({});
     [self clearWakeRoster];
     [self resetVehicleAudio];
     retainedSoldierDraws.clear();
@@ -3129,6 +3133,9 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         auto board=[self scoreboardFrame];frame.draws.insert(frame.draws.end(),board.draws.begin(),board.draws.end());
     }
     paintFrame(frame);
+    if(vehicleMusic.visible()&&modExtensions&&!spawnMenu.visible&&!scoreboardHeld){
+#include "client_vehicle_music_hud.inc"
+    }
     if(radioWheel.open)paintFrame(radioWheel.paint(radioControls,[self radioContext],radioWheelFont));
     if(spawnMenu.visible)paintMenuPointer();
 }
@@ -3466,7 +3473,18 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     }
     std::cerr<<reason.UTF8String<<std::endl;
 }
+- (void)updateVehicleMusicOwner {
+    if(!modExtensions||modExtensions->vehiclePlaylist().empty())return;
+    std::optional<size_t> current;
+    if(jeepWorld&&jeepWorld->playerState().alive&&!spawnMenu.visible&&
+       (!jeepWorld->conquestState()||jeepWorld->conquestState()->playing())){
+        current=jeepWorld->drivenModel();
+        if(current&&jeepWorld->isGuidedVehicle(*current))current.reset();
+    }
+    vehicleMusic.updateVehicle(current);
+}
 - (void)updateMovement {
+    [self updateVehicleMusicOwner];
     auto now=std::chrono::steady_clock::now();double dt=std::chrono::duration<double>(now-previous).count();previous=now;
     cameraFrameSeconds=0;
     waterScroll.advance(float(dt),waterAppearance);surfaceState.x+=float(dt);
@@ -3559,7 +3577,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
                         sample.soldier.walk=false;
                     }
                 }
-                sample.use=keys.count(14)!=0;sample.pickup=keys.count(5)!=0;
+                sample.use=!vehicleMusic.visible()&&keys.count(14)!=0;sample.pickup=keys.count(5)!=0;
                 devicePresses.clear();
                 if(ingameChat.active())bf::originalChatLiveInput(sample,ingameChat.openingThrottle());
                 return sample;
@@ -4761,6 +4779,7 @@ struct FrontRemoteLoadResult {
     Renderer* frontNext;
     BOOL mouseCaptureRequested,ignoreAcquireMotion;
     unsigned radioActivationKey;
+    std::set<unsigned short> vehicleMusicKeys;
     BOOL menuCursorBlank;
     NSTrackingArea* menuCursorTracking;
     unsigned cursorAuditHiddenLoadFrames;
@@ -5024,6 +5043,8 @@ static NSURL* onlineMovementDirectory(){
 - (void)clearHeldInput {
     heldBindings.clear();heldContext.clear();
     if(!self.renderer)return;
+    self.renderer->vehicleMusic.close();
+    vehicleMusicKeys.clear();
     self.renderer->radioWheel.open=false;radioActivationKey=0;
     self.renderer->hardwareInputs=false;self.renderer->deviceHeld.clear();self.renderer->devicePresses.clear();self.renderer->remoteMouseDelta={};
     self.renderer->keys.clear();self.renderer->jumpRequested=false;self.renderer->pendingControls={};self.renderer->pendingSeat=0;self.renderer->pendingItemScroll=0;self.renderer->player.resetMotion();
@@ -5208,7 +5229,46 @@ static NSURL* onlineMovementDirectory(){
         return;
     }
 }
+- (BOOL)handleVehicleMusicKey:(NSEvent*)event {
+    if(vehicleMusicKeys.count(event.keyCode))return YES;
+    auto* r=self.renderer;
+    if(!r->modExtensions||r->modExtensions->vehiclePlaylist().empty()||r->radioWheel.open)return NO;
+    auto& player=r->vehicleMusic;
+    if(!player.visible()&&(event.keyCode!=29||
+       (event.modifierFlags&(NSEventModifierFlagCommand|NSEventModifierFlagControl|NSEventModifierFlagOption))))return NO;
+    [r updateVehicleMusicOwner];
+    if(!player.available())return NO;
+    const auto token=bf::frontMacKey(event.keyCode);
+    // A selector-owned key must also leave the held/pending simulation inputs.
+    // The player may already be holding it when opening the list or changing focus.
+    r->devicePresses.erase(token);
+    r->deviceHeld.erase(token);
+    if(heldBindings.erase(token))[self updateBoundHolds];
+    vehicleMusicKeys.insert(event.keyCode);
+    if(event.isARepeat)return YES;
+    if(event.keyCode==29)player.toggle(); // The BFV Common control map binds the top-row zero.
+    else if(event.keyCode==53)player.close();
+    else if(event.keyCode==51)player.stop();
+    else{
+        NSString* letter=event.charactersIgnoringModifiers.uppercaseString;
+        unichar c=letter.length==1?[letter characterAtIndex:0]:0;
+        // An input method or a held flight modifier may deliver a non-letter.
+        // Use the same physical letter as the control bindings in that case.
+        if(c<'A'||c>'Z'){
+            if(token.size()!=7||token.compare(0,6,"IDKey_")!=0||token[6]<'A'||token[6]>'Z')return YES;
+            c=token[6];
+        }
+        const size_t index=c-'A';
+        const auto& tracks=r->modExtensions->vehiclePlaylist();
+        if(index<tracks.size()){
+            player.setGain([self musicPlayer].configuredMusicVolume());
+            if(!player.play(index,tracks))self.window.subtitle=@"Could not play the selected vehicle radio track.";
+        }
+    }
+    return YES;
+}
 - (void)keyUp:(NSEvent*)e {
+    if(vehicleMusicKeys.erase(e.keyCode))return;
     if(!frontMenu&&radioActivationKey&&e.keyCode+1==radioActivationKey){
         radioActivationKey=0;self.renderer->radioWheel.open=false;return;
     }
@@ -5240,6 +5300,7 @@ static NSURL* onlineMovementDirectory(){
         return;
     }
     if(self.renderer->radioWheel.open&&e.keyCode==53){self.renderer->radioWheel.open=false;return;}
+    if(!self.renderer->ingameChat.active()&&[self handleVehicleMusicKey:e])return;
     if([self handleChatKey:e]){self.renderer->radioWheel.open=false;return;}
     if(self.renderer->radioWheel.enabled&&e.keyCode==[self radioWheelKeyCode]&&
        !(e.modifierFlags&(NSEventModifierFlagCommand|NSEventModifierFlagControl|NSEventModifierFlagOption))&&

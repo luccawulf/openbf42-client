@@ -16,7 +16,12 @@ struct ModProjectileProfile {
     std::optional<uint32_t> shooterRoot,targetId;
     std::string impactProfile;
 };
-struct ModWeaponLockRules {float seconds=0,screenRadius=0,rangeScale=1;};
+enum class ModWeaponStation { Hand, Aircraft, Other };
+struct ModWeaponLockRules {
+    float seconds=0,screenRadius=0,rangeScale=1;
+    bool requireScope=false,requireLockToFire=false;
+    std::string lifetimeProjectile;
+};
 struct ModWeaponLock {
     bool equipped=false,acquired=false;
     float progress=0;
@@ -89,7 +94,7 @@ public:
     // A local mod can select BFV's game-object behavior at birth. All candidates
     // originate in the current host's vehicle world and use its live game poses.
     std::function<std::vector<ModRunningEngine>()> modRunningEngines;
-    std::function<std::optional<ModWeaponLockRules>(const std::string&)> modWeaponLockRules;
+    std::function<std::optional<ModWeaponLockRules>(const std::string&,ModWeaponStation)> modWeaponLockRules;
     std::function<void(ModProjectileProfile&,int,const VehicleWeaponShot&)> bindModLaunch;
     static void updateModControlledPco(VehicleDynamics&,const ModProjectileProfile&,const std::vector<ModRunningEngine>&);
     // BasicPhysicsSystem constructor wind is zero; the shared provider can

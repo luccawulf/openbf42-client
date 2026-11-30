@@ -340,6 +340,7 @@ float FrontMusic::playbackVolume()const{
     return gain;
 }
 float FrontMusic::effectsVolume()const{return impl_->master;}
+float FrontMusic::configuredMusicVolume()const{return impl_->enabled?impl_->volume:0.f;}
 const ObjectSoundLanguageOptions& FrontMusic::soundLanguageOptions()const{return impl_->language;}
 std::string FrontMusic::lastError()const{
     std::lock_guard<std::mutex> lock(impl_->errorMutex);return impl_->error;

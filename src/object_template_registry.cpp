@@ -482,7 +482,11 @@ AiStartupCommandResult ObjectTemplateRegistry::dispatchImpl(const AiStartupComma
                     const auto axes=originalConsoleReusedFloatComponents<3>(argument,"addSkeletonIK");
                     return simd::float3{axes[0],axes[1],axes[2]};
                 };
-                animated.skeletonIK.push_back({bone,vec(args[1]),vec(args[2]),int(active_->children.size())-1,{},c.source.file,c.source.line});
+                auto existing=std::find_if(animated.skeletonIK.begin(),animated.skeletonIK.end(),
+                    [&](const auto& grip){return canonical(grip.bone)==canonical(bone);});
+                if(existing==animated.skeletonIK.end())
+                    animated.skeletonIK.push_back({bone,vec(args[1]),vec(args[2]),int(active_->children.size())-1,{},c.source.file,c.source.line});
+                else{existing->position=vec(args[1]);existing->rotation=vec(args[2]);}
             }
             active_->propertySources[property]=c.source;
             return {AiStartupCommandStatus::Applied,{}};

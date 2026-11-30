@@ -6,6 +6,7 @@
 #include "player_control_transition.hpp"
 #include "ai_player_owner.hpp"
 #include "soldier_body_presentation.hpp"
+#include "soldier_mounted_ik.hpp"
 
 namespace bf {
 // Per-level resources and per-life objects for the server's remote infantry.
@@ -34,6 +35,7 @@ class ServerSoldierActors {
     unsigned nextVariant_=0;
     std::map<ObjectNode*,std::unique_ptr<Life>> lives_;
 public:
+    std::function<void(int,SoldierPreview&,SoldierBodyPose&,MountedSoldierIkBindings::Phase)> mountedPose;
     ServerSoldierActors(Vfs&,const Terrain&,const Scene&,const ContactMaterials&,const DamageMaterials&,
         ObjectIdentityRegistry&);
     ~ServerSoldierActors();

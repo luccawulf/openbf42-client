@@ -30,6 +30,18 @@ if(const char* launcher=std::getenv("OPENBF42_AUDIT_COOP_HOMING189")){
     const bool checkLock=std::getenv("OPENBF42_AUDIT_WEAPON_LOCK190")!=nullptr;
     const char* pilot=std::getenv("OPENBF42_AUDIT_LOCK_PILOT190");
     active->gameplayMap.fullscreen=false;active->spawnMenu.activate(false);active->spawnMenu.visible=false;
+    const auto handRule=projectiles.modWeaponLockRules?projectiles.modWeaponLockRules(round,bf::ModWeaponStation::Hand):std::nullopt;
+    if(!pilot&&handRule&&handRule->requireScope){
+        const auto ammo=item->firearms().totalAmmo();
+        const auto serial=item->firearms().fireSerial();
+        bf::JeepLiveInput hip;hip.fire=true;hip.soldier.fire=true;
+        for(int i=0;i<12;++i)step(hip);
+        bf::demand(!item->zoom().zoomed()&&!world.modWeaponLock().equipped&&
+            item->firearms().totalAmmo()==ammo&&item->firearms().fireSerial()==serial,"Hip-fired shoulder missile");
+        bf::JeepLiveInput raise;raise.altFire=true;step(raise);step({});
+        bf::demand(item->zoom().zoomed()&&world.soldierZoomView()->scopeVisible,"Right-click did not raise the original scope");
+        std::cout<<"PASS unscoped shoulder launcher refused fire; actual scope raised"<<std::endl;
+    }
     if(pilot){
         bool entered=false;
         for(size_t own=0;own<world.modelCount()&&!entered;++own){
@@ -37,11 +49,21 @@ if(const char* launcher=std::getenv("OPENBF42_AUDIT_COOP_HOMING189")){
             auto& graph=world.dynamics(own).graph;
             const auto door=bf::vehicleEntryPoint(graph,0);
             if(!door)continue;
+            // Reserve the pilot station for the human in this staged encounter.
+            // A nearby co-op bot can reach it during the infantry equip check.
+            for(size_t slot=0;slot<roster.botCount();++slot){
+                const auto& bot=roster.bot(slot);
+                if(bot.player.team==world.playerState().team&&bot.controlledObject()==&graph.nodes.front()->object)
+                    bf::demand(roster.auditBotVehicleExit(slot),"Friendly bot could not vacate the test pilot seat");
+            }
             step({});
             auto pose=human.state().object.worldTransform();pose.columns[3].xyz=graph.nodes[*door]->object.worldPosition();
             human.relocateLiving(pose);
             bf::JeepLiveInput enter;enter.use=true;step(enter);
-            entered=world.drivenModel()==own&&world.piloting();
+            if(world.drivenModel()==own&&world.occupiedControlNode()!=0){
+                bf::JeepLiveInput firstSeat;firstSeat.seat=1;step(firstSeat);
+            }
+            entered=world.drivenModel()==own&&world.piloting()&&world.occupiedControlNode()==0;
             if(!entered&&world.driving()){step({});step(enter);}
         }
         bf::demand(entered,"Human did not take an available hosted aircraft's ordinary pilot seat");
@@ -123,6 +145,19 @@ if(const char* launcher=std::getenv("OPENBF42_AUDIT_COOP_HOMING189")){
         for(const auto& engine:projectiles.modRunningEngines())
             if(&engine.component->root()==&body.graph.nodes.front()->object)expectedLock=engine.rootId;
         bf::demand(expectedLock.has_value(),"Bot aircraft lost its running registered engine");
+        const bf::VehicleWeaponState* launcherState=&item->firearms();
+        if(pilot){
+            auto& graph=world.dynamics(*world.drivenModel()).graph;
+            launcherState=nullptr;
+            for(size_t n=0;n<graph.nodes.size();++n){
+                if(graph.modelIndex.controlOwner(n)!=world.occupiedControlNode())continue;
+                auto* gun=world.mountedFirearm(graph,n);
+                if(gun&&gun->definition().projectile==round){launcherState=gun;break;}
+            }
+        }
+        bf::demand(launcherState,"Pilot or soldier launch interlock test needs its own firearm");
+        const auto initialAmmo=launcherState->totalAmmo();
+        const auto initialFire=launcherState->fireSerial();
         bool recorded=false;
         for(unsigned tick=0;tick<245;++tick){
             if(world.modWeaponLock().acquired&&world.modWeaponLock().targetId==expectedLock)break;
@@ -140,7 +175,10 @@ if(const char* launcher=std::getenv("OPENBF42_AUDIT_COOP_HOMING189")){
                 input.aircraft.pitch=std::clamp(-8.f*y/std::max(z,1.f),-1.f,1.f);
                 input.aircraft.yaw=std::clamp((followRoute?12.f:4.f)*x/std::max(z,1.f),-1.f,1.f);
             }
+            if(tick<45){input.altFire=pilot!=nullptr;input.fire=!pilot;input.soldier.fire=!pilot;}
             step(input);
+            bf::demand(launcherState->totalAmmo()==initialAmmo&&launcherState->fireSerial()==initialFire,
+                "Attempt to fire before lock discharged the weapon");
             const auto& state=world.modWeaponLock();
             if(tick%30==0)std::clog<<"Neo lock tick "<<tick<<" equipped="<<state.equipped<<" id="<<state.targetId.value_or(0)
                 <<" expected="<<*expectedLock<<" progress="<<state.progress<<" relative="<<x<<"/"<<y<<"/"<<z<<'\n';

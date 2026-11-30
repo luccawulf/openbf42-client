@@ -15,6 +15,11 @@ struct ModExtensionEvent {
     std::map<std::string,std::string> strings;
 };
 
+struct ModMusicTrack {
+    std::string title;
+    std::filesystem::path file;
+};
+
 class ModExtensionRuntime {
 public:
     // Inspect only the selected mod's own directory. A legacy remote session
@@ -27,6 +32,7 @@ public:
     // only successful symbolic handles to scripts, never their paths or bytes.
     const std::map<std::string,std::vector<uint8_t>>& hudImages() const;
     const std::vector<std::filesystem::path>& localArchives() const;
+    const std::vector<ModMusicTrack>& vehiclePlaylist() const;
     std::vector<ModExtensionEvent> dispatch(const std::string& hook,const ModExtensionEvent& event);
     std::vector<std::string> diagnostics() const;
 private:

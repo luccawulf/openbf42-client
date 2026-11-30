@@ -1,14 +1,32 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Inside JeepLiveWorld::Weapons. All candidates are current hosted game objects.
 std::map<int,ModAimTracker> modLocks;
-std::map<std::string,std::optional<ModWeaponLockRules>> modLockRules;
+std::map<std::pair<std::string,ModWeaponStation>,std::optional<ModWeaponLockRules>> modLockRules;
 std::map<const ObjectNode*,std::vector<Mount*>> stationGuns;
 
-const ModWeaponLockRules* lockRules(const std::string& round){
-    if(round.empty())return nullptr;
-    auto [i,newEntry]=modLockRules.try_emplace(round);
-    if(newEntry)i->second=projectiles.modWeaponLockRules(round);
+static ModWeaponStation mountedStation(const VehicleDynamics& body){
+    const auto& root=body.graph.model.nodes.front();
+    return root.type=="playercontrolobject"&&vehicleCategory(root)==2?ModWeaponStation::Aircraft:ModWeaponStation::Other;
+}
+const ModWeaponLockRules* lockRules(const std::string& round,ModWeaponStation station){
+    if(!projectiles.modWeaponLockRules||round.empty())return nullptr;
+    auto [i,newEntry]=modLockRules.try_emplace(std::make_pair(round,station));
+    if(newEntry)i->second=projectiles.modWeaponLockRules(round,station);
     return i->second?&*i->second:nullptr;
+}
+bool modShotAllowed(const SoldierPlayerOwner& owner,const void* item,const VehicleWeaponDefinition& gun,ModWeaponStation station){
+    if(hostedKitWorld)return hostedKitWorld->modShotAllowed(owner,item,gun,station);
+    auto rule=lockRules(gun.projectile,station);
+    if(!rule)return true;
+    if(rule->requireScope){
+        const auto* hand=owner.hand.inventory?owner.hand.inventory->selectedItem():nullptr;
+        if(!hand||hand!=item||!hand->definition().zoom.useScope||hand->zoom().savedFieldOfView()<=0)return false;
+    }
+    if(!rule->requireLockToFire)return true;
+    const auto lock=modLocks.find(owner.player.id);
+    return lock!=modLocks.end()&&lock->second.equipment==item&&lock->second.projectile==gun.projectile&&
+        owner.soldier()&&lock->second.soldier==&owner.soldier()->state().object&&
+        lock->second.state.acquired&&lock->second.state.targetId.has_value();
 }
 void updateModAiming(){
     if(!projectiles.modWeaponLockRules)return;
@@ -32,21 +50,22 @@ void updateModAiming(){
                 auto& body=*world.bodies[mount->model];
                 if(body.removed()||body.destroyed(mount->node))continue;
                 const auto& weapon=mount->state.definition();
-                rule=lockRules(weapon.projectile);
+                rule=lockRules(weapon.projectile,mountedStation(body));
                 if(!rule)continue;
-                gun=&weapon;item=mount;source=&body.graph.nodes.front()->object;
+                gun=&weapon;item=control;source=&body.graph.nodes.front()->object;
                 aim=local?world.cameraObjectWorld():body.graph.nodes[mount->node]->object.worldTransform();
                 break;
             }
         }else if(owner.hand.inventory){
             const auto* selected=owner.hand.inventory->selectedItem();
             if(selected){
-                gun=&selected->firearms().definition();item=selected;rule=lockRules(gun->projectile);
+                gun=&selected->firearms().definition();item=selected;rule=lockRules(gun->projectile,ModWeaponStation::Hand);
+                if(rule&&rule->requireScope&&(!selected->definition().zoom.useScope||selected->zoom().savedFieldOfView()<=0))rule=nullptr;
                 if(rule)aim=soldier->cameraObjectWorld();
             }
         }
         if(!rule||!gun){modLocks.erase(owner.player.id);return;}
-        const auto round=catalog.projectiles.find(gun->projectile);
+        const auto round=catalog.projectiles.find(rule->lifetimeProjectile.empty()?gun->projectile:rule->lifetimeProjectile);
         if(round==catalog.projectiles.end()){modLocks.erase(owner.player.id);return;}
         const auto range=gun->velocity*round->second.lifetime.first*rule->rangeScale;
         if(!engines)engines=projectiles.modRunningEngines();

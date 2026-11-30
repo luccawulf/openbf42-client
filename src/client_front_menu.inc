@@ -234,6 +234,8 @@
     [self finishFrontEdit];[self saveFrontSettings];frontSlider.reset();frontListDrag.reset();
     frontMenu=NO;frontNext=nil;frontLevelReady=NO;frontEditing=NO;
     if(renderer->vehicleAudio)renderer->vehicleAudio->setMenuMuted(false);
+    if(renderer->modExtensions&&!renderer->modExtensions->vehiclePlaylist().empty())
+        renderer->vehicleMusic.setGain([self musicPlayer].configuredMusicVolume());
     [self.window invalidateCursorRectsForView:self];
     self.renderer->frontFrame.reset();self.renderer->frontBackdrop=nil;self.renderer->frontCaret.reset();self.renderer->frontFocusedEditor.reset();self.renderer->frontEditors.clear();self.renderer->frontMovie.close();self.renderer->frontMovieName.clear();self.window.subtitle=@"";
     self.clearColor=MTLClearColorMake(0.55,0.70,0.78,1);
@@ -333,6 +335,7 @@
 - (void)showFrontPage:(bf::RetailFrontPage)page {
     self.renderer->ingameChat.cancel();
     if(self.renderer->vehicleAudio)self.renderer->vehicleAudio->setMenuMuted(true);
+    self.renderer->vehicleMusic.setGain(0);
     [self clearHeldInput];[self releaseMouseCapture];
     [self loadFrontCatalog];[self loadFrontSettings];
     if(!frontGraph)frontGraph=bf::RetailFrontMenu::load(*frontResources);

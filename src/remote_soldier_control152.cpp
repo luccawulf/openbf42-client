@@ -13,6 +13,8 @@
 #include "object_spring151.hpp"
 #include "soldier_model.hpp"
 #include "soldier_body_presentation.hpp"
+#include "soldier_mounted_ik.hpp"
+#include "object_animated_template150.hpp"
 #include "object_initialization.hpp"
 #include "vehicle_sonar.hpp"
 #include "object_response_dynamic140.hpp"
@@ -297,23 +299,41 @@ void RemoteActorWorld143::updateHeldModel(ObjectNode& item,const SkeletalPose& p
     if(item.flags&0x2000)item.updateFlags(0,0x2000);
     model->animatedVisualUpdate(seconds);
 }
-void RemoteActorWorld143::updateThirdPersonSoldiers(float seconds){
-    // A seat can parent an announced soldier. Visit the announced objects once
-    // so a rider's body and its independently animated canopy keep their owners.
-    for(auto* node:roots_){
-        if(node->destroyed||(node->flags&1))continue;
-        auto* life=soldierLife(*node);if(!life)continue;
-        if(!life->firstPerson)updateThirdPersonSoldier(*node,seconds);
-        if(!(life->stateBits&0x10)||!life->parachute)continue;
+void RemoteActorWorld143::updateMountedHands(ObjectNode& producer,const ObjectAnimatedTemplate150& data){
+    // AnimatedBundle::updateIk 0xc5874. The nearest PCO owns the player,
+    // including when the target objects are several branches below a hull.
+    for(auto* parent=&producer;parent;parent=parent->parent)if(auto* station=directPlayerControl(*parent)){
+        auto* player=static_cast<PlayerConstruction*>(station->player);
+        auto* actor=player?player->identity().defaultVehicle():nullptr;
+        if(!actor||player->controlState().controlled!=parent)return;
+        auto* life=soldierLife(*actor);if(!life||!life->visual)return;
+        for(const auto& binding:data.skeletonIK){
+            const auto bone=life->visual->find(binding.bone);if(bone<0)continue;
+            auto* target=&producer;
+            if(binding.childIndex>=0){
+                for(target=child(producer);target;target=target->sibling)
+                    if(owner(*target)->childId()==int8_t(binding.childIndex))break;
+                if(!target)continue;
+            }
+            const auto grip=mountedSoldierIkTarget(binding.position,placementTransform(V3{},binding.rotation),
+                target->worldTransform(),actor->worldTransform());
+            life->visual->applyIk(size_t(bone),grip.position,grip.orientation);
+        }
+        return;
+    }
+}
+void RemoteActorWorld143::updateSoldierVisual(ObjectNode& node,float seconds){
+        auto* life=soldierLife(node);if(!life)return;
+        if(!life->firstPerson)updateThirdPersonSoldier(node,seconds);
+        if(!(life->stateBits&0x10)||!life->parachute)return;
         // The canopy can open after first-person view was selected. The
         // soldier's frame callback refreshes visibility at 0xd49ec.
-        if(life->firstPerson)updateSoldierVisibleSets(*node);
+        if(life->firstPerson)updateSoldierVisibleSets(node);
         auto& canopy=*life->parachute;
         if((canopy.flags&0x2003)==0x2002){
             auto* part=owner(canopy);
             if(part->definition()->animated)part->animatedVisualUpdate(seconds);
         }
-    }
 }
 void RemoteActorWorld143::updateThirdPersonSoldier(ObjectNode& node,float seconds){
     auto* object=owner(node);auto& soldier=*object->soldier();const auto& data=*object->definition()->soldierSkeleton;

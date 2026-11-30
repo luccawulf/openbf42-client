@@ -35,6 +35,7 @@ class AiServerSoldiers {
     std::vector<std::unique_ptr<AiRealPositions>> topologies_;
     std::vector<std::unique_ptr<AiServerVehiclePositions>> vehicles_;
     std::map<ObjectNode*,AiServerVehiclePositions*> vehicleObjects_;
+    std::map<const VehicleCollisionGraph*,MountedSoldierIkBindings> mountedBindings_;
 public:
     std::unique_ptr<AiInfantryEncounterSight> makeSight(Vfs&,const Terrain&,AiServerPlacedSpawnWorld&,AiBotObjectMap&,
         AiBotRuntime&,std::function<float()> sharedUniform,const std::vector<AiServerVehicleSight::Registration>* ordered=nullptr);

@@ -55,17 +55,23 @@ void RemoteActorWorld143::updateLandingGear(ObjectNode& node,ObjectSimpleOwner13
     part.advanceClientRotation({sign,sign,sign},step,velocityOf(*root));
 }
 
-void RemoteActorWorld143::updateAnimatedWorldMeshes(float seconds){
+void RemoteActorWorld143::updateWorldVisuals(float seconds){
     visit([&](ObjectNode& node,const ObjectSimpleOwner136& part){
+        if(node.templateClass==0x9493){
+            if(!(node.flags&1))updateSoldierVisual(node,seconds);
+            return;
+        }
         const auto& animated=part.definition()->animated;
         if(!animated)return;
         const bool componentDriven=!animated->childBones.empty()||animated->textureSpeed.x!=0||animated->textureSpeed.y!=0;
         const bool stateDriven=(node.flags&0x2000)&&part.animationInstance();
-        if(!componentDriven&&!stateDriven)return;
+        const bool handTargets=(node.flags&0x2003)==0x2002&&!animated->skeletonIK.empty();
+        if(!componentDriven&&!stateDriven&&!handTargets)return;
         // Soldier selectors own their bodies and equipped hierarchies separately.
         for(auto* ancestor=&node;ancestor;ancestor=ancestor->parent)
             if((ancestor->flags&1)||ancestor->templateClass==0x9493)return;
-        owner(node)->animatedVisualUpdate(seconds);
+        if(componentDriven||stateDriven)owner(node)->animatedVisualUpdate(seconds);
+        if(handTargets)updateMountedHands(node,*animated);
     },Traversal::Render);
 }
 

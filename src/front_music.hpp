@@ -38,6 +38,7 @@ public:
     void setVolume(float);
     void setMenuMuted(bool);
     float playbackVolume() const;
+    float configuredMusicVolume() const;
     float effectsVolume() const;
     const ObjectSoundLanguageOptions& soundLanguageOptions() const;
     std::string lastError()const;

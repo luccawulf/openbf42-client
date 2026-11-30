@@ -43,15 +43,21 @@ inline std::optional<float> localModDirectHitFraction(ModExtensionRuntime& runti
     return {};
 }
 
-inline std::optional<ModWeaponLockRules> localModWeaponLockRules(ModExtensionRuntime& runtime,const std::string& projectile){
+inline std::optional<ModWeaponLockRules> localModWeaponLockRules(ModExtensionRuntime& runtime,const std::string& projectile,ModWeaponStation station){
     ModExtensionEvent event;event.strings["projectile"]=canonical(projectile);
+    event.strings["station"]=station==ModWeaponStation::Hand?"hand":station==ModWeaponStation::Aircraft?"aircraft":"vehicle";
     for(const auto& command:runtime.dispatch("weaponLock",event)){
         const auto op=command.strings.find("op");
         const auto seconds=command.numbers.find("seconds"),radius=command.numbers.find("screenRadius"),range=command.numbers.find("rangeScale");
         if(op==command.strings.end()||op->second!="reticleLock"||seconds==command.numbers.end()||
            radius==command.numbers.end()||range==command.numbers.end())continue;
         if(!(seconds->second>0&&seconds->second<=60&&radius->second>0&&radius->second<=1&&range->second>0&&range->second<=16))continue;
-        return ModWeaponLockRules{float(seconds->second),float(radius->second),float(range->second)};
+        ModWeaponLockRules rule{float(seconds->second),float(radius->second),float(range->second)};
+        rule.requireScope=command.numbers.count("requireScope")&&command.numbers.at("requireScope")==1;
+        rule.requireLockToFire=command.numbers.count("requireLockToFire")&&command.numbers.at("requireLockToFire")==1;
+        if(auto ref=command.strings.find("lifetimeProjectile");ref!=command.strings.end())
+            rule.lifetimeProjectile=canonical(ref->second);
+        return rule;
     }
     return {};
 }
