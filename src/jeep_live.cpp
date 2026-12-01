@@ -621,7 +621,7 @@ M4 JeepLiveWorld::spawnWorld(const SoldierSpawnPoint& point) const {
 SpawnPointInputs JeepLiveWorld::spawnInputs(const SoldierSpawnPoint& point) const {
     auto w=spawnWorld(point);auto p=w.columns[3].xyz;auto surface=terrain.facetedCollisionSurfaceAt(p.x,p.z);
     SpawnPointInputs input;input.worldPosition=p;input.boundsMinimum={0,0};input.boundsMaximum={terrain.worldSize,terrain.worldSize};
-    input.terrainHeight=surface.height;input.terrainMaterial=terrain.materialAt(p.x,p.z);input.waterLevel=terrain.waterLevel;input.deadlyMaterial=7;
+    input.terrainHeight=surface.height;input.terrainMaterial=terrain.materialAt(p.x,p.z);input.waterLevel=terrain.waterLevelAt(p);input.deadlyMaterial=7;
     if(point.vehicle>=0){
         auto id=vehicleForSpawnPoint(point);input.active=id.has_value();
         if(id)input.active=bodies.at(*id)->graph.nodes.at(point.node)->spawnPointActive;
@@ -719,7 +719,7 @@ M4 JeepLiveWorld::cameraWorld(float seconds) {
         return shake?camera.applyViewOffset(world,*shake):camera.applyViewOffset(world);
     auto& root=graph.nodes.front()->object;
     return camera.transformation(seconds,world,root.worldTransform(),occupiedDynamics().body.linear.velocity,
-        root.boundingRadius(graph.context),terrain.waterLevel,[&](float x,float z){return terrain.facetedCollisionSurfaceAt(x,z).height;},shake,tracedProjectilePosition(camera.tracedObject()));
+        root.boundingRadius(graph.context),terrain.waterLevelAt(root.worldPosition()),[&](float x,float z){return terrain.facetedCollisionSurfaceAt(x,z).height;},shake,tracedProjectilePosition(camera.tracedObject()));
 }
 void JeepLiveWorld::finishCameraFrame(float seconds){
     // PCO::handleFrameUpdate owns abandonment and submarine clocks, independently of the

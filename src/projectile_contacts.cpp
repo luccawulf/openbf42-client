@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "projectile_contacts.hpp"
+#include "finite_water_surface.hpp"
 #include "explosion_queries.hpp"
 #include <cmath>
 #pragma STDC FP_CONTRACT OFF
@@ -52,16 +53,19 @@ std::optional<float> PointProjectileContacts::considerTerrain(const PointProject
         if(!(distance<=distance_)){distance_=distance;hit_=PointProjectileHit{0,hit->point,hit->normal,f.velocity,f.position,V3{0,0,0},distance,hit->normalDistance,hit->material};}
         // Water is not queried after a terrain intersection above its level,
         // even when another object had already won the distance comparison.
-        if(hit->point.y>terrain.waterLevel)return immersion;
+        if(!terrain.finiteWater&&hit->point.y>terrain.waterLevel)return immersion;
     }
     float currentY=f.position.y;
-    if(currentY<=terrain.waterLevel&&terrain.waterLevel<=start.y){
-        float fromWater=currentY-terrain.waterLevel,vertical=currentY-start.y;
-        float fraction=1.f-fromWater/vertical;V3 point;
+    std::optional<float> crossing;
+    float fromWater=currentY-terrain.waterLevelAt(f.position);
+    if(terrain.finiteWater)crossing=terrain.finiteWater->entryFraction(start,f.position);
+    else if(currentY<=terrain.waterLevel&&terrain.waterLevel<=start.y)crossing=1.f-fromWater/(currentY-start.y);
+    if(crossing){
+        float fraction=*crossing;V3 point;
         for(unsigned axis=0;axis<3;++axis){float advance=displacement[axis]*fraction;point[axis]=start[axis]+advance;}
         auto delta=point-f.position;float distance=dot(delta,delta);
         if(!(distance<=distance_)){
-            immersion=-fromWater;distance_=distance;float length=float(std::sqrt(double(dot(displacement,displacement))));
+            immersion=std::max(-fromWater,0.f);distance_=distance;float length=float(std::sqrt(double(dot(displacement,displacement))));
             float remaining=(1.f-fraction)*length;
             hit_=PointProjectileHit{0,point,V3{0,1,0},f.velocity,f.position,V3{0,0,0},distance,remaining,1};
         }

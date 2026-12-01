@@ -1532,7 +1532,7 @@ void RemoteGameWorld::filterLocalInfantryInput(AiPlayerInput& input){
         bool swimming=(flags&8)!=0;
         auto* camera=player->controlState().selectedCamera;
         if(const auto* terrain=impl_->settings.infantryTerrain;terrain&&camera){
-            const auto state=updateSoldierSwimming(flags,terrain->waterLevel,terrain->waterLevel,
+            const auto state=updateSoldierSwimming(flags,terrain->waterLevel,terrain->waterLevelAt(soldier->worldPosition()),
                 soldier->worldPosition().y,camera->worldPosition().y);
             if(state.transition!=SwimTransition::None)swimming=state.transition==SwimTransition::Enter;
         }

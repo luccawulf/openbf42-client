@@ -87,6 +87,8 @@ public:
     ParticleScene(ParticleScene&&) noexcept;
     ParticleScene& operator=(ParticleScene&&) noexcept;
     void start(uint64_t owner,const std::string& effect,M4 pose,V3 parentVelocity={0,0,0},float damageFraction=0);
+    // The original remote emitter has already sampled its probability, delay and life.
+    void startSampledEmitter(uint64_t owner,const std::string& emitter,const M4& pose,V3 previous,float delay,float lifetime,bool visible);
     void move(uint64_t owner,M4 pose,V3 parentVelocity={0,0,0},float damageFraction=0);
     // Composite children read their current parent at draw time. Refresh only
     // attached mesh poses; emitter history, particles and clocks stay unchanged.
@@ -101,6 +103,7 @@ public:
     void initializeRenderVisibility(uint64_t owner,V3 cameraPosition);
     void visualUpdate(uint64_t owner,float distance);
     void setWaterLevel(float);
+    void setWaterSurface(std::function<float(V3)>);
     void stop(uint64_t owner); // Stop emitters; detached particles finish their own lifetime.
     // Called once per original simulation step, after Armor effect selection.
     // Emitter inherited velocity uses original gravity; particle gravity is -9.82.

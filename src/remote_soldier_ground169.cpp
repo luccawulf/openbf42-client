@@ -265,7 +265,7 @@ bool RemoteActorWorld143::advanceGroundInfantry(ObjectNode& node,const Terrain& 
             intersection.add(c.worldPoint);
         });
         if(wroteIntersection){
-            frame.underWater=soldierImmersion(geometry->points,basis,position,terrain.waterLevel);
+            frame.underWater=soldierImmersion(geometry->points,basis,position,terrain.waterLevelAt(position));
             if(frame.underWater>0){
                 frame.support.collision(frame.response,{0,1,0},true,1);
                 rememberContact(1,1);

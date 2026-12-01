@@ -56,10 +56,10 @@ void Player::step(const Terrain& terrain,const Scene& scene,const MoveInput& inp
     feet=scene.moveCapsule(feet,direction*dt,bodyRadius(),bodyHeight());
     const float edge=terrain.worldSize-terrain.worldSize/terrain.side;
     feet.x=std::clamp(feet.x,0.0f,edge);feet.z=std::clamp(feet.z,0.0f,edge);
-    float base=std::max(terrain.heightAt(feet.x,feet.z),terrain.waterLevel);
+    float base=std::max(terrain.heightAt(feet.x,feet.z),terrain.waterLevelAt(feet));
     float floor=scene.floorAt(V3{feet.x,before.y,feet.z},base);
     // Refuse a large upward terrain step rather than teleporting through it.
-    if(grounded&&floor>before.y+0.4f){feet=before;base=std::max(terrain.heightAt(feet.x,feet.z),terrain.waterLevel);floor=scene.floorAt(feet,base);}
+    if(grounded&&floor>before.y+0.4f){feet=before;base=std::max(terrain.heightAt(feet.x,feet.z),terrain.waterLevelAt(feet));floor=scene.floorAt(feet,base);}
     if(jump&&grounded&&stance==SoldierPose::Standing){verticalSpeed=5.0f;grounded=false;}
     if(grounded && floor>=feet.y-0.4f && verticalSpeed<=0){feet.y=floor;verticalSpeed=0;return;}
     grounded=false;verticalSpeed+=gravity*dt;

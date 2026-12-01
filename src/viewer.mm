@@ -51,6 +51,7 @@ static bf::SystemExactTime clientSystemClock(bf::nativeAiPerformanceCounter());
 #include "mod_body_step.hpp"
 #include "mod_gameplay.hpp"
 #include "mod_extension_flight.hpp"
+#include "map_precipitation.hpp"
 #include "level_textures.hpp"
 #include "front_feedback.hpp"
 #include "front_skirmish.hpp"
@@ -64,6 +65,8 @@ static bf::SystemExactTime clientSystemClock(bf::nativeAiPerformanceCounter());
 #include "ai_spawn_selection.hpp"
 #include "player_ownership.hpp"
 #include "terrain.hpp"
+#include "finite_water_surface.hpp"
+#include "mesh_landscape.hpp"
 #include "scene.hpp"
 #include "scene_animation.hpp"
 #include "vehicle_model.hpp"
@@ -137,7 +140,7 @@ static const HudVertex depthClearTriangle[]={
     {{-1,3,bf::metalDepthClearValue,1},{0,0,0,0}}};
 struct MenuVertex { float4 position,color,uv; };
 struct ParticleVertex { float4 position,color,uvOffset; };
-struct DrawBatch { id<MTLBuffer> vertices,indices,normals; id<MTLTexture> texture; NSUInteger count; bool transparent=false,depthWrite=true,twoSided=false,alphaTest=true,environmentMap=false; bool particleMesh=false,additive=false;float alphaTestRef=0; bool originalTransparentLighting=false,lightingSpecular=false;float3 materialDiffuse={1,1,1},materialSpecular={1,1,1};float materialSpecularPower=20; bf::GeometryBounds rigidBounds{}; };
+struct DrawBatch { id<MTLBuffer> vertices,indices,normals; id<MTLTexture> texture,landscapeDetail; NSUInteger count; bool transparent=false,depthWrite=true,twoSided=false,alphaTest=true,environmentMap=false; bool particleMesh=false,additive=false;float alphaTestRef=0; bool originalTransparentLighting=false,directionalLighting=false,lightingSpecular=false;float3 materialDiffuse={1,1,1},materialSpecular={1,1,1};float materialSpecularPower=20; bf::GeometryBounds rigidBounds{}; };
 struct TerrainDrawCell {
     bf::GeometryBounds bounds;
     NSUInteger firstIndex,indexCount;
@@ -165,14 +168,22 @@ struct MovingSceneDraw {
     size_t instance;uint64_t revision=~uint64_t(0);
     std::vector<DrawBatch> batches;std::vector<size_t> parts;
 };
-static std::vector<Vertex> sceneryVertices(const bf::MeshPart& part,bf::M4 m,float extent,bf::V3 defaultColor) {
+static std::vector<Vertex> sceneryVertices(const bf::MeshPart& part,bf::M4 m,float extent,bf::V3 defaultColor, const bf::StandardMeshLighting* worldLight) {
     float3x3 linear{m.columns[0].xyz,m.columns[1].xyz,m.columns[2].xyz};
     auto normals=transpose(inverse(linear));std::vector<Vertex> out;out.reserve(part.vertices.size());
     for(const auto& v:part.vertices){
         auto pos=m*float4{v.position.x,v.position.y,v.position.z,1};pos.x-=extent/2;pos.z-=extent/2;
         float3 n=normals*v.normal;float len=length(n);n=len>0.0001f?n/len:float3{0,1,0};
         float light=part.lighting?0.50f+0.50f*std::max(0.0f,dot(n,normalize(float3{-0.5f,1,0.4f}))):1.f;
-        const auto color=part.defaultShader?float4{defaultColor.x,defaultColor.y,defaultColor.z,1}:float4{light,light,light,1};
+        auto color=part.defaultShader?float4{defaultColor.x,defaultColor.y,defaultColor.z,1}:float4{light,light,light,1};
+        if(worldLight&&part.lighting&&!part.defaultShader) {
+            const float incidence=std::max(0.f,dot(n,worldLight->sunDirection));
+            for(unsigned channel=0;channel<3;++channel) {
+                const float ambient=std::round(worldLight->ambient[channel]*255.f);
+                const float diffuse=std::floor(worldLight->diffuse[channel]*255.f*incidence);
+                color[channel]=std::clamp(ambient+diffuse,0.f,255.f)/255.f;
+            }
+        }
         out.push_back({pos,color,{v.uv.x,v.uv.y,0,0},{v.spriteOffset.x*length(linear.columns[0]),v.spriteOffset.y*length(linear.columns[1]),0,0}});
     }return out;
 }
@@ -282,6 +293,29 @@ float4 worldFog(float4 color,float depth,float4 range,float4 fogColor) {
     float visibility=range.z>0?saturate((range.y-abs(depth))/(range.y-range.x)):1.0f;
     color.rgb=mix(fogColor.rgb,color.rgb,visibility);return color;
 }
+// CE.EXE 0x45db76..0x45dbcc and 0x45ec9c..0x45ed1c. The legacy
+// hardware renderer interpolates a byte of visibility at each vertex.
+float landscapeVisibility(float3 eye,float viewDistance) {
+    if(viewDistance<=0)return 1;
+    const float outer=viewDistance*.8f;
+    const float distance2=dot(eye.xz,eye.xz);
+    return floor(saturate((1-distance2/(outer*outer))*5)*255)/255;
+}
+vertex Out landscapeVertex(uint id [[vertex_id]],const device Vertex* vertices [[buffer(0)]],
+    constant float4x4& mvp [[buffer(1)]],constant float4x4& modelView [[buffer(6)]],
+    constant float& viewDistance [[buffer(10)]]) {
+    const auto v=vertices[id];const float3 eye=(modelView*v.position).xyz;
+    Out o;o.position=mvp*v.position;o.uv=v.uv;o.fogDepth=eye.z;o.color=v.color;
+    o.color.a=landscapeVisibility(eye,viewDistance);return o;
+}
+fragment float4 landscapeFragment(Out in [[stage_in]],texture2d<float> tex [[texture(0)]],texture2d<float> detail [[texture(1)]],
+    constant float& reference [[buffer(5)]],sampler filter [[sampler(0)]]) {
+    float4 c=tex.sample(filter,in.uv.xy);
+    if(c.a<=reference||in.color.a<=0)discard_fragment();
+    float3 base=c.rgb*in.color.rgb;
+    if(in.uv.w>0)base=saturate(base+detail.sample(filter,in.uv.xy*in.uv.z).rgb);
+    return float4(base,c.a*in.color.a);
+}
 vertex Out terrainVertex(uint id [[vertex_id]], const device Vertex* vertices [[buffer(0)]],
                         constant float4x4& mvp [[buffer(1)]], constant float4& cameraRight [[buffer(2)]],
                         constant float4& cameraUp [[buffer(5)]],constant float4x4& modelView [[buffer(6)]]) {
@@ -326,14 +360,15 @@ vertex EnvironmentOut environmentVertex(uint id [[vertex_id]],const device Verte
         const float3 light=lightLength>0?lighting[0].xyz/lightLength:float3(0);
         const float nDotL=max(0.f,dot(normal,light));
         float3 color=lighting[1].xyz+lighting[4].xyz*lighting[2].xyz*nDotL;
-        if(lighting[5].w>0&&nDotL>0){
+        if(o.lit==2)color=(round(lighting[1].xyz*255)+floor(lighting[2].xyz*(255*nDotL)))/255;
+        else if(lighting[5].w>0&&nDotL>0){
             const float3 halfVector=light-eyeDirection;const float lengthHalf=length(halfVector);
             const float spec=lengthHalf>0?pow(max(0.f,dot(normal,halfVector/lengthHalf)),lighting[5].w):0;
             color+=lighting[5].xyz*lighting[3].xyz*spec;
         }
         // GL_LIGHT_MODEL_TWO_SIDE remains false: disabling culling does not
         // flip a glass back-face normal. Primary color includes specular.
-        o.color=float4(saturate(color),1);
+        o.color=float4(saturate(color),o.lit==2?landscapeVisibility(eye,lighting[6].y):1);
     }
     // GL_REFLECTION_MAP is generated at vertices. The original stage matrix
     // removes the view rotation and applies its authored 180-degree Y turn.
@@ -354,6 +389,14 @@ fragment float4 environmentFragment(EnvironmentOut in [[stage_in]],texture2d<flo
 fragment float4 environment2DFragment(EnvironmentOut in [[stage_in]],texture2d<float> tex [[texture(0)]],texture2d<float> environment [[texture(2)]],
     constant float& objectOpacity [[buffer(2)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],constant float& alphaReference [[buffer(5)]],sampler filter [[sampler(0)]]) {
     return environmentColor(in,tex.sample(filter,in.uv),environment.sample(filter,in.reflection.xy).rgb,objectOpacity,fogRange,fogColor,alphaReference);
+}
+fragment float4 directionalMeshFragment(EnvironmentOut in [[stage_in]],texture2d<float> tex [[texture(0)]],
+    constant float& opacity [[buffer(2)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],
+    constant float& alphaReference [[buffer(5)]],sampler filter [[sampler(0)]]) {
+    float4 color=tex.sample(filter,in.uv);
+    if(color.a<=alphaReference||in.color.a<=0)discard_fragment();
+    color.rgb*=in.color.rgb;color.a=opacity*in.color.a;
+    return worldFog(color,in.fogDepth,fogRange,fogColor);
 }
 fragment float4 litTransparentFragment(EnvironmentOut in [[stage_in]],texture2d<float> tex [[texture(0)]],
     constant float& objectOpacity [[buffer(2)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],sampler filter [[sampler(0)]]) {
@@ -386,6 +429,18 @@ fragment float4 particleFragment(ParticleOut in [[stage_in]],texture2d<float> te
     if(color.a<=0)discard_fragment();color.rgb=mix(fogColor.rgb,color.rgb,saturate(in.fog));return color;
 }
 struct WaterOut { float4 position [[position]]; float4 color,uv; float2 xz; float fogDepth; };
+vertex WaterOut finiteWaterVertex(uint id [[vertex_id]],const device Vertex* vertices [[buffer(0)]],
+    constant float4x4& clip [[buffer(1)]],constant float4x4& view [[buffer(6)]],constant uint& tick [[buffer(8)]]) {
+    Vertex v=vertices[id];float4 p=v.position;
+    if(v.uv.z>=0) p.y-=v.uv.w*sin(float((uint(v.uv.z)+tick)&255u)*0.0245436926f);
+    WaterOut out;out.position=clip*p;out.color=v.color;out.uv=v.uv;out.xz=p.xz;out.fogDepth=(view*p).z;return out;
+}
+fragment float4 finiteWaterFragment(WaterOut in [[stage_in]],texture2d<float> base [[texture(0)]],
+    texture2d<float> detail [[texture(1)]],constant float4& fogRange [[buffer(3)]],
+    constant float4& fogColor [[buffer(4)]],sampler filter [[sampler(0)]]) {
+    float3 color=base.sample(filter,in.uv.xy).rgb*in.color.rgb+detail.sample(filter,in.uv.xy*16.f).rgb;
+    return worldFog(float4(saturate(color),140.f/255.f),in.fogDepth,fogRange,fogColor);
+}
 float shoreBand(float distance,float depth){
     return (1.f-smoothstep(6.f,28.f,distance))*smoothstep(0.f,1.1f,depth);
 }
@@ -772,13 +827,17 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     std::string previewProblem;
     bool focused,mouseCaptured;
     std::string reportedProblem;
+    bool hostedFrameStopped;
     bool jumpRequested;
     bool primaryMouseHeld,alternateMouseHeld;
     std::set<unsigned short> keys;
     std::chrono::steady_clock::time_point previous;
-    std::vector<DrawBatch> batches,skyBatches;
+    std::vector<DrawBatch> batches,skyBatches,landscapeBatches;
     bf::WaterAppearance waterAppearance;
     bf::WaterSurface waterSurface;
+    std::vector<DrawBatch> finiteWaterDraws;
+    id<MTLRenderPipelineState> finiteWaterPipeline;
+    id<MTLTexture> finiteWaterDetail;
     bf::WorldFog fog;
     std::vector<id<MTLBuffer>> waterCells;
     id<MTLBuffer> waterIndices,shoreIndices;
@@ -791,12 +850,17 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     bf::AuthoredEnvironmentMap authoredEnvironment;
     id<MTLTexture> environmentTexture;
     bf::StandardMeshLighting standardMeshLighting;
-    id<MTLRenderPipelineState> litTransparentPipeline;
+    bool directionalMeshLighting;
+    id<MTLRenderPipelineState> litTransparentPipeline,directionalFadePipeline,meshLandscapePipeline;
     std::chrono::steady_clock::time_point environmentStart;
     id<MTLTexture> terrainTexture,whiteTexture,detailTexture,waterTexture1,waterTexture2,waterNormal,waterHalfVectors;
     id<MTLDevice> device;
     id<MTLCommandQueue> queue;
     NSUInteger worldSamples,worldAnisotropy;
+    std::optional<bf::MapPrecipitation> precipitation;
+    id<MTLTexture> precipitationTexture;
+    size_t precipitationVertices;
+    bool hidePrecipitationForAudit;
     id<MTLSamplerState> worldSampler;
     id<MTLRenderPipelineState> pipeline,vehicleFadePipeline,waterPipeline,skyPipeline,waterHighlightPipeline,crosshairPipeline,menuPipeline,menuChatPipeline,clearDepthPipeline;
     id<MTLRenderPipelineState> particlePipeline,particleAdditivePipeline,particleInversePipeline,particleInverseAdditivePipeline;
@@ -881,6 +945,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
 - (void)updateCombatWarningVoice:(bf::CombatAreaWarning)warning listener:(bf::M4)camera team:(int)team;
 - (bf::SpawnMenuFrame)combatWarningFrame:(int)countdown alive:(bool)alive;
 - (void)processRoundAction;
+- (void)stopHostedFrame:(Renderer*)world stage:(const char*)stage error:(const char*)message view:(MTKView*)view;
 - (void)configureSoldierModels;
 - (void)prepareHandheldModels;
 - (bf::ScopeHudView)scopeHud;
@@ -1014,6 +1079,13 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     descriptor.fragmentFunction=[lib newFunctionWithName:@"litTransparentFragment"];
     litTransparentPipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
     if(!litTransparentPipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
+    descriptor.fragmentFunction=[lib newFunctionWithName:@"directionalMeshFragment"];
+    directionalFadePipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
+    descriptor.vertexFunction=[lib newFunctionWithName:@"landscapeVertex"];
+    descriptor.fragmentFunction=[lib newFunctionWithName:@"landscapeFragment"];
+    meshLandscapePipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
+    if(!directionalFadePipeline||!meshLandscapePipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
+    descriptor.vertexFunction=[lib newFunctionWithName:@"environmentVertex"];
     descriptor.fragmentFunction=[lib newFunctionWithName:@"environmentFragment"];
     colorAttachment.blendingEnabled=NO;
     environmentOpaquePipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
@@ -1035,6 +1107,10 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     descriptor.fragmentFunction=[lib newFunctionWithName:@"waterFragment"];
     descriptor.vertexFunction=[lib newFunctionWithName:@"waterVertex"];
     waterPipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
+    descriptor.vertexFunction=[lib newFunctionWithName:@"finiteWaterVertex"];
+    descriptor.fragmentFunction=[lib newFunctionWithName:@"finiteWaterFragment"];
+    finiteWaterPipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
+    if(!finiteWaterPipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
     if(!waterPipeline||!skyPipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
     descriptor.vertexFunction=[lib newFunctionWithName:@"waterHighlightVertex"];
     descriptor.fragmentFunction=[lib newFunctionWithName:@"waterHighlightFragment"];
@@ -1131,6 +1207,11 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     contactProfile=bf::loadContactMaterials(assets,"bf1942/game/materialmanagerdefine.con");
     if(!contactProfile.complete())previewProblem="Material definitions are incomplete; physics preview unavailable.";
     terrain=t;scene=bf::Scene::load(assets,t.prefix);
+    const auto lightingPath=t.prefix+"/openbf42/mesh-lighting";
+    if(assets.contains(lightingPath)){
+        bf::demand(assets.text(lightingPath)=="directional-rgb-v1\n","Unsupported mesh lighting profile");
+        directionalMeshLighting=true;
+    }
     for(const auto& issue:scene.scriptDiagnostics)std::cerr<<"Scene script: "<<issue<<'\n';
     sceneAnimation=std::make_unique<bf::SceneAnimation>(scene);
     for(const auto& [id,issue]:sceneAnimation->unsupported)std::cerr<<"Scenery animation "<<id<<": "<<issue<<'\n';
@@ -1199,6 +1280,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     particleEffects=bf::ParticleEffects::load(assets,presentationModels,weaponEffects);
     for(const auto& issue:particleEffects.issues)std::cout<<"Particle import: "<<issue<<'\n';
     particles=std::make_unique<bf::ParticleScene>(particleEffects,effectRandom);particles->setWaterLevel(t.waterLevel);
+    if(t.finiteWater)particles->setWaterSurface([water=t.finiteWater](bf::V3 p){return water->height(p.x,p.z).value_or(-1.f);});
     damageProfile=bf::DamageMaterials::load(assets);
     spawnCatalog=bf::SoldierSpawnCatalog::load(assets,t.prefix,vehicleModels,placementMode);
     // Temporary Wake playtest setting, shared by deployment, HUD and Replay.
@@ -1286,6 +1368,11 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         for(size_t i=0;i<levels.size();++i){const auto& level=levels[i];[tex replaceRegion:MTLRegionMake2D(0,0,level.width,level.height) mipmapLevel:i withBytes:level.rgba.data() bytesPerRow:level.width*4];}
         return tex;
     };
+    const auto precipitationFile=t.prefix+"/openbf42/precipitation.bin";
+    if(assets.contains(precipitationFile)){
+        precipitation.emplace(assets.read(precipitationFile));
+        precipitationTexture=retailTexture(t.prefix+"/openbf42/precipitation.dds");
+    }
     whiteTexture=texture(bf::Image{1,1,{255,255,255,255}});
     hasAircraftWash=modExtensions&&modExtensions->handles("aircraftWash");
     if(hasAircraftWash)particleTextures[bf::AircraftSurfaceWash::textureKey]=texture(bf::AircraftSurfaceWash::texture());
@@ -1450,7 +1537,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
             // Reuse immutable indices/textures. Each instance gets separate
             // cached vertices and replaces only its own dynamic vertex buffer.
             track.batches=vehicleBatches.at(source.mesh);
-            for(auto& batch:track.batches)batch.originalTransparentLighting=false;
+            for(auto& batch:track.batches){batch.originalTransparentLighting=false;batch.directionalLighting=false;}
             for(size_t part=0;part<track.animation->mesh.parts.size();++part) {
                 const auto& geometry=track.animation->mesh.parts[part];if(geometry.indices.empty())continue;
                 const auto& batch=track.batches.at(track.parts.size());
@@ -1464,7 +1551,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     std::cout<<"Original skeletal track instances="<<vehicleTracks.size()<<" (live suspension and parent-engine differential UV phase)\n";
     std::cout<<"Original vehicle models="<<vehicleModels.vehicles.size()<<" unique meshes="<<vehicleModels.meshes.size()<<'\n';
     // PatchTerrain::drawWater returns immediately for maps with zero water level.
-    const bool visibleWater=bf::WaterSurface::hasVisibleCells(t);
+    const bool visibleWater=!t.finiteWater&&bf::WaterSurface::hasVisibleCells(t);
     waterAppearance=visibleWater?bf::WaterAppearance::load(assets.text(t.prefix+"/init.con")):bf::WaterAppearance{};
     if(modExtensions&&modExtensions->handles("waterSurface")){
         bf::ModExtensionEvent event;event.strings["level"]=t.name;
@@ -1475,7 +1562,25 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
             surfaceState.y=strength("chop");surfaceState.z=strength("surf");
         }
     }
-    waterSurface=bf::WaterSurface::load(terrain,waterAppearance,surfaceState.z>0);
+    if(t.finiteWater) {
+        if(!t.finiteWater->parts.empty())finiteWaterDetail=retailTexture(t.prefix+"/texture/ce_water/noise.dds");
+        for(const auto& part:t.finiteWater->parts) {
+            std::vector<Vertex> surface;
+            surface.reserve(part.corners.size());
+            for(const auto& v:part.corners) {
+                const unsigned rgb=v.color;
+                const float3 p=v.position-float3{t.worldSize*.5f,0,t.worldSize*.5f};
+                surface.push_back({{p.x,p.y,p.z,1},
+                    {float((rgb>>16)&255)/255.f,float((rgb>>8)&255)/255.f,float(rgb&255)/255.f,1},
+                    {v.uv.x,v.uv.y,float(v.phase),t.finiteWater->amplitude},{}});
+            }
+            DrawBatch batch{};
+            batch.vertices=[device newBufferWithBytes:surface.data() length:surface.size()*sizeof(Vertex) options:MTLResourceStorageModeShared];
+            bf::demand(batch.vertices!=nil,"Cannot allocate finite water geometry");
+            batch.texture=retailTexture(t.prefix+"/"+part.texture);batch.count=surface.size();
+            finiteWaterDraws.push_back(batch);
+        }
+    } else waterSurface=bf::WaterSurface::load(terrain,waterAppearance,surfaceState.z>0);
     fog=bf::WorldFog::load(assets.text(t.prefix+"/init.con"));
     authoredEnvironment=bf::AuthoredEnvironmentMap::load(assets,t.prefix);
     standardMeshLighting=bf::StandardMeshLighting::load(assets,t.prefix);
@@ -1514,10 +1619,36 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     }
     std::cout<<"Sky: "<<skyAppearance.meshPath<<" ("<<skyBatches.size()<<" textured faces); water: "<<waterAppearance.layer1<<" + "<<waterAppearance.layer2<<"; alpha depth="<<waterAppearance.alphaDepth<<"m\n";
     environmentStart=std::chrono::steady_clock::now();
-    terrainTexture=texture(t.textureAtlas(assets));
-    const auto detailPath=t.detailTextureAsset(assets);
-    bf::demand(!detailPath.empty(),"Explicitly cleared terrain detail texture is not yet supported");
-    detailTexture=retailTexture(detailPath);
+    if(t.landscape){
+        std::map<std::string,id<MTLTexture>> landscapeTextures;
+        auto landscapeTexture=[&](const std::string& path) {
+            if(path.empty())return whiteTexture;
+            auto& image=landscapeTextures[path];
+            if(!image)image=retailTexture(t.prefix+"/"+path);
+            return image;
+        };
+        for(const auto& part:t.landscape->parts){
+            DrawBatch batch;batch.twoSided=true;batch.alphaTest=false;
+            batch.texture=landscapeTexture(part.texture);
+            batch.landscapeDetail=landscapeTexture(part.detailTexture);
+            std::vector<Vertex> corners;corners.reserve(part.corners.size());
+            for(const auto& c:part.corners){
+                const auto p=t.landscape->points[c.point];
+                const float4 color=__builtin_convertvector(c.color,float4)/255.f;
+                corners.push_back({{p.x-t.worldSize*.5f,p.y,p.z-t.worldSize*.5f,1},color,
+                    {c.uv.x,c.uv.y,part.detailRepeat,part.detailTexture.empty()?0.f:1.f},{0,0,0,0}});
+            }
+            batch.count=corners.size();batch.vertices=[device newBufferWithBytes:corners.data()
+                length:corners.size()*sizeof(Vertex) options:MTLResourceStorageModeShared];
+            bf::demand(batch.vertices!=nil,"Cannot allocate mesh landscape");
+            landscapeBatches.push_back(batch);
+        }
+    }else{
+        terrainTexture=texture(t.textureAtlas(assets));
+        const auto detailPath=t.detailTextureAsset(assets);
+        bf::demand(!detailPath.empty(),"Explicitly cleared terrain detail texture is not yet supported");
+        detailTexture=retailTexture(detailPath);
+    }
     struct CpuBatch {std::vector<Vertex> vertices;std::vector<uint32_t> indices;};
     using SceneryMaterial=std::tuple<std::string,bool,bool,bool,bool,float>;
     std::map<SceneryMaterial,CpuBatch> grouped;
@@ -1525,7 +1656,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         if(instance.moving)continue;
         for(const auto& part:scene.meshes.at(instance.mesh).parts) {
             auto& batch=grouped[{part.texture,part.transparent,part.depthWrite,part.twoSided,part.alphaTest,part.alphaTestRef}];auto base=uint32_t(batch.vertices.size());
-            auto sceneryData=sceneryVertices(part,instance.matrix,t.worldSize,defaultModelColor);
+            auto sceneryData=sceneryVertices(part,instance.matrix,t.worldSize,defaultModelColor,directionalMeshLighting?&standardMeshLighting:nullptr);
             batch.vertices.insert(batch.vertices.end(),sceneryData.begin(),sceneryData.end());
             for(auto index:part.indices)batch.indices.push_back(base+index);
         }
@@ -1555,7 +1686,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         const auto& instance=scene.instances[i];if(!instance.moving)continue;
         MovingSceneDraw moving;moving.instance=i;const auto& parts=scene.meshes.at(instance.mesh).parts;
         for(size_t p=0;p<parts.size();++p){
-            const auto& part=parts[p];if(part.indices.empty())continue;auto sceneryData=sceneryVertices(part,instance.matrix,t.worldSize,defaultModelColor);
+            const auto& part=parts[p];if(part.indices.empty())continue;auto sceneryData=sceneryVertices(part,instance.matrix,t.worldSize,defaultModelColor,directionalMeshLighting?&standardMeshLighting:nullptr);
             DrawBatch draw;draw.alphaTest=part.alphaTest;draw.alphaTestRef=part.alphaTestRef;
             draw.transparent=part.transparent;draw.depthWrite=part.depthWrite;draw.twoSided=part.twoSided;
 
@@ -1576,6 +1707,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     std::cout<<"Animated scenery components="<<sceneAnimation->componentCount()<<" moving meshes="<<movingScenery.size()<<'\n';
     std::cout<<"Static triangles="<<objectTriangles<<" loaded textures="<<texturesLoaded<<"\n";
     extent=t.worldSize; sea=t.waterLevel; yaw=bf::mapOverviewYaw; pitch=0.95f; distance=extent*1.1f;
+    if(!t.landscape){
     std::vector<Vertex> verts; std::vector<uint32_t> inds;
     // PatchTerrain wraps source samples and draws translated cells outside the map.
     // The edge vertex repeats sample zero; it is not a new authored sample.
@@ -1622,6 +1754,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     indexCount=inds.size();
     vertices=[device newBufferWithBytes:verts.data() length:verts.size()*sizeof(Vertex) options:MTLResourceStorageModeShared];
     indices=[device newBufferWithBytes:inds.data() length:inds.size()*sizeof(uint32_t) options:MTLResourceStorageModeShared];
+    }
     // Reuse each original color/mask cell while placing water cells around
     // the camera, including beyond the terrain. No expanding CPU mesh.
     for(const auto& cell:waterSurface.cells) {
@@ -1637,8 +1770,10 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         return [device newBufferWithBytes:data.data() length:data.size()*sizeof(uint32_t) options:MTLResourceStorageModeShared];
     };
     waterIndices=indicesForWater(16);if(surfaceState.z>0)shoreIndices=indicesForWater(64);
-    if (!queue || !vertices || !indices || !waterIndices || !depthState) throw std::runtime_error("Metal resource allocation failed");
-    std::cout << t.name << ": " << t.side << "x" << t.side << " terrain, " << indexCount/3 << " triangles, GPU=" << device.name.UTF8String << '\n';
+    if (!queue || (!t.landscape && (!vertices || !indices)) || !waterIndices || !depthState) throw std::runtime_error("Metal resource allocation failed");
+    size_t triangleCount=indexCount/3;
+    for(const auto& part:landscapeBatches)triangleCount+=part.count/3;
+    std::cout << t.name << ": " << t.side << "x" << t.side << " terrain, " << triangleCount << " triangles, GPU=" << device.name.UTF8String << '\n';
     previous=std::chrono::steady_clock::now();
     focused=true;
     return self;
@@ -1820,7 +1955,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         if(source.animatedSkin.empty()||source.animationBoneNodes.empty()||source.mesh.empty())continue;
         TrackDraw track;track.animation=std::make_unique<bf::VehicleTrackMesh>(*modelAssets,vehicle,node,vehicleModels.meshes.at(source.mesh));
         track.batches=vehicleBatches.at(source.mesh);
-            for(auto& batch:track.batches)batch.originalTransparentLighting=false;
+            for(auto& batch:track.batches){batch.originalTransparentLighting=false;batch.directionalLighting=false;}
         for(size_t part=0;part<track.animation->mesh.parts.size();++part) {
             const auto& geometry=track.animation->mesh.parts[part];if(geometry.indices.empty())continue;
             const auto& batch=track.batches.at(track.parts.size());const auto* begin=static_cast<const Vertex*>([batch.vertices contents]);
@@ -3196,10 +3331,11 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
             DrawBatch draw;draw.rigidBounds=rigidBounds;draw.texture=part.defaultShader||part.texture.empty()?whiteTexture:vehicleTextures.at(part.texture);draw.count=part.indices.size();
             draw.transparent=part.transparent;draw.depthWrite=part.depthWrite;draw.twoSided=part.twoSided;
             draw.alphaTest=part.alphaTest;draw.alphaTestRef=part.alphaTestRef;draw.environmentMap=part.environmentMap;
+            draw.directionalLighting=directionalMeshLighting&&vehicleModels.meshes.count(name)&&part.lighting&&!part.defaultShader&&!part.transparent&&!part.environmentMap;
             draw.originalTransparentLighting=part.standardMaterial&&part.transparent&&part.lighting;
             draw.lightingSpecular=part.lightingSpecular;draw.materialDiffuse=part.materialDiffuse;
             draw.materialSpecular=part.materialSpecular;draw.materialSpecularPower=part.materialSpecularPower;
-            if(part.environmentMap||draw.originalTransparentLighting){std::vector<float4> normals;normals.reserve(part.vertices.size());
+            if(part.environmentMap||draw.originalTransparentLighting||draw.directionalLighting){std::vector<float4> normals;normals.reserve(part.vertices.size());
                 for(const auto& vertex:part.vertices)normals.push_back(float4{vertex.normal.x,vertex.normal.y,vertex.normal.z,0});
                 draw.normals=[device newBufferWithBytes:normals.data() length:normals.size()*sizeof(float4) options:MTLResourceStorageModeShared];
                 bf::demand(draw.normals!=nil,"Cannot allocate original environment normals");}
@@ -3488,6 +3624,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     auto now=std::chrono::steady_clock::now();double dt=std::chrono::duration<double>(now-previous).count();previous=now;
     cameraFrameSeconds=0;
     waterScroll.advance(float(dt),waterAppearance);surfaceState.x+=float(dt);
+    if(terrain.finiteWater)terrain.finiteWater->setWaveTime(surfaceState.x);
     if(remoteWorld){[self updateRemoteMenu:dt];return;}
     if(infantryEncounter) {
         encounterFrameSeconds=0;
@@ -3869,7 +4006,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     // adjacent visible cells from the shared index buffer into one submission.
     terrainTrianglesAvailable=terrainTrianglesDrawn=0;
     float terrainRadius=bf::WaterSurface::visibleRadius(fieldOfView,width/height,gameplay?fog.viewDistance:extent*1.5f);
-    for(const auto offset:terrain.renderTileOffsets(eye+float3{extent/2,0,extent/2},terrainRadius)) {
+    if(!terrain.landscape)for(const auto offset:terrain.renderTileOffsets(eye+float3{extent/2,0,extent/2},terrainRadius)) {
         auto world=matrix_identity_float4x4;world.columns[3].xyz=offset;
         auto terrainView=view*world,terrainMvp=projection*terrainView;
         [enc setVertexBytes:&terrainMvp length:sizeof(terrainMvp) atIndex:1];
@@ -3896,6 +4033,21 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     }
     [enc setVertexBytes:&mvp length:sizeof(mvp) atIndex:1];
     [enc setVertexBytes:&view length:sizeof(view) atIndex:6];
+    const float meshViewDistance=gameplay?fog.viewDistance:0.f;
+    if(directionalMeshLighting)[enc setVertexBytes:&meshViewDistance length:sizeof(meshViewDistance) atIndex:10];
+    if(!landscapeBatches.empty()){
+        const float reference=-1;
+        [enc setFragmentBytes:&reference length:sizeof(reference) atIndex:5];
+        [enc setRenderPipelineState:directionalMeshLighting?meshLandscapePipeline:solidSceneryPipeline];
+        for(const auto& batch:landscapeBatches){
+            if(directionalMeshLighting)[enc setFragmentTexture:batch.landscapeDetail atIndex:1];
+            [enc setVertexBuffer:batch.vertices offset:0 atIndex:0];
+            [enc setFragmentTexture:batch.texture atIndex:0];
+            [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:batch.count];
+            terrainTrianglesDrawn+=batch.count/3;
+        }
+        terrainTrianglesAvailable=terrainTrianglesDrawn;
+    }
     std::vector<const DrawBatch*> transparentScenery;
     auto drawScenery=[&](const DrawBatch& batch){
         [enc setVertexBytes:&mvp length:sizeof(mvp) atIndex:1];
@@ -3903,9 +4055,11 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         [enc setFrontFacingWinding:MTLWindingClockwise];
         [enc setCullMode:batch.twoSided?MTLCullModeNone:MTLCullModeBack];
         [enc setDepthStencilState:batch.depthWrite?depthState:transparentDepthState];
-        [enc setRenderPipelineState:batch.transparent?vehicleTransparentPipeline:batch.alphaTest?meshParticleOpaquePipeline:solidSceneryPipeline];
+        [enc setRenderPipelineState:directionalMeshLighting?meshLandscapePipeline:batch.transparent?vehicleTransparentPipeline:batch.alphaTest?meshParticleOpaquePipeline:solidSceneryPipeline];
+        if(directionalMeshLighting)[enc setFragmentTexture:whiteTexture atIndex:1];
         const float opacity=1;[enc setFragmentBytes:&opacity length:sizeof(opacity) atIndex:2];
-        [enc setFragmentBytes:&batch.alphaTestRef length:sizeof(batch.alphaTestRef) atIndex:5];
+        const float reference=directionalMeshLighting&&!batch.alphaTest?-1.f:batch.alphaTestRef;
+        [enc setFragmentBytes:&reference length:sizeof(reference) atIndex:5];
         [enc setVertexBuffer:batch.vertices offset:0 atIndex:0];[enc setFragmentTexture:batch.texture atIndex:0];
         [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:batch.count indexType:MTLIndexTypeUInt32 indexBuffer:batch.indices indexBufferOffset:0];
     };
@@ -3914,7 +4068,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         if(moving.revision!=instance.poseRevision){
             const auto& parts=scene.meshes.at(instance.mesh).parts;
             for(size_t p=0;p<moving.parts.size();++p){
-                auto sceneryData=sceneryVertices(parts[moving.parts[p]],instance.matrix,extent,defaultModelColor);
+                auto sceneryData=sceneryVertices(parts[moving.parts[p]],instance.matrix,extent,defaultModelColor,directionalMeshLighting?&standardMeshLighting:nullptr);
                 // Retain the previous upload for any in-flight Metal command.
                 moving.batches[p].vertices=[device newBufferWithBytes:sceneryData.data() length:sceneryData.size()*sizeof(Vertex) options:MTLResourceStorageModeShared];
                 bf::demand(moving.batches[p].vertices!=nil,"Cannot refresh animated scenery geometry");
@@ -3959,11 +4113,12 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         [enc setFragmentBytes:&batch.alphaTestRef length:sizeof(batch.alphaTestRef) atIndex:5];
         const bool reflected=batch.environmentMap&&environmentTexture&&!batch.particleMesh;
         const bool lit=batch.originalTransparentLighting&&!batch.particleMesh;
-        if(reflected||lit){
+        const bool directional=batch.directionalLighting&&!batch.particleMesh;
+        if(reflected||lit||directional){
             if(reflected)++environmentDrawBatches;
             auto normalMatrix=transpose(inverse(vehicleView));normalMatrix.columns[3]={0,0,0,0};
             const float reference=batch.transparent?0.f:batch.alphaTest?batch.alphaTestRef:-1.f;
-            id<MTLRenderPipelineState> shading=litTransparentPipeline;
+            id<MTLRenderPipelineState> shading=directional?directionalFadePipeline:litTransparentPipeline;
             if(reflected){
                 const bool blended=batch.transparent||alpha!=255;
                 if(environmentTexture.textureType==MTLTextureTypeCube)shading=blended?environmentTransparentPipeline:environmentOpaquePipeline;
@@ -3978,7 +4133,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
                 {standardMeshLighting.specular.x,standardMeshLighting.specular.y,standardMeshLighting.specular.z,0},
                 {batch.materialDiffuse.x,batch.materialDiffuse.y,batch.materialDiffuse.z,1},
                 {batch.materialSpecular.x,batch.materialSpecular.y,batch.materialSpecular.z,batch.lightingSpecular?batch.materialSpecularPower:0},
-                {lit?1.f:0.f,0,0,0}}};
+                {directional?2.f:lit?1.f:0.f,meshViewDistance,0,0}}};
             [enc setVertexBytes:lighting.data() length:sizeof(lighting) atIndex:9];
             [enc setVertexBytes:&normalMatrix length:sizeof(normalMatrix) atIndex:4];
             [enc setFragmentTexture:environmentTexture atIndex:2];[enc setFragmentBytes:&reference length:sizeof(reference) atIndex:5];
@@ -4342,7 +4497,8 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     }
     [enc setCullMode:MTLCullModeNone];
     objectOpacity=1;[enc setFragmentBytes:&objectOpacity length:sizeof(objectOpacity) atIndex:2];
-    const auto waterInstances=waterSurface.instances(eye+float3{extent/2,0,extent/2},fieldOfView,width/height,gameplay?fog.viewDistance:extent*1.5f);
+    const auto waterInstances=terrain.finiteWater?std::vector<bf::WaterSurfaceInstance>{}:
+        waterSurface.instances(eye+float3{extent/2,0,extent/2},fieldOfView,width/height,gameplay?fog.viewDistance:extent*1.5f);
     // PatchTerrain::drawWater temporarily raises a shorter far plane to200.
     auto waterProjection=gameplay?bf::metalReversedProjectionMatrix(width/height,fieldOfView,.05f,std::max(fog.viewDistance,200.f)):projection;
     // PatchShaderBuilder::beginDrawMesh halves and byte-packs fog RGB for
@@ -4392,6 +4548,17 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     }
     [enc setFragmentBytes:&fogColor length:sizeof(fogColor) atIndex:4];
     float fullOpacity=1;[enc setFragmentBytes:&fullOpacity length:sizeof(fullOpacity) atIndex:2];
+    if(!finiteWaterDraws.empty()){
+        const uint32_t tick=terrain.finiteWater->waveTick();
+        const auto clip=projection*view;
+        [enc setRenderPipelineState:finiteWaterPipeline];[enc setDepthStencilState:transparentDepthState];
+        [enc setVertexBytes:&clip length:sizeof(clip) atIndex:1];[enc setVertexBytes:&view length:sizeof(view) atIndex:6];
+        [enc setVertexBytes:&tick length:sizeof(tick) atIndex:8];[enc setFragmentTexture:finiteWaterDetail atIndex:1];
+        for(const auto& batch:finiteWaterDraws){
+            [enc setVertexBuffer:batch.vertices offset:0 atIndex:0];[enc setFragmentTexture:batch.texture atIndex:0];
+            [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:batch.count];
+        }
+    }
     // StandardMeshRenderer's transparent world phase follows water for static
     // scenery as well as vehicles. Material state remains authored per batch.
     for(const auto* batch:transparentScenery)drawScenery(*batch);
@@ -4404,6 +4571,19 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     // Environment-map meshes used vertex slot 8 for normals in the world pass.
     [enc setVertexBytes:&fogRange length:sizeof(fogRange) atIndex:8];
     [self encodeParticles:enc view:view projection:projection camera:particleCamera];
+    if(precipitation&&!hidePrecipitationForAudit){
+        const auto& verts=precipitation->frame(surfaceState.x,particleCamera,projection,width,height);
+        precipitationVertices=verts.size();
+        if(!verts.empty()){
+            auto buffer=[device newBufferWithBytes:verts.data() length:verts.size()*sizeof(verts.front()) options:MTLResourceStorageModeShared];
+            bf::demand(buffer!=nil,"Cannot allocate precipitation geometry");
+            [enc setRenderPipelineState:menuPipeline];[enc setDepthStencilState:transparentDepthState];[enc setCullMode:MTLCullModeNone];
+            [enc setVertexBuffer:buffer offset:0 atIndex:0];
+            [enc setFragmentTexture:precipitationTexture atIndex:0];
+            const simd::uint2 filter={1,0};[enc setFragmentBytes:&filter length:sizeof(filter) atIndex:0];
+            [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:verts.size()];
+        }
+    }
     if(!hud)return;
     radioCamera=particleCamera;radioProjectionY=std::abs(projection.columns[1].y);
     if(radioWheel.open){
@@ -4514,12 +4694,23 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     if(cameraFrameSeconds>0)for(auto& draw:retainedSoldierDraws)draw->soldier->finishAnimationFrame();
     if(jeepWorld&&cameraFrameSeconds>0)jeepWorld->finishSoldierWeaponFrame(cameraFrameSeconds);
 }
+- (void)stopHostedFrame:(Renderer*)world stage:(const char*)stage error:(const char*)message view:(MTKView*)view {
+    if(world->hostedFrameStopped)return;
+    world->hostedFrameStopped=true;
+    const std::string reason=std::string("Local round ")+stage+" failed: "+message;
+    [world recordWorldFailure:reason.c_str()];
+    // The visible renderer owns the menu transition even when the ready
+    // briefing is still displaying another renderer's world.
+    auto finish=roundFinished;
+    if(finish)finish();
+    view.window.subtitle=[NSString stringWithUTF8String:reason.c_str()];
+}
 - (void)drawInMTKView:(MTKView*)view {
     // The ready briefing overlays a loaded, running server. Its renderer owns
     // the world even before TerrainView transfers the visible delegate.
     if(frontBackdrop&&frontBackdrop->remoteBridge&&!frontBackdrop->remoteBridge->isOpen(frontBackdrop->remoteGeneration))frontBackdrop=nil;
     Renderer* frameWorld=frontBackdrop?frontBackdrop:self;
-    if(frameWorld->remoteBridge&&!frameWorld->remoteBridge->isOpen(frameWorld->remoteGeneration))return;
+    if(frameWorld->hostedFrameStopped||(frameWorld->remoteBridge&&!frameWorld->remoteBridge->isOpen(frameWorld->remoteGeneration)))return;
     const char* stage="simulation";
     try {
     const bool driveWorld=!frameWorld->menuOnly&&(frameWorld->focused||!frameWorld->jeepWorld);
@@ -4594,7 +4785,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
             [frameWorld recordWorldFailure:reason.c_str()];
             return;
         }
-        [frameWorld recordWorldFailure:error.what()];
+        if(frameWorld->jeepWorld){[self stopHostedFrame:frameWorld stage:stage error:error.what() view:view];return;}
         throw;
     }
 }
@@ -4898,7 +5089,16 @@ static NSURL* onlineMovementDirectory(){
         Renderer* world=current.renderer;
         if(world)world=world->frontBackdrop?world->frontBackdrop:world;
         if(!world||world->focused||!world->jeepWorld){[current stopHostedTimer];return;}
-        [world updateMovement];[world prepareWorldFrame];[world finishWorldFrame];
+        if(world->hostedFrameStopped){[current stopHostedTimer];return;}
+        const char* stage="background simulation";
+        try{
+            [world updateMovement];
+            if(!world->jeepWorld)return; // A round action can replace its renderer.
+            stage="background frame preparation";[world prepareWorldFrame];
+            stage="background frame completion";[world finishWorldFrame];
+        }catch(const std::exception& error){
+            [current.renderer stopHostedFrame:world stage:stage error:error.what() view:current];
+        }
     }];
     hostingActivity=[NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep
         reason:@"Hosting a local OpenBF42 round"];
@@ -6063,6 +6263,18 @@ int main(int argc,char** argv) {
                     for(unsigned i=0;i<12;++i){
                         input={};input.fire=true;world.step(*renderer->physicsPreview,input);
                         auto camera=world.cameraWorld(1.f/30);
+                        if(i==0&&std::getenv("OPENBF42_AUDIT_BROWNING_PARTICLES")){
+                            bf::demand(bool(renderer->particles),"Missing particle scene");
+                            auto meshes=renderer->particles->meshes();
+                            for(auto path:{"standardmesh/muzzheavy_m1.sm","standardmesh/shell1250mmhi_m1.sm"})
+                                bf::demand(std::any_of(meshes.begin(),meshes.end(),[&](const auto& m){return m.mesh==path;}),
+                                    "Mounted shot missing a Browning flash or case");
+                            NSString* prefix=[[NSString stringWithUTF8String:argv[4]] stringByDeletingPathExtension];
+                            [renderer snapshot:[prefix stringByAppendingString:@"-firing.png"]];
+                            auto saved=std::move(renderer->particles);
+                            [renderer snapshot:[prefix stringByAppendingString:@"-control.png"]];
+                            renderer->particles=std::move(saved);
+                        }
                         if(renderer->particles)renderer->particles->sprites(camera);
                         world.finishCameraFrame(1.f/30);
                     }

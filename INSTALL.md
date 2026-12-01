@@ -4,7 +4,7 @@ You need an Apple Silicon Mac (M-series) and your own copy of Battlefield 1942. 
 
 ## Game files
 
-1. Download **OpenBF42-Client-199-arm64.zip**, double-click it in Finder and move **OpenBF42 Client.app** to a permanent, writable folder, such as **Applications → OpenBF42**. [Download build 199](https://github.com/Toresu45/openbf42-client/releases/download/v0.50.51/OpenBF42-Client-199-arm64.zip)
+1. Download **OpenBF42-Client-201-arm64.zip**, double-click it in Finder and move **OpenBF42 Client.app** to a permanent, writable folder, such as **Applications → OpenBF42**. [Download build 201](https://github.com/Toresu45/openbf42-client/releases/download/v0.50.53/OpenBF42-Client-201-arm64.zip)
 2. Open the app. When setup asks where to find Battlefield 1942, choose the option that matches your copy.
    - **Mac Disc Image…** — select the Mac game disc’s ISO or DMG file. Setup can open the image itself or use it if it is already mounted.
    - **Installed Game Folder…** — select the folder where Battlefield 1942 is installed on Mac or Windows. For a Windows copy, choose the folder containing `BF1942.exe` and `Mods`.
@@ -50,7 +50,7 @@ If you are upgrading from build 193 or earlier, download the current ZIP manuall
 
 For local Neo games, install Desert Combat and DC Final first, then extract **Desert-Combat-Neo-0.7.zip** from the same release into **Data/Mods**. The folder layout is `Data/Mods/DC_Neo/init.con`. Open **Custom Game → Desert Combat Neo → Activate**. The overlay includes its scripts and optional importers for owners of Battlefield Vietnam. Maps, models and recordings come from your installed games and mods.
 
-For the Huey map and the vehicle radio, follow the two import commands in the included Neo README. If you generated the map with Neo 0.5, rerun the Desert Shield importer to update its rotor mounts. A map imported with Neo 0.6 is ready for the rotor-speed update as soon as you install both build 199 and the 0.7 overlay. Existing radio recordings work with the new selector. Choose **Singleplay → Instant Battle → DC Neo DesertShield Huey** and spawn at the Coalition base. Press **0** in a vehicle to pick a song.
+For the Huey map and the vehicle radio, follow the two import commands in the included Neo README. If you generated the map with Neo 0.5, rerun the Desert Shield importer to update its rotor mounts. A map imported with Neo 0.6 is ready for the rotor-speed update as soon as you install build 199 or later and the 0.7 overlay. Existing radio recordings work with the new selector. Choose **Singleplay → Instant Battle → DC Neo DesertShield Huey** and spawn at the Coalition base. Press **0** in a vehicle to pick a song.
 
 ## First launch
 

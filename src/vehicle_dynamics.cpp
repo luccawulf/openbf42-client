@@ -99,7 +99,7 @@ bool VehicleDynamics::allowSubmarineExit(size_t owner)const{
     exit.position.y=float(double(exit.position.y)+.5);
     const auto pose=originalMatrixMultiply(placementTransform(exit.position,exit.rotation),graph.nodes.at(owner)->object.worldTransform());
     // 0x15590c..0x15591c: water strictly above the exit probe forbids exit.
-    return !(damageTerrain.waterLevel>pose.columns[3].y);
+    return !(damageTerrain.waterLevelAt(pose.columns[3].xyz)>pose.columns[3].y);
 }
 void VehicleDynamics::resetSubmarineFloaters(size_t owner){
     auto* state=submarineState(owner);if(!state||!state->settings.position)return;
@@ -143,7 +143,7 @@ void VehicleDynamics::updateArmorNode(size_t i,float seconds) {
     auto& a=entry->second;
     auto& contact=armorContacts[i];auto& node=graph.nodes[i]->object;auto p=node.worldPosition();
     auto surface=damageTerrain.facetedCollisionSurfaceAt(p.x,p.z);
-    bool deep=damageTerrain.waterLevel>p.y-a.parameters.deepWaterLevel;
+    bool deep=damageTerrain.waterLevelAt(p)>p.y-a.parameters.deepWaterLevel;
     ArmorUpdateInputs input;
     input.upsideDown=armorUpsideDown(node.worldTransform(),node.boundingRadius(graph.context),surface.height,surface.normal,
         contact.lastHeight,contact.collision,body.sleeping());
@@ -217,7 +217,8 @@ void VehicleDynamics::gatherNode(size_t index,int sleepiness,const Terrain& terr
         contactCount+=result.contacts;
         if(index==0)parameters.immersion=result.immersion;else childImmersion[index]=result.immersion;
         if(result.immersion>0){
-            V3 relative{0,terrain.waterLevel-node.worldPosition().y,0};
+            const auto position=node.worldPosition();
+            V3 relative{0,terrain.waterLevelAt(position)-position.y,0};
             collision(index,{0,node.worldPosition()+relative,relative,body.linear.velocity,V3{0,1,0},points->vertices.front().material,1,0},0);
         }
         // checkVsTerrain 0x3d508..20 publishes only after the water callback.

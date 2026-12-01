@@ -15,6 +15,7 @@ struct ObjectEmitterConstruction141 {
     std::array<float,5> fields118to128{};
     std::shared_ptr<const ObjectTemplateDeclaration> emittedTemplate;
     uint32_t visibleUntilFrame=0;void* particleSystem=nullptr;
+    uint64_t starts=0; // Presentation observes each accepted start once, including repeated shots.
 };
 struct ObjectEffectStartServices142 {
     std::function<bool()> particlesDisabled,hasGameServer;

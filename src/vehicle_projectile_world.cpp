@@ -428,7 +428,8 @@ std::optional<int> VehicleProjectileWorld::endEffectMaterial(uint64_t id){
     for(auto& e:entries)if(e->identity==id){
         if(!e->definition->useMMOnEndEffect||!e->full)return {};
         auto* armor=e->full->armorFor(0);if(!armor)return {};
-        if(!armor->collisionWithWater&&pose(*e).columns[3].y<terrain.waterLevel)armor->collisionWithWater=true;
+        const auto position=pose(*e).columns[3].xyz;
+        if(!armor->collisionWithWater&&position.y<terrain.waterLevelAt(position))armor->collisionWithWater=true;
         return armor->collisionWithWater?1:armor->lastHitMaterial;
     }
     throw std::runtime_error("Unknown projectile end-effect identity");

@@ -43,6 +43,7 @@ void originalStartEmitter142(ObjectNode& object,ObjectEmitterConstruction141& st
         if(!state.emittedTemplate){demand(bool(services.findTemplate),"Emitter start requires actual lazy template lookup");state.emittedTemplate=services.findTemplate(target);}
         if(state.emittedTemplate)object.updateFlags(0x3000,1);
     }
+    ++state.starts;
     state.field110=random.sample(d.delay);state.field114=random.sample(d.lifetime);
     state.fields118to128[0]=-1;state.fields118to128[1]=0;
     const auto position=object.worldTransform().columns[3].xyz;

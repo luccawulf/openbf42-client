@@ -80,7 +80,9 @@ struct AiServerVehicleSight::Impl {
         auto* root=found->second;
         if(root->sharedBin)sharedBin->destroy(root->sharedBin);
         if(root->sharedQuad)sharedQuad->destroy(root->sharedQuad);
-        quad.destroy(root->handle);
+        // A root can still be published after leaving the culler extent or
+        // moving to zero Y. Neither case has a private membership to retire.
+        if(root->handle)quad.destroy(root->handle);
         for(const auto& node:graph.nodes){
             if(root->bound&&node->binding)collision->erase(node->binding->vertices);
             nodeOwners.erase(&node->object);

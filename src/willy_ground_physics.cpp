@@ -224,11 +224,11 @@ void WillyGroundPhysics::integrateNode(size_t index) {
     }else if(auto it=wings.find(index);it!=wings.end()) {
         nodeSleepiness[index]=body.sleepiness;
         apply(it->second.physics(root.worldTransform(),node.parent->worldTransform(),graph.model.nodes[index].relative,
-            node.relativeTransform().columns[3].xyz,body.linear.velocity,body.angular.velocity,parameters.gravity,terrain.waterLevel,parameters.wind));
+            node.relativeTransform().columns[3].xyz,body.linear.velocity,body.angular.velocity,parameters.gravity,terrain.waterLevelAt(node.worldPosition()),parameters.wind));
     }else if(auto it=floaters.find(index);it!=floaters.end()) {
         const auto parent=graph.index(*node.parent);
         const auto& p=graph.model.nodes[parent];
-        apply(it->second.physics(node.worldPosition(),terrain.waterLevel,body.sleepiness,[&]{return graph.physicsBounds(parent);},
+        apply(it->second.physics(node.worldPosition(),terrain.waterLevelAt(node.worldPosition()),body.sleepiness,[&]{return graph.physicsBounds(parent);},
             scalar(p,"drag",parameters.drag),scalar(p,"mass",parameters.mass),
             rootTangentSpeed(node.worldPosition(),root.worldPosition(),body.linear.velocity,body.angular.velocity).y,parameters.gravity));
         nodeSleepiness[index]=body.sleepiness;
@@ -236,10 +236,10 @@ void WillyGroundPhysics::integrateNode(size_t index) {
         if(std::fabs(e->rpm)<.05000000074505806f)nodeSleepiness[index]=body.sleepiness;
         body.engineWake(e->rpm,parameters.framesBeforeSleep);
         if(auto it=waterEngines.find(index);it!=waterEngines.end()){
-            auto force=it->second.physics(node.worldTransform(),body.linear.velocity,terrain.waterLevel);force.wake=false;apply(force);
+            auto force=it->second.physics(node.worldTransform(),body.linear.velocity,terrain.waterLevelAt(node.worldPosition()));force.wake=false;apply(force);
             engineVisuals.update(index,e->rpm);
         }else if(auto it=airEngines.find(index);it!=airEngines.end()){
-            auto force=it->second.physics(node.worldTransform(),body.linear.velocity,terrain.waterLevel);force.wake=false;apply(force);
+            auto force=it->second.physics(node.worldTransform(),body.linear.velocity,terrain.waterLevelAt(node.worldPosition()));force.wake=false;apply(force);
             engineVisuals.update(index,e->rpm);
         }
     }

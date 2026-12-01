@@ -2,11 +2,14 @@
 #pragma once
 #include "rfa.hpp"
 #include <map>
+#include <memory>
 #include "vfs.hpp"
 #include "dds.hpp"
 #include <simd/simd.h>
 
 namespace bf {
+struct MeshLandscape;
+struct FiniteWaterSurface;
 struct Terrain {
     std::string name, prefix, textureBase;
     std::string detailTextureName="detailmap.tga"; // PatchTerrainTemplate +0x44 constructor default.
@@ -20,6 +23,9 @@ struct Terrain {
     uint32_t materialSide=0;
     float materialScale=0;
     void loadMaterialMap(const Bytes& raw,uint32_t size);
+    std::shared_ptr<const FiniteWaterSurface> finiteWater;
+    float waterLevelAt(float x,float z) const;
+    float waterLevelAt(simd::float3 point) const {return waterLevelAt(point.x,point.z);}
     unsigned materialAt(float x,float z) const;
     static Terrain load(Archive& archive);
     static Terrain load(Vfs& assets, const std::string& level);
@@ -37,6 +43,7 @@ struct Terrain {
     // PatchTerrain::getNormal 0x2e7640, used by prone orientation. This query
     // uses the facet normal regardless of the height-query Phong setting.
     simd::float3 collisionNormalAt(float x,float z) const;
+    std::shared_ptr<const MeshLandscape> landscape;
     Image textureAtlas(Vfs& assets) const;
     std::string detailTextureAsset(Vfs& assets) const;
 };

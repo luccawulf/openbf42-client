@@ -213,7 +213,7 @@ void PassiveVehiclePhysics::updateInputNode(size_t i,bool occupied,const Aircraf
         float rpm=gear->second.downRPM;
         for(int ancestor=source.parent;ancestor>=0;ancestor=graph.model.nodes[ancestor].parent)
             if(auto e=aircraftEngines.find(size_t(ancestor));e!=aircraftEngines.end()){rpm=e->second.state.rpm;break;}
-        auto p=node.worldPosition();float height=p.y-std::max(terrain.facetedCollisionSurfaceAt(p.x,p.z).height,terrain.waterLevel);
+        auto p=node.worldPosition();float height=p.y-std::max(terrain.facetedCollisionSurfaceAt(p.x,p.z).height,terrain.waterLevelAt(p));
         node.relative=gear->second.update(height,rpm,1.f/30,body.linear.velocity,
             manualGearRetract&&graph.modelIndex.controlOwner(i)==0?manualGearRetract:std::nullopt);changed=gear->second.rotation.changed;
     }else if(auto wing=wings.find(i);wing!=wings.end()) {
@@ -273,11 +273,11 @@ void PassiveVehiclePhysics::integrateNode(size_t i) {
     }else if(wings.count(i)) {
         nodeSleepiness[i]=body.sleepiness;
         apply(wings.at(i).physics(root.worldTransform(),node.parent->worldTransform(),graph.model.nodes[i].relative,
-            node.relativeTransform().columns[3].xyz,body.linear.velocity,body.angular.velocity,parameters.gravity,terrain.waterLevel,parameters.wind));
+            node.relativeTransform().columns[3].xyz,body.linear.velocity,body.angular.velocity,parameters.gravity,terrain.waterLevelAt(node.worldPosition()),parameters.wind));
     }else if(floaters.count(i)) {
         const auto parent=graph.index(*node.parent);
         const auto& p=graph.model.nodes[parent];
-        apply(floaters.at(i).physics(node.worldPosition(),terrain.waterLevel,body.sleepiness,[&]{return graph.physicsBounds(parent);},
+        apply(floaters.at(i).physics(node.worldPosition(),terrain.waterLevelAt(node.worldPosition()),body.sleepiness,[&]{return graph.physicsBounds(parent);},
             scalar(p,"drag",parameters.drag),scalar(p,"mass",parameters.mass),
             rootTangentSpeed(node.worldPosition(),root.worldPosition(),body.linear.velocity,body.angular.velocity).y,parameters.gravity));
         nodeSleepiness[i]=body.sleepiness;
@@ -286,26 +286,26 @@ void PassiveVehiclePhysics::integrateNode(size_t i) {
         if(auto e=aircraftEngines.find(i);e!=aircraftEngines.end()) {
             // PhysicsEngine does not wake a negatively disabled root.
             body.engineWake(e->second.state.rpm,parameters.framesBeforeSleep);
-            auto force=e->second.physics(node.worldTransform(),body.linear.velocity,terrain.waterLevel);force.wake=false;
+            auto force=e->second.physics(node.worldTransform(),body.linear.velocity,terrain.waterLevelAt(node.worldPosition()));force.wake=false;
             if(!propellerStep)apply(force);
             else if(e==aircraftEngines.begin()){
-                auto replacement=propellerStep(*this,sampledPropellerInput,e->second.state.running,terrain.waterLevel,dt);
+                auto replacement=propellerStep(*this,sampledPropellerInput,e->second.state.running,terrain.waterLevelAt(node.worldPosition()),dt);
                 if(replacement)for(const auto& contribution:*replacement)apply(contribution);
                 else {setPropellerFactory({});apply(force);}
             }
         }else if(auto e=rocketEngines.find(i);e!=rocketEngines.end()) {
             body.engineWake(e->second.state.rpm,parameters.framesBeforeSleep);
-            auto force=e->second.physics(node.worldTransform(),body.linear.velocity,terrain.waterLevel);force.wake=false;apply(force);
+            auto force=e->second.physics(node.worldTransform(),body.linear.velocity,terrain.waterLevelAt(node.worldPosition()));force.wake=false;apply(force);
         }else if(auto e=trackedEngines.find(i);e!=trackedEngines.end()) {
             // c_ETTank has no propeller force. PhysicsEngine's common
             // wake branch runs before its non-propeller early return.
             body.engineWake(e->second.drive.rpm,parameters.framesBeforeSleep);
         }else if(auto e=shipEngines.find(i);e!=shipEngines.end()) {
             body.engineWake(e->second.state.rpm,parameters.framesBeforeSleep);
-            auto force=e->second.physics(node.worldTransform(),body.linear.velocity,terrain.waterLevel);force.wake=false;apply(force);
+            auto force=e->second.physics(node.worldTransform(),body.linear.velocity,terrain.waterLevelAt(node.worldPosition()));force.wake=false;apply(force);
         }else if(auto e=torpedoEngines.find(i);e!=torpedoEngines.end()) {
             body.engineWake(e->second.state.rpm,parameters.framesBeforeSleep);
-            auto force=e->second.physics(node.worldTransform(),body.linear.velocity,terrain.waterLevel);force.wake=false;apply(force);
+            auto force=e->second.physics(node.worldTransform(),body.linear.velocity,terrain.waterLevelAt(node.worldPosition()));force.wake=false;apply(force);
         }
         // PhysicsEngine's visual branch follows force and underwater RPM
         // changes, only for plane/ship engines. It has no sleep/running gate.

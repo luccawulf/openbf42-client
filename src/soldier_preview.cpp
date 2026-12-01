@@ -309,7 +309,7 @@ struct SoldierPreview::Impl {
         if(!damageMaterials){obstacles.updateCollisionHistory(dt);return;}
         auto& a=*obstacles.armor();auto p=soldier.worldPosition();
         auto surface=terrain.facetedCollisionSurfaceAt(p.x,p.z);
-        bool deep=terrain.waterLevel>p.y-a.parameters.deepWaterLevel;
+        bool deep=terrain.waterLevelAt(p)>p.y-a.parameters.deepWaterLevel;
         ArmorUpdateInputs input;input.soldier=true;input.collisionSinceUpdate=collisionSinceUpdate;
         input.upsideDown=armorUpsideDown(soldier.worldTransform(),1,surface.height,surface.normal,lastCollisionHeight,collisionSinceUpdate,frame.sleeping());
         input.waterCollision=waterCollision||deep;input.deepWater=deep;a.update(dt,input);
@@ -360,7 +360,8 @@ struct SoldierPreview::Impl {
     void swimmingUpdate() {
         if(!swimmingEnabled)return;
         auto cameraWorld=originalMatrixMultiply(look.cameraRelative(camera),soldier.worldTransform());
-        auto swim=updateSoldierSwimming(lower->flags(),terrain.waterLevel,terrain.waterLevel,soldier.worldPosition().y,cameraWorld.columns[3].y);
+        const auto position=soldier.worldPosition();
+        auto swim=updateSoldierSwimming(lower->flags(),terrain.waterLevel,terrain.waterLevelAt(position),position.y,cameraWorld.columns[3].y);
         if(swim.transition!=SwimTransition::None) {
             bool enter=swim.transition==SwimTransition::Enter;
             lower->setCurrent(definitions.find(enter?"Lb_StartSwim":"Lb_EndSwim"));
@@ -534,9 +535,11 @@ struct SoldierPreview::Impl {
                 // intersection POINTS after impulseOn, including quiet contacts.
                 intersection.add(c.worldPoint);});
         if(swimmingEnabled) {
-            frame.underWater=soldierImmersion(body,rotation,soldier.worldPosition(),terrain.waterLevel);
+            const auto position=soldier.worldPosition();
+            const float water=terrain.waterLevelAt(position);
+            frame.underWater=soldierImmersion(body,rotation,position,water);
             if(frame.underWater>0){
-                auto position=soldier.worldPosition();V3 relative{0,terrain.waterLevel-position.y,0};
+                V3 relative{0,water-position.y,0};
                 collisionDamage({0,position+relative,relative,frame.physics.velocity,V3{0,1,0},body.points()[0].material,1,0},0,{});
                 frame.support.collision(frame.response,{0,1,0},true,1);landing({0,1,0});
             }
@@ -550,7 +553,7 @@ struct SoldierPreview::Impl {
     struct OutsideTrial {};
     void checkBoundary() {
         auto p=soldier.worldPosition();
-        if(!swimmingEnabled&&p.y-1<=terrain.waterLevel)stopped="Water movement is not recovered; preview paused.";
+        if(!swimmingEnabled&&p.y-1<=terrain.waterLevelAt(p))stopped="Water movement is not recovered; preview paused.";
         // Retail height queries wrap their sample indices outside the map;
         // the live server combat-area path supplies delayed desertion damage.
         if(!stopped.empty())throw OutsideTrial{};

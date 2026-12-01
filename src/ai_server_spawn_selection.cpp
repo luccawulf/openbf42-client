@@ -33,7 +33,7 @@ size_t sideIndex(int side){
 }
 SpawnPointInputs pointWorldInputs(const SoldierSpawnPoint& point,const Terrain& terrain,V3 p){
     SpawnPointInputs input;input.worldPosition=p;
-    input.boundsMaximum={terrain.worldSize,terrain.worldSize};input.waterLevel=terrain.waterLevel;
+    input.boundsMaximum={terrain.worldSize,terrain.worldSize};input.waterLevel=terrain.waterLevelAt(p);
     input.terrainMaterial=terrain.materialAt(p.x,p.z);
     if(point.minimumHeight!=-1)input.terrainHeight=terrain.facetedCollisionSurfaceAt(p.x,p.z).height;
     return input;

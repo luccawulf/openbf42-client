@@ -472,6 +472,25 @@ VehicleModels VehicleModels::load(Vfs& assets,const std::string& prefix,const st
     // Retain visual dependencies without running any host spawner scripts.
     if(!hosting){
         out.vehicleEffectResources=std::move(catalog.armorEffectResources);
+        // Match startWeaponEffects' traversal even for a station that the
+        // server first creates after the client has finished loading the map.
+        std::set<std::string> visitedWeaponChildren;
+        auto collectWeaponChild=[&](auto&& visit,const std::string& name)->void{
+            if(!visitedWeaponChildren.insert(name).second)return;
+            const auto child=catalog.objects.find(name);
+            if(child==catalog.objects.end())return;
+            const auto& object=child->second;
+            if(object.type=="effectbundle"||object.type=="emitter"){
+                out.vehicleEffectResources.insert(name);return;
+            }
+            if(object.type=="playercontrolobject"||object.type=="firearms"||object.type=="handfirearms")return;
+            for(const auto& next:object.children)visit(visit,next.name);
+        };
+        for(const auto& [name,gun]:catalog.objects)if(gun.type=="firearms"){
+            const auto barrel=gun.properties.find("visiblebarreltemplate");
+            if(barrel!=gun.properties.end())collectWeaponChild(collectWeaponChild,canonical(barrel->second));
+            for(const auto& placement:gun.children)collectWeaponChild(collectWeaponChild,placement.name);
+        }
         for(const auto& entry:catalog.objects)for(const auto& child:entry.second.children){
             const auto effect=catalog.objects.find(child.name);
             if(effect!=catalog.objects.end()&&effect->second.type=="effectbundle"&&

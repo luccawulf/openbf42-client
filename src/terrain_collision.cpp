@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "terrain.hpp"
+#include "mesh_landscape.hpp"
 #include <cmath>
 #include <stdexcept>
 #pragma STDC FP_CONTRACT OFF
@@ -19,6 +20,11 @@ simd::float3 originalNormalize(simd::float3 n) {
     return n*(1.0f/float(std::sqrt(double(nn))));
 }
 Terrain::SurfaceSample collisionFacet(const Terrain& t,float x,float z) {
+    if(t.landscape){
+        auto hit=t.landscape->at(x,z);
+        if(hit)return {hit->height,hit->normal};
+        return {t.landscape->lowerBound,{0,1,0}};
+    }
     auto side=t.side;float worldSize=t.worldSize,yScale=t.yScale;const auto& heightSamples=t.heightSamples;
     // Native API bounds, not original behavior. Runtime Phong mode is outside
     // this explicit faceted query. Require original samples, never reconstruct
@@ -67,7 +73,7 @@ Terrain::SurfaceSample Terrain::facetedCollisionSurfaceAt(float x,float z) const
     auto sample=collisionFacet(*this,x,z);
     // All four branches substitute the template sea floor only for exact zero.
     // The triangle normal is retained even when that height is substituted.
-    if(sample.height==0)sample.height=seaFloorLevel;
+    if(!landscape&&sample.height==0)sample.height=seaFloorLevel;
     return sample;
 }
 simd::float3 Terrain::collisionNormalAt(float x,float z) const {

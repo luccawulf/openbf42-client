@@ -4,7 +4,7 @@
 
 Play **Battlefield 1942** natively on an Apple Silicon Mac. OpenBF42 uses Metal and loads maps, vehicles, sounds and menus from your own copy of the game. You can play co-op with bots, join existing legacy servers and use legacy mods.
 
-**[Download the Apple Silicon app](https://github.com/Toresu45/openbf42-client/releases/download/v0.50.51/OpenBF42-Client-199-arm64.zip)** · [Installation guide](INSTALL.md) · [Release notes](https://github.com/Toresu45/openbf42-client/releases/tag/v0.50.51)
+**[Download the Apple Silicon app](https://github.com/Toresu45/openbf42-client/releases/download/v0.50.53/OpenBF42-Client-201-arm64.zip)** · [Installation guide](INSTALL.md) · [Release notes](https://github.com/Toresu45/openbf42-client/releases/tag/v0.50.53)
 
 ## Install and play
 

@@ -16,3 +16,16 @@ if(std::getenv("OPENBF42_AUDIT_SHORE193")){
     }
     throw std::runtime_error("Map lacks a shoreline for the selected camera");
 }
+if(const auto* view=std::getenv("OPENBF42_AUDIT_LAND_VIEW")){
+    std::istringstream input(view);float ex,ey,ez,tx,ty,tz;
+    bf::demand(bool(input>>ex>>ey>>ez>>tx>>ty>>tz),"Expected six map camera coordinates");
+    const bf::V3 eye={ex,ey,ez},target={tx,ty,tz};
+    auto& t=active->terrain;
+    bf::demand(t.landscape&&t.landscape->at(target.x,target.z),"Selected view lacks a source landscape");
+    active->snapshotCamera=bf::originalRigidInverse(bf::viewMatrix(eye,target));
+    [active snapshot:[output.stringByDeletingPathExtension stringByAppendingString:@"-land.png"] width:1280 height:800 worldOnly:YES];
+    bf::demand(active->terrainTrianglesDrawn>0,"Mesh landscape did not render");
+    std::cout<<"PASS landscape view on "<<t.name<<" with "<<active->terrainTrianglesDrawn
+        <<" triangles, target ground at "<<t.heightAt(target.x,target.z)<<std::endl;
+    return;
+}

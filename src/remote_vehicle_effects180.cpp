@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "remote_vehicle_effects180.hpp"
-#include "object_effect_template141.hpp"
+#include "object_effect_owner141.hpp"
 #include "object_physics_owner140.hpp"
 #include "object_simple_owner136.hpp"
 #include "object_spring151.hpp"
@@ -21,15 +21,40 @@ void RemoteVehicleEffects180::update(const ObjectWorldRegistry& world,const std:
     ++tick_;
     for(const auto& [id,node]:world.updateObjects()){
         const bool spring=node->templateClass==0x9481;
-        if(!spring&&node->templateClass!=0x9474)continue;
+        const bool emitter=node->templateClass==0x9475;
+        if(!spring&&!emitter&&node->templateClass!=0x9474)continue;
         auto* owner=find(*node);
         if(!owner||!node->parent)continue;
         if(!activeBranch(*node)){
             if(auto* s=owner->spring())s->contacts={};
+            if(auto i=weaponStarts_.find(id);i!=weaponStarts_.end()){
+                if(auto* source=owner->emitter())i->second={source->starts,tick_};
+            }
             continue;
         }
         auto& root=node->root();auto* rootOwner=find(root);
         auto* body=rootOwner&&rootOwner->pco()?rootOwner->dynamicPhysics():nullptr;
+        if(emitter){
+            const auto* source=owner->emitter();
+            if(!source||!source->starts||!source->emittedTemplate||source->fields118to128[0]==0)continue;
+            // Only a mounted FireArms owns these starts. The spring, hull and
+            // armor paths already present their emitter trees independently.
+            auto* parent=node->parent;
+            while(parent&&parent->templateClass!=0x9494&&parent->templateClass!=0x9497)parent=parent->parent;
+            if(!parent||parent->templateClass!=0x9494)continue;
+            const auto key=effectOwner(id);
+            auto& start=weaponStarts_[id];start.seen=tick_;
+            if(start.serial!=source->starts){
+                scene.startSampledEmitter(key,owner->definition()->name,node->worldTransform(),
+                    {source->fields118to128[2],source->fields118to128[3],source->fields118to128[4]},
+                    *source->field110,*source->field114,source->visibleUntilFrame!=0);
+                start.serial=source->starts;
+            }else if(!active_.count(id))continue;
+            active_[id]=tick_;
+            scene.followRigidBody(key,node->worldTransform(),root.worldPosition(),
+                body?body->linear.velocity:V3{},body?body->rotationalSpeed:V3{});
+            continue;
+        }
         if(!body)continue;
         const auto follow=[&](uint32_t object,ObjectNode& effect,const ObjectTemplateDeclaration& definition,bool start){
             auto it=active_.find(object);
@@ -63,6 +88,9 @@ void RemoteVehicleEffects180::update(const ObjectWorldRegistry& world,const std:
     for(auto i=active_.begin();i!=active_.end();){
         if(i->second==tick_){++i;continue;}
         scene.stop(effectOwner(i->first));i=active_.erase(i);
+    }
+    for(auto i=weaponStarts_.begin();i!=weaponStarts_.end();){
+        if(i->second.seen!=tick_)i=weaponStarts_.erase(i);else ++i;
     }
 }
 }

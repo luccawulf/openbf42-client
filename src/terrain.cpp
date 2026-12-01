@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "terrain.hpp"
+#include "finite_water_surface.hpp"
 #include "terrain_heightmap.hpp"
+#include "mesh_landscape.hpp"
 #include "terrain_patch_textures.hpp"
 #include "binary.hpp"
 #include "level_textures.hpp"
@@ -12,6 +14,7 @@
 #include <stdexcept>
 
 namespace bf {
+#include "finite_water_surface.inc"
 std::map<std::string,std::string> terrainProperties(const std::string& text) {
     std::map<std::string,std::string> result;
     std::istringstream lines(text); std::string line;
@@ -109,6 +112,10 @@ static Terrain loadTerrain(const std::string& configName,const std::function<Byt
         auto path=material->second;if(canonical(path).size()<4||canonical(path).substr(path.size()-4)!=".raw")path+=".raw";
         terrain.loadMaterialMap(read(path),uint32_t(size));
     }
+    if(auto mesh=readOptional(terrain.prefix+"/openbf42/landscape.bin"))
+        terrain.landscape=std::make_shared<MeshLandscape>(MeshLandscape::decode(*mesh,terrain.worldSize));
+    if(auto mesh=readOptional(terrain.prefix+"/openbf42/water.mesh"))
+        terrain.finiteWater=FiniteWaterSurface::decode(*mesh,terrain.worldSize);
     return terrain;
 }
 Terrain Terrain::load(Archive& archive) {
@@ -154,6 +161,7 @@ unsigned Terrain::materialAt(float x,float z) const {
     return ix%2?packed&15:packed>>4;
 }
 float Terrain::heightAt(float x,float z) const {
+    if(landscape){auto hit=landscape->at(x,z);return hit?hit->height:landscape->lowerBound;}
     float fx=std::clamp(x/worldSize*side,0.0f,float(side-1)),fz=std::clamp(z/worldSize*side,0.0f,float(side-1));
     auto ix=uint32_t(fx),iz=uint32_t(fz);auto nx=std::min(ix+1,side-1),nz=std::min(iz+1,side-1);
     float u=fx-ix,v=fz-iz;

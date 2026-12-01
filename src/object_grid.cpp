@@ -206,7 +206,7 @@ struct QuadCell {
     QuadCell* parent=nullptr;
     std::array<std::unique_ptr<QuadCell>,4> children;
     simd::float3 center={0,0,0};
-    float radius=0;
+    float radius=0,offset=0;
     uint32_t count=0; // Memberships in this subtree, not unique object count.
     std::list<QuadSphereGrid::Entry*> objects;
 };
@@ -221,29 +221,35 @@ struct QuadSphereGrid::Impl {
     std::unique_ptr<QuadCell> root;
     uint32_t stamp=0;
     std::unordered_map<Handle,std::unique_ptr<Entry>> entries; // Ownership only; never query order.
-    size_t cellCount=0;
-    std::unique_ptr<QuadCell> init(QuadCell* parent,simd::float3 center,float offset,float minimum,float radius) {
-        demand(++cellCount<=1048576,"Quad grid initialization exceeds native allocation guard");
-        auto cell=std::make_unique<QuadCell>();cell->parent=parent;cell->center=center;cell->radius=radius;
-        if(radius>minimum) {
-            float nextRadius=.5f*radius,nextOffset=.5f*offset;
-            const simd::float3 centers[4]={{center.x-offset,0,center.z-offset},
-                {offset+center.x,0,center.z-offset},{offset+center.x,0,offset+center.z},
-                {center.x-offset,0,offset+center.z}};
-            for(unsigned i=0;i<4;++i)cell->children[i]=init(cell.get(),centers[i],nextOffset,minimum,nextRadius);
-        }
+    float minimumRadius=0;
+    static std::unique_ptr<QuadCell> cellAt(QuadCell* parent,simd::float3 center,float offset,float radius) {
+        auto cell=std::make_unique<QuadCell>();
+        cell->parent=parent;cell->center=center;cell->offset=offset;cell->radius=radius;
         return cell;
+    }
+    static void subdivide(QuadCell& cell) {
+        const auto center=cell.center;
+        const float offset=cell.offset;
+        const simd::float3 centers[4]={{center.x-offset,0,center.z-offset},
+            {offset+center.x,0,center.z-offset},{offset+center.x,0,offset+center.z},
+            {center.x-offset,0,offset+center.z}};
+        decltype(cell.children) children;
+        for(unsigned i=0;i<4;++i)children[i]=cellAt(&cell,centers[i],.5f*offset,.5f*cell.radius);
+        cell.children=std::move(children);
     }
     Entry& checked(Handle h) const {
         auto found=entries.find(h);demand(found!=entries.end(),"Invalid quad grid handle");return *found->second;
     }
     uint32_t insert(QuadCell& cell,Entry& entry,float radius) {
         if(!horizontalOverlap(cell.center,cell.radius,entry.position,radius,true))return 0;
-        if(!cell.children[0]||radius>=cell.radius) {
+        if(cell.radius<=minimumRadius||radius>=cell.radius) {
             cell.objects.push_front(&entry);
             entry.memberships.push_back({&cell,cell.objects.begin()});
             ++cell.count;return 1;
         }
+        // Empty quadrants have no query results. Allocate their original centres
+        // in traversal order when an insertion first needs this subdivision.
+        if(!cell.children[0])subdivide(cell);
         uint32_t count=0;
         for(auto& child:cell.children)count+=insert(*child,entry,radius);
         cell.count+=count;return count;
@@ -339,7 +345,8 @@ QuadSphereGrid::QuadSphereGrid(simd::float3 center,float minimum,float extent):i
     float radius=extent+2.0f,square=radius*radius,halfSquare=.5f*square;
     demand(std::isfinite(halfSquare),"Quad grid radius overflow");
     float root=static_cast<float>(std::sqrt(static_cast<double>(halfSquare)));
-    impl->root=impl->init(nullptr,{center.x,0,center.z},.5f*root,minimum,radius);
+    impl->minimumRadius=minimum;
+    impl->root=impl->cellAt(nullptr,{center.x,0,center.z},.5f*root,radius);
 }
 QuadSphereGrid::~QuadSphereGrid()=default;
 QuadSphereGrid::Handle QuadSphereGrid::create(GridObject& object,simd::float3 position,float radius) {
@@ -353,7 +360,9 @@ void QuadSphereGrid::destroy(Handle h) {
     auto& entry=impl->checked(h);
     for(auto& membership:entry.memberships) {
         membership.cell->objects.erase(membership.iterator);
-        for(auto* cell=membership.cell;cell;cell=cell->parent)--cell->count;
+        for(auto* cell=membership.cell;cell;cell=cell->parent){
+            if(--cell->count==0)cell->children={};
+        }
     }
     impl->entries.erase(h);
 }

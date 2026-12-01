@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "rfa.hpp"
 #include "terrain.hpp"
+#include "mesh_landscape.hpp"
+#include "finite_water_surface.hpp"
 #include "scene.hpp"
 #include "conquest.hpp"
 #include "dds.hpp"
@@ -790,6 +792,43 @@ int main() {
         test("CON comments and quoted paths",[&] {
             auto p=bf::terrainProperties("rem comment\r\nbeginrem\nGeometryTemplate.yScale 99\nendrem\nGeometryTemplate.yScale 0.6\r\nGeometryTemplate.file \"bf1942\\levels\\Wake\\Heightmap\"\r\n");
             check(p.at("geometrytemplate.yscale")=="0.6"); check(p.at("geometrytemplate.file")=="bf1942\\levels\\Wake\\Heightmap");
+        });
+        test("mesh landscape preserves narrow elevated faces for both rendering and contact",[&] {
+            Bytes mesh;put(mesh,0x314d4c4f);put(mesh,6);put(mesh,1);
+            for(bf::V3 v:{bf::V3{0,0,0},bf::V3{10,0,0},bf::V3{0,0,10},
+                          bf::V3{4,17,1},bf::V3{4.2f,17,1},bf::V3{4,17,5}}){
+                floatValue(mesh,v.x);floatValue(mesh,v.y);floatValue(mesh,v.z);
+            }
+            put(mesh,0);put(mesh,2);
+            for(unsigned i=0;i<6;++i){put(mesh,i);floatValue(mesh,0);floatValue(mesh,0);put(mesh,0xffffffff);}
+            auto terrain=previewTerrain();
+            terrain.landscape=std::make_shared<bf::MeshLandscape>(bf::MeshLandscape::decode(mesh,16));
+            check(terrain.landscape->parts.at(0).corners.size()==6);
+            check(terrain.heightAt(4.05f,2)==17&&terrain.facetedCollisionSurfaceAt(4.05f,2).height==17);
+            terrain.seaFloorLevel=-7;
+            check(terrain.heightAt(4.3f,2)==0&&terrain.collisionNormalAt(4.3f,2).y==1);
+            check(terrain.facetedCollisionSurfaceAt(4.3f,2).height==0);
+            check(!terrain.landscape->at(12,12)&&terrain.heightAt(12,12)==-1);
+            mesh.pop_back();bool rejected=false;
+            try{bf::MeshLandscape::decode(mesh,16);}catch(const std::exception&){rejected=true;}
+            check(rejected);
+        });
+        test("finite water uses separate pools and moves only the original free vertices",[&] {
+            Bytes mesh;put(mesh,0x31535746);floatValue(mesh,2);put(mesh,1);
+            const std::string texture="texture/pool.dds";put(mesh,texture.size());
+            mesh.insert(mesh.end(),texture.begin(),texture.end());put(mesh,6);
+            for(float offset:{0.f,8.f})for(bf::V3 p:{bf::V3{0,0,0},bf::V3{4,0,0},bf::V3{0,0,4}}){
+                floatValue(mesh,p.x+offset);floatValue(mesh,8+offset);floatValue(mesh,p.z);
+                floatValue(mesh,0);floatValue(mesh,0);put(mesh,p.x==4?64:UINT32_MAX);put(mesh,0xffffff);
+            }
+            auto t=previewTerrain();t.finiteWater=bf::FiniteWaterSurface::decode(mesh,16);
+            check(t.waterLevelAt(1,1)==8&&t.waterLevelAt(9,1)==16&&t.waterLevelAt(6,1)==-1);
+            t.finiteWater->setWaveTime(0);
+            check(t.waterLevelAt(0,0)==8&&t.waterLevelAt(1,1)==7.5f&&t.waterLevelAt(9,1)==15.5f);
+            t.finiteWater->setWaveTime(128.5/36.4);
+            check(t.waterLevelAt(0,0)==8&&t.waterLevelAt(1,1)==8.5f);
+            check(t.finiteWater->entryFraction({1,10,1},{1,7,1})==.5f);
+            check(!t.finiteWater->entryFraction({6,20,1},{6,0,1}));
         });
         test("terrain endian and vertical scale",[&] {
             write(terrainFixture());bf::Archive a(path);auto t=bf::Terrain::load(a);
@@ -2171,6 +2210,21 @@ int main() {
             // Root radius is extent + 2, and its XZ boundary is inclusive.
             bf::QuadSphereGrid leaf(bf::V3{0,0,0},10,8);auto h=leaf.create(g,{11,1,0},1);
             check(h&&leaf.totalMemberships()==1);leaf.destroy(h);check(leaf.totalMemberships()==0);
+        });
+        test("large sparse quad worlds accept and retire objects in distant quadrants",[&] {
+            bf::QuadSphereGrid grid(bf::V3{4096,0,4096},4,8192);
+            bf::ObjectNode a,b;
+            a.world.columns[3]={30,1,40,1};b.world.columns[3]={8000,1,8100,1};
+            bf::GridObject first{&a,[]{return 1.f;}},second{&b,[]{return 1.f;}};
+            auto distant=grid.create(second,b.worldPosition(),1);
+            for(int i=0;i<2;++i){
+                auto near=grid.create(first,a.worldPosition(),1);
+                bf::GridResults out;grid.query(a.worldPosition(),2,out);
+                check(near&&out==bf::GridResults{&first});grid.destroy(near);
+            }
+            bf::GridResults out;grid.query(b.worldPosition(),2,out);
+            check(distant&&out==bf::GridResults{&second});grid.destroy(distant);
+            check(!grid.totalMemberships());
         });
         test("quad emits newest cell members before children in original quadrant order",[&] {
             bf::QuadSphereGrid grid(bf::V3{0,0,0},5,8);bf::ObjectNode n[6];bf::GridObject g[6];

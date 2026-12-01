@@ -1325,6 +1325,22 @@
             bf::demand(active->wakeRoster->ticks()==before+updates+361&&world.drivenModel()==model&&world.playerState().alive,
                 "Co-op stopped updating or lost its occupied driver");
             std::cout<<"PASS human occupied "<<name<<" for 360 further Co-op updates; tick "<<active->wakeRoster->ticks()<<'\n';
+            if(std::getenv("OPENBF42_AUDIT_OUTSIDE_WRECK")){
+                auto& vehicle=world.dynamics(model);
+                auto& root=graph.nodes.front()->object;
+                const bf::V3 outside={active->terrain.worldSize*10,180,active->terrain.worldSize*10};
+                root.setPhysicsPosition(outside);vehicle.body.linear.position=outside;
+                step({}); // The normal ObjectManager refresh drops both sight memberships.
+                auto* armor=vehicle.armorFor(0);
+                bf::demand(armor&&armor->damage(armor->hitpoints+1),"Co-op hull failed to become a wreck");
+                const auto expiry=unsigned(std::ceil(armor->deathRemaining*30))+120;
+                for(unsigned n=0;n<expiry&&!vehicle.removed();++n)step({});
+                bf::demand(vehicle.removed(),"Out-of-grid co-op wreck did not expire");
+                const auto retired=active->wakeRoster->ticks();
+                for(unsigned n=0;n<120;++n)step({});
+                bf::demand(active->wakeRoster->ticks()==retired+120,"Co-op failed to continue after out-of-grid retirement");
+                std::cout<<"PASS "<<name<<" wreck removed outside the map; hosted round continued to tick "<<active->wakeRoster->ticks()<<'\n';
+            }
         }
         if(const char* aircraft=std::getenv("OPENBF42_AUDIT_LANDING_GEAR186"))auditLandingGear186(active,output,aircraft);
 #include "../tools/viewer_coop_projectile189.inc"
@@ -1447,6 +1463,8 @@
                 auto& world=*active->jeepWorld;auto& soldier=*active->physicsPreview;
                 world.step(soldier,{});world.finishCameraFrame(1.f/30);soldier.finishAnimationFrame();world.finishSoldierWeaponFrame(1.f/30);
             }
+#include "../tools/viewer_local_weather201.inc"
+#include "../tools/viewer_local_vehicle_spawn_check.inc"
 #include "../tools/viewer_surface193.inc"
 #include "../tools/viewer_neo_playtest188.inc"
             if(std::getenv("OPENBF42_AUDIT_VISUAL_COMPONENTS"))auditVisualComponents120(active,output);

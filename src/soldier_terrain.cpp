@@ -99,7 +99,7 @@ VehicleTerrainResult visitVehicleTerrainAndWater(const Terrain& terrain,const st
     float minimum=1000000.f;
     const auto contacts=visitTerrainPoints(terrain,points,unsigned(count),rotation,position,speed,accept,&minimum,
         gate==TerrainPointGate::CheckVertices);
-    return {contacts,std::max(terrain.waterLevel-minimum,0.f)};
+    return {contacts,std::max(terrain.waterLevelAt(position)-minimum,0.f)};
 }
 
 }

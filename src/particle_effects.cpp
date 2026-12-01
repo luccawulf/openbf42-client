@@ -125,8 +125,8 @@ ParticleEffects ParticleEffects::load(Vfs& v,const VehicleModels& models,const s
                 demand(bool(input>>material),"Undefined EffectBundle material argument");object.workOnMaterials.push_back(material);}
             // Zero-argument console queries retain any existing curve:
             // alphaTestRefOverTime0xb1514 and intensityOverTime0x99f4c.
-            // The latter occurs in the original rocket-fume fire emitter.
-            else if((property=="alphatestrefovertime"||property=="intensityovertime")&&args.empty()){}
+            // colorRGBAOverTime 0xb02e0 likewise reads the current four curves.
+            else if((property=="alphatestrefovertime"||property=="intensityovertime"||property=="colorrgbaovertime")&&args.empty()){}
             else object.properties[property]=args;
         }});}
     for(auto& [name,object]:objects)object.childEdits.finish(name,object.children,out.issues);
@@ -314,6 +314,8 @@ struct ParticleScene::State {
     std::shared_ptr<EmittedObjectWorld> ordinaryObjects=std::make_shared<EmittedObjectWorld>();std::function<V3(uint64_t)> angularVelocityAt;
     std::vector<GeometryParticle> geometryParticles;std::vector<Gate> gates;uint64_t nextGate=1;
     float waterLevel=0;uint64_t renderGeneration=0;std::shared_ptr<ParticleDefinitions> definitions;std::function<V3(uint64_t,V3)> velocityAt;
+    std::function<float(V3)> waterSurface;
+    float waterAt(V3 point) const {return waterSurface?waterSurface(point):waterLevel;}
     ParticleRandom ownedRandom;ParticleRandom& random;std::vector<Emitter> emitters;std::vector<Particle> particles;
     ~State(){ordinaryObjects->clear();}
     State(const ParticleEffects& c,uint32_t seed):definitions(c.data),ownedRandom(seed),random(ownedRandom){}
@@ -342,7 +344,7 @@ struct ParticleScene::State {
                         upAxis=meshParticleCross(forwardAxis,rightAxis);meshParticleNormalize(upAxis);transform.columns[1].xyz=upAxis;}
                 }
             }
-            center.y=waterLevel+0.20000000298023224f;
+            center.y=waterAt(center)+0.20000000298023224f;
         }
         if(d.inheritSpeed){
             V3 inherited=e.velocity;
@@ -403,6 +405,22 @@ struct ParticleScene::State {
 ParticleScene::ParticleScene(const ParticleEffects& c,uint32_t seed):state(std::make_unique<State>(c,seed)){}ParticleScene::~ParticleScene()=default;ParticleScene::ParticleScene(ParticleScene&&)noexcept=default;ParticleScene& ParticleScene::operator=(ParticleScene&&)noexcept=default;
 ParticleScene::ParticleScene(const ParticleEffects& c,ParticleRandom& shared):state(std::make_unique<State>(c,shared)){}
 void ParticleScene::start(uint64_t owner,const std::string& effect,M4 pose,V3 velocity,float damage){stop(owner);state->add(owner,canonical(effect),matrix_identity_float4x4,pose,velocity,damage,-1,0);}
+void ParticleScene::startSampledEmitter(uint64_t owner,const std::string& name,const M4& pose,V3 previous,float delay,float lifetime,bool visible){
+    const auto& definitions=state->definitions;
+    if(!definitions)return;
+    auto found=definitions->emitters.find(canonical(name));
+    if(found==definitions->emitters.end())return;
+    const auto& d=found->second;
+    if(!definitions->sprites.count(d.target)&&!definitions->meshes.count(d.target)&&!definitions->objects.count(d.target))return;
+    // Restart the emitter clock. Particles from the preceding shot keep
+    // their own lifetimes, including meshes still attached to the station.
+    for(auto& old:state->emitters)if(old.owner==owner)old.active=false;
+    State::Emitter emitter{owner,&d,matrix_identity_float4x4,pose,{},previous};
+    emitter.delay=delay;emitter.lifetime=lifetime;
+    emitter.renderTracked=definitions->sprites.count(d.target)!=0;
+    emitter.visibleUntil=visible?state->renderGeneration+100:0;
+    state->emitters.push_back(emitter);
+}
 void ParticleScene::followRigidBody(uint64_t owner,const M4& pose,V3 root,V3 linear,V3 angular){
     state->rigidSources.insert_or_assign(owner,State::RigidSource{pose,root,linear,angular});
 }
@@ -432,6 +450,7 @@ void ParticleScene::visualUpdate(uint64_t owner,float distance){
         e.visibleUntil=distance<=e.definition->lodDistance?state->renderGeneration+100:0;}
 }
 void ParticleScene::setWaterLevel(float value){demand(std::isfinite(value),"Invalid particle water level");state->waterLevel=value;}
+void ParticleScene::setWaterSurface(std::function<float(V3)> source){state->waterSurface=std::move(source);}
 void ParticleScene::stop(uint64_t owner){
     state->rigidSources.erase(owner);
     auto& meshes=state->geometryParticles;
@@ -447,7 +466,8 @@ void ParticleScene::update(float dt,float worldGravity,V3 wind){demand(std::isfi
         }
         bool expired=false;if(gate.lifetime>0){gate.lifetime-=dt;expired=gate.lifetime<0;}
         const auto& definition=state->definitions->bundles.at(gate.name);
-        float depth=state->waterLevel-originalMatrixMultiply(gate.relative,gate.pose).columns[3].y;
+        const auto location=originalMatrixMultiply(gate.relative,gate.pose).columns[3].xyz;
+        float depth=state->waterAt(location)-location.y;
         bool active=!expired&&depth>=0&&depth>=definition.minimumDepth&&depth<=definition.maximumDepth;
         if(active!=gate.emitting){gate.emitting=active;
             if(active){const auto copy=gate;for(const auto& child:definition.children)state->add(copy.owner,child.name,
