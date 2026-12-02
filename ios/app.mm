@@ -12,6 +12,7 @@
 #include <pthread.h>
 #include <sys/utsname.h>
 #include <unistd.h>
+#include <atomic>
 #include <exception>
 
 std::array<uint32_t,2> openbf42DisplayPixels{1334,750};
@@ -35,6 +36,9 @@ std::array<uint32_t,2> openbf42DisplayPixels{1334,750};
 - (NSTimeInterval)currentTime { return player.currentTime; }
 @end
 
+static std::atomic<uint64_t> gpuMicroseconds{0},gpuFrames{0};
+void openbf42GpuFrame(double seconds){gpuMicroseconds+=uint64_t(std::max(0.,seconds)*1e6);++gpuFrames;}
+
 static uint64_t footprintBytes(){
     task_vm_info_data_t info{};mach_msg_type_number_t count=TASK_VM_INFO_COUNT;
     if(task_info(mach_task_self(),TASK_VM_INFO,reinterpret_cast<task_info_t>(&info),&count)!=KERN_SUCCESS)return 0;
@@ -55,8 +59,22 @@ static std::filesystem::path gameDataPath(){
 // Draws the shared renderer and turns touches into spawn-menu clicks.
 @interface GameView : MTKView
 @property(nonatomic,strong) Renderer* renderer;
+@property(nonatomic) double drawableWait; // Seconds blocked on the display or GPU, not game work.
 @end
-@implementation GameView
+@implementation GameView { int waitDepth; }
+// MTKView blocks here when no drawable is free. The depth guard avoids counting nested calls twice.
+- (MTLRenderPassDescriptor*)currentRenderPassDescriptor {
+    const CFTimeInterval from=CACurrentMediaTime();++waitDepth;
+    MTLRenderPassDescriptor* pass=[super currentRenderPassDescriptor];
+    if(--waitDepth==0)self.drawableWait+=CACurrentMediaTime()-from;
+    return pass;
+}
+- (id<CAMetalDrawable>)currentDrawable {
+    const CFTimeInterval from=CACurrentMediaTime();++waitDepth;
+    id<CAMetalDrawable> drawable=[super currentDrawable];
+    if(--waitDepth==0)self.drawableWait+=CACurrentMediaTime()-from;
+    return drawable;
+}
 - (bf::V2)menuPointForTouch:(UITouch*)touch {
     const CGPoint p=[touch locationInView:self];
     const bf::UiViewport ui(self.bounds.size.width,self.bounds.size.height);
@@ -321,8 +339,11 @@ static std::filesystem::path gameDataPath(){
     windowBusy+=CACurrentMediaTime()-now;++windowFrames;
     const double elapsed=now-windowStart;
     if(elapsed<1)return;
-    NSString* line=[NSString stringWithFormat:@"%.0f fps  cpu %.1f ms  worst %.0f ms  memory %.0f MB  (%.0f MB left)  %.0fx%.0f",
-        windowFrames/elapsed,1000*windowBusy/windowFrames,1000*windowWorst,megabytes(footprintBytes()),
+    const uint64_t finished=gpuFrames.exchange(0),gpuTime=gpuMicroseconds.exchange(0);
+    const double wait=gameView.drawableWait;gameView.drawableWait=0;
+    NSString* line=[NSString stringWithFormat:@"%.0f fps  game %.1f ms  gpu %.1f ms  wait %.1f ms  worst %.0f ms  memory %.0f MB  (%.0f MB left)  %.0fx%.0f",
+        windowFrames/elapsed,1000*(windowBusy-wait)/windowFrames,finished?gpuTime/1000./finished:0.,1000*wait/windowFrames,
+        1000*windowWorst,megabytes(footprintBytes()),
         megabytes(os_proc_available_memory()),gameView.drawableSize.width,gameView.drawableSize.height];
     const std::string problem=renderer->previewProblem;
     NSString* detail=problem.empty()?(self.view.window.subtitle?:@""):[NSString stringWithUTF8String:problem.c_str()];

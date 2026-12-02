@@ -4830,7 +4830,11 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         [self encode:encoder width:view.drawableSize.width height:view.drawableSize.height];
         [self finishMenuFrame];
     }catch(...){[encoder endEncoding];throw;}
-    [encoder endEncoding]; [command presentDrawable:drawable]; [command commit];
+    [encoder endEncoding]; [command presentDrawable:drawable];
+#if TARGET_OS_IPHONE
+    [command addCompletedHandler:^(id<MTLCommandBuffer> done){openbf42GpuFrame(done.GPUEndTime-done.GPUStartTime);}];
+#endif
+    [command commit];
     stage="frame completion";
     if(driveWorld)[frameWorld finishWorldFrame];
     }catch(const std::exception& error){
