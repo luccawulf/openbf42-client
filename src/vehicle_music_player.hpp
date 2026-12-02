@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include <TargetConditionals.h>
+#if TARGET_OS_IPHONE
+#import "../ios/platform.h"
+#else
 #import <AppKit/NSSound.h>
+#endif
 #include "audio_test_output.hpp"
 #include "mod_extension.hpp"
 #include <optional>

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 - (void)configureWakeRoster {
     bf::demand(rosterMode&&jeepWorld&&!wakeRoster&&jeepWorld->conquestState(),"Hosted round requires an initialized Coop deployment");
+#if TARGET_OS_IPHONE
+    const auto pixels=openbf42DisplayPixels;
+#else
     NSScreen* screen=NSApp.keyWindow.screen;
     if(!screen)screen=NSScreen.mainScreen;
     NSNumber* screenNumber=screen.deviceDescription[@"NSScreenNumber"];
@@ -9,6 +12,7 @@
     bf::demand(mode!=nullptr,"The hosted round could not read the active display mode");
     const std::array<uint32_t,2> pixels={uint32_t(CGDisplayModeGetPixelWidth(mode)),uint32_t(CGDisplayModeGetPixelHeight(mode))};
     CGDisplayModeRelease(mode);
+#endif
     wakeStartSeed=hostedSpawnRandomState;
     auto next=std::make_unique<bf::AiHostedRound>(*modelAssets,levelArchive,terrain,vehicleModels,*jeepWorld->conquestState(),*jeepWorld,pixels,wakeBotCount,hostedSpawnRandomState,25,&vehicleViewSettings.fieldOfView,frontMatchSettings?&*frontMatchSettings:nullptr);
     for(size_t i=0;i<jeepWorld->modelCount();++i)
