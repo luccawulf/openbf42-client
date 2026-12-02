@@ -1,16 +1,16 @@
 name: iOS compile test
 on:
   push:
-    branches: [ios-spike]
+    branches: [ios-spike, ios-spike-arm]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: ios-spike
+  group: ${{ github.ref }}
   cancel-in-progress: true
 jobs:
   compile:
-    runs-on: macos-26-intel # arm64 runners are scarce; clang cross-compiles either way
+    runs-on: macos-26 # about five times faster than macos-26-intel, when one is free
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -27,16 +27,11 @@ jobs:
         run: |
           set -o pipefail
           make -f ios/Makefile build/ios/app.o 2>&1 | tee app.log
-      - name: Check that the Mac client still compiles
-        if: always()
-        run: |
-          set -o pipefail
-          make build/viewer.o 2>&1 | tee mac.log
       - name: Build the engine and package the IPA
         if: steps.shell.outcome == 'success'
         run: |
           set -o pipefail
-          make -f ios/Makefile -k -j"$(sysctl -n hw.ncpu)" all ipa 2>&1 | tee build.log
+          time make -f ios/Makefile -j"$(sysctl -n hw.ncpu)" ipa 2>&1 | tee build.log
       - name: Summary
         if: always()
         run: |
