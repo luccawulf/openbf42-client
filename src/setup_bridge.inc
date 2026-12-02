@@ -12,6 +12,7 @@ static NSURL* managedGameData() {
     NSURL* support=[[NSFileManager defaultManager] URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject;
     return [support URLByAppendingPathComponent:@"OpenBF42/Data" isDirectory:YES];
 }
+#if !TARGET_OS_IPHONE
 static NSTask* startSetupTask(NSArray<NSString*>* arguments) {
     NSTask* task=[NSTask new]; task.executableURL=setupHelperURL(); task.arguments=arguments;
     NSError* error=nil;
@@ -20,3 +21,4 @@ static NSTask* startSetupTask(NSArray<NSString*>* arguments) {
     }
     return task;
 }
+#endif

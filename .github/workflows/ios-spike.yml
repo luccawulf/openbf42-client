@@ -21,26 +21,44 @@ jobs:
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
           sysctl -n hw.ncpu
-      - name: Compile and link for iOS
+      # The app shell is the part most likely to fail, so compile it first.
+      - name: Compile the iOS app shell
+        id: shell
         run: |
           set -o pipefail
-          make -f ios/Makefile -k -j"$(sysctl -n hw.ncpu)" all 2>&1 | tee build.log
+          make -f ios/Makefile build/ios/app.o 2>&1 | tee app.log
+      - name: Check that the Mac client still compiles
+        if: always()
+        run: |
+          set -o pipefail
+          make build/viewer.o 2>&1 | tee mac.log
+      - name: Build the engine and package the IPA
+        if: steps.shell.outcome == 'success'
+        run: |
+          set -o pipefail
+          make -f ios/Makefile -k -j"$(sysctl -n hw.ncpu)" all ipa 2>&1 | tee build.log
       - name: Summary
         if: always()
         run: |
           {
-            echo '## iOS compile test'
+            echo '## iOS test app'
             echo "Objects built: $(ls build/ios/*.o 2>/dev/null | wc -l | tr -d ' ')"
-            echo "Errors: $(grep -cE '(error:|Undefined symbols)' build.log || true)"
             echo '```'
-            grep -E '(error:|Undefined symbols|", referenced from)' build.log | sort | uniq -c | sort -rn | head -60 || true
-            ls -la build/ios/libopenbf42core.a build/ios/link-check 2>&1 || true
-            [ -f build/ios/link-check ] && xcrun vtool -show-build build/ios/link-check || true
+            cat app.log mac.log build.log 2>/dev/null | grep -E '(error:|Undefined symbols|", referenced from|ld: )' | sort | uniq -c | sort -rn | head -80 || true
+            ls -la build/ios/OpenBF42Test build/ios/OpenBF42Test.ipa 2>&1 || true
+            [ -f build/ios/OpenBF42Test ] && xcrun vtool -show-build build/ios/OpenBF42Test || true
+            [ -f build/ios/OpenBF42Test ] && otool -l build/ios/OpenBF42Test | grep -A3 LC_MAIN || true
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: build-log
-          path: build.log
+          name: build-logs
+          path: '*.log'
           retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenBF42Test-ipa
+          path: build/ios/OpenBF42Test.ipa
+          if-no-files-found: error
+          retention-days: 30

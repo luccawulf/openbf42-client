@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include <TargetConditionals.h>
+#if TARGET_OS_IPHONE
+#import "../ios/platform.h"
+#else
 #import <Cocoa/Cocoa.h>
+#endif
 #import <os/log.h>
 #import <MetalKit/MetalKit.h>
 #import <CoreGraphics/CoreGraphics.h>
@@ -58,7 +63,9 @@ static bf::SystemExactTime clientSystemClock(bf::nativeAiPerformanceCounter());
 #include "front_skirmish.hpp"
 #include "front_controls.hpp"
 #include "front_key_bindings.hpp"
+#if !TARGET_OS_IPHONE
 #include <IOKit/hidsystem/IOLLEvent.h>
+#endif
 #include "respawn_settings.hpp"
 #include "front_movie.hpp"
 #include "object_identity_registry.hpp"
@@ -542,6 +549,11 @@ fragment float4 menuFragment(MenuOut in [[stage_in]],texture2d<float> tex [[text
 
 
 static constexpr unsigned defaultWakeBotCount=63;
+#if TARGET_OS_IPHONE
+static constexpr MTLPixelFormat clientColorFormat=MTLPixelFormatBGRA8Unorm; // CAMetalLayer on iOS rejects RGBA8.
+#else
+static constexpr MTLPixelFormat clientColorFormat=MTLPixelFormatRGBA8Unorm;
+#endif
 static uint64_t engineParticleOwnerId(size_t model,size_t visual,size_t level,size_t node) {
     bf::demand(model<65535&&visual<4095&&level<255&&node<1048575,"Engine particle identity overflow");
     return (uint64_t(3)<<60)|(uint64_t(model+1)<<40)|(uint64_t(visual+1)<<28)|(uint64_t(level+1)<<20)|uint64_t(node+1);
@@ -551,6 +563,7 @@ static NSURL* roundStopLogURL(){
     return [library URLByAppendingPathComponent:@"Logs/OpenBF42/round-stops.log"];
 }
 static NSUserDefaults* clientPreferences=NSUserDefaults.standardUserDefaults;
+#if !TARGET_OS_IPHONE
 static bool eventModifierDown(NSEvent* event){
     const auto flags=event.modifierFlags;
     auto pressed=[&](NSUInteger family,NSUInteger pair,NSUInteger side){
@@ -567,6 +580,7 @@ static bool eventModifierDown(NSEvent* event){
         default:return false;
     }
 }
+#endif
 static NSString* frontKeySettingsName(const bf::GameModActivation& mod){
     NSString* profile=[clientPreferences stringForKey:@"OpenBF42Profile"];if(!profile)profile=@"Custom";
     return [NSString stringWithFormat:@"OpenBF42KeyBindings.%s.%@",mod.mod().id.c_str(),profile];
@@ -1054,7 +1068,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     descriptor.rasterSampleCount=worldSamples;
     descriptor.vertexFunction=[lib newFunctionWithName:@"terrainVertex"];
     descriptor.fragmentFunction=[lib newFunctionWithName:@"terrainFragment"];
-    descriptor.colorAttachments[0].pixelFormat=MTLPixelFormatRGBA8Unorm;
+    descriptor.colorAttachments[0].pixelFormat=clientColorFormat;
     descriptor.depthAttachmentPixelFormat=MTLPixelFormatDepth32Float;
     pipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
     if (!pipeline) throw std::runtime_error(error.localizedDescription.UTF8String);
@@ -3675,7 +3689,9 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
             }
         }catch(const std::exception& e){
             previewProblem=e.what();
+#if !TARGET_OS_IPHONE
             NSApp.keyWindow.subtitle=[NSString stringWithUTF8String:e.what()];
+#endif
             [self updateStatus];
         }
         if(objectiveMapProfile){
@@ -4868,14 +4884,20 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     snapshotGpuSeconds=command.GPUEndTime-command.GPUStartTime;
     if (command.status==MTLCommandBufferStatusError) throw std::runtime_error(command.error.localizedDescription.UTF8String);
     if(!path)return; // Timing-only offscreen frame.
+#if TARGET_OS_IPHONE
+    throw std::runtime_error("Screenshots are not available on iOS");
+#else
     auto bitmap=[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:nullptr pixelsWide:width pixelsHigh:height bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:width*4 bitsPerPixel:32];
     [color getBytes:bitmap.bitmapData bytesPerRow:width*4 fromRegion:MTLRegionMake2D(0,0,width,height) mipmapLevel:0];
     if (![[bitmap representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:path atomically:YES])
         throw std::runtime_error("Unable to save snapshot");
+#endif
 }
 @end
 
+#if !TARGET_OS_IPHONE
 #include "../tools/viewer_terrain_draw_audit.inc"
+#endif
 
 static Renderer* loadMapRenderer(const bf::Terrain& terrain,bf::Vfs& assets,const std::filesystem::path& path,BOOL hosted,bool skirmish=false,const bf::GameModActivation* active=nullptr,const bf::FrontMatchSettings* match=nullptr,const bf::net::NetworkJoinContent* remote=nullptr) {
     auto inferred=active?std::optional<bf::GameModActivation>():std::optional<bf::GameModActivation>(
@@ -4918,6 +4940,8 @@ static Renderer* loadMapRenderer(const bf::Terrain& terrain,bf::Vfs& assets,cons
     return renderer;
 }
 
+// The iOS shell (ios/app.mm) replaces the AppKit view, menus, audits and main().
+#if !TARGET_OS_IPHONE
 #include "../tools/viewer_hosted_guided_audit.inc"
 #include "../tools/viewer_visual_components120_audit.inc"
 #include "../tools/viewer_handheld121_audit.inc"
@@ -6907,3 +6931,4 @@ int main(int argc,char** argv) {
         }
     }
 }
+#endif
