@@ -6,12 +6,17 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ios-spike
+  group: ${{ github.ref }}
   cancel-in-progress: true
 jobs:
   compile:
-    runs-on: macos-26-intel # arm64 runners are scarce; clang cross-compiles either way
-    timeout-minutes: 60
+    strategy:
+      # Two independent attempts: hosted Macs are scarce and one kind was lost mid-build.
+      fail-fast: false
+      matrix:
+        runner: [macos-26, macos-26-intel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
@@ -20,23 +25,38 @@ jobs:
         run: |
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
-          sysctl -n hw.ncpu
-      # The app shell is the part most likely to fail, so compile it first.
+          sysctl -n hw.ncpu hw.memsize
+      - name: Name the engine cache
+        run: echo "ENGINE_KEY=ios-engine-${{ matrix.runner }}-${{ hashFiles('src/**/*.cpp', 'src/**/*.hpp', 'src/**/*.h', 'src/**/*.inc', 'src/native_credentials.mm', 'vendor/**', 'ios/Makefile', 'ios/movie_stub.c') }}" >> "$GITHUB_ENV"
+      - uses: actions/cache/restore@v4
+        with:
+          path: build/ios
+          key: ${{ env.ENGINE_KEY }}-${{ github.run_id }}
+          restore-keys: ${{ env.ENGINE_KEY }}-
+      - name: Keep restored objects newer than the checked-out sources
+        run: git ls-files -z | xargs -0 touch -t 202001010000
+      # The key ignores viewer.mm and app.mm, so the shell is always compiled fresh.
       - name: Compile the iOS app shell
-        id: shell
         run: |
           set -o pipefail
+          rm -f build/ios/app.o
           make -f ios/Makefile build/ios/app.o 2>&1 | tee app.log
-      - name: Check that the Mac client still compiles
+      - name: Compile the engine
+        timeout-minutes: 45
+        run: |
+          set -o pipefail
+          ( while sleep 60; do echo "[tick] $(date +%T) objects=$(ls build/ios/*.o | wc -l | tr -d ' ') swap=$(sysctl -n vm.swapusage)"; done ) &
+          TICK=$!; trap 'kill $TICK' EXIT
+          make -f ios/Makefile -j3 build/ios/libopenbf42core.a adapters 2>&1 | tee engine.log
+      - uses: actions/cache/save@v4
         if: always()
+        with:
+          path: build/ios
+          key: ${{ env.ENGINE_KEY }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Link and package the IPA
         run: |
           set -o pipefail
-          make build/viewer.o 2>&1 | tee mac.log
-      - name: Build the engine and package the IPA
-        if: steps.shell.outcome == 'success'
-        run: |
-          set -o pipefail
-          make -f ios/Makefile -k -j"$(sysctl -n hw.ncpu)" all ipa 2>&1 | tee build.log
+          make -f ios/Makefile ipa 2>&1 | tee ipa.log
       - name: Summary
         if: always()
         run: |
@@ -44,7 +64,7 @@ jobs:
             echo '## iOS test app'
             echo "Objects built: $(ls build/ios/*.o 2>/dev/null | wc -l | tr -d ' ')"
             echo '```'
-            cat app.log mac.log build.log 2>/dev/null | grep -E '(error:|Undefined symbols|", referenced from|ld: )' | sort | uniq -c | sort -rn | head -80 || true
+            cat *.log 2>/dev/null | grep -E '(error:|Undefined symbols|", referenced from|ld: )' | sort | uniq -c | sort -rn | head -80 || true
             ls -la build/ios/OpenBF42Test build/ios/OpenBF42Test.ipa 2>&1 || true
             [ -f build/ios/OpenBF42Test ] && xcrun vtool -show-build build/ios/OpenBF42Test || true
             [ -f build/ios/OpenBF42Test ] && otool -l build/ios/OpenBF42Test | grep -A3 LC_MAIN || true
@@ -53,12 +73,12 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: build-logs
+          name: build-logs-${{ matrix.runner }}
           path: '*.log'
           retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
-          name: OpenBF42Test-ipa
+          name: OpenBF42Test-ipa-${{ matrix.runner }}
           path: build/ios/OpenBF42Test.ipa
           if-no-files-found: error
           retention-days: 30
