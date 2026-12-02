@@ -1,0 +1,46 @@
+name: iOS compile test
+on:
+  push:
+    branches: [ios-spike]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ios-spike
+  cancel-in-progress: true
+jobs:
+  compile:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          sysctl -n hw.ncpu
+      - name: Compile and link for iOS
+        run: |
+          set -o pipefail
+          make -f ios/Makefile -k -j"$(sysctl -n hw.ncpu)" all 2>&1 | tee build.log
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo '## iOS compile test'
+            echo "Objects built: $(ls build/ios/*.o 2>/dev/null | wc -l | tr -d ' ')"
+            echo "Errors: $(grep -cE '(error:|Undefined symbols)' build.log || true)"
+            echo '```'
+            grep -E '(error:|Undefined symbols|", referenced from)' build.log | sort | uniq -c | sort -rn | head -60 || true
+            ls -la build/ios/libopenbf42core.a build/ios/link-check 2>&1 || true
+            [ -f build/ios/link-check ] && xcrun vtool -show-build build/ios/link-check || true
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-log
+          path: build.log
+          retention-days: 7
