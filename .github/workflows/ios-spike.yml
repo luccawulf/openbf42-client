@@ -11,10 +11,11 @@ concurrency:
 jobs:
   compile:
     strategy:
-      # Two independent attempts: hosted Macs are scarce and one kind was lost mid-build.
+      # Add macos-26 for a faster build when Apple silicon runners are available. While they
+      # are scarce, that half is never assigned a Mac and GitHub reports the run as failed.
       fail-fast: false
       matrix:
-        runner: [macos-26, macos-26-intel]
+        runner: [macos-26-intel]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     steps:
