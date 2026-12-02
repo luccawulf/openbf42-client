@@ -403,6 +403,7 @@ public:
     std::function<void()> sceneryUpdated;
     // Normal-frequency object effects advance after Armor selection and
     // before the original physics phase, independently of render frequency.
+    std::function<void(SoldierPreview&,double)> updateMapCollectibles;
     std::function<void(float)> effectsUpdated;
     // Emitted ordinary mobile objects join the later physics phase.
     // Parent soldier message 9, shared by input and automatic AI resupply.

@@ -35,6 +35,7 @@ struct HandWeaponDefinition {
     struct ChildVariant {std::string key,base;unsigned count=0;};
     std::vector<ChildVariant> childVariants; // Ordered Bundle construction, not preload.
     int itemIndex=-1,linkedItem=-1;
+    std::optional<int> startingLooseRounds;
     V3 cameraPosition={0,0,0},zoomPosition={0,0,0};
     WeaponZoomParameters zoom;
     std::array<float,3> poseDeviation{1,1,1};

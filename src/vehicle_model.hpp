@@ -176,6 +176,8 @@ struct VehicleModels {
     };
     std::map<std::string,ControlPointRender> controlPoints;
     // Initial Conquest placements including carrier/destroyer child spawners.
+    // Optional hosted controller bindings from the selected map's import.
+    std::map<std::string,std::array<std::string,4>> importedTruckWheels;
     static VehicleModels load(Vfs&,const std::string& levelPrefix);
     static VehicleModels load(Vfs&,const std::string& levelPrefix,const std::string& modeDirectory);
     static VehicleModels load(Vfs&,const std::string& levelPrefix,const std::string& modeDirectory,const ConquestCatalog& initialMode,bool hosting=true);

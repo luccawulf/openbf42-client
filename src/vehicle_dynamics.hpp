@@ -54,6 +54,9 @@ public:
     virtual void input(bool,float,float)=0;
     // Optional hosted mod contribution, sampled at the ordinary root integrator.
     std::function<void(VehicleDynamics&,float)> beforeRootStep;
+    // A complete external terrain solver owns ground support; ordinary object
+    // contacts, collision notifications, armor and seat attachment still run.
+    bool handlesOwnTerrainContacts=false;
     void integrateRoot(float seconds);
     virtual void integrate(bool)=0;
     virtual void integratePlayer(size_t owner){

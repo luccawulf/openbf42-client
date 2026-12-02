@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "explosion_queries.hpp"
+#include "mesh_landscape.hpp"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -101,6 +102,7 @@ std::optional<V3> originalHeightMapRay(const Terrain& t,V3 start,V3 end,V3 direc
     }
 }
 bool originalExplosionTerrainBlocked(const Terrain& t,V3 explosion,V3 start,V3 direction) {
+    if(t.landscape)return bool(t.landscape->intersect(start,direction));
     demand(t.side>=2&&t.side<=4096&&std::isfinite(t.worldSize)&&t.worldSize>=t.side&&t.worldSize<=100000&&t.worldSize==std::floor(t.worldSize)&&
         std::isfinite(t.yScale)&&t.yScale>0&&t.yScale<=1000,"Unsupported original blast terrain scale");
     // PatchTerrain 0x2e88a0 takes world start/end and divides by its actual

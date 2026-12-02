@@ -197,6 +197,8 @@ size_t JeepLiveWorld::addVehicle(const VehicleModel& declaration) {
             bodies.push_back(&physics);
         }else {
             passive.push_back(std::make_unique<PassiveVehiclePhysics>(model,vehicleCatalog.meshes,terrain,contactMaterials));passive.back()->setPropellerFactory(propellerFactory);bodies.push_back(passive.back().get());
+            if(auto binding=vehicleCatalog.importedTruckWheels.find(model.name);binding!=vehicleCatalog.importedTruckWheels.end())
+                passive.back()->configureImportedTruck(binding->second);
             if(passive.back()->aircraft())planes.push_back(std::make_unique<Plane>(i,model,*passive.back()));
             else if(passive.back()->stationary()||passive.back()->tracked()||passive.back()->ship()||passive.back()->engineLessPlayerObject())mounts.push_back(std::make_unique<Mount>(i,model,*passive.back()));
             auto* p=passive.back().get();p->criticalDamage=[p](size_t index){p->criticalMessage(index);};

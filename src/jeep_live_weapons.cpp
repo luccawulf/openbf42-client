@@ -1214,7 +1214,9 @@ RecoveryHudView JeepLiveWorld::soldierRecoveryHud() const {
     bool special=false;
     for(const auto* wanted:{"medpack","exppack","landmineprojectile","repairpack","detonator"})
         if(name==wanted&&weapons->catalog.weapons.count(wanted)){special=true;break;}
-    return currentSoldier->recoveryState().view(special);
+    auto hud=currentSoldier->recoveryState().view(special);
+    if(!hud.kind)if(auto heat=weapons->inventory->wornPartHeat())hud={3,*heat};
+    return hud;
 }
 VehicleWeaponHudSample JeepLiveWorld::soldierWeaponHudSample() const {
     if(weapons)return soldierInventoryHudSample(weapons->inventory.get(),weapons->catalog);

@@ -14,6 +14,7 @@ namespace bf {
 class PassiveVehiclePhysics : public VehicleDynamics {
 public:
     PassiveVehiclePhysics(const VehicleModel&,const std::map<std::string,Mesh>&,const Terrain&,const ContactMaterials&);
+    void configureImportedTruck(const std::array<std::string,4>& wheelNames);
     void input(bool,float,float) override;
     void integrate(bool) override;
     void integratePlayer(size_t owner) override;
@@ -74,6 +75,9 @@ private:
         int,const std::function<void(ObjectNode&)>&);
     const Terrain& terrain;
     const ContactMaterials& materials;
+    struct ImportedTruck;
+    std::shared_ptr<ImportedTruck> importedTruck;
+    void stepImportedTruck(float seconds);
     std::map<size_t,PassiveVehicleWing> wings;
     std::map<size_t,PassiveVehicleFloater> floaters;
     std::map<size_t,ShipVehicleEngine> shipEngines;

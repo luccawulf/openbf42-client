@@ -385,7 +385,10 @@ float VehicleNode::scalar(const std::string& key) const {
         const auto authored=properties.find(key);
         return authored==properties.end()?originalEntryRadiusDefault:originalEntryRadiusArgument(authored->second);
     }
-    const auto& value=properties.at(key);size_t used;float result=std::stof(value,&used);
+    const auto authored=properties.find(key);
+    if(authored==properties.end())
+        throw std::runtime_error(source+":"+std::to_string(sourceLine)+": "+name+" requires "+key);
+    const auto& value=authored->second;size_t used;float result=std::stof(value,&used);
     demand(used==value.size()&&std::isfinite(result),"Invalid vehicle scalar: "+key);return result;
 }
 Mesh loadVehicleMesh(Vfs& assets,const std::string& path,bool partial){return mesh(assets,path,partial,LevelTexturePaths(assets,assets.levelPrefix()));}
@@ -467,6 +470,17 @@ VehicleModels VehicleModels::load(Vfs& assets,const std::string& prefix,const st
         }
     }
     VehicleModels out;out.consoleWarnings=catalog.consoleWarnings;
+    const auto truckFile=prefix+"/openbf42/cetrucks.con";
+    if(hosting&&assets.contains(truckFile)){
+        std::istringstream lines(assets.text(truckFile));
+        for(std::string line;std::getline(lines,line);){
+            std::istringstream fields(line);std::string name,extra;std::array<std::string,4> wheels;
+            if(!(fields>>name))continue;
+            for(auto& wheel:wheels){demand(bool(fields>>wheel),"Incomplete map truck wheel list");wheel=canonical(wheel);}
+            demand(!(fields>>extra)&&std::set<std::string>(wheels.begin(),wheels.end()).size()==4,"Invalid map truck wheels");
+            demand(out.importedTruckWheels.emplace(canonical(name),wheels).second,"Duplicate map truck controller");
+        }
+    }
     out.spawnerEffectResources=initialMode.spawnerEffectResources;
     // On a remote client the server chooses vehicle templates after load.
     // Retain visual dependencies without running any host spawner scripts.

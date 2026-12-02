@@ -4,7 +4,7 @@ You need an Apple Silicon Mac (M-series) and your own copy of Battlefield 1942. 
 
 ## Game files
 
-1. Download **OpenBF42-Client-201-arm64.zip**, double-click it in Finder and move **OpenBF42 Client.app** to a permanent, writable folder, such as **Applications → OpenBF42**. [Download build 201](https://github.com/Toresu45/openbf42-client/releases/download/v0.50.53/OpenBF42-Client-201-arm64.zip)
+1. Download **OpenBF42-Client-202-arm64.zip**, double-click it in Finder and move **OpenBF42 Client.app** to a permanent, writable folder, such as **Applications → OpenBF42**. [Download build 202](https://github.com/Toresu45/openbf42-client/releases/download/v0.50.54/OpenBF42-Client-202-arm64.zip)
 2. Open the app. When setup asks where to find Battlefield 1942, choose the option that matches your copy.
    - **Mac Disc Image…** — select the Mac game disc’s ISO or DMG file. Setup can open the image itself or use it if it is already mounted.
    - **Installed Game Folder…** — select the folder where Battlefield 1942 is installed on Mac or Windows. For a Windows copy, choose the folder containing `BF1942.exe` and `Mods`.

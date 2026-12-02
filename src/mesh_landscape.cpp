@@ -46,8 +46,11 @@ MeshLandscape MeshLandscape::decode(const Bytes& bytes,float worldSize){
             }
             const auto b=p[1]-p[0],c=p[2]-p[0];
             const double det=double(b.x)*c.z-double(c.x)*b.z;
-            if(std::abs(det)<1e-12)continue; // Vertical faces are still drawn.
-            auto n=simd_normalize(simd_cross(b,c));if(n.y<0)n=-n;
+            const auto area=simd_cross(b,c);
+            if(simd_length_squared(area)==0)continue;
+            // The importer flips source Y. World-space front faces therefore
+            // have clockwise winding, including near-vertical cliff faces.
+            const auto n=-simd_normalize(area);
             const auto id=static_cast<uint32_t>(out.facets.size());
             out.facets.push_back({p[0],b,c,n,det});
             const auto lo=simd_min(p[0],simd_min(p[1],p[2])), hi=simd_max(p[0],simd_max(p[1],p[2]));
@@ -66,12 +69,63 @@ std::optional<MeshLandscape::Sample> MeshLandscape::at(float x,float z) const {
     std::optional<Sample> result;
     for(auto index:cells[cell(z)*bins+cell(x)]){
         const auto& f=facets[index];
+        if(std::abs(f.det)<1e-12)continue;
         const double dx=double(x)-f.a.x,dz=double(z)-f.a.z;
         const double u=(dx*f.c.z-dz*f.c.x)/f.det,v=(f.b.x*dz-f.b.z*dx)/f.det;
         if(u< -1e-7||v< -1e-7||u+v>1.0000001)continue;
         const float y=float(f.a.y+u*f.b.y+v*f.c.y);
-        if(!result||y>result->height)result=Sample{y,f.normal};
+        if(!result||y>result->height)result=Sample{y,f.normal.y<0?-f.normal:f.normal};
     }
     return result;
+}
+std::optional<MeshLandscape::Hit> MeshLandscape::intersect(simd::float3 start,simd::float3 displacement) const {
+    for(int axis=0;axis<3;++axis)
+        if(!std::isfinite(start[axis])||!std::isfinite(displacement[axis]))return {};
+    const simd::double3 origin=simd_double(start),delta=simd_double(displacement);
+    double enter=0,leave=1;
+    for(int axis:{0,2}){
+        if(delta[axis]==0){
+            if(origin[axis]<0||origin[axis]>size)return {};
+        }else{
+            double a=-origin[axis]/delta[axis],b=(size-origin[axis])/delta[axis];
+            if(a>b)std::swap(a,b);
+            enter=std::max(enter,a);leave=std::min(leave,b);
+        }
+    }
+    if(enter>leave)return {};
+    // Walk only cells on the finite segment. Faces shared by cells retain
+    // the same impact fraction, so no per-shot visited array is necessary.
+    int x=cell(float(origin.x+enter*delta.x)),z=cell(float(origin.z+enter*delta.z));
+    const double width=double(size)/bins;
+    const auto boundary=[&](int i,int axis){
+        return delta[axis]==0?INFINITY:((i+(delta[axis]>0))*width-origin[axis])/delta[axis];
+    };
+    std::optional<Hit> hit;
+    double closest=leave;
+    while(x>=0&&x<bins&&z>=0&&z<bins){
+        for(auto id:cells[z*bins+x]){
+            const auto& f=facets[id];
+            const auto b=simd_double(f.b),c=simd_double(f.c);
+            const auto h=simd_cross(delta,c);
+            const double determinant=simd_dot(b,h);
+            if(determinant>=0)continue; // approach the authored front
+            const auto offset=origin-simd_double(f.a);
+            const double u=simd_dot(offset,h)/determinant;
+            if(u<0||u>1)continue;
+            const auto q=simd_cross(offset,b);
+            const double v=simd_dot(delta,q)/determinant;
+            if(v<0||u+v>1)continue;
+            const double fraction=simd_dot(c,q)/determinant;
+            if(fraction<enter||fraction>closest||(hit&&fraction==closest))continue;
+            closest=fraction;
+            hit=Hit{simd_float(origin+fraction*delta),f.normal,
+                float((fraction-1)*simd_dot(simd_double(f.normal),delta))};
+        }
+        const double nextX=boundary(x,0),nextZ=boundary(z,2);
+        if(std::min(nextX,nextZ)>closest)break;
+        if(nextX<=nextZ)x+=delta.x>0?1:-1;
+        if(nextZ<=nextX)z+=delta.z>0?1:-1;
+    }
+    return hit;
 }
 }

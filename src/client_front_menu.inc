@@ -52,7 +52,8 @@
 }
 - (BOOL)setFrontNumber:(const std::string&)key value:(float)value {
     if(key=="Join/AddServer/Port"){frontServerPort=uint32_t(std::clamp(value,0.f,999999.f));return YES;}
-    if(key=="Join/AddServer/ShowAddServer"||key=="InfoErrorMessage/ShowInfoText"){frontNumbers[key]=value;return YES;}
+    if(key=="Join/AddServer/ShowAddServer"||key=="Join/Disconnect/ShowDisconnectConfirm"||
+       key=="InfoErrorMessage/ShowInfoText"){frontNumbers[key]=value;return YES;}
     if(key.rfind("Headings/Flags/",0)==0||key.rfind("ServerInfo/Transition",0)==0||
        key=="Filter/NonPasswordFilter"||key=="Filter/DedicatedOnlyFilter"||key=="Filter/NonEmptyOnlyFilter"||
        key=="Filter/FavoritesOnlyFilter"||key=="Filter/PureOnlyFilter"||key=="Filter/OfficialOnlyFilter"||key=="Filter/PunkbusterOnlyFilter"){
@@ -214,12 +215,39 @@
     Renderer* home=[[Renderer alloc] initForMenu:*frontResources level:old->levelArchive game:*frontMod];
     home->levelAssetsOwner=frontResources;home->focused=old->focused;
     [self stopHostedTimer];[self releaseMouseCapture];[self cancelFrontServerWork];
+    frontNumbers.erase("Join/Disconnect/ShowDisconnectConfirm");
     old->menuVisibilityChanged={};old->roundFinished={};[old unloadLocalRound];
     frontHostedName.clear();frontNext=nil;frontLevelReady=NO;
     frontRemoteLoad.reset();frontRemoteContent.reset();frontRemoteBridge.reset();
     self.renderer=home;self.delegate=home;[self bindDeploymentControls];
     self.window.title=@"OpenBF42 Client";
     [self showFrontPage:returningToSkirmish?bf::RetailFrontPage::InstantBattle:bf::RetailFrontPage::Home];
+}
+- (void)auditDisconnectButton {
+    auto* round=self.renderer;
+    const bool remote=bool(round->remoteLevel);
+    [self showFrontMenu:nil];
+    auto click=[&](const std::string& action,bool opening){
+        for(const auto& button:frontLayout.buttons){
+            if(button.action!=action)continue;
+            if(action=="Join/Disconnect/ShowDisconnectConfirm"){
+                auto write=button.numericWrites.find(action);
+                if(write==button.numericWrites.end()||bool(write->second)!=opening)continue;
+            }
+            const auto rect=button.rectangle;
+            [self clickFront:bf::V2{rect[0]+rect[2]*.5f,rect[1]+rect[3]*.5f}];return;
+        }
+        throw std::runtime_error("Missing authored Disconnect action "+action);
+    };
+    click("Join/Disconnect/ShowDisconnectConfirm",true);
+    bf::demand(frontNumbers["Join/Disconnect/ShowDisconnectConfirm"]==1,"Disconnect failed to request confirmation");
+    click("Join/Disconnect/ShowDisconnectConfirm",false);
+    bf::demand(!frontNumbers["Join/Disconnect/ShowDisconnectConfirm"]&&self.renderer==round,"Cancel left the round");
+    click("Join/Disconnect/ShowDisconnectConfirm",true);
+    click("Join/Disconnect/Disconnect",false);
+    bf::demand(frontMenu&&self.renderer!=round&&!self.renderer->remoteLevel&&!self.renderer->jeepWorld&&
+        !frontRemoteBridge&&(!remote||frontPage==bf::RetailFrontPage::Internet),"Disconnect retained the session");
+    std::cout<<"PASS Disconnect, Cancel, confirm, and return to the menu"<<std::endl;
 }
 - (void)closeFrontMenu:(id)sender {
     auto* renderer=self.renderer;
@@ -403,6 +431,9 @@
         [self setFrontServerStatus:"Connection attempt cancelled."];[self refreshFront];return;
     }
     if(frontNumbers["Exit/ShowExit"]!=0){frontNumbers["Exit/ShowExit"]=0;[self refreshFront];return;}
+    if(frontNumbers["Join/Disconnect/ShowDisconnectConfirm"]!=0){
+        frontNumbers["Join/Disconnect/ShowDisconnectConfirm"]=0;[self refreshFront];return;
+    }
     for(auto key:{"Profile/ShowProfileError","Profile/ShowDeleteProfile"})if(frontNumbers[key]!=0){frontNumbers[key]=0;[self refreshFront];return;}
     if(frontEditing){[self finishFrontEdit];[self refreshFront];return;}
     switch(frontPage){
@@ -426,6 +457,9 @@
     using Page=bf::RetailFrontPage;auto* r=self.renderer;
     bf::SpawnMenuView state;state.numbers=frontNumbers;state.mouseX=r->menuMouse.x;state.mouseY=r->menuMouse.y;
     state.numbers["PlayBink"]=1;
+    const bool liveHosted=r->jeepWorld||r->infantryEncounter;
+    const int disconnectMode=r->remoteLevel?1:liveHosted?(frontCreateLoading?1:2):0;
+    state.numbers["Join/Disconnect/ShowDisconnect"]=disconnectMode;
     state.numbers["Campaign/Team"]=frontTeam;
     NSString* version=[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
     state.strings["Version"]=version?version.UTF8String:"development";
@@ -608,6 +642,8 @@
     const bool profilePage=frontPage==Page::Profile;
     const bool error=frontNumbers["Profile/ShowProfileError"]!=0,remove=frontNumbers["Profile/ShowDeleteProfile"]!=0;
     frontLayout=frontGraph->frame(frontPage,state,[&,confirmingExit,profilePage,error,remove](const auto& action){
+        if(frontNumbers["Join/Disconnect/ShowDisconnectConfirm"]!=0)
+            return disconnectMode&&(action=="Join/Disconnect/Disconnect"||action=="Join/Disconnect/ShowDisconnectConfirm");
         if(frontNumbers["InfoErrorMessage/ShowInfoText"]!=0)return action=="InfoErrorMessage/ShowInfoText";
         if(addServer)return action=="Join/AddServer/ShowAddServer"||action=="Join/AddServer/IP1"||action=="Join/AddServer/Port"||action=="Join/AddServer/AddServer"||action=="Join/AddServer/JoinAddServer";
         if(frontServerConnecting&&![self ownsFrontRemoteSession]&&frontPage==Page::Internet)return false;
@@ -624,6 +660,7 @@
                !bf::frontControlsContext(action).empty()||bf::frontControlsPageFor(bf::frontControlsContext(frontControlsLayer),action))return true;
         }
         if(confirmingExit)return action=="Exit/Exit"||action=="Exit/ShowExit";
+        if(action=="Join/Disconnect/ShowDisconnectConfirm")return disconnectMode!=0;
         if(action=="CustomGame/ActivateCustomGame")return frontMods&&frontModSelection<frontMods->mods().size()&&frontMods->mods()[frontModSelection].diagnostics.empty();
         if(action=="Host/Create/AddLevel")return std::find(frontAvailable.begin(),frontAvailable.end(),frontSelection)!=frontAvailable.end();
         if(action=="Host/Create/RemoveLevel")return frontRotationSelection<frontRotation.size();
@@ -804,6 +841,18 @@
         frontAir.reset();[self loadFrontSettings];
     }
     if(action=="InfoErrorMessage/ShowInfoText"){[self dismissFrontServerNotice];}
+    else if(action=="Join/Disconnect/Disconnect"){
+        if(self.renderer->remoteLevel||self.renderer->jeepWorld||self.renderer->infantryEncounter){
+            const bool remote=bool(self.renderer->remoteLevel);
+            const bool createdHere=!remote&&frontCreateLoading;
+            [self returnToFrontAfterRound];
+            if(remote)[self goFront:Page::Internet];
+            else if(createdHere){
+                frontGameCreated=false;frontListPictures={};
+                [self goFront:Page::CreateGame];
+            }
+        }
+    }
     else if(action=="MainNavigationSingleplayer"||action=="SingleplayerNavigation")[self goFront:Page::SinglePlayer];
     else if(action=="SkirmishMenu"||action=="SkirmishNavigation"||action=="Skirmish/InitSkirmish")[self goFront:Page::InstantBattle];
     else if(action=="MainNavigationIntro"||action=="IntroNavigation")[self goFront:Page::Intro];
@@ -1463,6 +1512,8 @@
                 auto& world=*active->jeepWorld;auto& soldier=*active->physicsPreview;
                 world.step(soldier,{});world.finishCameraFrame(1.f/30);soldier.finishAnimationFrame();world.finishSoldierWeaponFrame(1.f/30);
             }
+#include "../tools/viewer_local_pickups202.inc"
+#include "../tools/viewer_local_ce_truck202.inc"
 #include "../tools/viewer_local_weather201.inc"
 #include "../tools/viewer_local_vehicle_spawn_check.inc"
 #include "../tools/viewer_surface193.inc"
@@ -1492,7 +1543,9 @@
                     "Custom map equipped weapon did not fire through the live world");
                 std::cout<<"PASS custom map live weapon "<<name<<" shots="<<world.weaponShots()-shots<<" ammo="<<ammo<<"->"<<afterItem->firearms().ammo()<<'\n';
             }
-            capture(@"custom-playing");[self showFrontMenu:nil];
+            capture(@"custom-playing");
+            if(std::getenv("OPENBF42_AUDIT_DISCONNECT")){[self auditDisconnectButton];return;}
+            [self showFrontMenu:nil];
             std::cout<<"PASS "<<requested<<" "<<map<<" local Conquest loading, deployment and 90 updates\n";
         }
         selectMod(base);capture(@"base-restored");

@@ -28,6 +28,11 @@ struct ActiveKitState {
     float heat=0,burstRemaining=-1;
     bool room=true;
     explicit ActiveKitState(const ActiveKitProperties& p):mode(p.activater==55?3:4){}
+    // ActiveKitPart::hasHeat sums both authored increments before the comparison.
+    std::optional<float> displayedHeat(const ActiveKitProperties& p) const {
+        if(mode==4||!(p.activeHeatPerTick+p.passiveHeatPerTick>0))return {};
+        return heat;
+    }
     // ActiveKitPart::update 0xc2e88 and getAcceleration 0xc3b1c, on the original input tick.
     template<class Clearance>
     simd::float3 advance(const ActiveKitProperties& p,uint64_t pressed,uint32_t stance,Clearance hasRoom){

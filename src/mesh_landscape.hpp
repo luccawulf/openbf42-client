@@ -13,8 +13,10 @@ struct MeshLandscape {
     std::vector<simd::float3> points;
     std::vector<Part> parts;
     struct Sample {float height;simd::float3 normal;};
+    struct Hit {simd::float3 point,normal;float penetration;};
     static MeshLandscape decode(const Bytes&,float worldSize);
     std::optional<Sample> at(float x,float z) const;
+    std::optional<Hit> intersect(simd::float3 start,simd::float3 displacement) const;
     float lowerBound=0;
 private:
     struct Facet {simd::float3 a,b,c,normal;double det;};

@@ -3,7 +3,7 @@
 namespace bf {
 struct SpawnMenuView;
 struct RecoveryHudView {
-    int kind=0; // ShowRecover: hidden 0, healing 1, repairing 2, engine colors 4–6.
+    int kind=0; // ShowRecover: hidden 0, healing 1, repair 2, worn equipment 3, engine colors 4–6.
     float fraction=0;
 };
 // BFSoldier's feedback state, distinct from Armor/resource healing. Producers

@@ -1472,5 +1472,5 @@
 #include "../tools/viewer_remote_artillery180.inc"
 #include "../tools/viewer_remote_gunner181.inc"
     std::cout<<"Remote deployment: group="<<group->id<<" template="<<definition<<" network=62038 camera=first-person"<<std::endl;
-    [self returnToFrontAfterRound];
+    [self auditDisconnectButton];
 }

@@ -794,21 +794,33 @@ int main() {
             check(p.at("geometrytemplate.yscale")=="0.6"); check(p.at("geometrytemplate.file")=="bf1942\\levels\\Wake\\Heightmap");
         });
         test("mesh landscape preserves narrow elevated faces for both rendering and contact",[&] {
-            Bytes mesh;put(mesh,0x314d4c4f);put(mesh,6);put(mesh,1);
+            Bytes mesh;put(mesh,0x314d4c4f);put(mesh,9);put(mesh,1);
             for(bf::V3 v:{bf::V3{0,0,0},bf::V3{10,0,0},bf::V3{0,0,10},
-                          bf::V3{4,17,1},bf::V3{4.2f,17,1},bf::V3{4,17,5}}){
+                          bf::V3{4,17,1},bf::V3{4.2f,17,1},bf::V3{4,17,5},
+                          bf::V3{8,0,1},bf::V3{8,3,1},bf::V3{8,0,5}}){
                 floatValue(mesh,v.x);floatValue(mesh,v.y);floatValue(mesh,v.z);
             }
-            put(mesh,0);put(mesh,2);
-            for(unsigned i=0;i<6;++i){put(mesh,i);floatValue(mesh,0);floatValue(mesh,0);put(mesh,0xffffffff);}
+            put(mesh,0);put(mesh,3);
+            for(unsigned i=0;i<9;++i){put(mesh,i);floatValue(mesh,0);floatValue(mesh,0);put(mesh,0xffffffff);}
             auto terrain=previewTerrain();
             terrain.landscape=std::make_shared<bf::MeshLandscape>(bf::MeshLandscape::decode(mesh,16));
-            check(terrain.landscape->parts.at(0).corners.size()==6);
+            check(terrain.landscape->parts.at(0).corners.size()==9);
             check(terrain.heightAt(4.05f,2)==17&&terrain.facetedCollisionSurfaceAt(4.05f,2).height==17);
             terrain.seaFloorLevel=-7;
             check(terrain.heightAt(4.3f,2)==0&&terrain.collisionNormalAt(4.3f,2).y==1);
             check(terrain.facetedCollisionSurfaceAt(4.3f,2).height==0);
             check(!terrain.landscape->at(12,12)&&terrain.heightAt(12,12)==-1);
+            auto above=bf::originalPointProjectileTerrainRay(terrain,{4.05f,18,2},{0,-30,0});
+            auto below=bf::originalPointProjectileTerrainRay(terrain,{4.05f,15,2},{0,-20,0});
+            check(above&&above->point.y==17&&below&&below->point.y==0);
+            check(!bf::originalPointProjectileTerrainRay(terrain,{4.05f,15,2},{0,4,0}));
+            check(!bf::originalExplosionTerrainBlocked(terrain,{}, {4.05f,19,2},{0,-1,0}));
+            check(bf::originalExplosionTerrainBlocked(terrain,{}, {4.05f,19,2},{0,-3,0}));
+            // Several cells, starting outside the map. A vertical face has
+            // no ground height but still intercepts shots from its front.
+            auto cliff=bf::originalTerrainVectorRay(terrain,{}, {-10,1,2},{20,0,0});
+            check(cliff&&cliff->point.x==8&&cliff->normal.x==-1&&cliff->normalDistance==-2);
+            check(!bf::originalPointProjectileTerrainRay(terrain,{10,1,2},{-5,0,0}));
             mesh.pop_back();bool rejected=false;
             try{bf::MeshLandscape::decode(mesh,16);}catch(const std::exception&){rejected=true;}
             check(rejected);

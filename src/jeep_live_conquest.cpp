@@ -77,6 +77,7 @@ void JeepLiveWorld::advanceConquestTickets(SoldierPreview& soldier,float seconds
     // gameStatusPlaying adds the float simulation delta to its double world
     // clock before ticket/time-limit decisions. Do not use wall/render time.
     conquestWorldTime+=double(seconds);
+    if(updateMapCollectibles)updateMapCollectibles(soldier,conquestWorldTime);
     conquest->advanceTickets(seconds,conquestWorldTime,conquestAvailability(groups,conquestPlayers(soldier)));
 }
 void JeepLiveWorld::clearConquestWorld(SoldierPreview& soldier) {

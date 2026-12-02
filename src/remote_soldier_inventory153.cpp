@@ -230,6 +230,16 @@ bool RemoteActorWorld143::infantryHud(ObjectNode& node,HudView& hud)const{
     hud.crosshairDeviation=hand->deviation;
     const bool special=name=="medpack"||name=="exppack"||name=="landmineprojectile"||name=="repairpack"||name=="detonator";
     hud.recovery=life->recovery.view(special);
+    if(!hud.recovery.kind){
+        for(const auto& part:life->wornParts){
+            auto* worn=owner(*part.object);
+            auto* active=worn->activeWornPart();
+            if(!active)continue;
+            if(auto heat=active->displayedHeat(*worn->definition()->kitPart->active)){
+                hud.recovery={3,*heat};break;
+            }
+        }
+    }
     if(name=="detonator")if(auto* pack=itemAt(*life,4))hand=owner(*pack)->firearm();
     const auto& fire=hand->source.fire;auto& ammo=hud.soldierAmmo;ammo.templateName=name;
     ammo.available=true;ammo.totalAmmo=hand->totalAmmo();ammo.maximumAmmo=fire.magazineSize;

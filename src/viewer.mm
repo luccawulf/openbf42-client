@@ -52,6 +52,7 @@ static bf::SystemExactTime clientSystemClock(bf::nativeAiPerformanceCounter());
 #include "mod_gameplay.hpp"
 #include "mod_extension_flight.hpp"
 #include "map_precipitation.hpp"
+#include "map_collectibles.hpp"
 #include "level_textures.hpp"
 #include "front_feedback.hpp"
 #include "front_skirmish.hpp"
@@ -858,6 +859,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     id<MTLCommandQueue> queue;
     NSUInteger worldSamples,worldAnisotropy;
     std::optional<bf::MapPrecipitation> precipitation;
+    std::optional<bf::MapCollectibles> collectibles;
     id<MTLTexture> precipitationTexture;
     size_t precipitationVertices;
     bool hidePrecipitationForAudit;
@@ -1207,6 +1209,8 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     contactProfile=bf::loadContactMaterials(assets,"bf1942/game/materialmanagerdefine.con");
     if(!contactProfile.complete())previewProblem="Material definitions are incomplete; physics preview unavailable.";
     terrain=t;scene=bf::Scene::load(assets,t.prefix);
+    const auto pickupsFile=t.prefix+"/openbf42/pickups.bin";
+    if(!remoteWorld&&assets.contains(pickupsFile))collectibles.emplace(assets.read(pickupsFile),scene,t.prefix);
     const auto lightingPath=t.prefix+"/openbf42/mesh-lighting";
     if(assets.contains(lightingPath)){
         bf::demand(assets.text(lightingPath)=="directional-rgb-v1\n","Unsupported mesh lighting profile");
@@ -1324,6 +1328,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         }
         outsideSoundPerformance="bf1942/game/gameplay.ssc";outsideWarningArmed=true;
         bank.load(assets,outsideSoundPerformance,"USEnglish");
+        if(collectibles)for(const auto& item:collectibles->definitions)bank.load(assets,item.performance,"");
         bank.load(assets,"bf1942/game/heartbeats.ssc","");
         // BfMenu getDefaultLanguage maps the current English UI to UsEnglish,
         // independently of the occupied soldier team/language.
@@ -1652,8 +1657,9 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     struct CpuBatch {std::vector<Vertex> vertices;std::vector<uint32_t> indices;};
     using SceneryMaterial=std::tuple<std::string,bool,bool,bool,bool,float>;
     std::map<SceneryMaterial,CpuBatch> grouped;
-    for(const auto& instance:scene.instances) {
-        if(instance.moving)continue;
+    for(size_t i=0;i<scene.instances.size();++i) {
+        const auto& instance=scene.instances[i];
+        if(instance.moving||(collectibles&&collectibles->owns(i)))continue;
         for(const auto& part:scene.meshes.at(instance.mesh).parts) {
             auto& batch=grouped[{part.texture,part.transparent,part.depthWrite,part.twoSided,part.alphaTest,part.alphaTestRef}];auto base=uint32_t(batch.vertices.size());
             auto sceneryData=sceneryVertices(part,instance.matrix,t.worldSize,defaultModelColor,directionalMeshLighting?&standardMeshLighting:nullptr);
@@ -1683,7 +1689,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         batches.push_back(draw);
     }
     for(size_t i=0;i<scene.instances.size();++i) {
-        const auto& instance=scene.instances[i];if(!instance.moving)continue;
+        const auto& instance=scene.instances[i];if(!instance.moving&&!(collectibles&&collectibles->owns(i)))continue;
         MovingSceneDraw moving;moving.instance=i;const auto& parts=scene.meshes.at(instance.mesh).parts;
         for(size_t p=0;p<parts.size();++p){
             const auto& part=parts[p];if(part.indices.empty())continue;auto sceneryData=sceneryVertices(part,instance.matrix,t.worldSize,defaultModelColor,directionalMeshLighting?&standardMeshLighting:nullptr);
@@ -1779,6 +1785,38 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     return self;
 }
 - (void)configureWorldLifecycle {
+    if(collectibles){
+        collectibles->reset();
+        jeepWorld->updateMapCollectibles=[owner=(__bridge void*)self](bf::SoldierPreview& soldier,double time){
+            Renderer* r=(__bridge Renderer*)owner;
+            std::optional<bf::GeometryBounds> actor;
+            if(r->jeepWorld->playerState().alive&&!soldier.dead()&&!soldier.removed()&&!soldier.seated()&&!r->jeepWorld->driving()){
+                const auto position=soldier.state().object.worldPosition();
+                const auto previousPosition=position-soldier.state().physics.velocity/30.f;
+                // The native soldier's collision root is one metre above its feet.
+                actor=bf::GeometryBounds{simd_min(previousPosition,position)+bf::V3{-.4f,-1,-.4f},
+                                         simd_max(previousPosition,position)+bf::V3{.4f,.8f,.4f}};
+            }
+            r->collectibles->step(time,actor,[&](const bf::MapCollectibles::Definition& item){
+                if(item.resource==bf::MapCollectibles::Resource::Health){
+                    auto* armor=soldier.obstacleArmor();
+                    if(!armor||armor->hitpoints<=0||armor->hitpoints>=armor->maxHitpoints)return false;
+                    armor->heal(armor->maxHitpoints*float(item.amount)/float(item.capacity));
+                }else{
+                    auto* inventory=r->jeepWorld->soldierInventory();
+                    if(!inventory)return false;
+                    auto weapon=inventory->items().find(2);
+                    if(weapon==inventory->items().end()||!weapon->second->firearms().giveLooseRounds(item.amount,item.capacity))return false;
+                }
+                if(!item.message.empty())r->conquestMessages.gameInfo(item.message,r->jeepWorld->playerState().team);
+                if(r->vehicleAudio){
+                    bf::GameplaySoundEvent event;event.owner=(uint64_t(4)<<60)+4;
+                    event.performance=item.performance;event.attachToListener=true;r->vehicleAudio->sound(event);
+                }
+                return true;
+            });
+        };
+    }
     if(modExtensions&&modExtensions->handles("vehicleStep"))
         jeepWorld->setRootStepExtension([runtime=modExtensions.get()](size_t instance,bf::VehicleDynamics& vehicle,float dt){
             bf::applyModBodyStep(*runtime,instance,vehicle,dt);
@@ -4064,6 +4102,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:batch.count indexType:MTLIndexTypeUInt32 indexBuffer:batch.indices indexBufferOffset:0];
     };
     for(auto& moving:movingScenery) {
+        if(collectibles&&collectibles->hidden(moving.instance))continue;
         const auto& instance=scene.instances[moving.instance];
         if(moving.revision!=instance.poseRevision){
             const auto& parts=scene.meshes.at(instance.mesh).parts;

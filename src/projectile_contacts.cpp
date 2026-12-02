@@ -2,6 +2,7 @@
 #include "projectile_contacts.hpp"
 #include "finite_water_surface.hpp"
 #include "explosion_queries.hpp"
+#include "mesh_landscape.hpp"
 #include <cmath>
 #pragma STDC FP_CONTRACT OFF
 namespace bf {
@@ -22,6 +23,12 @@ std::optional<CollisionMeshHit> originalPointProjectileTerrainRay(const Terrain&
 }
 std::optional<CollisionMeshHit> originalTerrainVectorRay(const Terrain& terrain,V3 matrixOrigin,V3 start,V3 displacement){
     finite(matrixOrigin);finite(start);finite(displacement);
+    if(terrain.landscape){
+        auto hit=terrain.landscape->intersect(start,displacement);
+        if(!hit)return {};
+        return CollisionMeshHit{hit->point,hit->normal,-hit->penetration,-hit->penetration,
+            terrain.materialAt(hit->point.x,hit->point.z),0};
+    }
     demand(terrain.side>=2&&terrain.side<=4096&&std::isfinite(terrain.worldSize)&&terrain.worldSize>=terrain.side&&terrain.worldSize<=100000&&terrain.worldSize==std::floor(terrain.worldSize)&&
         std::isfinite(terrain.yScale)&&terrain.yScale>0&&terrain.yScale<=1000,"Unsupported original point terrain scale");
     float horizontal=float(uint32_t(terrain.worldSize)/terrain.side),inverse=1.f/horizontal,vertical=terrain.yScale*.00390625f;

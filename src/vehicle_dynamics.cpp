@@ -191,7 +191,7 @@ void VehicleDynamics::gatherNode(size_t index,int sleepiness,const Terrain& terr
         if(soldierContacts)soldierContacts(index,1.f/30);
         auto& responseNode=*graph.nodes[index];
         const auto groups=graph.model.nodes[index].collisionGroups|(index==0?collisionGroups:0);
-        if(groups&1u)return;
+        if((groups&1u)||handlesOwnTerrainContacts)return;
         auto& node=responseNode.object;auto* points=graph.vertices(index);auto* mesh=graph.resolvedMesh(index);
         if(!points||points->vertices.empty())return;demand(mesh,"Unresolved trial collision geometry");auto world=node.worldTransform();
         // Original checkVsTerrain0x3d008..0x3d418 has no world rectangle

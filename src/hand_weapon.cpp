@@ -101,6 +101,12 @@ std::array<float,2> HandWeaponRecoil::sample(float mod) {
     return {(side*weight)*mod,(up*weight)*mod};
 }
 HandWeaponState::HandWeaponState(HandWeaponDefinition d,VehicleWeaponDefinition f,ParticleRandom* random,std::optional<uint32_t> tracer):definition_(std::move(d)),firearms_(std::move(f),ParticleRandom::initialSeed,random,tracer),zoom_(definition_.zoom) {
+    if(definition_.startingLooseRounds){
+        const int rounds=*definition_.startingLooseRounds;
+        require(firearms_.definition_.magazines==1&&rounds>=0&&rounds<=firearms_.definition_.magazineSize,
+            "Loose ammunition exceeds the handheld pool");
+        firearms_.magazines_.front()=rounds;
+    }
     firearms_.definition_.fireOnce=definition_.fireOnce;firearms_.definition_.altFireOnce=definition_.altFireOnce;
 }
 void HandWeaponState::constructChildVariants(unsigned& ordinal){

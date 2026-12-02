@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "passive_vehicle_physics.hpp"
 #include "willy_ground_physics.hpp"
+#include "ce_truck_physics.hpp"
+#include "mesh_landscape.hpp"
 namespace bf {
+#include "ce_truck_hosted.inc"
 namespace {
 float scalar(const VehicleNode& n,const char* name,float fallback){return n.properties.count(name)?n.scalar(name):fallback;}
 CarEngineSettings stoppedGroundEngine(const VehicleNode& n) {
@@ -138,6 +141,11 @@ void PassiveVehiclePhysics::shipInput(bool occupied,const VehicleTurretInput& in
 float PassiveVehiclePhysics::aircraftRPM() const{return aircraftEngines.empty()?0:aircraftEngines.begin()->second.state.rpm;}
 float PassiveVehiclePhysics::aircraftThrottle() const{return aircraftEngines.empty()?0:aircraftEngines.begin()->second.state.settings.throttle.angle/aircraftEngines.begin()->second.state.settings.throttle.maximum;}
 void PassiveVehiclePhysics::controlRotations(std::optional<size_t> owner,const VehicleTurretInput& input) {
+    if(importedTruck){
+        importedTruck->occupied=owner==0;
+        importedTruck->throttle=owner==0?input.throttle:0;
+        importedTruck->turn=owner==0?input.yaw:0;
+    }
     for(auto& [i,t]:turrets){
         auto pco=graph.modelIndex.controlOwner(i);
         if(pco==rotationalOwner&&pco!=owner)t.leave();
@@ -254,6 +262,7 @@ void PassiveVehiclePhysics::integratePlayer(size_t owner) {
 }
 void PassiveVehiclePhysics::integrateNode(size_t i) {
     constexpr float dt=1.f/30;auto& root=graph.nodes.front()->object;
+    if(importedTruck&&i==0){stepImportedTruck(dt);nodeSleepiness[0]=body.sleepiness;return;}
     auto apply=[&](const PassiveVehicleForce& f){if(stationary())return;if(f.wake)body.sleepiness=parameters.framesBeforeSleep;
         if(f.apply){
             // PointPhysicsNode0x38750 adds linear acceleration and ignores the

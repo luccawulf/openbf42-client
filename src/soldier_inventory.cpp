@@ -98,6 +98,17 @@ SoldierInventoryCatalog SoldierInventoryCatalog::load(Vfs& assets,const std::vec
     for(const auto& diagnostic:console.diagnostics)
         (diagnostic.originalError?out.consoleWarnings:out.issues).push_back(
             diagnostic.source.file+":"+std::to_string(diagnostic.source.line)+": "+diagnostic.message);
+    std::map<std::string,int> startingRounds;
+    const auto looseFile=assets.levelPrefix()+"/openbf42/loose-rounds-v1";
+    if(assets.contains(looseFile)){
+        std::istringstream rows(assets.text(looseFile));std::string row;
+        while(std::getline(rows,row)){
+            if(row.empty())continue;
+            std::istringstream fields(row);std::string item,extra;int rounds;
+            require(bool(fields>>item>>rounds)&&rounds>=0&&!(fields>>extra)&&
+                startingRounds.emplace(canonical(item),rounds).second,"Invalid loose round grant in "+looseFile);
+        }
+    }
     out.geometryDeclarations=SoldierKitGeometryCatalog::load(assets);
     for(const auto& name:names)try {
         const auto& source=templates.at(canonical(name));require(source.type=="kit","Not a Kit template "+name);
@@ -126,6 +137,7 @@ SoldierInventoryCatalog SoldierInventoryCatalog::load(Vfs& assets,const std::vec
                     const auto& weapon=entry->second;
                     HandWeaponDefinition item;try {item=HandWeaponDefinition::fromProperties(weapon.name,weapon.source,weapon.properties);}
                     catch(const std::exception& e){throw std::runtime_error(weapon.name+" "+weapon.source+": "+e.what());}
+                    if(const auto grant=startingRounds.find(name);grant!=startingRounds.end())item.startingLooseRounds=grant->second;
                     std::function<void(const std::string&,unsigned)> variants=[&](const std::string& name,unsigned depth){
                         require(depth<32,"Recursive item child declarations");const auto found=templates.find(name);if(found==templates.end())return;
                         for(size_t n=0;n<found->second.children.size();++n){const auto& child=found->second.children[n];
@@ -247,6 +259,11 @@ void SoldierInventory::constructKitItems(const std::string& name) {
             if(itemCreated_)itemCreated_(*actual);
         }
     }
+}
+std::optional<float> SoldierInventory::wornPartHeat() const {
+    for(const auto& part:activeParts_)
+        if(auto heat=part.state.displayedHeat(*part.definition->active))return heat;
+    return {};
 }
 V3 SoldierInventory::updateActiveParts(uint64_t actions,uint32_t flags,const std::function<bool()>& room,bool& overrideAirMovement){
     V3 acceleration{};

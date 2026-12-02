@@ -640,6 +640,14 @@ int VehicleWeaponState::totalAmmo() const {
     if(definition_.magazines==-1||ammo()==-1)return -1;
     int total=0;for(int rounds:magazines_)total+=rounds;return total;
 }
+bool VehicleWeaponState::giveLooseRounds(unsigned amount,unsigned maximum){
+    if(!amount||magazines_.size()!=1||definition_.magazines!=1||ammo()<0)return false;
+    const unsigned limit=std::min(maximum,unsigned(definition_.magazineSize));
+    const unsigned current=unsigned(ammo());
+    if(current>=limit)return false;
+    magazines_.front()+=int(std::min(amount,limit-current));
+    return true;
+}
 unsigned VehicleWeaponState::reloadAmmo(unsigned amount,const std::function<void()>& forwardReloadMessage,const std::function<void()>& refillSound) {
     // 0xeb224..0xeb610. PPC integer additions wrap before signed comparison.
     // Keeping the bits explicit avoids undefined native signed overflow.

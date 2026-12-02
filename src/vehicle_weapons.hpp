@@ -234,6 +234,8 @@ public:
     const std::vector<bool>& dummyDisabled() const{return dummyDisabled_;}
     int ammo() const{return magazines_.front();}
     int totalAmmo() const;
+    // Loose-ammunition pickups top up the live pool without inserting a magazine.
+    bool giveLooseRounds(unsigned amount,unsigned maximum);
     // Supply rounds, returning unused rounds. Distinct from changing clips.
     // A handheld caller must forward requested message9 through its soldier;
     // a standalone mounted weapon sends that message to itself.

@@ -101,6 +101,7 @@ public:
     int selectedIndex() const{return selected_;}
     const auto& wornPartNames() const{return wornPartNames_;}
     bool hasActiveParts() const{return !activeParts_.empty();}
+    std::optional<float> wornPartHeat() const;
     V3 updateActiveParts(uint64_t actions,uint32_t flags,const std::function<bool()>& room,bool& overrideAirMovement);
     V3 handOffsetTarget() const;
     std::string itemName() const;
