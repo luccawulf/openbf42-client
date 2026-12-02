@@ -20,7 +20,9 @@ std::string originalChatText(const ChatMessage& m,const MenuLexicon& lexicon){
 ChatControls ChatControls::load(const GameModActivation& mod,const std::string& profile){
     ChatControls result;
     auto read=[&](const std::string& path)->std::optional<std::string>{
-        const auto file=mod.resolveFile(path);if(file.empty())return {};
+        // Profiles saved by the Windows game end with "run User.con", an optional file.
+        const auto file=mod.resolveFile(path);if(file.empty()&&canonical(path)=="user.con")return std::string();
+        if(file.empty())return {};
         std::ifstream input(file);if(!input)return {};return std::string(std::istreambuf_iterator<char>(input),{});
     };
     const std::array<std::pair<ChatControlContext,std::string>,4> contexts={{{ChatControlContext::Game,"Common"},

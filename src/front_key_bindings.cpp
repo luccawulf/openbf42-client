@@ -22,7 +22,9 @@ std::string pairedAction(std::string action){
 FrontKeyBindings FrontKeyBindings::load(const GameModActivation& mod,const std::string& profile){
     FrontKeyBindings out;
     auto read=[&](const std::string& path)->std::optional<std::string>{
-        const auto file=mod.resolveFile(path);if(file.empty())return {};
+        // Profiles saved by the Windows game end with "run User.con", an optional file.
+        const auto file=mod.resolveFile(path);if(file.empty()&&canonical(path)=="user.con")return std::string();
+        if(file.empty())return {};
         std::ifstream in(file);if(!in)return {};return std::string(std::istreambuf_iterator<char>(in),{});
     };
     const std::set<std::string> commands={"controlmap.addkeytotriggermapping","controlmap.addbuttontotriggermapping",
