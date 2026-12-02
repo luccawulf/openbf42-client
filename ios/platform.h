@@ -8,6 +8,9 @@
 // Landscape pixel size of the screen, filled in on the main thread at launch.
 extern std::array<uint32_t,2> openbf42DisplayPixels;
 
+// Called on a Metal thread with the GPU time of each finished frame, in seconds.
+void openbf42GpuFrame(double seconds);
+
 // The Mac window subtitle carries round status. The test app shows it as text.
 @interface UIWindow (OpenBF42)
 @property(nonatomic,copy) NSString* subtitle;
