@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   compile:
-    runs-on: macos-26
+    runs-on: macos-26-intel # arm64 runners are scarce; clang cross-compiles either way
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
