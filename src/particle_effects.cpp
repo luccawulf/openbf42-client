@@ -106,11 +106,7 @@ std::array<ParticleCurve,4> originalParticleColorCurves(const std::string& text)
     }while(input.get()=='|');
     std::array<ParticleCurve,4> out;for(unsigned i=0;i<4;++i)out[i]=ParticleCurve::parse(parts[i].str());return out;
 }
-float ParticleRandom::uniform(){// Random::getUniform 0x810720; two multiply/reduce rounds.
-    for(uint32_t multiplier:{0x5e30u,0x661fu}){uint32_t low=(state&65535u)*multiplier;int32_t high=(int32_t(low)>>16)+(int32_t(state)>>16)*int32_t(multiplier);
-        uint32_t reduced=(low&65535u)+(uint32_t(high)<<16&0x7fff0000u)+uint32_t(high>>15);uint32_t candidate=reduced+0x80000001u;state=int32_t(candidate)<0?reduced:candidate;}
-    return float((uint32_t(int32_t(state)>>7)|1u)+1u)/16777216.f;
-}
+float ParticleRandom::uniform(){return originalEngineUniform(state);}
 float ParticleRandom::sample(const ParticleDistribution& d){float sign=1;if(d.signedValue)sign=uniform()>.5f?1.f:-1.f;float v=d.first;
     if(d.kind==ParticleDistribution::Uniform)v=std::fma(d.second-d.first,uniform(),d.first);
     else if(d.kind==ParticleDistribution::Exponential)v=-d.first*float(std::log(double(uniform())));

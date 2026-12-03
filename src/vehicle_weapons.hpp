@@ -9,6 +9,12 @@
 #include <functional>
 #include <deque>
 namespace bf {
+enum class EagleMountKind { CarGun, StationaryAA, ScoutGun, ScoutBomb, BomberGun, BomberBomb, RearGun, HeliRocket };
+struct EagleWeaponMount {
+    EagleMountKind kind;
+    float speed;
+    int interval,damage;
+};
 struct VehicleProjectileDefinition {
     std::string name,source,startEffect,endEffect,networkableInfo;
     VehicleModel model;
@@ -39,6 +45,7 @@ struct VehicleProjectileDefinition {
     // This is local component/lifetime capability, not packet networking.
     bool networkableRegistered=false;
     bool poolSpriteChildren=false; // Flat, geometry-free effects with sprite emitters.
+    std::optional<EagleWeaponMount> eagleWeapon;
 };
 // Local authoritative pool capability: full-body timed projectiles may carry
 // flat, geometry-free FloatingBundle components. Packet replication and other
@@ -90,8 +97,10 @@ struct VehicleWeaponDefinition {
     bool hasMag=true; // Template+0x34c, ammunition HUD metadata, not magazine allocation.
     // Restricted to the recovered ordinary mounted human-input branch.
     // Unrecovered controls/presentation are rejected by catalog loading.
+    std::optional<EagleWeaponMount> eagleMount;
 };
 struct VehicleWeaponCatalog {
+    bool eagleBlastPresentation=false,eagleRocketSmoke=false;
     std::map<std::string,VehicleWeaponDefinition> weapons;
     std::map<std::string,VehicleProjectileDefinition> projectiles;
     std::map<std::string,VehicleModel> guidedTargets;
@@ -235,6 +244,7 @@ public:
     int ammo() const{return magazines_.front();}
     int totalAmmo() const;
     // Loose-ammunition pickups top up the live pool without inserting a magazine.
+    bool spendLooseRound();
     bool giveLooseRounds(unsigned amount,unsigned maximum);
     // Supply rounds, returning unused rounds. Distinct from changing clips.
     // A handheld caller must forward requested message9 through its soldier;

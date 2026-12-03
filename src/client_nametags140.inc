@@ -37,11 +37,15 @@
     }else return;
     const float elapsed=nameTags.update(nameTagElapsed,localId);nameTagElapsed=0;
     if(subjects.empty()){nameTags.drew();return;}
-    if(elapsed>0){
+    auto* lampVehicle=night&&night->litSight?[self nightLampVehicle]:nullptr;
+    auto* nightSoldier=[self nightSoldier];
+    const bool aimOnly=lampVehicle?!lampVehicle->vehicleLamps.value():nightSoldier&&!nightSoldier->shoulderTorch;
+    bf::ObjectNode* aimedRoot=nullptr;
+    if(elapsed>0||aimOnly){
         auto* hit=remote?remoteLevel->nameTagTarget(camera,nameTagRanges.aim):
             jeepWorld->weaponProjectiles().nameTagTarget(camera,nameTagRanges.aim);
         if(hit){
-            auto* root=&hit->root();
+            auto* root=&hit->root();aimedRoot=root;
             if(root->templateClass==0x9493||root->templateClass==bf::playerControlTemplateClass)
                 for(const auto& subject:subjects)if(&subject.controlled->root()==root)nameTags.expose(subject.id,elapsed);
         }
@@ -54,6 +58,7 @@
     [enc setFragmentBytes:&mode length:sizeof(mode) atIndex:0];[enc setFragmentTexture:nameTagTexture atIndex:0];
     std::vector<MenuVertex> tagVertices;
     for(const auto& subject:subjects){
+        if(aimOnly&&aimedRoot!=&subject.controlled->root())continue;
         const auto world=remote?remote->displayTransform(*subject.controlled):subject.controlled->worldTransform();
         const bf::V3 delta=world.columns[3].xyz-camera.columns[3].xyz;
         const float tagDistance=float(std::sqrt(double(std::fma(delta.z,delta.z,std::fma(delta.x,delta.x,delta.y*delta.y)))));

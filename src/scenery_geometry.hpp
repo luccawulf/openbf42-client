@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include <array>
+#include "tree_sway_inputs.hpp"
 #include "ai_startup.hpp"
 #include "ai_cover_runtime.hpp"
 #include "console_arguments.hpp"
@@ -31,10 +32,8 @@ struct SceneryGeometryTemplate {
     std::optional<float> authoredTextureFadeMaxDistance;
     std::optional<float> authoredTextureFadeInverseSquared;
     bool billboard=false;
-    bool treeSwayEnabled=false;
-    float treeSwayRangeDegrees=1;
+    TreeSwaySettings treeSway;
     std::optional<float> billboardDistance;
-    simd::float2 treeSwayDirection={0,0};
     bool used=false;
     std::shared_ptr<SceneryPatchTerrainTemplate> patchTerrain;
     simd::float3 treeColor={1,1,1};

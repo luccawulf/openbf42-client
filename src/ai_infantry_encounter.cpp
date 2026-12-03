@@ -461,7 +461,7 @@ const SoldierFirstPersonModel* AiInfantryEncounter::firstPerson(size_t i)const{r
 const HandheldModel* AiInfantryEncounter::heldModel(size_t i)const{return impl_->visuals.at(i)->held();}
 const std::string& AiInfantryEncounter::soldierTemplate(size_t i)const{return impl_->world.deployment.soldierTemplates.at(actor(i).player.team);}
 const std::vector<AiEncounterShot>& AiInfantryEncounter::shotEvents()const{return impl_->events;}
-std::vector<VehicleProjectileVisual> AiInfantryEncounter::projectileVisuals()const{return impl_->world.projectiles.visuals();}
+std::vector<VehicleProjectileVisual> AiInfantryEncounter::projectileVisuals(bool inFlightOnly)const{return impl_->world.projectiles.visuals(inFlightOnly);}
 std::string AiInfantryEncounter::selectedBehavior(size_t i)const{
     const auto& plan=impl_->plans.at(i);
     return plan?plan->selectedBehavior():std::string{};

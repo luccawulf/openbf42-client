@@ -46,22 +46,28 @@ void RemoteActorWorld143::updateVehicleSpring(ObjectNode& node,const ObjectSimpl
 
 }
 
-void RemoteActorWorld143::solveVehicleWheels(const Terrain* terrain,ObjectNode* separatelySimulated){
+void RemoteActorWorld143::solveVehicleWheels(const Terrain* terrain,ObjectNode* separatelySimulated,bool driverContactTick){
     CandidateScratch scratch;
     CandidateReuse candidates{scratch,true};
     ObjectNode* candidateRoot=nullptr;
+    const auto* driver=driverContactTick&&separatelySimulated?owner(*separatelySimulated):nullptr;
+    // The awake driver already gathers two-sided mesh checks in its own
+    // normal and replay passes. A sleeping chassis skips that gather.
+    auto* sleepingDriver=driver&&driver->dynamicPhysics()&&driver->dynamicPhysics()->sleepiness<=0?
+        separatelySimulated:nullptr;
+    if(world_&&responses_){world_->drainGrid();responses_->resetCollisionCheck();}
     visit([&](ObjectNode& node,const ObjectSimpleOwner136& part){
-        if(!part.spring()||!enabledBranch(node))return;
+        const bool peer=sleepingDriver&&!node.parent&&part.definition()->pco&&!part.soldier();
+        if(!peer&&!part.spring())return;
         auto& root=node.root();
-        if(&root==separatelySimulated||(root.flags&0x201)!=0x200)return;
+        if(&root==separatelySimulated||!enabledBranch(node)||(root.flags&0x201)!=0x200)return;
+        if(peer)gatherSleepingDriverContacts(root,part,*sleepingDriver);
+        if(!part.spring())return;
         auto* physics=part.dynamicPhysics();
-        if(!physics||physics->sleepiness<=0||physics->separateUpdate)return;
+        if(!physics||physics->separateUpdate)return;
         auto* chassis=owner(root)->dynamicPhysics();
         if(!chassis)return;
-        // The ordinary manager enumerates the root first, then shares its
-        // broad-phase list with its response children (0x3eda0, 0x3edcc).
         if(world_&&responses_&&candidateRoot!=&root){
-            if(!candidateRoot){world_->drainGrid();responses_->resetCollisionCheck();}
             candidateRoot=&root;candidates.reset();
             if(owner(root)->dynamicResponse()&&!chassis->separateUpdate&&chassis->sleepiness>0)
                 candidates.prepare(&root,false,[&](GridResults& list){
@@ -76,16 +82,43 @@ void RemoteActorWorld143::solveVehicleWheels(const Terrain* terrain,ObjectNode* 
     });
 }
 
+void RemoteActorWorld143::gatherSleepingDriverContacts(ObjectNode& peer,const ObjectSimpleOwner136& part,ObjectNode& driver){
+    auto* chassis=part.dynamicPhysics();
+    if(!chassis||chassis->separateUpdate||!world_||!responses_)return;
+    // The ordinary manager walks the collision LOD's response chain (0x3ec60).
+    // Only the driven chassis and its separately updated children take impulses.
+    CandidateScratch scratch;
+    CandidateReuse candidates{scratch,true};
+    const auto body=readRemoteVehicleBody175(peer,*chassis);
+    const auto material=[this](uint32_t id){return vehicleContactMaterial(id);};
+    for(auto* link=peer.response;link;link=link->getNext(traversal_)){
+        auto* source=link->owner;
+        auto* sourceOwner=source?owner(*source):nullptr;
+        auto* physics=sourceOwner?sourceOwner->dynamicPhysics():nullptr;
+        auto* response=sourceOwner?sourceOwner->dynamicResponse():nullptr;
+        if(!physics||!response||physics->separateUpdate||physics->sleepiness<=0||(source->flags&0x201)!=0x200)continue;
+        VehicleResponse observer(response->permanentGrip());
+        gatherGroundScenery(*source,*sourceOwner,observer,body,material,&candidates,nullptr,true,&driver);
+        // Root and subsequent children share this grid result. If it excludes
+        // the driver, none of this chain can reach the local response.
+        if(scratch.objects.empty())break;
+    }
+}
+
+ContactMaterial RemoteActorWorld143::vehicleContactMaterial(uint32_t id)const{
+    const auto& materials=runtime_.materials();
+    auto* value=materials.getMaterialPtr(id);
+    if(!value)value=materials.getMaterialPtr(0);
+    return value?ContactMaterial{value->friction,value->elasticity,value->resistance}:ContactMaterial{1,1,1};
+}
+
 bool RemoteActorWorld143::solveGroundVehicleContact(ObjectNode& node,const ObjectSimpleOwner136& part,const Terrain* terrain,VehicleRootPhysics* body,CandidateReuse* candidates,std::optional<int>* springMaterial){
-    auto material=[&](uint32_t id){
-        const auto& materials=runtime_.materials();
-        auto* value=materials.getMaterialPtr(id);
-        if(!value)value=materials.getMaterialPtr(0);
-        return value?ContactMaterial{value->friction,value->elasticity,value->resistance}:ContactMaterial{1,1,1};
-    };
+    const auto material=[this](uint32_t id){return vehicleContactMaterial(id);};
     if((node.flags&0x201)!=0x200)return true;
     auto* response=part.dynamicResponse();auto* physics=part.dynamicPhysics();
-    if(!response||!physics||physics->sleepiness<=0)return true;
+    if(!response||!physics)return true;
+    const bool awake=physics->sleepiness>0;
+    if(body)response->collisionChecked=responses_->collisionCheckedCounter()-1;
     const auto bounds=remoteVehiclePhysicsBounds175(node,traversal_);
     auto& root=node.root();auto* rootOwner=owner(root);
     auto* chassis=rootOwner?rootOwner->dynamicPhysics():nullptr;
@@ -99,13 +132,13 @@ bool RemoteActorWorld143::solveGroundVehicleContact(ObjectNode& node,const Objec
     if((grip&4)&&!engine)return true;
     VehicleResponse wheel(grip);
     wheel.spin=response->wheelAngle;wheel.contacts=response->contacts;wheel.secondaryCorrection=response->positionalAdjusts;
-    if(body){
+    if(awake&&body){
         if(!gatherGroundScenery(node,part,wheel,*body,material,candidates,springMaterial))return false;
-    }else if(candidates){
+    }else if(awake&&candidates){
         const auto observed=readRemoteVehicleBody175(root,*chassis);
         gatherGroundScenery(node,part,wheel,observed,material,candidates,springMaterial,true);
     }
-    if(terrain&&!(response->collisionGroups()&1)){
+    if(awake&&terrain&&!(response->collisionGroups()&1)){
         auto* source=response->cache.getVertices(0,traversal_);
         const auto* vertices=source&&source->selectedVertices?source->selectedVertices():nullptr;
         if(vertices&&!vertices->empty()){
@@ -147,6 +180,7 @@ bool RemoteActorWorld143::solveGroundVehicleContact(ObjectNode& node,const Objec
     const auto position=node.relativeTransform().columns[3].xyz;
     const auto rpm=drive?std::optional<float>(drive->differentialRPM(position.x)):std::nullopt;
     VehicleResponse::Calls calls;
+    calls.nodeSleeping=!awake;
     calls.spin=[&](float angle){originalSetObjectRelativeTransformation(node,placementTransform(position,V3{0,angle,0}));};
     if(body){
         calls.resistance=[&](V3 value){body->angular.addAcceleration(body->linear,V3{},value);};

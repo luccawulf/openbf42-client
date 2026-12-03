@@ -36,7 +36,7 @@ public:
     uint64_t frames()const;
     double time()const;
     const std::vector<AiEncounterShot>& shotEvents()const;
-    std::vector<VehicleProjectileVisual> projectileVisuals()const;
+    std::vector<VehicleProjectileVisual> projectileVisuals(bool inFlightOnly=false)const;
     std::function<void(const VehicleWeaponEvent&)> weaponEvent;
     std::function<void(const GameplaySoundEvent&)> weaponSound;
 };

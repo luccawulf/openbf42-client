@@ -38,6 +38,7 @@ void NativeVehicleAudio::refill(void* context,AudioQueueRef q,AudioQueueBufferRe
         (void)key;engine.scene->render(rotationSamples,1024,44100);
         for(size_t i=0;i<2048;++i)static_cast<float*>(buffer->mAudioData)[i]+=rotationSamples[i];
     }
+    self.imported.mix(static_cast<float*>(buffer->mAudioData),1024,44100);
     if(self.gameplay)self.gameplay->mix(static_cast<float*>(buffer->mAudioData),1024,44100);
     if(self.orderedObjects)self.orderedObjects->mix(static_cast<float*>(buffer->mAudioData),1024,44100);
     self.rendered+=1024;
@@ -68,7 +69,7 @@ void NativeVehicleAudio::reset(){
     {std::lock_guard<std::mutex> lock(sceneMutex);}
     auto error=AudioQueueReset(queue);
     demand(error==noErr,"Cannot reset vehicle audio");
-    {std::lock_guard<std::mutex> lock(sceneMutex);engines.bindings.resize(initialEngines);rotations.bindings.resize(initialRotations);scene.truncate(initialEngines);rotationScene.truncate(initialRotations);scene.reset();rotationScene.reset();projectileEngines.clear();if(flags&&gameplay)flags->stop(*gameplay);if(gameplay)gameplay->reset();if(ambient)ambient->reset();if(sourceLog.is_open()){sourceLog<<"reset\n";sourceLog.flush();loggedSources.clear();}}
+    {std::lock_guard<std::mutex> lock(sceneMutex);engines.bindings.resize(initialEngines);rotations.bindings.resize(initialRotations);scene.truncate(initialEngines);rotationScene.truncate(initialRotations);scene.reset();rotationScene.reset();projectileEngines.clear();imported.reset();if(flags&&gameplay)flags->stop(*gameplay);if(gameplay)gameplay->reset();if(ambient)ambient->reset();if(sourceLog.is_open()){sourceLog<<"reset\n";sourceLog.flush();loggedSources.clear();}}
     for(auto buffer:buffers){std::fill_n(static_cast<float*>(buffer->mAudioData),2048,0.f);buffer->mAudioDataByteSize=1024*8;
         demand(enqueueOutput(queue,buffer)==noErr,"Cannot reset queued vehicle audio");}
     flushing=false;
@@ -79,6 +80,12 @@ void NativeVehicleAudio::update(float seconds,const JeepLiveWorld& world,M4 list
     auto engineInputs=engines.inputs(world),rotationInputs=rotations.inputs(world);
     const auto projectileInputs=world.projectileEngineSounds();
     {std::lock_guard<std::mutex> lock(sceneMutex);
+        if(imported.configured()){
+            V3 velocity{};
+            if(const auto driven=world.drivenModel())velocity=world.dynamics(*driven).body.linear.velocity;
+            else if(const auto* soldier=world.localPlayerOwner().soldier())velocity=soldier->state().physics.velocity;
+            imported.place(listener.columns[3].xyz,listener.columns[0].xyz,velocity);
+        }
         scene.updateAudio(seconds,engineInputs,listener);rotationScene.updateAudio(seconds,rotationInputs,listener);
         std::set<std::pair<uint64_t,size_t>> present;
         for(const auto& input:projectileInputs) {
@@ -111,7 +118,9 @@ void NativeVehicleAudio::updateRemote(float seconds,M4 listener,std::optional<bo
 }
 std::vector<SoundVoiceSnapshot> NativeVehicleAudio::audibleGameplaySources(){
     std::lock_guard<std::mutex> lock(sceneMutex);
-    return gameplay?gameplay->audibleSources():std::vector<SoundVoiceSnapshot>{};
+    auto sources=gameplay?gameplay->audibleSources():std::vector<SoundVoiceSnapshot>{};
+    auto extra=imported.audible();sources.insert(sources.end(),extra.begin(),extra.end());
+    return sources;
 }
 void NativeVehicleAudio::sampleProjectileEngines(const JeepLiveWorld& world) {
     const auto inputs=world.projectileEngineSounds();
@@ -151,13 +160,27 @@ std::vector<std::string> NativeVehicleAudio::addVehicle(Vfs& assets,const Vehicl
         if(std::find(known.begin(),known.end(),note)==known.end())known.push_back(note);};
     retainNotes(engines.notes,engine.notes);retainNotes(rotations.notes,rotation.notes);
     std::lock_guard<std::mutex> lock(sceneMutex);
+    imported.bind(index,model.name);
     for(auto& binding:engine.bindings){binding.model=index;scene.append(binding.script);engines.bindings.push_back(std::move(binding));}
     for(auto& binding:rotation.bindings){binding.model=index;rotationScene.append(binding.script);rotations.bindings.push_back(std::move(binding));}
     return diagnostics;
 }
+void NativeVehicleAudio::configureImported(Vfs& files,const VehicleModels& models){
+    imported.load(files);
+    for(size_t i=0;i<models.vehicles.size();++i)imported.bind(i,models.vehicles[i].name,true);
+}
 void NativeVehicleAudio::sampleEngines(const JeepLiveWorld& world){
     auto engineInputs=engines.inputs(world),rotationInputs=rotations.inputs(world);
     std::lock_guard<std::mutex> lock(sceneMutex);scene.sampleEngines(engineInputs);rotationScene.sampleEngines(rotationInputs);
+    imported.sample([&](size_t index,V3& position,V3& velocity)->std::optional<ce::VehicleSoundSample>{
+        if(index>=world.modelCount()||world.modelRemoved(index))return {};
+        const auto* body=dynamic_cast<const PassiveVehiclePhysics*>(&world.dynamics(index));
+        if(!body)return {};
+        position=body->graph.nodes.front()->object.worldPosition();velocity=body->body.linear.velocity;
+        if(auto wheeled=body->importedWheelSound())return wheeled;
+        if(auto rotorcraft=body->importedHelicopterSound())return rotorcraft;
+        return body->importedAircraftSound();
+    });
 }
 void NativeVehicleAudio::bindObjectSounds(std::shared_ptr<ObjectGameplaySound> sounds){
     std::lock_guard<std::mutex> lock(sceneMutex);orderedObjects=std::move(sounds);
@@ -198,6 +221,7 @@ void NativeVehicleAudio::logSourceChanges(const JeepLiveWorld& world){
         current.emplace(key.str(),details.str());};
     for(const auto& v:scene.audibleSources()){const auto& b=engines.bindings.at(v.instance);const auto& model=world.dynamics(b.model).graph.model;add("engine",v,b.performance,"model="+model.name+" node="+model.nodes.at(b.node).name);}
     for(const auto& v:rotationScene.audibleSources()){const auto& b=rotations.bindings.at(v.instance);const auto& model=world.dynamics(b.model).graph.model;add("rotation",v,b.performance,"model="+model.name+" node="+model.nodes.at(b.node).name);}
+    for(const auto& v:imported.audible())add("imported_engine",v,v.recording,v.performance);
     if(gameplay)for(const auto& v:gameplay->audibleSources())add("gameplay",v,v.performance);
     for(const auto& [key,engine]:projectileEngines)for(auto v:engine.scene->audibleSources()){v.owner=key.first;add("projectile_engine",v,"node="+std::to_string(key.second));}
     bool changed=false;for(const auto& [key,details]:current)if(!loggedSources.count(key)){sourceLog<<"frame="<<world.frames()<<" start "<<details<<'\n';changed=true;}

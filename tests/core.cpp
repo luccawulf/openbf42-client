@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "rfa.hpp"
 #include "terrain.hpp"
+#include "bfv_growth_config.hpp"
 #include "mesh_landscape.hpp"
 #include "finite_water_surface.hpp"
 #include "scene.hpp"
@@ -3063,6 +3064,14 @@ int main() {
             auto body=bf::placementTransform({0,9.3f,-.48f},{0,0,0});
             auto r=l.input(body,{0,0,1},0,false,0,"Lb_ClimbLadderExit",ladderGround);check(!r.exited&&r.throttle==1);
             r=l.input(body,{0,0,1},0,false,0,"StopClimbing",ladderGround);check(r.exited&&!l.target);
+        });
+        test("BFV growth reads mixed-case map and plant properties",[] {
+            const std::string xml=R"(<WRAPPER_TREE><underGrowth viewdistance="60" MATERIALMAPFILENAME="level/growth/Field">
+                <materials><juicyGrass><types><tuft GEOMETRYNAME="Tuft" normalSCALE="0.4"/></types></juicyGrass></materials>
+                </underGrowth></WRAPPER_TREE>)";
+            const auto field=bf::readBfvGrowthConfig(Bytes(xml.begin(),xml.end()),"underGrowth");
+            check(field.number("viewDistance",70)==60&&field.materialMapPath("map","default")=="map/growth/field.raw");
+            check(field.materials[3].at(0).name=="tuft"&&field.materials[3].at(0).normalScale==.4f);
         });
         test("DDS RGB565 ignores a linear-size field when row pitch is absent",[&] {
             auto b=ddsFixture();set(b,8,0x81007);set(b,12,1);set(b,16,2);set(b,20,0x80000);set(b,80,64);set(b,84,0);set(b,88,16);

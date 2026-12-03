@@ -3,10 +3,12 @@
 #include "vfs.hpp"
 #include "collision_mesh.hpp"
 #include "geometry_bounds.hpp"
+#include "tree_sway_inputs.hpp"
 #include "supply_depot_definition.hpp"
 #include <simd/simd.h>
 #include <map>
 namespace bf {
+struct Terrain;
 using V3=simd::float3;using V2=simd::float2;using M4=simd::float4x4;
 struct MeshVertex {V3 position,normal;V2 uv;V2 spriteOffset={0,0};};
 struct MeshPart {
@@ -22,6 +24,7 @@ struct MeshPart {
     float materialSpecularPower=20;
     bool alphaTest=true;
     float alphaTestRef=.45f; // Tree preview default; StandardMesh RS retains its original reference.
+    simd::float3 materialAmbient={0,0,0},selfIllum={0,0,0};
     // ShaderManager::load fallback for an absent subshader, not a substituted
     // texture. The renderer uses its authored DefaultShader solid color.
     bool defaultShader=false;
@@ -45,6 +48,14 @@ struct Placement {
 std::vector<Placement> parsePlacements(const std::string& text);
 M4 transform(V3 position,V3 rotation,V3 scale={1,1,1});
 M4 placementTransform(V3 position,V3 rotation,V3 scale={1,1,1});
+struct BfvForestSettings {
+    float viewDistance=0,closeDistPercentage=0,closeDistFade=0,closeDistLodFactor=0,patchSize=0;
+};
+struct BfvForestInstance {
+    std::string farMesh;
+    float radius=0;
+    int patchX=0,patchZ=0;
+};
 struct Instance {
     std::string mesh;M4 matrix;std::string object={};bool ladder=false;
     // Original object-template identity/type survive the flattened render list.
@@ -59,6 +70,8 @@ struct Instance {
     uint64_t poseRevision=0;
     uint32_t collisionGroups=0;
     V3 meshTemplateScale={1,1,1}; // Scale associated with the mesh's file bounds before placement.
+    std::optional<SceneTreeSway> treeSway;
+    std::optional<BfvForestInstance> bfvForest;
 };
 struct Collider {V3 low,high;std::vector<Triangle> triangles;size_t sceneInstance=SIZE_MAX;};
 struct SceneObject {
@@ -86,11 +99,13 @@ struct SceneAiHierarchy {
 };
 using SceneAiHierarchies=std::map<std::string,SceneAiHierarchy>;
 struct Scene {
+    std::optional<BfvForestSettings> bfvForest;
     std::map<std::string,Mesh> meshes;
     std::vector<Instance> instances;
     std::vector<Collider> colliders;
     std::map<std::string,size_t> skipped;
     size_t placementCount=0;
+    bool treeSwayEnabled=true; // Setup::loadWorld enables it before executing the world scripts.
     std::vector<SupplyDepotPlacement> supplies;
     SceneAiHierarchies aiHierarchy;
     std::map<std::string,uint32_t> lodSelectorClasses;
@@ -100,7 +115,7 @@ struct Scene {
     std::vector<std::string> environmentSoundScripts; // Executed loads; last replaces earlier.
     std::vector<std::string> scriptDiagnostics;
     const M4& objectWorld(uint64_t objectId) const;
-    static Scene load(Vfs& assets,const std::string& prefix);
+    static Scene load(Vfs& assets,const std::string& prefix,const Terrain* terrain=nullptr);
     // Conservative upright capsule against static collision triangles; no full game physics.
     V3 moveCapsule(V3 feet,V3 delta,float radius=0.35f,float height=1.8f) const;
     bool canOccupy(V3 feet,float radius,float height) const;

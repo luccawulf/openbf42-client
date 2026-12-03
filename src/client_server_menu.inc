@@ -161,39 +161,76 @@
     [self setFrontServerStatus:"Finding servers: "+std::to_string(frontServers.size())+" responded"];
     if(frontMenu&&frontPage==bf::RetailFrontPage::Internet)[self refreshFront];
 }
+- (bf::net::Endpoint)primaryMasterServer {
+    NSString* stored=[clientPreferences stringForKey:@"OpenBF42MasterServer"];
+    if(stored.length)try{return bf::net::parseMasterAddress(stored.UTF8String);}catch(const std::exception&){}
+    return {bf::net::defaultMasterHost,bf::net::masterServerPort};
+}
+- (void)editMasterServer:(id)sender {
+    (void)sender;
+    if(self.window.attachedSheet)return;
+    const bool resumeCapture=self.renderer->mouseCaptured;
+    if(resumeCapture)[self releaseMouseCapture];
+    const auto current=[self primaryMasterServer];
+    NSAlert* alert=[NSAlert new];
+    alert.messageText=@"Master Server Address";
+    alert.informativeText=@"Enter an IPv4 address or hostname. You can include a port, such as example.org:28900. The Internet browser also searches OpenSpy.";
+    NSTextField* field=[[NSTextField alloc] initWithFrame:NSMakeRect(0,0,345,24)];
+    const auto address=current.host+(current.port==bf::net::masterServerPort?"":":"+std::to_string(current.port));
+    field.stringValue=[NSString stringWithUTF8String:address.c_str()];
+    alert.accessoryView=field;
+    NSButton* save=[alert addButtonWithTitle:@"Save"];
+    [alert addButtonWithTitle:@"Cancel"];[alert addButtonWithTitle:@"Use Default"];
+    auto trimmed=^NSString*{return [field.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];};
+    id observer=[NSNotificationCenter.defaultCenter addObserverForName:NSControlTextDidChangeNotification object:field
+        queue:nil usingBlock:^(NSNotification*){
+            try{(void)bf::net::parseMasterAddress(trimmed().UTF8String);save.enabled=YES;}
+            catch(const std::exception&){save.enabled=NO;}
+        }];
+    [alert.window setInitialFirstResponder:field];
+    [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response){
+        [NSNotificationCenter.defaultCenter removeObserver:observer];
+        if(resumeCapture)[self requestMouseCapture];
+        if(response==NSAlertSecondButtonReturn||response==NSModalResponseCancel)return;
+        if(response==NSAlertThirdButtonReturn)[clientPreferences removeObjectForKey:@"OpenBF42MasterServer"];
+        else if(response==NSAlertFirstButtonReturn){
+            try{(void)bf::net::parseMasterAddress(trimmed().UTF8String);}catch(const std::exception&){return;}
+            [clientPreferences setObject:trimmed() forKey:@"OpenBF42MasterServer"];
+        }else return;
+        if([self primaryMasterServer]==current)return;
+        [self cancelFrontDiscovery];frontServers.clear();frontServerFirst=0;frontServerSelection=SIZE_MAX;
+        if(frontMenu&&frontPage==bf::RetailFrontPage::Internet&&!frontServerConnecting)[self refreshFrontServers];
+    }];
+}
 - (void)refreshFrontServers {
     [self cancelFrontDiscovery];[self initializeFrontServers];
     const uint64_t generation=frontDiscoveryGeneration;
     const auto cancel=std::make_shared<std::atomic_bool>(false);frontDiscoveryCancel=cancel;frontServerUpdating=true;
     frontServers.clear();frontServerFirst=0;frontServerSelection=SIZE_MAX;
     for(const auto& endpoint:frontServerFavorites){bf::net::ServerInfo row;row.gameEndpoint=endpoint;frontServers.push_back(std::move(row));}
-    NSString* configured=[clientPreferences stringForKey:@"OpenBF42MasterServer"];
-    const std::string masterHost=configured.length?configured.UTF8String:"master.bf1942.org";
+    auto primary=[self primaryMasterServer];
+    bf::net::Endpoint openSpy{bf::net::openSpyMasterHost,bf::net::masterServerPort};
     // Test-only override is confined to an isolated audit preferences domain
     // and a loopback literal, so rendered regressions never query public hosts.
-    const bool localFixture=frontAuditMuted&&masterHost=="127.0.0.1"&&[clientPreferences integerForKey:@"OpenBF42AuditMasterPort"]>0;
-    const uint16_t masterPort=localFixture?uint16_t([clientPreferences integerForKey:@"OpenBF42AuditMasterPort"]):28900;
+    const bool localFixture=frontAuditMuted&&primary.host=="127.0.0.1"&&[clientPreferences integerForKey:@"OpenBF42AuditMasterPort"]>0;
+    if(localFixture){
+        const auto secondary=[clientPreferences integerForKey:@"OpenBF42AuditSecondMasterPort"];
+        openSpy={"127.0.0.1",uint16_t(secondary>0?secondary:[clientPreferences integerForKey:@"OpenBF42AuditMasterPort"])};
+    }
     [self setFrontServerStatus:"Finding community servers…"];[self refreshFront];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0), ^{
-        std::string failure;size_t discovered=0;
+        std::string failure,warning;size_t discovered=0;
         try{
             bf::net::DiscoveryOptions options;options.cancelled=cancel.get();options.timeout=std::chrono::milliseconds(5000);options.maxServers=1024;
-            std::vector<bf::net::Endpoint> endpoints;
-            try{endpoints=bf::net::discoverServers({masterHost,masterPort},options);}
-            catch(const std::exception&){
-                if(cancel->load()||masterHost!="master.bf1942.org")throw;
-                endpoints=bf::net::discoverServers({"bfield1942.master.openspy.net",28900},options);
-            }
+            auto directory=bf::net::discoverCommunityServers(primary,openSpy,options);
+            const auto& endpoints=directory.servers;warning=directory.warning;
             discovered=endpoints.size();
-            const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(20);
             std::atomic_size_t next{0};std::vector<std::thread> workers;
             try{for(size_t worker=0;worker<std::min(size_t(4),endpoints.size());++worker)workers.emplace_back([&]{
                 while(!cancel->load()){
-                    const auto remaining=std::chrono::duration_cast<std::chrono::milliseconds>(deadline-std::chrono::steady_clock::now());
-                    if(remaining.count()<=0)break;
                     const size_t index=next.fetch_add(1);if(index>=endpoints.size())break;
                     try{
-                        auto queryOptions=options;queryOptions.timeout=std::min(remaining,std::chrono::milliseconds(1800));
+                        auto queryOptions=options;queryOptions.timeout=std::chrono::milliseconds(1800);
                         const auto info=bf::net::queryServer(endpoints[index],queryOptions);
                         // Do not let an escaping Objective-C block refer to
                         // captures stored in this worker lambda after it exits.
@@ -214,7 +251,11 @@
             frontServerUpdating=false;frontDiscoveryCancel.reset();
             size_t responding=0;for(const auto& row:frontServers)responding+=!row.fields.empty();
             if(!failure.empty())[self showFrontServerNotice:failure];
-            else [self setFrontServerStatus:std::to_string(responding)+" servers responded ("+std::to_string(discovered)+" listed). Select a server to join."];
+            else {
+                auto status=std::to_string(responding)+" servers responded ("+std::to_string(discovered)+" listed).";
+                if(!warning.empty())status+=" One directory was unavailable. "+warning;
+                [self setFrontServerStatus:status];
+            }
             if(frontMenu&&frontPage==bf::RetailFrontPage::Internet)[self refreshFront];
         });
     });
@@ -555,8 +596,9 @@
     const char* fixturePort=std::getenv("OPENBF42_AUDIT_MASTER_PORT");
     bf::demand(fixturePort&&*fixturePort,"Network menu audit requires a loopback fixture; public discovery is not a regression test");
     const unsigned port=unsigned(std::stoul(fixturePort));bf::demand(port>0&&port<=65535,"Invalid local fixture port");
-    [clientPreferences setObject:@"127.0.0.1" forKey:@"OpenBF42MasterServer"];
+    [clientPreferences setObject:[NSString stringWithFormat:@"127.0.0.1:%u",port] forKey:@"OpenBF42MasterServer"];
     [clientPreferences setInteger:port forKey:@"OpenBF42AuditMasterPort"];
+#include "../tools/viewer_master_directory206.inc"
     auto* initialRenderer=self.renderer;
     auto filterPictures=frontListPictures;
     const auto beforeFilter=filterPictures.requests.size();

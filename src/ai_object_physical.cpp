@@ -74,13 +74,14 @@ std::optional<float> AiObjectPhysical::healthAtObjectInit()const{return impl->in
 size_t AiObjectPhysical::informationCount()const{return impl->records.size();}
 bool AiObjectPhysical::hasInformation(const AiLiveInformation& info)const{auto i=impl->records.find(info.handle);return i!=impl->records.end()&&i->second.identity==&info&&i->second.world->lookup(info.handle)==&info;}
 float AiObjectPhysical::objectHealth()const{demand(initialized(),"Physical observation before init");return impl->usableHealth()/impl->shared->maximumHealth;}
+float AiObjectPhysical::objectMaximumHealth()const{demand(initialized(),"Physical maximum health before init");return impl->shared->maximumHealth;}
 float AiObjectPhysical::objectMass()const{demand(initialized(),"Physical mass before init");return impl->shared->mass;}
 float AiObjectPhysical::objectRadius()const{demand(initialized(),"Physical radius before init");return impl->shared->radius;}
 int AiObjectPhysical::objectStrengthType()const{demand(initialized(),"Physical strength before init");return impl->shared->declaration->strengthType;}
 GeometryBounds AiObjectPhysical::objectLocalBounds()const{demand(initialized(),"Physical bounds before init");return impl->localBounds();}
 bool AiObjectPhysical::objectPhysicsEnabled()const{demand(initialized(),"Physical sleep query before init");const auto* node=impl->direct();return node&&!call(node->sleeping);}
 float AiObjectPhysical::health(uint32_t h)const{return impl->health(h);}
-float AiObjectPhysical::maximumHealth(uint32_t h)const{impl->resolve(h);return impl->shared->maximumHealth;}
+float AiObjectPhysical::maximumHealth(uint32_t h)const{impl->resolve(h);return objectMaximumHealth();}
 int AiObjectPhysical::strengthType(uint32_t h)const{impl->resolve(h);return impl->shared->declaration->strengthType;}
 float AiObjectPhysical::mass(uint32_t h)const{impl->resolve(h);return impl->shared->mass;}
 float AiObjectPhysical::volume(uint32_t h)const{impl->resolve(h);return impl->shared->volume;}

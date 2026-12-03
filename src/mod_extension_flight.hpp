@@ -1,10 +1,78 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "mod_extension.hpp"
+#include "ai_plane_control.hpp"
 #include "passive_vehicle_physics.hpp"
 #include "vehicle_turret.hpp"
 
 namespace bf {
+inline AiPilotRouteHandler localBotPilotRoute(ModExtensionRuntime* runtime,const std::string& root){
+    if(!runtime||!runtime->handles("botAircraftRoute"))return {};
+    ModExtensionEvent select;
+    select.strings={{"phase","select"},{"root",root}};
+    const auto selection=runtime->dispatch("botAircraftRoute",select);
+    if(selection.size()!=1||selection.front().strings.count("op")==0||
+        selection.front().strings.at("op")!="controlBotAircraft")return {};
+    std::array<float,3> lookAhead{};
+    for(size_t i=0;i<lookAhead.size();++i){
+        const auto sample=selection.front().numbers.find("lookAhead"+std::to_string(i+1));
+        if(sample==selection.front().numbers.end())continue;
+        if(!std::isfinite(sample->second)||sample->second<0||sample->second>60)return {};
+        lookAhead[i]=float(sample->second);
+    }
+    return [runtime,root,lookAhead](const AiPilotRoute& route)->std::optional<AiPilotRouteInput>{
+        const auto& f=route.frame;
+        const auto right=f.pose.columns[0].xyz,up=f.pose.columns[1].xyz,forward=f.pose.columns[2].xyz;
+        const auto position=f.pose.columns[3].xyz;
+        ModExtensionEvent event;
+        event.strings={{"phase",route.aiming?"aim":"waypoint"},{"root",root}};
+        event.numbers={{"clearance",route.heightAboveSurface},{"airborne",route.airborne},
+            {"x",position.x},{"y",position.y},{"z",position.z},
+            {"targetX",route.destination.x},{"targetY",route.destination.y},{"targetZ",route.destination.z},
+            {"speed",f.speed},{"spinX",f.angularVelocity.x},{"spinY",f.angularVelocity.y},{"spinZ",f.angularVelocity.z},
+            {"vx",f.velocity.x},{"vy",f.velocity.y},{"vz",f.velocity.z},
+            {"upX",up.x},{"upY",up.y},{"upZ",up.z},
+            {"rightX",right.x},{"rightY",right.y},{"rightZ",right.z},
+            {"forwardX",forward.x},{"forwardY",forward.y},{"forwardZ",forward.z}};
+        {
+            const float square=simd_length_squared(f.velocity);
+            V3 direction{};
+            if(square>=std::numeric_limits<float>::epsilon())
+                direction=std::abs(square-1)<std::numeric_limits<float>::epsilon()?f.velocity:simd_normalize(f.velocity);
+            for(size_t i=0;i<lookAhead.size();++i)if(lookAhead[i]>0){
+                const V3 sample=position+(direction+forward)*lookAhead[i]*f.speed;
+                event.numbers["clearanceAhead"+std::to_string(i+1)]=originalAiPilotAltitude(sample,route.terrain);
+            }
+        }
+        const auto commands=runtime->dispatch("botAircraftRoute",event);
+        if(commands.size()!=1)return {};
+        const auto& command=commands.front();
+        const auto op=command.strings.find("op");
+        if(op==command.strings.end())return {};
+        const auto& n=command.numbers;
+        auto airborne=n.find("airborne");
+        if(airborne==n.end()||(airborne->second!=0&&airborne->second!=1))return {};
+        if(op->second=="routeWaypoint"){
+            for(const auto* key:{"x","y","z"}){
+                const auto i=n.find(key);
+                if(i==n.end()||!std::isfinite(float(i->second)))return {};
+            }
+            AiPilotRouteInput result;
+            result.airborne=bool(airborne->second);
+            result.waypoint=V3{float(n.at("x")),float(n.at("y")),float(n.at("z"))};
+            return result;
+        }
+        if(op->second!="pilotAxes")return {};
+        for(const auto* key:{"throttle","pitch","roll","yaw"}){
+            const auto value=n.find(key);
+            const double limit=route.aiming?16:1;
+            if(value==n.end()||!std::isfinite(value->second)||std::abs(value->second)>limit)return {};
+        }
+        return AiPilotRouteInput{float(n.at("throttle")),float(n.at("pitch")),float(n.at("roll")),
+            float(n.at("yaw")),bool(n.at("airborne")),{}};
+    };
+}
+
 inline void applyLocalAircraftControlExtension(ModExtensionRuntime* runtime,const VehicleDynamics& vehicle,
         VehicleTurretInput& input,uint8_t enabled,float seconds){
     if(!runtime||!runtime->handles("vehicleForces")||!enabled)return;

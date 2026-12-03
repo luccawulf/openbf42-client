@@ -14,6 +14,7 @@
 #include "ai_object_declarations.hpp"
 #include "ai_template_registry.hpp"
 #include "explosion_queries.hpp"
+#include "night_lighting.hpp"
 #include "soldier_preview.hpp"
 #include "vehicle_static_contacts.hpp"
 
@@ -258,12 +259,26 @@ struct AiInfantryEncounterSight::Impl {
         };
         return out;
     }
+    std::optional<NightLighting> night;
+    bool visibleAtNight(ObjectNode& target,V3 observer)const{
+        if(!night||!night->litSight)return true;
+        auto& root=target.root();
+        if(root.templateClass==0x9493&&night->torchSight.x>0){
+            const float distance=root.shoulderTorch?night->torchSight.y:night->torchSight.x;
+            return simd_distance_squared(root.worldPosition(),observer)<=distance*distance;
+        }
+        if(!vehicles)return true;
+        auto* graph=vehicles->lookup(root);
+        return !graph||night->vehicleVisible(graph->model.name,root.vehicleLamps,root.worldPosition()-observer);
+    }
     Impl(Vfs& assets,const Terrain& t,const Scene& scene,std::function<float()> random,const AiTemplateRegistry* shared)
         :assets(assets),scene(scene),terrain(t),scenery(scene,shared?
             originalObjectWorldGridParameters(simd::float2{0,0},simd::float2{t.worldSize,t.worldSize}):
             VehicleStaticContacts::projectedGrid(t.worldSize)),
          localTemplates(shared?std::nullopt:std::optional<AiTemplateRegistry>(std::in_place)),
          templates(shared?*shared:*localTemplates),uniform(std::move(random)){
+        const auto profile=t.prefix+"/openbf42/night.lights";
+        if(assets.contains(profile))night=NightLighting::load(assets.text(profile));
         demand(bool(uniform),"Encounter sight requires the existing shared random stream");
         if(localTemplates)loadAiObjectDeclarations(assets,*localTemplates);
         std::map<uint64_t,const Instance*> instances;
@@ -430,6 +445,7 @@ void AiInfantryEncounterSight::scan(AiBotSenseState& state,double budget,AiBotVi
             else demand(!p.shapeTemplates.at(&grid)->name.empty(),"Missing scene template name");
         };
         world.aiObject=[&](GridObject& grid)->const AiSenseObject*{
+            if(p.night&&!p.visibleAtNight(*grid.owner,origin))return nullptr;
             auto it=actors.bodies.find(grid.owner);
             if(it!=actors.bodies.end())return &it->second->ai;
             return p.hardware?p.hardware->object(*grid.owner):nullptr;
@@ -485,6 +501,12 @@ void AiInfantryEncounterSight::configureCovers(const SceneAiHierarchies& hierarc
     auto& p=*impl_;p.coverScene.load(p.assets,p.scene,hierarchy,p.templates,live,grids,time);
 }
 const AiCoverSelectionInformation* AiInfantryEncounterSight::coverInfo(const AiLiveInformation& info){return impl_->coverScene.information(info);}
+std::optional<V3> AiInfantryEncounterSight::sampleVehicleCover(uint32_t h,ObjectNode& node){
+    auto& p=*impl_;if(!p.hardware||!p.hardware->object(node))return {};
+    AiSenseTargetInformation target;p.hardware->target(target,node,p.infantry->knowledge.world(),h);
+    AiSoldierSensePoint point;p.hardware->sample(target,{},p.traversal,p.uniform,point);
+    return point.world;
+}
 void AiInfantryEncounterSight::bindCoverSampling(AiInfantryTakeCoverPlanServices& s){impl_->coverScene.bindSampling(s);}
 const void* AiInfantryEncounterSight::objectIdentity(ObjectNode& o)const{
     if(impl_->infantry)if(auto* id=impl_->infantry->primary.identity(o))return id;
@@ -533,6 +555,9 @@ AiVisionMemoryPassServices AiInfantryEncounterSight::memoryPass(SoldierPlayerOwn
         auto& root=k->object();
         const auto* vehicle=impl_->hardware?impl_->hardware->object(root):nullptr;
         const auto id=vehicle?vehicle->identity:actors.primary.identity(root);if(!id)return false;
+        if(!impl_->visibleAtNight(root,frame->eye)){
+            memory.lostVisibility(h,bool(root.flags&(1u<<25)),actors.time);return true;
+        }
         auto lod=[&]()->std::optional<int>{auto* bot=actors.map.find(id,actors.manager);if(bot)return bot->lod();return {};};
         AiSoldierVisionResult result;
         if(vehicle){

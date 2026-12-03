@@ -15,6 +15,7 @@ void VehicleCollisionGraph::setStationSonar(size_t owner,bool occupied){
     }
 }
 void VehicleCollisionGraph::setStationOccupied(size_t owner,bool occupied,bool exitPlayer){
+    if(occupied)nodes.front()->object.firstVehicleEntry();
     if(!exitPlayer)setStationSonar(owner,occupied);
     const auto& pco=model.nodes.at(owner);
     bool disable=false;

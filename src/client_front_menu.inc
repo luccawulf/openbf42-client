@@ -1330,6 +1330,14 @@
         auto groups=active->jeepWorld->spawnMenuGroups();
         auto spawn=std::find_if(groups.begin(),groups.end(),[&](const auto& g){return g.active&&g.team==active->jeepWorld->playerState().team;});
         bf::demand(spawn!=groups.end()&&active->jeepWorld->chooseSpawnGroup(spawn->id),"Selected Coop map has no available human spawn");
+        if(const char* kit=std::getenv("OPENBF42_AUDIT_BOT_FIRE_KIT")){
+            for(const auto& [teamSlot,name]:active->jeepWorld->spawnCatalog().kits)if(bf::canonical(name)==bf::canonical(kit)){
+                auto group=std::find_if(groups.begin(),groups.end(),[&](const auto& g){return g.active&&g.team==teamSlot.first;});
+                bf::demand(group!=groups.end(),"Weapon encounter kit has no available team spawn");
+                for(size_t i=0;i<active->wakeRoster->botCount();++i)if(auto& b=active->wakeRoster->bot(i);b.player.team==teamSlot.first)
+                    b.requestSpawn(group->id,teamSlot.second);
+            }
+        }
         const auto before=active->wakeRoster->ticks();
         unsigned updates=0,observedSpawn=0;
         // A map may restart the wave timer as the server leaves pregame. Wait
@@ -1392,9 +1400,12 @@
             }
         }
         if(const char* aircraft=std::getenv("OPENBF42_AUDIT_LANDING_GEAR186"))auditLandingGear186(active,output,aircraft);
+#include "../tools/viewer_night_spotting214.inc"
 #include "../tools/viewer_coop_projectile189.inc"
 #include "../tools/viewer_coop_equipment190.inc"
 #include "../tools/viewer_radio_wheel191.inc"
+#include "../tools/viewer_bfv_growth208.inc"
+        if(std::getenv("OPENBF42_AUDIT_HOSTED_TICKS"))auditHostedMap(active);
         capture(@"coop-deployed");
         std::cout<<"PASS selected "<<map<<(instant?" Instant Battle":" Co-op")<<": human and "<<alive[1]+alive[2]<<" bots deployed (team 1: "<<alive[1]<<", team 2: "<<alive[2]<<"); "<<updates<<" complete updates\n";
         if(std::getenv("OPENBF42_AUDIT_FRONT_END_ROUND")){[self auditHostedDebriefing:active];capture(@"coop-aborted");}
@@ -1514,7 +1525,15 @@
             }
 #include "../tools/viewer_local_pickups202.inc"
 #include "../tools/viewer_local_ce_truck202.inc"
+#include "../tools/viewer_local_ce_fighter203.inc"
+#include "../tools/viewer_local_ce_helicopter204.inc"
+#include "../tools/viewer_local_ce210.inc"
+#include "../tools/viewer_underwater211.inc"
+#include "../tools/viewer_night_water212.inc"
 #include "../tools/viewer_local_weather201.inc"
+#include "../tools/viewer_neo_sky205.inc"
+#include "../tools/viewer_tree_sway206.inc"
+#include "../tools/viewer_bfv_growth208.inc"
 #include "../tools/viewer_local_vehicle_spawn_check.inc"
 #include "../tools/viewer_surface193.inc"
 #include "../tools/viewer_neo_playtest188.inc"

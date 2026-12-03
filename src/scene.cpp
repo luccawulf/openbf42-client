@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "scene.hpp"
+#include "bfv_forest.hpp"
 #include "tree_mesh_stream.hpp"
+#include "tree_sway_commands.hpp"
+#include "engine_uniform.hpp"
 #include "collision_geometry.hpp"
 #include "sound_script_path.hpp"
 #include "console_vector.hpp"
@@ -138,8 +141,16 @@ M4 placementTransform(V3 p,V3 angles,V3 scale) {
     for(unsigned i=0;i<3;++i)result.columns[i].xyz=r.columns[i]*scale[i];
     result.columns[3].xyz=p;return result;
 }
-Scene Scene::load(Vfs& assets,const std::string& prefix) {
-    struct Geometry {std::string type,file;V3 scale={1,1,1};};
+Scene Scene::load(Vfs& assets,const std::string& prefix,const Terrain* terrain) {
+    struct Geometry {
+        std::string type,file;V3 scale={1,1,1};
+        TreeSwaySettings sway;
+    };
+    // This is the rendered scenery projection. Its private stream uses the engine's
+    // generator without advancing either a hosted game or a remote content replay.
+    uint32_t renderRandom=originalEngineRandomSeed;
+    const auto treeUniform=[&]{return originalEngineUniform(renderRandom);};
+    OriginalConsoleBoolArgument swayEnable,rendererSwayEnable;
     struct Template {std::string type,geometry;std::vector<Placement> children;uint32_t collisionGroups=0;float obstacleDamage=5;std::optional<SupplyDepotDefinition> supply;std::string source;bool hasArmor=false;
         std::map<std::string,std::string> properties;std::vector<std::string> soundScripts;
         std::vector<std::pair<std::string,std::string>> areaCommands;};
@@ -161,10 +172,21 @@ Scene Scene::load(Vfs& assets,const std::string& prefix) {
             }else if(cmd=="lodselectortemplate.create"){
                 std::istringstream input(args);std::string type,selector;
                 if(input>>type>>selector)scene.lodSelectorClasses[canonical(selector)]=originalLodSelectorClass(canonical(type));
-            }else if(cmd=="geometrytemplate.create"){std::istringstream a(args);std::string type,key;a>>type>>key;activeGeo=canonical(key);if(geometry.count(activeGeo))activeGeo.clear();else geometry[activeGeo]={canonical(type),""};}
+            }else if(cmd=="geometrytemplate.create"){
+                std::istringstream in(args);std::string type,key;in>>type>>key;activeGeo=canonical(key);
+                if(geometry.count(activeGeo))activeGeo.clear();
+                else{
+                    auto& value=geometry[activeGeo];value.type=canonical(type);
+                    if(value.type=="treemesh")value.sway.direction=originalTreeSwayDirection(treeUniform);
+                }
+            }
             else if(cmd=="geometrytemplate.active"){activeGeo=canonical(args);if(!geometry.count(activeGeo))activeGeo.clear();}
             else if(!activeGeo.empty() && cmd=="geometrytemplate.file"&&!args.empty())geometry[activeGeo].file=canonical(args);
             else if(!activeGeo.empty() && cmd=="geometrytemplate.scale")geometry[activeGeo].scale=originalGeometryTemplateScale(args);
+            else if(!activeGeo.empty()&&cmd.rfind("geometrytemplate.sway",0)==0&&geometry[activeGeo].type=="treemesh"){
+                const auto key=cmd.substr(17);
+                if(isTreeSwayProperty(key))setTreeSwayProperty(geometry[activeGeo].sway,key,args,swayEnable,treeUniform);
+            }
             else if(cmd=="objecttemplate.create"){std::istringstream a(args);std::string type,key;a>>type>>key;activeObj=canonical(key);if(objects.count(activeObj)){activeObj.clear();return;}objects[activeObj]=Template{};objects[activeObj].type=canonical(type);objects[activeObj].source=name;if(canonical(type)=="supplydepot")objects[activeObj].supply.emplace();}
             else if(cmd=="objecttemplate.active"){activeObj=canonical(args);if(!objects.count(activeObj))activeObj.clear();}
             else if(!activeObj.empty()) {
@@ -204,7 +226,9 @@ Scene Scene::load(Vfs& assets,const std::string& prefix) {
     },[&](const AiStartupCommand& command){
         const auto name=originalArchivePath(command.source.file);
         const auto key=canonical(command.name);
-        if(key=="environmentsound.load"){
+        if(key=="treerenderer.swayenable"||key=="treerenderer.setswayenable"){
+            if(command.args.size()==1)scene.treeSwayEnabled=rendererSwayEnable.extract(command.args[0]);
+        }else if(key=="environmentsound.load"){
             if(command.args.size()==1)scene.environmentSoundScripts.push_back(canonical(
                 (std::filesystem::path(name).parent_path()/command.args.front()).lexically_normal().generic_string()));
         }else{
@@ -216,11 +240,25 @@ Scene Scene::load(Vfs& assets,const std::string& prefix) {
     console.relativePaths=true;console.constant=originalAiStartupConstant;
     console.retainExternalConstantNames=true;
     console.readProperty=[&](const std::string& key){return assets.levelScriptMode.readProperty(key);};
-    console.projectCommand=[](const std::string& key){
-        return key=="environmentsound.load"||key.rfind("objecttemplate.",0)==0||
+    const auto treeRendererSetting=[](const std::string& key){
+        return key=="treerenderer.swayenable"||key=="treerenderer.setswayenable";
+    };
+    // Setup enables tree sway, executes the shared world script, and later
+    // executes the level script. Either script can override the switch.
+    console.projectCommand=treeRendererSetting;
+    if(!prefix.empty()&&assets.contains("bf1942/game/init.con"))console.run({"bf1942/game/init.con"});
+    console.projectCommand=[&](const std::string& key){
+        return treeRendererSetting(key)||key=="environmentsound.load"||key.rfind("objecttemplate.",0)==0||
             key.rfind("geometrytemplate.",0)==0||key.rfind("lodselectortemplate.",0)==0;
     };
     runLevelObjectScripts(assets,prefix,console);
+    const auto forestTemplates=prefix+"/growth/forestobjects.con";
+    if(assets.contains(forestTemplates)){
+        std::string activeGeo,activeObj;
+        std::vector<size_t> lines;size_t i=0;
+        for(const auto& [cmd,args]:commands(assets.text(forestTemplates),&lines))
+            declaration(forestTemplates,lines[i++],cmd,args,activeGeo,activeObj);
+    }
     for(const auto& d:console.diagnostics)scene.scriptDiagnostics.push_back(
         d.source.file+":"+std::to_string(d.source.line)+": "+d.message);
     auto names=assets.names();
@@ -289,6 +327,10 @@ Scene Scene::load(Vfs& assets,const std::string& prefix) {
                 if(scene.meshes.count(meshName)){
                     const V3 scale=placement.hasGeometryScale?placement.scale:g->second.scale;
                     scene.instances.push_back({meshName,parent*transform(V3{0,0,0},V3{0,0,0},scale),name,bool(object.collisionGroups&4),object.type,objectId,rootId,object.obstacleDamage,objectIndex,scale,false,0,object.collisionGroups,g->second.scale});
+                    if(tree){
+                        const auto phases=originalTreeSwayPhases(treeUniform);
+                        if(g->second.sway.enabled)scene.instances.back().treeSway=SceneTreeSway{g->second.sway,phases};
+                    }
                 }
             }
         }
@@ -296,6 +338,22 @@ Scene Scene::load(Vfs& assets,const std::string& prefix) {
         for(size_t i=0;i<n;++i)add(object.children[i],int(objectIndex),depth+1,rootId,ancestorHasArmor);
     };
     for(const auto& p:placements)add(p,-1,0,0,false);
+    if(assets.contains(prefix+"/growth/overgrowth.wst")){
+        std::optional<Terrain> ownedTerrain;
+        if(!terrain) {
+            ownedTerrain=Terrain::load(assets,std::filesystem::path(prefix).filename().string());
+            terrain=&*ownedTerrain;
+        }
+        loadBfvForest(scene,assets,*terrain,levelTextures,[&](const std::string& name) {
+            const auto o=objects.find(name);
+            demand(o!=objects.end(),("Missing BFV forest object "+name).c_str());
+            const auto& definition=o->second;
+            const auto g=geometry.find(definition.geometry);
+            demand(g!=geometry.end()&&g->second.type=="standardmesh",("Invalid BFV forest geometry "+definition.geometry).c_str());
+            return BfvForestObject{name,definition.type,definition.source,g->second.file,
+                                   definition.properties,definition.collisionGroups};
+        });
+    }
     for(size_t index=0;index<scene.instances.size();++index) {
         auto& inst=scene.instances[index];
         auto& mesh=scene.meshes.at(inst.mesh);if(mesh.collision.empty())continue;

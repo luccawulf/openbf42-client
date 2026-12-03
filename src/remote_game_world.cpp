@@ -1050,8 +1050,11 @@ void RemoteGameWorld::updateVehicleSprings(float step){
 void RemoteGameWorld::solveVehicleWheels(){
     auto& s=*impl_;
     if(!s.actors)return;
+    // simulateFrame (0x40749c, 0x4074bc): ordinary responses can queue an
+    // impulse on the separately controlled vehicle before its own solve.
+    s.actors->solveVehicleWheels(s.settings.infantryTerrain,s.separatelySimulatedVehicle,
+        s.separatelySimulatedVehicle&&s.vehicles.contactsPendingFor(*s.separatelySimulatedVehicle));
     if(s.settings.infantryTerrain)s.vehicles.finishContacts(*s.actors,*s.settings.infantryTerrain);
-    s.actors->solveVehicleWheels(s.settings.infantryTerrain,s.separatelySimulatedVehicle);
     s.separatelySimulatedVehicle=nullptr;
 }
 void RemoteGameWorld::applyLocalStationInput(const AiPlayerInput& input,float step){

@@ -47,6 +47,11 @@ static bf::SystemExactTime clientSystemClock(bf::nativeAiPerformanceCounter());
 #include "vehicle_music_player.hpp"
 #include "game_mods.hpp"
 #include "mod_extension.hpp"
+#include "mod_sky_effects.hpp"
+#include "underwater_view.hpp"
+#include "night_lighting.hpp"
+#include "tree_sway.hpp"
+#include "player_render_view.hpp"
 #include "mod_lock_feedback.hpp"
 #include "mod_body_step.hpp"
 #include "mod_gameplay.hpp"
@@ -110,6 +115,7 @@ static bf::SystemExactTime clientSystemClock(bf::nativeAiPerformanceCounter());
 #include "artillery_hud.hpp"
 #include "conquest_feedback.hpp"
 #include "hud_profile.hpp"
+#include "frame_monitor.hpp"
 #include "radio_controls.hpp"
 #include "radio_wheel.hpp"
 #include "vehicle_console_enums.hpp"
@@ -134,6 +140,7 @@ using namespace simd;
 // stream across hosted rounds, including Replay, for the life of the client.
 static uint32_t hostedSpawnRandomState=uint32_t(std::time(nullptr));
 struct Vertex { float4 position, color, uv, sprite; };
+#include "bfv_undergrowth_render.inc"
 struct HudVertex { float4 position,color; };
 static const HudVertex depthClearTriangle[]={
     {{-1,-1,bf::metalDepthClearValue,1},{0,0,0,0}},
@@ -141,7 +148,7 @@ static const HudVertex depthClearTriangle[]={
     {{-1,3,bf::metalDepthClearValue,1},{0,0,0,0}}};
 struct MenuVertex { float4 position,color,uv; };
 struct ParticleVertex { float4 position,color,uvOffset; };
-struct DrawBatch { id<MTLBuffer> vertices,indices,normals; id<MTLTexture> texture,landscapeDetail; NSUInteger count; bool transparent=false,depthWrite=true,twoSided=false,alphaTest=true,environmentMap=false; bool particleMesh=false,additive=false;float alphaTestRef=0; bool originalTransparentLighting=false,directionalLighting=false,lightingSpecular=false;float3 materialDiffuse={1,1,1},materialSpecular={1,1,1};float materialSpecularPower=20; bf::GeometryBounds rigidBounds{}; };
+struct DrawBatch { id<MTLBuffer> vertices,indices,normals; id<MTLTexture> texture,landscapeDetail; NSUInteger count; bool transparent=false,depthWrite=true,twoSided=false,alphaTest=true,environmentMap=false; bool particleMesh=false,additive=false,treeSway=false,canopyGlass=false;float alphaTestRef=0; bool originalTransparentLighting=false,directionalLighting=false,lightingSpecular=false;float3 materialDiffuse={1,1,1},materialSpecular={1,1,1};float materialSpecularPower=20; bf::GeometryBounds rigidBounds{}; };
 struct TerrainDrawCell {
     bf::GeometryBounds bounds;
     NSUInteger firstIndex,indexCount;
@@ -165,11 +172,13 @@ static bool boundsOutsideClip(const bf::GeometryBounds& box,const float4x4& clip
     lo-=error;hi+=error;
     return hi.x< -hi.w||lo.x>hi.w||hi.y< -hi.w||lo.y>hi.w||hi.z<0||lo.z>hi.w;
 }
+#include "bfv_forest_draw.hpp"
+#include "bfv_resident_grass.inc"
 struct MovingSceneDraw {
-    size_t instance;uint64_t revision=~uint64_t(0);
+    size_t instance;uint64_t revision=~uint64_t(0);uint32_t treeSlot=0;
     std::vector<DrawBatch> batches;std::vector<size_t> parts;
 };
-static std::vector<Vertex> sceneryVertices(const bf::MeshPart& part,bf::M4 m,float extent,bf::V3 defaultColor, const bf::StandardMeshLighting* worldLight) {
+static std::vector<Vertex> sceneryVertices(const bf::MeshPart& part,bf::M4 m,float extent,bf::V3 defaultColor, const bf::StandardMeshLighting* worldLight,uint32_t treeSlot=0) {
     float3x3 linear{m.columns[0].xyz,m.columns[1].xyz,m.columns[2].xyz};
     auto normals=transpose(inverse(linear));std::vector<Vertex> out;out.reserve(part.vertices.size());
     for(const auto& v:part.vertices){
@@ -185,7 +194,10 @@ static std::vector<Vertex> sceneryVertices(const bf::MeshPart& part,bf::M4 m,flo
                 color[channel]=std::clamp(ambient+diffuse,0.f,255.f)/255.f;
             }
         }
-        out.push_back({pos,color,{v.uv.x,v.uv.y,0,0},{v.spriteOffset.x*length(linear.columns[0]),v.spriteOffset.y*length(linear.columns[1]),0,0}});
+        // Animated trees keep local positions. Their shared per-frame transform
+        // already includes the authored scale and centering used by static scenery.
+        if(treeSlot)pos=simd_make_float4(v.position,1.f);
+        out.push_back({pos,color,{v.uv.x,v.uv.y,0,0},{v.spriteOffset.x*length(linear.columns[0]),v.spriteOffset.y*length(linear.columns[1]),float(treeSlot),0}});
     }return out;
 }
 struct TrackDraw {
@@ -289,9 +301,16 @@ static const char* shader=R"METAL(
 #include <metal_stdlib>
 using namespace metal;
 struct Vertex { float4 position; float4 color; float4 uv; float4 sprite; };
+)METAL"
+#include "night_world_shaders.inc"
+R"METAL(
 struct Out { float4 position [[position]]; float4 color; float4 uv; float fogDepth; };
 float4 worldFog(float4 color,float depth,float4 range,float4 fogColor) {
     float visibility=range.z>0?saturate((range.y-abs(depth))/(range.y-range.x)):1.0f;
+    if(range.w>0){
+        float brightest=max(max(fogColor.r,fogColor.g),max(fogColor.b,.001f));
+        color.rgb*=fogColor.w*mix(float3(1),fogColor.rgb/brightest,.36f*range.w);
+    }
     color.rgb=mix(fogColor.rgb,color.rgb,visibility);return color;
 }
 // CE.EXE 0x45db76..0x45dbcc and 0x45ec9c..0x45ed1c. The legacy
@@ -310,12 +329,15 @@ vertex Out landscapeVertex(uint id [[vertex_id]],const device Vertex* vertices [
     o.color.a=landscapeVisibility(eye,viewDistance);return o;
 }
 fragment float4 landscapeFragment(Out in [[stage_in]],texture2d<float> tex [[texture(0)]],texture2d<float> detail [[texture(1)]],
-    constant float& reference [[buffer(5)]],sampler filter [[sampler(0)]]) {
+    constant float& reference [[buffer(5)]],constant float4& fogRange [[buffer(3)]],
+    constant float4& fogColor [[buffer(4)]],sampler filter [[sampler(0)]],device const NightFrame& night [[buffer(12)]]) {
     float4 c=tex.sample(filter,in.uv.xy);
     if(c.a<=reference||in.color.a<=0)discard_fragment();
     float3 base=c.rgb*in.color.rgb;
     if(in.uv.w>0)base=saturate(base+detail.sample(filter,in.uv.xy*in.uv.z).rgb);
-    return float4(base,c.a*in.color.a);
+    float4 color=float4(base,c.a*in.color.a);
+    color=nightShade(color,in.position,in.fogDepth,night);
+    return fogRange.w>0 ? worldFog(color,in.fogDepth,fogRange,fogColor) : color;
 }
 vertex Out terrainVertex(uint id [[vertex_id]], const device Vertex* vertices [[buffer(0)]],
                         constant float4x4& mvp [[buffer(1)]], constant float4& cameraRight [[buffer(2)]],
@@ -325,27 +347,65 @@ vertex Out terrainVertex(uint id [[vertex_id]], const device Vertex* vertices [[
     float4 p=vertices[id].position; p.xyz+=cameraRight.xyz*vertices[id].sprite.x+cameraUp.xyz*vertices[id].sprite.y;
     Out o; o.position=mvp*p; o.color=vertices[id].color; o.uv=vertices[id].uv;o.fogDepth=(modelView*p).z;return o;
 }
-fragment float4 terrainFragment(Out in [[stage_in]], texture2d<float> tex [[texture(0)]], texture2d<float> detail [[texture(1)]], constant float& objectOpacity [[buffer(2)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]], sampler sampleFilter [[sampler(0)]]) {
+vertex Out treeSceneryVertex(uint id [[vertex_id]],const device Vertex* vertices [[buffer(0)]],
+    constant float4x4& mvp [[buffer(1)]],constant float4& cameraRight [[buffer(2)]],
+    constant float4& cameraUp [[buffer(5)]],constant float4x4& modelView [[buffer(6)]],
+    constant float& landscapeDistance [[buffer(10)]],const device float4x4* trees [[buffer(11)]]) {
+    const Vertex v=vertices[id];
+    const uint slot=uint(v.sprite.z);
+    float4 p=slot?trees[slot-1]*v.position:v.position;
+    p.xyz+=cameraRight.xyz*v.sprite.x+cameraUp.xyz*v.sprite.y;
+    const float3 eye=(modelView*p).xyz;
+    Out o;o.position=mvp*p;o.uv=v.uv;o.color=v.color;o.fogDepth=eye.z;
+    if(landscapeDistance>0)o.color.a=landscapeVisibility(eye,landscapeDistance);
+    return o;
+}
+fragment float4 terrainFragment(Out in [[stage_in]], texture2d<float> tex [[texture(0)]], texture2d<float> detail [[texture(1)]], constant float& objectOpacity [[buffer(2)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]], sampler sampleFilter [[sampler(0)]],device const NightFrame& night [[buffer(12)]]) {
 
     float4 color=tex.sample(sampleFilter,in.uv.xy)*in.color;
     if(in.uv.z>0.5)color.rgb*=detail.sample(sampleFilter,in.uv.xy*in.uv.w).rgb*2;
     if(color.a<0.45) discard_fragment();
-    color.a*=objectOpacity;return worldFog(color,in.fogDepth,fogRange,fogColor);
+    color.a*=objectOpacity;return worldFog(nightShade(color,in.position,in.fogDepth,night),in.fogDepth,fogRange,fogColor);
 }
-fragment float4 solidSceneryFragment(Out in [[stage_in]], texture2d<float> tex [[texture(0)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]], sampler sampleFilter [[sampler(0)]]) {
+// The active BFV undergrowth pass uses the terrain color map in a Modulate4x
+// stage. Its opacity and alpha-test reference both come from the patch.
+struct GrassPose {float4 x,y,z;};
+struct GrassVertex {packed_float3 position;packed_float2 uv;};
+vertex Out residentGrassVertex(uint id [[vertex_id]],uint instance [[instance_id]],device const GrassVertex* mesh [[buffer(0)]],
+    constant float4x4& mvp [[buffer(1)]],constant float4x4& view [[buffer(6)]],
+    device const GrassPose* poses [[buffer(7)]],constant float& inverseWorld [[buffer(8)]]) {
+    const auto p=poses[instance];const float3 v=mesh[id].position;
+    const float4 pos=float4(p.x.xyz*v.x+p.y.xyz*v.y+p.z.xyz*v.z+float3(p.x.w,p.y.w,p.z.w),1);
+    Out out;out.position=mvp*pos;out.color=1;out.uv=float4(float2(mesh[id].uv),pos.xz*inverseWorld+.5f);
+    out.fogDepth=(view*pos).z;return out;
+}
+fragment float4 undergrowthFragment(Out in [[stage_in]],texture2d<float> atlas [[texture(0)]],
+    texture2d<float> terrain [[texture(1)]],constant float2& coverage [[buffer(2)]],
+    constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],device const NightFrame& night [[buffer(12)]]) {
+    constexpr sampler leaves(coord::normalized,s_address::clamp_to_edge,t_address::repeat,
+                             min_filter::linear,mag_filter::linear,mip_filter::linear);
+    constexpr sampler ground(coord::normalized,address::clamp_to_edge,min_filter::nearest,
+                             mag_filter::linear,mip_filter::nearest);
+    float4 c=atlas.sample(leaves,in.uv.xy);
+    c.a*=coverage.x;
+    if(c.a<=coverage.y)discard_fragment();
+    c.rgb=saturate(c.rgb*terrain.sample(ground,in.uv.zw).rgb*4.f);
+    return worldFog(nightShade(c,in.position,in.fogDepth,night),in.fogDepth,fogRange,fogColor);
+}
+fragment float4 solidSceneryFragment(Out in [[stage_in]], texture2d<float> tex [[texture(0)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]], sampler sampleFilter [[sampler(0)]],device const NightFrame& night [[buffer(12)]]) {
 
     // TreeMesh's solid group has no texture-alpha coverage test or blending.
     // PALMSHORT uses the same DDS for cutout fronds and an opaque trunk.
     float4 color=tex.sample(sampleFilter,in.uv.xy)*in.color;
     color.a=1; // Opaque coverage, including the offscreen PNG target.
-    return worldFog(color,in.fogDepth,fogRange,fogColor);
+    return worldFog(nightShade(color,in.position,in.fogDepth,night),in.fogDepth,fogRange,fogColor);
 }
-fragment float4 vehicleTransparentFragment(Out in [[stage_in]], texture2d<float> tex [[texture(0)]],constant float& objectOpacity [[buffer(2)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]], sampler filter [[sampler(0)]]) {
+fragment float4 vehicleTransparentFragment(Out in [[stage_in]], texture2d<float> tex [[texture(0)]],constant float& objectOpacity [[buffer(2)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]], sampler filter [[sampler(0)]],device const NightFrame& night [[buffer(12)]]) {
 
     float4 color=tex.sample(filter,in.uv.xy)*in.color;
     // StandardMesh/Default transparent pass uses the original texture alpha,
     // source-alpha blending and alpha reference zero (including propeller blur).
-    if(color.a<=0)discard_fragment();color.a*=objectOpacity;return worldFog(color,in.fogDepth,fogRange,fogColor);
+    if(color.a<=0)discard_fragment();color.a*=objectOpacity;return worldFog(nightShade(color,in.position,in.fogDepth,night),in.fogDepth,fogRange,fogColor);
 }
 struct EnvironmentOut { float4 position [[position]];float4 color;float2 uv;float fogDepth;float3 reflection;float lit; };
 vertex EnvironmentOut environmentVertex(uint id [[vertex_id]],const device Vertex* vertices [[buffer(0)]],
@@ -375,103 +435,115 @@ vertex EnvironmentOut environmentVertex(uint id [[vertex_id]],const device Verte
     // removes the view rotation and applies its authored 180-degree Y turn.
     o.reflection=(environmentRotation*float4(reflect(eyeDirection,normal),0)).xyz;return o;
 }
-float4 environmentColor(EnvironmentOut in,float4 base,float3 reflection,float objectOpacity,float4 fogRange,float4 fogColor,float alphaReference) {
+float4 environmentColor(EnvironmentOut in,float4 base,float3 reflection,float objectOpacity,float4 fogRange,float4 fogColor,float alphaReference,device const NightFrame& night) {
     float4 color=base*in.color;
     if(in.lit>0)color.rgb=saturate(color.rgb*2); // Original stage0 MODULATE2X.
     color.rgb=saturate(color.rgb+reflection*(1-color.a));
     if(color.a<=alphaReference)discard_fragment();color.a*=objectOpacity;
-    return worldFog(color,in.fogDepth,fogRange,fogColor);
+    return worldFog(nightShade(color,in.position,in.fogDepth,night),in.fogDepth,fogRange,fogColor);
 }
 fragment float4 environmentFragment(EnvironmentOut in [[stage_in]],texture2d<float> tex [[texture(0)]],texturecube<float> environment [[texture(2)]],
-    constant float& objectOpacity [[buffer(2)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],constant float& alphaReference [[buffer(5)]],sampler filter [[sampler(0)]]) {
+    constant float& objectOpacity [[buffer(2)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],constant float& alphaReference [[buffer(5)]],sampler filter [[sampler(0)]],device const NightFrame& night [[buffer(12)]]) {
     constexpr sampler cubeFilter(coord::normalized,address::clamp_to_edge,filter::linear);
-    return environmentColor(in,tex.sample(filter,in.uv),environment.sample(cubeFilter,in.reflection).rgb,objectOpacity,fogRange,fogColor,alphaReference);
+    return environmentColor(in,tex.sample(filter,in.uv),environment.sample(cubeFilter,in.reflection).rgb,objectOpacity,fogRange,fogColor,alphaReference,night);
 }
 fragment float4 environment2DFragment(EnvironmentOut in [[stage_in]],texture2d<float> tex [[texture(0)]],texture2d<float> environment [[texture(2)]],
-    constant float& objectOpacity [[buffer(2)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],constant float& alphaReference [[buffer(5)]],sampler filter [[sampler(0)]]) {
-    return environmentColor(in,tex.sample(filter,in.uv),environment.sample(filter,in.reflection.xy).rgb,objectOpacity,fogRange,fogColor,alphaReference);
+    constant float& objectOpacity [[buffer(2)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],constant float& alphaReference [[buffer(5)]],sampler filter [[sampler(0)]],device const NightFrame& night [[buffer(12)]]) {
+    return environmentColor(in,tex.sample(filter,in.uv),environment.sample(filter,in.reflection.xy).rgb,objectOpacity,fogRange,fogColor,alphaReference,night);
 }
 fragment float4 directionalMeshFragment(EnvironmentOut in [[stage_in]],texture2d<float> tex [[texture(0)]],
     constant float& opacity [[buffer(2)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],
-    constant float& alphaReference [[buffer(5)]],sampler filter [[sampler(0)]]) {
+    constant float& alphaReference [[buffer(5)]],sampler filter [[sampler(0)]],device const NightFrame& night [[buffer(12)]]) {
     float4 color=tex.sample(filter,in.uv);
     if(color.a<=alphaReference||in.color.a<=0)discard_fragment();
     color.rgb*=in.color.rgb;color.a=opacity*in.color.a;
-    return worldFog(color,in.fogDepth,fogRange,fogColor);
+    return worldFog(nightShade(color,in.position,in.fogDepth,night),in.fogDepth,fogRange,fogColor);
 }
 fragment float4 litTransparentFragment(EnvironmentOut in [[stage_in]],texture2d<float> tex [[texture(0)]],
-    constant float& objectOpacity [[buffer(2)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],sampler filter [[sampler(0)]]) {
+    constant float& objectOpacity [[buffer(2)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],sampler filter [[sampler(0)]],device const NightFrame& night [[buffer(12)]]) {
     float4 color=tex.sample(filter,in.uv)*in.color;color.rgb=saturate(color.rgb*2);
-    if(color.a<=0)discard_fragment();color.a*=objectOpacity;return worldFog(color,in.fogDepth,fogRange,fogColor);
+    if(color.a<=0)discard_fragment();color.a*=objectOpacity;return worldFog(nightShade(color,in.position,in.fogDepth,night),in.fogDepth,fogRange,fogColor);
 }
-fragment float4 meshParticleFragment(Out in [[stage_in]],texture2d<float> tex [[texture(0)]],constant float& objectOpacity [[buffer(2)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],constant float& alphaReference [[buffer(5)]], sampler filter [[sampler(0)]]) {
+fragment float4 meshParticleFragment(Out in [[stage_in]],texture2d<float> tex [[texture(0)]],constant float& objectOpacity [[buffer(2)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],constant float& alphaReference [[buffer(5)]], sampler filter [[sampler(0)]],device const NightFrame& night [[buffer(12)]]) {
 
     float4 color=tex.sample(filter,in.uv.xy)*in.color;color.a*=objectOpacity;
-    if(color.a<=alphaReference)discard_fragment();return worldFog(color,in.fogDepth,fogRange,fogColor);
+    if(color.a<=alphaReference)discard_fragment();return worldFog(nightShade(color,in.position,in.fogDepth,night),in.fogDepth,fogRange,fogColor);
 }
 fragment float4 skyFragment(Out in [[stage_in]], texture2d<float> tex [[texture(0)]], sampler skySampler [[sampler(0)]]) {
 
     return tex.sample(skySampler,in.uv.xy);
 }
 struct ParticleVertex { float4 position,color,uvOffset; };
-struct ParticleOut { float4 position [[position]]; float4 color; float2 uv; float fog; };
+struct ParticleOut { float4 position [[position]]; float4 color; float2 uv; float fog; float depth; };
 vertex ParticleOut particleVertex(uint id [[vertex_id]], const device ParticleVertex* vertices [[buffer(0)]],
     constant float4x4& view [[buffer(1)]], constant float4x4& projection [[buffer(2)]],constant float4& fogRange [[buffer(8)]]) {
     ParticleVertex v=vertices[id];float4 p=view*v.position;p.xy+=v.uvOffset.zw;
     ParticleOut out;out.position=projection*p;out.color=v.color;out.uv=v.uvOffset.xy;
     // Retail SpriteFog.vso writes radial corner fog, independently of the
     // Mac fixed-function eye-depth fog used by world geometry.
-    out.fog=fogRange.z>0?(fogRange.y-length(p.xyz))/(fogRange.y-fogRange.x):1.f;return out;
+    out.depth=p.z;out.fog=fogRange.z>0?(fogRange.y-length(p.xyz))/(fogRange.y-fogRange.x):1.f;return out;
 }
-fragment float4 particleFragment(ParticleOut in [[stage_in]],texture2d<float> tex [[texture(0)]],constant float4& fogColor [[buffer(4)]]) {
+fragment float4 particleFragment(ParticleOut in [[stage_in]],texture2d<float> tex [[texture(0)]],constant float4& fogColor [[buffer(4)]],device const NightFrame& night [[buffer(12)]],constant uint& emissive [[buffer(13)]]) {
     constexpr sampler filter(coord::normalized,address::clamp_to_edge,filter::linear);
     float4 color=tex.sample(filter,in.uv)*in.color;
     // ParticleSystem::renderParticles: alpha GREATER than reference zero.
-    if(color.a<=0)discard_fragment();color.rgb=mix(fogColor.rgb,color.rgb,saturate(in.fog));return color;
+    if(color.a<=0)discard_fragment();
+    if(!emissive)color=nightShade(color,in.position,in.depth,night);
+    color.rgb=mix(fogColor.rgb,color.rgb*fogColor.w,saturate(in.fog));return color;
 }
-struct WaterOut { float4 position [[position]]; float4 color,uv; float2 xz; float fogDepth; };
+struct WaterOut { float4 position [[position]]; float4 color,uv; float3 world; float fogDepth; };
 vertex WaterOut finiteWaterVertex(uint id [[vertex_id]],const device Vertex* vertices [[buffer(0)]],
     constant float4x4& clip [[buffer(1)]],constant float4x4& view [[buffer(6)]],constant uint& tick [[buffer(8)]]) {
     Vertex v=vertices[id];float4 p=v.position;
     if(v.uv.z>=0) p.y-=v.uv.w*sin(float((uint(v.uv.z)+tick)&255u)*0.0245436926f);
-    WaterOut out;out.position=clip*p;out.color=v.color;out.uv=v.uv;out.xz=p.xz;out.fogDepth=(view*p).z;return out;
+    WaterOut out;out.position=clip*p;out.color=v.color;out.uv=v.uv;out.world=p.xyz;out.fogDepth=(view*p).z;return out;
+}
+// Give the underside of each existing animated water material diffuse light.
+float4 waterUnderside(float4 surface,float4 fogColor,float immersion,float3 position,float4 eyeTime){
+    if(immersion<=0)return surface;
+    float3 ray=position-eyeTime.xyz;
+    float upward=saturate(ray.y/max(length(ray),.001f));
+    float light=dot(surface.rgb,float3(.30f,.59f,.11f));
+    // Broad skylight and two drifting wave bands give the underside the look
+    // of animated texture lighting. Filter the bands at grazing angles.
+    float2 phase=float2(dot(position.xz,float2(.61f,.37f)),dot(position.xz,float2(-.29f,.83f)))
+                +eyeTime.w*float2(.83f,-.64f);
+    float filtered=1.f-smoothstep(.35f,2.4f,max(fwidth(phase.x),fwidth(phase.y)));
+    float band=smoothstep(.66f,.98f,.5f+.25f*(sin(phase.x)+sin(phase.y)))*filtered;
+    float3 skylight=float3(.34f,.42f,.35f)*(.28f+.85f*light+.34f*band);
+    float3 underside=fogColor.rgb+skylight*smoothstep(.01f,.82f,upward);
+    return mix(surface,float4(underside,.86f),immersion);
 }
 fragment float4 finiteWaterFragment(WaterOut in [[stage_in]],texture2d<float> base [[texture(0)]],
     texture2d<float> detail [[texture(1)]],constant float4& fogRange [[buffer(3)]],
-    constant float4& fogColor [[buffer(4)]],sampler filter [[sampler(0)]]) {
+    constant float4& fogColor [[buffer(4)]],constant float4& eyeTime [[buffer(6)]],sampler filter [[sampler(0)]]) {
     float3 color=base.sample(filter,in.uv.xy).rgb*in.color.rgb+detail.sample(filter,in.uv.xy*16.f).rgb;
-    return worldFog(float4(saturate(color),140.f/255.f),in.fogDepth,fogRange,fogColor);
+    return worldFog(waterUnderside(float4(saturate(color),140.f/255.f),fogColor,fogRange.w,in.world,eyeTime),in.fogDepth,fogRange,fogColor);
 }
-float shoreBand(float distance,float depth){
-    return (1.f-smoothstep(6.f,28.f,distance))*smoothstep(0.f,1.1f,depth);
-}
-float surfPhase(float2 xz,float distance,float time){
-    return distance*.49f+time*1.65f+.38f*sin(dot(xz,float2(.062f,-.048f)));
-}
+)METAL"
+#define OPENBF42_WATER_WAVES(...) #__VA_ARGS__
+#include "water_waves.inc"
+#undef OPENBF42_WATER_WAVES
+R"METAL(
 float3 surfacePoint(Vertex v,float4x4 world,float4 seaState){
     float3 p=v.position.xyz;
-    if(seaState.y>0||seaState.z>0){
-        float2 xz=(world*v.position).xz;
-        float longChop=.62f*sin(dot(xz,float2(.073f,.036f))+seaState.x*.93f)
-                     +.38f*sin(dot(xz,float2(-.029f,.088f))-seaState.x*1.12f);
-        p.y+=seaState.y*longChop*smoothstep(0.f,1.3f,v.uv.w)
-            +seaState.z*shoreBand(v.uv.z,v.uv.w)*sin(surfPhase(xz,v.uv.z,seaState.x));
-    }
+    if(seaState.y>0||seaState.z>0)
+        p.y+=waterWaveOffset((world*v.position).xz,v.uv.z,v.uv.w,seaState);
     return p;
 }
 vertex WaterOut waterVertex(uint id [[vertex_id]],const device Vertex* vertices [[buffer(0)]],
     constant float4x4& mvp [[buffer(1)]],constant float4x4& modelView [[buffer(6)]],
     constant float4x4& world [[buffer(7)]],constant float4& seaState [[buffer(8)]]){
     Vertex v=vertices[id];float4 p=float4(surfacePoint(v,world,seaState),1);
-    WaterOut out;out.position=mvp*p;out.color=v.color;out.uv=v.uv;out.xz=(world*p).xz;out.fogDepth=(modelView*p).z;return out;
+    WaterOut out;out.position=mvp*p;out.color=v.color;out.uv=v.uv;out.world=(world*p).xyz;out.fogDepth=(modelView*p).z;return out;
 }
 fragment float4 waterFragment(WaterOut in [[stage_in]], texture2d<float> layer1 [[texture(0)]], texture2d<float> layer2 [[texture(1)]],
     constant float4& settings [[buffer(0)]], constant float4& offset [[buffer(1)]],constant float4& seaState [[buffer(2)]],
-    constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]], sampler waterSampler [[sampler(0)]]) {
+    constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],constant float4& eyeTime [[buffer(6)]],constant float4& waterOptics [[buffer(7)]],device const NightFrame& night [[buffer(12)]], sampler waterSampler [[sampler(0)]]) {
     float2 uv=in.uv.xy;
     float ripples=0;
     if(seaState.y>0){
-        float2 phase=float2(dot(in.xz,float2(.55f,.81f)),dot(in.xz,float2(-.87f,.28f)))+seaState.x*float2(1.5f,-1.12f);
+        float2 phase=float2(dot(in.world.xz,float2(.55f,.81f)),dot(in.world.xz,float2(-.87f,.28f)))+seaState.x*float2(1.5f,-1.12f);
         // Suppress detail below a pixel at grazing angles.
         float2 detail=1.f-smoothstep(.4f,2.8f,fwidth(phase));
         float2 perturb=sin(phase)*detail;
@@ -480,13 +552,26 @@ fragment float4 waterFragment(WaterOut in [[stage_in]], texture2d<float> layer1 
     float4 c=in.color*layer1.sample(waterSampler,uv*settings.x+offset.xy)*layer2.sample(waterSampler,uv*settings.y+offset.zw);
     c.rgb*=1.f+ripples;
     if(seaState.z>0){
-        float phase=surfPhase(in.xz,in.uv.z,seaState.x);
+        float phase=surfPhase(in.world.xz,in.uv.z,seaState.x);
         float crest=smoothstep(.58f,.98f,sin(phase))*(1.f-smoothstep(.6f,2.5f,fwidth(phase)));
-        float broken=.62f+.20f*sin(dot(in.xz,float2(.34f,-.21f)))+.15f*sin(dot(in.xz,float2(.18f,.64f))+seaState.x*.4f);
+        float broken=.62f+.20f*sin(dot(in.world.xz,float2(.34f,-.21f)))+.15f*sin(dot(in.world.xz,float2(.18f,.64f))+seaState.x*.4f);
         float foam=saturate(1.9f*seaState.z)*shoreBand(in.uv.z,in.uv.w)*crest*broken;
         c.rgb=mix(c.rgb,float3(.79f,.85f,.80f),foam);c.a=mix(c.a,1.f,foam*.7f);
     }
-    return worldFog(c,in.fogDepth,fogRange,fogColor);
+    c=nightShade(c,in.position,in.fogDepth,night);
+    // A rising face can pass between the near plane and the eye while the
+    // eye itself is still in air. Shade the wet side using its triangle plane.
+    if(waterOptics.w>0 && fogRange.w<1){
+        float3 n=cross(dfdx(in.world),dfdy(in.world));
+        float across=dot(in.world-eyeTime.xyz,n)*sign(n.y)/max(length(n),1e-8f);
+        float wet=smoothstep(0.f,.02f,across);
+        if(wet>fogRange.w){
+            float4 medium=mix(waterOptics,fogColor,fogRange.w);
+            c=waterUnderside(c,medium,wet,in.world,eyeTime);
+            return worldFog(c,in.fogDepth,fogRange,fogColor);
+        }
+    }
+    return worldFog(waterUnderside(c,fogColor,fogRange.w,in.world,eyeTime),in.fogDepth,fogRange,fogColor);
 }
 struct WaterHighlight { float4 position [[position]]; float4 color; float2 uv; float3 lookup; float fogDepth; };
 vertex WaterHighlight waterHighlightVertex(uint id [[vertex_id]], const device Vertex* vertices [[buffer(0)]],
@@ -538,7 +623,11 @@ fragment float4 menuFragment(MenuOut in [[stage_in]],texture2d<float> tex [[text
     if((mode.y&8)&&!(result.a>127.f/255.f))discard_fragment();
     return result;
 }
-)METAL";
+)METAL"
+#include "mod_sky_shaders.inc"
+#include "night_sky_shaders.inc"
+#include "bfv_forest_shaders.inc"
+;
 
 
 static constexpr unsigned defaultWakeBotCount=63;
@@ -627,6 +716,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     uint32_t wakeStartSeed;
     std::filesystem::path levelArchive;
     bf::Scene scene;
+    BfvForestDraw forestDraw;
     bf::V3 objectManagerCameraPosition;
     std::unique_ptr<bf::SceneAnimation> sceneAnimation;
     std::vector<MovingSceneDraw> movingScenery;
@@ -787,6 +877,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     std::map<std::string,id<MTLTexture>> menuTextures,fontTextures;
     std::map<std::string,id<MTLTexture>> modHudImages;
     std::string modHudTextFont,radioWheelFont;
+    std::shared_ptr<bf::FrameMonitor> frameMonitor;
     std::map<std::string,std::vector<float>> aircraftHudIconRows;
     std::map<std::pair<std::string,std::string>,std::optional<bf::V2>> aircraftHudClearanceBands;
     bf::RenderFont nameTagFont;id<MTLTexture> nameTagTexture;bf::PlayerNameTags nameTags;
@@ -834,6 +925,21 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     std::set<unsigned short> keys;
     std::chrono::steady_clock::time_point previous;
     std::vector<DrawBatch> batches,skyBatches,landscapeBatches;
+    std::optional<BfvUndergrowthDraw> undergrowth;
+    std::optional<BfvResidentGrass> residentGrass;
+    bool auditHideUndergrowth;
+    id<MTLRenderPipelineState> undergrowthPipeline,residentGrassPipeline;
+    std::vector<size_t> treeSwayInstances;
+    std::optional<float> auditTreeSwayTime;
+    id<MTLRenderPipelineState> treeSolidPipeline,treeCutoutPipeline,treeTransparentPipeline,treeLandscapePipeline;
+    std::optional<bf::NightLighting> night;
+    id<MTLRenderPipelineState> nightSkyPipeline,nightGlowPipeline,nightGogglePipeline,nightCockpitPipeline,nightCockpitSpillPipeline;
+    bf::ObjectNode* pendingTorchOwner;
+    double torchDeadline;
+    std::vector<bf::V3> nightProbes;
+    bool goggleGlare;
+    bf::V3 glareForward;
+    std::optional<bf::UnderwaterView> underwater;
     bf::WaterAppearance waterAppearance;
     bf::WaterSurface waterSurface;
     std::vector<DrawBatch> finiteWaterDraws;
@@ -848,6 +954,15 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     std::map<std::string,bf::SurfaceWashProfile> washProfiles;
     bf::WaterScroll waterScroll;
     bf::SkyAppearance skyAppearance;
+    bf::ModSkyEffects modSky;
+    id<MTLTexture> cloudTexture,opticsTexture;
+    id<MTLRenderPipelineState> cloudPipeline,opticsPipeline;
+    struct SunQuery {id<MTLBuffer> buffer;id<MTLCommandBuffer> command;bf::V3 eye;uint64_t sequence;bool issued;bf::V3 forward;bool goggles;};
+    std::array<SunQuery,3> sunQueries;
+    int activeSunQuery;
+    uint64_t sunSequence,completedSunSequence;
+    float sunVisible;
+    bf::V3 lastSunEye;
     bf::AuthoredEnvironmentMap authoredEnvironment;
     id<MTLTexture> environmentTexture;
     bf::StandardMeshLighting standardMeshLighting;
@@ -871,7 +986,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     id<MTLRenderPipelineState> environmentOpaquePipeline,environmentTransparentPipeline;
     id<MTLRenderPipelineState> environment2DOpaquePipeline,environment2DTransparentPipeline;
     id<MTLRenderPipelineState> meshParticleOpaquePipeline,meshParticlePipeline,meshParticleAdditivePipeline;
-    id<MTLDepthStencilState> depthState,transparentDepthState,skyDepthState,clearDepthState;
+    id<MTLDepthStencilState> depthState,transparentDepthState,skyDepthState,clearDepthState,cockpitPaintDepth;
     id<MTLBuffer> vertices, indices;
     NSUInteger indexCount;
     std::vector<TerrainDrawCell> terrainCells;
@@ -880,7 +995,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     size_t terrainTrianglesDrawn,terrainTrianglesAvailable,waterCellsDrawn,waterCellsAvailable;
     double snapshotGpuSeconds,snapshotEncodeSeconds;
 }
-- (void)initializeGraphics;
+- (void)initializeGraphicsWithForest:(BOOL)hasForest undergrowth:(BOOL)hasUndergrowth;
 - (instancetype)initForMenu:(bf::Vfs&)assets level:(const std::filesystem::path&)path game:(const bf::GameModActivation&)game;
 - (instancetype)initWithTerrain:(const bf::Terrain&)terrain assets:(bf::Vfs&)assets rosterMode:(BOOL)hosted singleplayer:(BOOL)singleplayer levelScript:(const std::string&)levelScript remoteJoin:(BOOL)remote activeGame:(const bf::GameModActivation&)mod;
 - (void)configureWakeRoster;
@@ -898,6 +1013,11 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
 - (void)configureEncounterVisuals;
 - (void)clearEncounterVisuals;
 - (void)updateEncounterVisuals;
+- (bf::ObjectNode*)nightLampVehicle;
+- (bf::ObjectNode*)nightSoldier;
+- (BOOL)nightTap:(double)time;
+- (void)settleNightTap:(double)time;
+- (BOOL)gogglesActive;
 - (void)presentWeaponEvent:(const bf::VehicleWeaponEvent&)event encounter:(BOOL)encounter;
 - (void)configureRetainedSoldiers;
 - (void)updateRetainedSoldiers:(float)seconds;
@@ -1031,7 +1151,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
 - (void)setFrontFrame:(bf::SpawnMenuFrame)frame {
     [self prepareMenuFrameResources:frame];frontFrame=std::move(frame);
 }
-- (void)initializeGraphics {
+- (void)initializeGraphicsWithForest:(BOOL)hasForest undergrowth:(BOOL)hasUndergrowth {
     radioWheel.enabled=[clientPreferences boolForKey:@"OpenBF42RadioWheel"];
     device=MTLCreateSystemDefaultDevice();
     if (!device) throw std::runtime_error("No Metal device available");
@@ -1058,8 +1178,20 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     descriptor.depthAttachmentPixelFormat=MTLPixelFormatDepth32Float;
     pipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
     if (!pipeline) throw std::runtime_error(error.localizedDescription.UTF8String);
+    if(hasForest)forestDraw.preparePipelines(device,lib,descriptor);
+    // Preserve the exact fragment, blend and sampling setup for each scenery
+    // material. Only tree batches need the palette-aware vertex function.
+    const auto treeVertex=[lib newFunctionWithName:@"treeSceneryVertex"];
+    auto treeVariant=[&]() -> id<MTLRenderPipelineState> {
+        MTLRenderPipelineDescriptor* state=[descriptor copy];state.vertexFunction=treeVertex;
+        NSError* failure=nil;
+        auto result=[device newRenderPipelineStateWithDescriptor:state error:&failure];
+        if(!result)throw std::runtime_error(failure.localizedDescription.UTF8String);
+        return result;
+    };
     descriptor.fragmentFunction=[lib newFunctionWithName:@"solidSceneryFragment"];
     solidSceneryPipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
+    treeSolidPipeline=treeVariant();
     if(!solidSceneryPipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
     descriptor.fragmentFunction=[lib newFunctionWithName:@"skyFragment"];
     skyPipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
@@ -1072,6 +1204,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     descriptor.fragmentFunction=[lib newFunctionWithName:@"vehicleTransparentFragment"];
     colorAttachment.sourceAlphaBlendFactor=MTLBlendFactorSourceAlpha;
     vehicleTransparentPipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
+    treeTransparentPipeline=treeVariant();
     if(!vehicleTransparentPipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
     descriptor.vertexFunction=[lib newFunctionWithName:@"environmentVertex"];
     descriptor.fragmentFunction=[lib newFunctionWithName:@"environmentFragment"];
@@ -1086,6 +1219,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     descriptor.vertexFunction=[lib newFunctionWithName:@"landscapeVertex"];
     descriptor.fragmentFunction=[lib newFunctionWithName:@"landscapeFragment"];
     meshLandscapePipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
+    treeLandscapePipeline=treeVariant();
     if(!directionalFadePipeline||!meshLandscapePipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
     descriptor.vertexFunction=[lib newFunctionWithName:@"environmentVertex"];
     descriptor.fragmentFunction=[lib newFunctionWithName:@"environmentFragment"];
@@ -1098,10 +1232,23 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     descriptor.vertexFunction=[lib newFunctionWithName:@"terrainVertex"];
     descriptor.fragmentFunction=[lib newFunctionWithName:@"meshParticleFragment"];
     meshParticlePipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
+    if(hasUndergrowth){
+        descriptor.fragmentFunction=[lib newFunctionWithName:@"undergrowthFragment"];
+        undergrowthPipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
+        if(!undergrowthPipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
+        if(forestDraw.resident){
+            descriptor.vertexFunction=[lib newFunctionWithName:@"residentGrassVertex"];
+            residentGrassPipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
+            if(!residentGrassPipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
+            descriptor.vertexFunction=[lib newFunctionWithName:@"terrainVertex"];
+        }
+        descriptor.fragmentFunction=[lib newFunctionWithName:@"meshParticleFragment"];
+    }
     colorAttachment.destinationRGBBlendFactor=MTLBlendFactorOne;colorAttachment.destinationAlphaBlendFactor=MTLBlendFactorOne;
     meshParticleAdditivePipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
     colorAttachment.blendingEnabled=NO;
     meshParticleOpaquePipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
+    treeCutoutPipeline=treeVariant();
     if(!meshParticlePipeline||!meshParticleAdditivePipeline||!meshParticleOpaquePipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
     colorAttachment.blendingEnabled=YES;
     colorAttachment.destinationRGBBlendFactor=MTLBlendFactorOneMinusSourceAlpha;colorAttachment.destinationAlphaBlendFactor=MTLBlendFactorOneMinusSourceAlpha;
@@ -1135,6 +1282,38 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     descriptor.fragmentFunction=[lib newFunctionWithName:@"menuFragment"];
     menuPipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
     if(!menuPipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
+    descriptor.fragmentFunction=[lib newFunctionWithName:@"opticsFragment"];
+    colorAttachment.destinationRGBBlendFactor=MTLBlendFactorOne;
+    opticsPipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
+    descriptor.vertexFunction=[lib newFunctionWithName:@"cloudVertex"];
+    descriptor.fragmentFunction=[lib newFunctionWithName:@"cloudFragment"];
+    colorAttachment.destinationRGBBlendFactor=MTLBlendFactorOneMinusSourceAlpha;
+    cloudPipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
+    if(night){
+        descriptor.fragmentFunction=[lib newFunctionWithName:@"nightSkyFragment"];
+        nightSkyPipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
+        descriptor.vertexFunction=[lib newFunctionWithName:@"nightGlowVertex"];
+        descriptor.fragmentFunction=[lib newFunctionWithName:@"nightGlowFragment"];
+        colorAttachment.destinationRGBBlendFactor=MTLBlendFactorOne;
+        nightGlowPipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
+        colorAttachment.destinationRGBBlendFactor=MTLBlendFactorOneMinusSourceAlpha;
+        descriptor.vertexFunction=[lib newFunctionWithName:@"goggleVertex"];
+        descriptor.fragmentFunction=[lib newFunctionWithName:@"goggleFragment"];
+        colorAttachment.blendingEnabled=NO;
+        nightGogglePipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
+        if(!nightGogglePipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
+        descriptor.vertexFunction=[lib newFunctionWithName:@"terrainVertex"];
+        descriptor.fragmentFunction=[lib newFunctionWithName:@"cockpitNightFragment"];
+        nightCockpitPipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
+        colorAttachment.blendingEnabled=YES;
+        colorAttachment.destinationRGBBlendFactor=MTLBlendFactorOne;
+        nightCockpitSpillPipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
+        colorAttachment.destinationRGBBlendFactor=MTLBlendFactorOneMinusSourceAlpha;
+        if(!nightCockpitSpillPipeline||!nightCockpitPipeline||!nightSkyPipeline||!nightGlowPipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
+    }
+    if(!cloudPipeline||!opticsPipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
+    descriptor.vertexFunction=[lib newFunctionWithName:@"menuVertex"];
+    descriptor.fragmentFunction=[lib newFunctionWithName:@"menuFragment"];
     colorAttachment.blendingEnabled=NO;
     menuChatPipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
     if(!menuChatPipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
@@ -1165,6 +1344,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     auto dd=[MTLDepthStencilDescriptor new]; dd.depthCompareFunction=MTLCompareFunctionGreater; dd.depthWriteEnabled=YES;
     depthState=[device newDepthStencilStateWithDescriptor:dd];
     dd.depthWriteEnabled=NO;transparentDepthState=[device newDepthStencilStateWithDescriptor:dd];
+    dd.depthCompareFunction=MTLCompareFunctionGreaterEqual;cockpitPaintDepth=[device newDepthStencilStateWithDescriptor:dd];
     dd.depthCompareFunction=MTLCompareFunctionAlways;skyDepthState=[device newDepthStencilStateWithDescriptor:dd];
     dd.depthWriteEnabled=YES;clearDepthState=[device newDepthStencilStateWithDescriptor:dd];
 }
@@ -1174,7 +1354,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     terrain.name=path.stem().string(); // Menu shortcut target only; no terrain was loaded.
     wakeBotCount=defaultWakeBotCount;deploymentTeam=2;staticMinimap=true;focused=true;
     previous=std::chrono::steady_clock::now();menuMouse={-1,-1};
-    [self initializeGraphics];whiteTexture=[self uiTexture:bf::Image{1,1,{255,255,255,255}}];
+    [self initializeGraphicsWithForest:NO undergrowth:NO];whiteTexture=[self uiTexture:bf::Image{1,1,{255,255,255,255}}];
     menuTextures["mouse_s2.tga"]=[self uiTexture:bf::decodeMenuTGA(assets.read(bf::SpawnMenuProfile::textureAsset(assets,"mouse_s2.tga")))];
     lexicon=bf::MenuLexicon::load(assets);
     NSString* name=[clientPreferences stringForKey:@"OpenBF42PlayerName"];
@@ -1187,10 +1367,20 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     self=[super init]; if (!self) return nil;
     soldierVariantOrdinal=bf::originalInitialBundleVariantOrdinal;
     modelAssets=&assets;rosterMode=hosted;remoteWorld=remote;wakeBotCount=defaultWakeBotCount;
+    const auto lightProfile=t.prefix+"/openbf42/night.lights";
+    if(assets.contains(lightProfile))night=bf::NightLighting::load(assets.text(lightProfile));
+    underwater=bf::UnderwaterView::load(mod.mod().directory);
     modExtensions=bf::ModExtensionRuntime::load(mod.mod().directory,remoteWorld);
     if(modExtensions)for(const auto& archive:modExtensions->localArchives())assets.mount(archive);
     staticMinimap=true;
-    [self initializeGraphics];
+    const auto vegetationMode=t.prefix+"/openbf42/vegetation.mode";
+    if(assets.contains(vegetationMode)){
+        std::istringstream content(assets.text(vegetationMode));std::string mode,extra;
+        bf::demand(bool(content>>mode)&&mode=="resident"&&!(content>>extra),"Unknown level vegetation mode");
+        forestDraw.resident=true;
+    }
+    [self initializeGraphicsWithForest:assets.contains(t.prefix+"/growth/overgrowth.wst")
+                         undergrowth:assets.contains(t.prefix+"/growth/undergrowth.wst")];
     if(modExtensions)for(const auto& [handle,bytes]:modExtensions->hudImages()){
         try{modHudImages[handle]=[self uiTexture:bf::decodeDDS(bytes)];}
         catch(const std::exception& error){std::clog<<"Optional HUD image "<<handle<<": "<<error.what()<<'\n';}
@@ -1208,7 +1398,8 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     // unresolved; this is a visible integration preview, not a complete port.
     contactProfile=bf::loadContactMaterials(assets,"bf1942/game/materialmanagerdefine.con");
     if(!contactProfile.complete())previewProblem="Material definitions are incomplete; physics preview unavailable.";
-    terrain=t;scene=bf::Scene::load(assets,t.prefix);
+    terrain=t;scene=bf::Scene::load(assets,t.prefix,&t);
+    if(night)night->placeInteriors(scene,terrain);
     const auto pickupsFile=t.prefix+"/openbf42/pickups.bin";
     if(!remoteWorld&&assets.contains(pickupsFile))collectibles.emplace(assets.read(pickupsFile),scene,t.prefix);
     const auto lightingPath=t.prefix+"/openbf42/mesh-lighting";
@@ -1302,6 +1493,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         for(const auto& issue:rotations.issues){std::cout<<"Rotation audio issue: "<<issue<<'\n';audioProblem+=issue+"; ";}
         auto random=[owner=(__bridge void*)self]{return ((__bridge Renderer*)owner)->soundRandom.next();};
         vehicleAudio=std::make_unique<bf::NativeVehicleAudio>(std::move(engines),random,std::move(rotations));
+        vehicleAudio->configureImported(assets,vehicleModels);
         soldierSounds=bf::SoldierSoundProfile::load(assets);
         bank.loadSoldier(assets,soldierSounds,"USEnglish");
         // RadioVoice addresses an individual patch of soldier performance23.
@@ -1373,12 +1565,21 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         for(size_t i=0;i<levels.size();++i){const auto& level=levels[i];[tex replaceRegion:MTLRegionMake2D(0,0,level.width,level.height) mipmapLevel:i withBytes:level.rgba.data() bytesPerRow:level.width*4];}
         return tex;
     };
+    if(assets.contains(t.prefix+"/growth/undergrowth.wst")){
+        undergrowth.emplace(assets,t.prefix);
+        undergrowth->atlas=retailTexture(undergrowth->texturePath);
+        if(forestDraw.resident)residentGrass.emplace(*undergrowth,t,device);
+    }
     const auto precipitationFile=t.prefix+"/openbf42/precipitation.bin";
     if(assets.contains(precipitationFile)){
         precipitation.emplace(assets.read(precipitationFile));
         precipitationTexture=retailTexture(t.prefix+"/openbf42/precipitation.dds");
     }
     whiteTexture=texture(bf::Image{1,1,{255,255,255,255}});
+    for(const std::string name:{"ceblast_flash","ceblast_smoke","cetrail_smoke"}){
+        const auto path=t.prefix+"/openbf42/"+name+".dds";
+        if(assets.contains(path))particleTextures[name]=retailTexture(path);
+    }
     hasAircraftWash=modExtensions&&modExtensions->handles("aircraftWash");
     if(hasAircraftWash)particleTextures[bf::AircraftSurfaceWash::textureKey]=texture(bf::AircraftSurfaceWash::texture());
     for(const auto& [name,image]:particleEffects.textures)particleTextures[name]=texture(image);
@@ -1614,6 +1815,16 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         for(unsigned i=0;i<6;++i)[waterHalfVectors replaceRegion:MTLRegionMake2D(0,0,64,64) mipmapLevel:0 slice:i withBytes:faces[i].rgba.data() bytesPerRow:256 bytesPerImage:16384];
     }
     skyAppearance=bf::SkyAppearance::load(assets,t.prefix);
+    if(modExtensions&&modExtensions->handles("skyEffects")){
+        bf::ModExtensionEvent event;event.strings["level"]=t.name;
+        modSky=bf::ModSkyEffects::load(assets,t.prefix,modExtensions->dispatch("skyEffects",event));
+        modSky.alignSunToSky(assets,skyAppearance);
+        if(!modSky.cloudImage.empty()){
+            const auto& art=modExtensions->hudImages();
+            auto i=art.find(modSky.cloudImage);if(i!=art.end())cloudTexture=texture(bf::decodeDDS(i->second));
+        }
+        auto atlas=modHudImages.find(modSky.flareImage);if(atlas!=modHudImages.end())opticsTexture=atlas->second;
+    }
     for(auto& part:skyAppearance.mesh.parts) {
         std::vector<Vertex> skyVertices;
         for(auto& v:part.vertices)skyVertices.push_back({{v.position.x,v.position.y,v.position.z,1},{1,1,1,1},{v.uv.x,v.uv.y,0,0},{0,0,0,0}});
@@ -1654,15 +1865,22 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         bf::demand(!detailPath.empty(),"Explicitly cleared terrain detail texture is not yet supported");
         detailTexture=retailTexture(detailPath);
     }
-    struct CpuBatch {std::vector<Vertex> vertices;std::vector<uint32_t> indices;};
+    forestDraw.load(device,scene,t,retailTexture);
+    struct CpuBatch {std::vector<Vertex> vertices;std::vector<uint32_t> indices;bool treeSway=false;};
+    std::vector<uint32_t> treeSlots(scene.instances.size());
+    for(size_t i=0;i<scene.instances.size();++i)if(scene.instances[i].treeSway){
+        treeSwayInstances.push_back(i);
+        treeSlots[i]=uint32_t(treeSwayInstances.size());
+    }
     using SceneryMaterial=std::tuple<std::string,bool,bool,bool,bool,float>;
     std::map<SceneryMaterial,CpuBatch> grouped;
     for(size_t i=0;i<scene.instances.size();++i) {
         const auto& instance=scene.instances[i];
-        if(instance.moving||(collectibles&&collectibles->owns(i)))continue;
+        if(instance.moving||instance.bfvForest||(collectibles&&collectibles->owns(i)))continue;
         for(const auto& part:scene.meshes.at(instance.mesh).parts) {
             auto& batch=grouped[{part.texture,part.transparent,part.depthWrite,part.twoSided,part.alphaTest,part.alphaTestRef}];auto base=uint32_t(batch.vertices.size());
-            auto sceneryData=sceneryVertices(part,instance.matrix,t.worldSize,defaultModelColor,directionalMeshLighting?&standardMeshLighting:nullptr);
+            batch.treeSway|=treeSlots[i]!=0;
+            auto sceneryData=sceneryVertices(part,instance.matrix,t.worldSize,defaultModelColor,directionalMeshLighting?&standardMeshLighting:nullptr,treeSlots[i]);
             batch.vertices.insert(batch.vertices.end(),sceneryData.begin(),sceneryData.end());
             for(auto index:part.indices)batch.indices.push_back(base+index);
         }
@@ -1681,7 +1899,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         }
         DrawBatch draw;
         draw.transparent=std::get<1>(material);draw.depthWrite=std::get<2>(material);draw.twoSided=std::get<3>(material);
-        draw.alphaTest=std::get<4>(material);draw.alphaTestRef=std::get<5>(material);
+        draw.treeSway=batch.treeSway;draw.alphaTest=std::get<4>(material);draw.alphaTestRef=std::get<5>(material);
         draw.vertices=[device newBufferWithBytes:batch.vertices.data() length:batch.vertices.size()*sizeof(Vertex) options:MTLResourceStorageModeShared];
         draw.indices=[device newBufferWithBytes:batch.indices.data() length:batch.indices.size()*sizeof(uint32_t) options:MTLResourceStorageModeShared];
         draw.texture=tex;draw.count=batch.indices.size();objectTriangles+=draw.count/3;
@@ -1690,10 +1908,10 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     }
     for(size_t i=0;i<scene.instances.size();++i) {
         const auto& instance=scene.instances[i];if(!instance.moving&&!(collectibles&&collectibles->owns(i)))continue;
-        MovingSceneDraw moving;moving.instance=i;const auto& parts=scene.meshes.at(instance.mesh).parts;
+        MovingSceneDraw moving;moving.instance=i;moving.treeSlot=treeSlots[i];const auto& parts=scene.meshes.at(instance.mesh).parts;
         for(size_t p=0;p<parts.size();++p){
-            const auto& part=parts[p];if(part.indices.empty())continue;auto sceneryData=sceneryVertices(part,instance.matrix,t.worldSize,defaultModelColor,directionalMeshLighting?&standardMeshLighting:nullptr);
-            DrawBatch draw;draw.alphaTest=part.alphaTest;draw.alphaTestRef=part.alphaTestRef;
+            const auto& part=parts[p];if(part.indices.empty())continue;auto sceneryData=sceneryVertices(part,instance.matrix,t.worldSize,defaultModelColor,directionalMeshLighting?&standardMeshLighting:nullptr,moving.treeSlot);
+            DrawBatch draw;draw.treeSway=moving.treeSlot!=0;draw.alphaTest=part.alphaTest;draw.alphaTestRef=part.alphaTestRef;
             draw.transparent=part.transparent;draw.depthWrite=part.depthWrite;draw.twoSided=part.twoSided;
 
             draw.alphaTest=part.alphaTest;draw.alphaTestRef=part.alphaTestRef;
@@ -2412,7 +2630,11 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         try {
             using Kind=bf::VehicleWeaponEvent::Kind;
             switch(event.kind){
+            case Kind::Blast:
+                if(night)night->flash(event.world.columns[3].xyz,std::clamp(event.blastRadius*2.f,12.f,88.f),surfaceState.x,true);
+                break;
             case Kind::Muzzle: {
+                if(night&&!event.effect.empty())night->flash(event.world.columns[3].xyz,15.f,surfaceState.x,false);
                 auto& effect=r->muzzleEffects[event.owner];if(effect.particle)stop(effect);
                 effect=start(event.effect,true,false);setMuzzleView(effect);
                 // The independent world's events carry their emitter's velocity.
@@ -2480,6 +2702,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     eraseLater(vehicleTracks);eraseLater(mountedCrosshairs);eraseLater(vehicleHudDefinitions);
     for(auto i=vehicleMapIcons.begin();i!=vehicleMapIcons.end();)if(i->first>=initialCount)i=vehicleMapIcons.erase(i);else ++i;
     outsideWarningArmed=true;
+    if(night)night->flashes.clear();
     if(particles)particles->reset();aircraftWash.clear();particleOwners.clear();attachedParticleOwners.clear();engineParticleOwners.clear();particleProblem.clear();
     weaponParticleVelocities.clear();muzzleParticleParents.clear();projectileEffects.clear();muzzleEffects.clear();weaponEffectSerial=0;
     primaryMouseHeld=alternateMouseHeld=false;pendingReload=false;
@@ -2998,7 +3221,10 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
 }
 #include "client_nametags140.inc"
 - (void)encodeMenu:(id<MTLRenderCommandEncoder>)enc width:(float)width height:(float)height forward:(bf::V3)forward {
-    if(!jeepWorld&&!frontFrame&&!remoteLevel)return;
+    [self encodeMenu:enc width:width height:height forward:forward monitorOnly:NO];
+}
+- (void)encodeMenu:(id<MTLRenderCommandEncoder>)enc width:(float)width height:(float)height forward:(bf::V3)forward monitorOnly:(BOOL)monitorOnly {
+    if(!monitorOnly&&!jeepWorld&&!frontFrame&&!remoteLevel)return;
     auto textureFor=[&](const std::string& name)->id<MTLTexture>{
         return [self ensureMenuTexture:name];
     };
@@ -3060,6 +3286,10 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
             paint({menuMouse.x,menuMouse.y,20,20},{1,1,1,1},{0,0,1,1},textureFor("mouse_s2.tga"));++menuPointerDraws;
         }
     };
+    if(monitorOnly){
+#include "client_frame_monitor.inc"
+        return;
+    }
     if(frontFrame){
         const auto editNow=std::chrono::steady_clock::now();
         const float editDelta=std::chrono::duration<float>(editNow-frontEditPrevious).count();
@@ -3366,7 +3596,10 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
                 }
                 vehicleTextures[part.texture]=texture;
             }
-            DrawBatch draw;draw.rigidBounds=rigidBounds;draw.texture=part.defaultShader||part.texture.empty()?whiteTexture:vehicleTextures.at(part.texture);draw.count=part.indices.size();
+            DrawBatch draw;draw.rigidBounds=rigidBounds;
+            const auto paint=bf::canonical(part.texture);
+            draw.canopyGlass=paint.find("glass")!=std::string::npos||paint.find("window")!=std::string::npos||paint.find("canopy")!=std::string::npos;
+            draw.texture=part.defaultShader||part.texture.empty()?whiteTexture:vehicleTextures.at(part.texture);draw.count=part.indices.size();
             draw.transparent=part.transparent;draw.depthWrite=part.depthWrite;draw.twoSided=part.twoSided;
             draw.alphaTest=part.alphaTest;draw.alphaTestRef=part.alphaTestRef;draw.environmentMap=part.environmentMap;
             draw.directionalLighting=directionalMeshLighting&&vehicleModels.meshes.count(name)&&part.lighting&&!part.defaultShader&&!part.transparent&&!part.environmentMap;
@@ -3859,6 +4092,8 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     if(auto command=radioControls.press(*key,context);command&&context.alive)[self dispatchRadio:*command context:context];
 }
 #include "client_radio_wheel_world.inc"
+#include "mod_sky_draw.inc"
+#include "night_lighting_draw.inc"
 - (void)dispatchRadio:(const bf::RadioCommand&)command context:(const bf::RadioContext&)context {
     if(remoteLevel){
         auto* world=remoteLevel->remoteWorld();auto* player=world?world->localPlayer():nullptr;
@@ -3909,6 +4144,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     if(!particles)return;
     auto sprites=particles->sprites(camera);
     if(hasAircraftWash)aircraftWash.appendSprites(sprites,camera);
+    if(jeepWorld)jeepWorld->appendImportedBlastSprites(sprites,camera);
     if(sprites.empty())return;
     struct Run {std::string texture;bool additive,inverseSourceAlpha,destinationAlpha;NSUInteger first,count;};
     std::vector<ParticleVertex> data;std::vector<Run> runs;data.reserve(sprites.size()*6);
@@ -3933,6 +4169,8 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         auto selected=run.destinationAlpha?(run.inverseSourceAlpha?particleInverseDestAlphaPipeline:particleDestAlphaPipeline):run.inverseSourceAlpha?(run.additive?particleInverseAdditivePipeline:particleInversePipeline):
             (run.additive?particleAdditivePipeline:particlePipeline);
         [enc setRenderPipelineState:selected];
+        const uint32_t emissive=run.additive||run.destinationAlpha;
+        [enc setFragmentBytes:&emissive length:sizeof(emissive) atIndex:13];
         [enc setFragmentTexture:particleTextures.at(run.texture) atIndex:0];
         [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:run.first vertexCount:run.count];
     }
@@ -3969,6 +4207,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         [self encodeMenu:enc width:width height:height forward:bf::V3{0,0,1}];return;
     }
     [self encodeWorld:enc width:width height:height hud:YES];
+    if(frameMonitor)[self encodeMenu:enc width:width height:height forward:bf::V3{} monitorOnly:YES];
 }
 - (void)encodeWorld:(id<MTLRenderCommandEncoder>)enc width:(float)width height:(float)height hud:(BOOL)hud {
     [enc setFragmentSamplerState:worldSampler atIndex:0];
@@ -4006,7 +4245,10 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     const auto* soldierZoom=infantryEncounter&&infantryEncounter->humanControlled()?&infantryEncounter->actor(0).hand.zoom:
         jeepWorld?jeepWorld->soldierZoomView():nullptr;
     if(jeepWorld&&!remoteWorld)jeepWorld->updateVehicleCameraFov(vehicleViewSettings.fieldOfView);
-    const float fieldOfView=jeepWorld&&jeepWorld->driving()?vehicleViewSettings.fieldOfView:(remoteWorld?remoteInfantryView.worldFieldOfView.value_or(startupWorldFieldOfView):soldierZoom?soldierZoom->fieldOfView:startupWorldFieldOfView);
+    [self settleNightTap:CACurrentMediaTime()];
+    const bool goggles=[self gogglesActive];
+    const float baseFov=jeepWorld&&jeepWorld->driving()?vehicleViewSettings.fieldOfView:(remoteWorld?remoteInfantryView.worldFieldOfView.value_or(startupWorldFieldOfView):soldierZoom?soldierZoom->fieldOfView:startupWorldFieldOfView);
+    const float fieldOfView=goggles?baseFov*.72f:baseFov;
     renderViewFieldOfView=fieldOfView;
     const bf::V3 cameraWorldPosition=eye+bf::V3{extent/2,0,extent/2};
     // RenderSetup0x5c5f74..88 writes ObjectManagerCamera for the next
@@ -4018,8 +4260,27 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     }
     auto projection=bf::metalReversedProjectionMatrix(width/height,fieldOfView,.05f,gameplay?fog.viewDistance:30000.f);
     float4x4 mvp=projection*view;
+    std::vector<NightGlowDraw> nightGlows;
+    [self bindNightLighting:enc view:view projection:projection eye:cameraWorldPosition width:width height:height glows:nightGlows];
     float4 fogRange={fog.start,fog.end,gameplay&&fog.enabled?1.f:0.f,0};
     float4 fogColor={fog.color.x,fog.color.y,fog.color.z,1};
+    const float waterDepth=underwater?bf::cameraWaterDepth(terrain,waterSurface,surfaceState,cameraWorldPosition):0;
+    // A Wake breaker can clear the eye by just a few centimetres.
+    const float immersion=simd_smoothstep(0.f,terrain.finiteWater?.32f:.02f,waterDepth);
+    if(immersion>0){
+        const float daylight=std::exp2(-waterDepth/11.f);
+        const float waterEnd=std::max(2.f,underwater->visibility*std::sqrt(daylight));
+        const float waterStart=-.24f*waterEnd;
+        // Interpolate extinction slopes. A linear blend of the distances
+        // would keep the view nearly clear until the very end of the dip.
+        const float airRate=fogRange.z>0&&fog.end>fog.start?(1-immersion)/(fog.end-fog.start):0;
+        const float waterRate=immersion/(waterEnd-waterStart);
+        const float rate=airRate+waterRate;
+        const float start=(airRate*fog.start+waterRate*waterStart)/rate;
+        fogRange={start,start+1/rate,1,immersion};
+        fogColor.xyz=simd_mix(fog.color,underwater->color*daylight,airRate>0?immersion:1.f);
+        fogColor.w=1.f+immersion*(daylight-1.f);
+    }
     [enc setFragmentBytes:&fogRange length:sizeof(fogRange) atIndex:3];[enc setFragmentBytes:&fogColor length:sizeof(fogColor) atIndex:4];
     [enc setVertexBytes:&view length:sizeof(view) atIndex:6];
     float objectOpacity=1;[enc setFragmentBytes:&objectOpacity length:sizeof(objectOpacity) atIndex:2];
@@ -4034,9 +4295,28 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     auto skyMvp=bf::metalReversedProjectionMatrix(width/height,fieldOfView)*view*skyWorld;
     [enc setRenderPipelineState:skyPipeline];[enc setDepthStencilState:skyDepthState];
     [enc setVertexBytes:&skyMvp length:sizeof(skyMvp) atIndex:1];
-    for(auto& batch:skyBatches){[enc setVertexBuffer:batch.vertices offset:0 atIndex:0];[enc setFragmentTexture:batch.texture atIndex:0];[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:batch.count indexType:MTLIndexTypeUInt32 indexBuffer:batch.indices indexBufferOffset:0];}
+    if(night){
+        const auto camera=bf::originalRigidInverse(view);
+        const float4 rays[]={camera.columns[0]/projection.columns[0].x,camera.columns[1]/projection.columns[1].y,camera.columns[2],{}};
+        [enc setRenderPipelineState:nightSkyPipeline];
+        [enc setVertexBytes:rays length:sizeof(rays) atIndex:0];
+        [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    }else for(auto& batch:skyBatches){[enc setVertexBuffer:batch.vertices offset:0 atIndex:0];[enc setFragmentTexture:batch.texture atIndex:0];[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:batch.count indexType:MTLIndexTypeUInt32 indexBuffer:batch.indices indexBufferOffset:0];}
     [enc setRenderPipelineState:pipeline];[enc setDepthStencilState:depthState];
     [enc setVertexBytes:&mvp length:sizeof(mvp) atIndex:1];
+    if(!night&&cloudTexture&&immersion<1){
+        auto camera=bf::originalRigidInverse(view);camera.columns[3].xyz=cameraWorldPosition;
+        [self drawModClouds:enc camera:camera projection:projection];
+        [enc setRenderPipelineState:pipeline];[enc setDepthStencilState:depthState];
+    }
+    if(immersion>0){
+        const float4 color={fogColor.x,fogColor.y,fogColor.z,immersion};
+        const HudVertex waterBackground[]={{{-1,-1,0,1},color},{{3,-1,0,1},color},{{-1,3,0,1},color}};
+        [enc setRenderPipelineState:crosshairPipeline];[enc setDepthStencilState:skyDepthState];
+        [enc setVertexBytes:waterBackground length:sizeof(waterBackground) atIndex:0];
+        [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        [enc setRenderPipelineState:pipeline];[enc setDepthStencilState:depthState];
+    }
     [enc setFragmentTexture:detailTexture atIndex:1];
     [enc setFragmentTexture:terrainTexture atIndex:0];
     [enc setVertexBuffer:vertices offset:0 atIndex:0];
@@ -4086,6 +4366,27 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         }
         terrainTrianglesAvailable=terrainTrianglesDrawn;
     }
+    // One immutable pose per tree for this submission. Trunks, cutouts and
+    // camera-facing leaves share it even when collected into different material batches.
+    id<MTLBuffer> treeTransforms=nil;
+    if(!treeSwayInstances.empty()){
+        treeTransforms=[device newBufferWithLength:treeSwayInstances.size()*sizeof(float4x4)
+            options:MTLResourceStorageModeShared|MTLResourceCPUCacheModeWriteCombined];
+        bf::demand(treeTransforms!=nil,"Cannot allocate tree transforms");
+        auto* matrices=static_cast<float4x4*>(treeTransforms.contents);
+        const bool enabled=remoteLevel?remoteLevel->renderSettings().treeSwayEnabled:scene.treeSwayEnabled;
+        const float seconds=auditTreeSwayTime.value_or(float(surfaceState.x));
+        const float viewLodScale=fieldOfView==startupWorldFieldOfView?1.f:bf::originalRenderViewFovModifier(fieldOfView,startupWorldFieldOfView);
+        for(size_t slot=0;slot<treeSwayInstances.size();++slot){
+            const auto& tree=scene.instances[treeSwayInstances[slot]];
+            const auto& sway=*tree.treeSway;
+            auto world=tree.matrix;
+            const float distance2=simd_distance_squared(cameraWorldPosition,world.columns[3].xyz);
+            world.columns[3].xyz-=float3{extent/2,0,extent/2};
+            matrices[slot]=enabled?world*bf::treeAmbientSway(sway.direction,sway.phasesAndSpeed,sway.rangeDegrees,
+                seconds,distance2,viewLodScale,sway.primaryRate,sway.hasSecondaryRate?sway.windFactor:0.f,sway.secondaryRate):world;
+        }
+    }
     std::vector<const DrawBatch*> transparentScenery;
     auto drawScenery=[&](const DrawBatch& batch){
         [enc setVertexBytes:&mvp length:sizeof(mvp) atIndex:1];
@@ -4093,7 +4394,12 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         [enc setFrontFacingWinding:MTLWindingClockwise];
         [enc setCullMode:batch.twoSided?MTLCullModeNone:MTLCullModeBack];
         [enc setDepthStencilState:batch.depthWrite?depthState:transparentDepthState];
-        [enc setRenderPipelineState:directionalMeshLighting?meshLandscapePipeline:batch.transparent?vehicleTransparentPipeline:batch.alphaTest?meshParticleOpaquePipeline:solidSceneryPipeline];
+        if(batch.treeSway){
+            [enc setRenderPipelineState:directionalMeshLighting?treeLandscapePipeline:batch.transparent?treeTransparentPipeline:batch.alphaTest?treeCutoutPipeline:treeSolidPipeline];
+            const float landscapeDistance=directionalMeshLighting&&!forestDraw.resident?meshViewDistance:0.f;
+            [enc setVertexBytes:&landscapeDistance length:sizeof(landscapeDistance) atIndex:10];
+            [enc setVertexBuffer:treeTransforms offset:0 atIndex:11];
+        }else [enc setRenderPipelineState:directionalMeshLighting?meshLandscapePipeline:batch.transparent?vehicleTransparentPipeline:batch.alphaTest?meshParticleOpaquePipeline:solidSceneryPipeline];
         if(directionalMeshLighting)[enc setFragmentTexture:whiteTexture atIndex:1];
         const float opacity=1;[enc setFragmentBytes:&opacity length:sizeof(opacity) atIndex:2];
         const float reference=directionalMeshLighting&&!batch.alphaTest?-1.f:batch.alphaTestRef;
@@ -4107,7 +4413,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         if(moving.revision!=instance.poseRevision){
             const auto& parts=scene.meshes.at(instance.mesh).parts;
             for(size_t p=0;p<moving.parts.size();++p){
-                auto sceneryData=sceneryVertices(parts[moving.parts[p]],instance.matrix,extent,defaultModelColor,directionalMeshLighting?&standardMeshLighting:nullptr);
+                auto sceneryData=sceneryVertices(parts[moving.parts[p]],instance.matrix,extent,defaultModelColor,directionalMeshLighting?&standardMeshLighting:nullptr,moving.treeSlot);
                 // Retain the previous upload for any in-flight Metal command.
                 moving.batches[p].vertices=[device newBufferWithBytes:sceneryData.data() length:sceneryData.size()*sizeof(Vertex) options:MTLResourceStorageModeShared];
                 bf::demand(moving.batches[p].vertices!=nil,"Cannot refresh animated scenery geometry");
@@ -4121,8 +4427,31 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     for(auto& batch:batches) {
         if(batch.transparent)transparentScenery.push_back(&batch);else drawScenery(batch);
     }
+    if(scene.bfvForest){
+        const float zoom=fieldOfView==startupWorldFieldOfView?1.f:bf::originalRenderViewFovModifier(fieldOfView,startupWorldFieldOfView);
+        forestDraw.draw(enc,device,depthState,transparentDepthState,*scene.bfvForest,cameraWorldPosition,extent,mvp,view,zoom,standardMeshLighting);
+    }
+    if(undergrowth){
+        [enc setVertexBytes:&mvp length:sizeof(mvp) atIndex:1];
+        [enc setVertexBytes:&view length:sizeof(view) atIndex:6];
+        [enc setCullMode:MTLCullModeBack];[enc setFrontFacingWinding:MTLWindingClockwise];
+        [enc setDepthStencilState:depthState];
+        [enc setRenderPipelineState:residentGrass?residentGrassPipeline:undergrowthPipeline];
+        [enc setFragmentTexture:undergrowth->atlas atIndex:0];
+        [enc setFragmentTexture:terrainTexture atIndex:1];
+        if(residentGrass){
+            if(!auditHideUndergrowth)residentGrass->draw(enc,mvp,extent);
+        }else if(!auditHideUndergrowth)for(const auto& draw:undergrowth->visible(terrain,cameraWorldPosition,device)){
+            if(boundsOutsideClip(draw.patch->bounds,mvp))continue;
+            const float2 coverage={draw.fade,std::min(100,int(draw.fade*255.f))/255.f};
+            [enc setFragmentBytes:&coverage length:sizeof(coverage) atIndex:2];
+            [enc setVertexBuffer:draw.patch->vertices offset:0 atIndex:0];
+            [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:draw.patch->indexCount
+                indexType:MTLIndexTypeUInt32 indexBuffer:draw.patch->indices indexBufferOffset:0];
+        }
+    }
     cockpitOpaqueBatches=cockpitTransparentBatches=rigidBatchesDrawn=rigidBatchesCulled=0;
-    struct DeferredVehicleBatch { DrawBatch batch;float4x4 modelView,clip;uint8_t alpha;bool cockpit; };
+    struct DeferredVehicleBatch { DrawBatch batch;float4x4 modelView,clip;uint8_t alpha;bool cockpit,cabinShell; };
     std::vector<DeferredVehicleBatch> transparentVehicles,firstPersonMeshes;
     environmentDrawBatches=environmentViewMatrixBuilds=0;
     // StandardMeshShaderBuilder::beginDrawMeshes0x329df0 computes this from
@@ -4136,7 +4465,41 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     }
     const auto lightEye=(view*float4{standardMeshLighting.sunDirection.x,standardMeshLighting.sunDirection.y,standardMeshLighting.sunDirection.z,0}).xyz;
     const auto lightAmbient=standardMeshLighting.globalAmbient+standardMeshLighting.ambient;
-    auto drawVehicleBatch=[&](const DrawBatch& batch,const float4x4& vehicleView,const float4x4& vehicleMvp,uint8_t alpha,bool cockpit) {
+    const bf::NightLighting::Cockpit* cabin=nullptr;
+    bf::ObjectNode* cabinRoot=nullptr;
+    if(night&&!night->cockpits.empty()){
+        std::string type;bool aircraft=false;
+        if(!remoteWorld&&jeepWorld&&jeepWorld->drivenModel()){
+            auto& body=jeepWorld->dynamics(*jeepWorld->drivenModel());
+            auto* passive=dynamic_cast<bf::PassiveVehiclePhysics*>(&body);
+            aircraft=passive&&passive->aircraft();type=bf::canonical(body.graph.model.name);cabinRoot=&body.graph.nodes[0]->object;
+        }else if(remoteLevel&&remoteLevel->remoteWorld()){
+            auto* w=remoteLevel->remoteWorld();auto* local=w->localPlayer();
+            if(local&&local->controlState().controlled){
+                cabinRoot=&local->controlState().controlled->root();
+                if(auto* o=w->simpleOwner(*cabinRoot))type=bf::canonical(o->definition()->name);
+                aircraft=w->controlMap()==bf::RemoteControlMap::Air;
+            }
+        }
+        if(cabinRoot&&cabinRoot->vehicleLamps.value_or(false)&&!snapshotCamera&&
+            (remoteWorld?remoteLevel->remoteWorld()->localCrosshairCameraMode()==3:jeepWorld->firstPersonVehicleCamera()&&!jeepWorld->usesOutsideHud())){
+            auto it=night->cockpits.find(type);if(it==night->cockpits.end()&&aircraft)it=night->cockpits.find("*");
+            if(it!=night->cockpits.end())cabin=&it->second;
+        }
+    }
+    // Several transports always display the same interior geometry in both
+    // camera modes. Only illuminate its paint for the crew's internal camera.
+    auto cabinMesh=[&](const std::string& name){
+        if(!cabin)return false;
+        const auto key=bf::canonical(name);
+        return key.find("interior")!=std::string::npos||key.find("instrument")!=std::string::npos||
+            key.find("cockpit")!=std::string::npos||key.find("_pilot")!=std::string::npos||key.find("_rio")!=std::string::npos;
+    };
+    auto cabinHull=[&](const std::string& name){
+        if(!cabin)return false;
+        const auto key=bf::canonical(name);return key.find("_fus")!=std::string::npos||key.find("_hull")!=std::string::npos||key.find("_body")!=std::string::npos;
+    };
+    auto drawVehicleBatch=[&](const DrawBatch& batch,const float4x4& vehicleView,const float4x4& vehicleMvp,uint8_t alpha,bool cockpit,bool cabinShell) {
         if(cockpit){if(batch.transparent)++cockpitTransparentBatches;else ++cockpitOpaqueBatches;}
         // StandardMeshShader::beginPass 0x328834 retains the authored cull,
         // blend and depth-write states in both geometry phases.
@@ -4177,11 +4540,27 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
             [enc setVertexBytes:&normalMatrix length:sizeof(normalMatrix) atIndex:4];
             [enc setFragmentTexture:environmentTexture atIndex:2];[enc setFragmentBytes:&reference length:sizeof(reference) atIndex:5];
         }
+        auto setCockpitPaint=[&](float cutoff){
+            const float4 params[]={float4{cabin->tint.x,cabin->tint.y,cabin->tint.z,cabin->lettering},
+                float4{cabin->wash,width,cabinShell?1.f:0.f,cutoff}};
+            [enc setRenderPipelineState:cabinShell?nightCockpitSpillPipeline:nightCockpitPipeline];[enc setFragmentBytes:params length:sizeof(params) atIndex:14];
+        };
+        const bool lightPaint=cockpit&&cabin&&!batch.particleMesh&&!batch.canopyGlass&&!batch.environmentMap;
+        if(lightPaint&&!batch.transparent)setCockpitPaint(batch.alphaTest?batch.alphaTestRef:0);
         [enc setDepthStencilState:batch.depthWrite?depthState:transparentDepthState];
         [enc setVertexBuffer:batch.vertices offset:0 atIndex:0];[enc setFragmentTexture:batch.texture atIndex:0];
         [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:batch.count indexType:MTLIndexTypeUInt32 indexBuffer:batch.indices indexBufferOffset:0];
+        if((lightPaint&&batch.transparent)||(cabinShell&&!batch.canopyGlass&&!batch.particleMesh&&!batch.environmentMap)){
+            // Some original meshes put solid dials and cut-out glass on one
+            // blended atlas. Only opaque painted texels take the backlight.
+            // An opaque hull can store specular data in alpha (the Mi-8
+            // does). Its original material decides coverage in that case.
+            setCockpitPaint(batch.transparent?.985f:batch.alphaTest?batch.alphaTestRef:0.f);
+            [enc setDepthStencilState:cockpitPaintDepth];
+            [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:batch.count indexType:MTLIndexTypeUInt32 indexBuffer:batch.indices indexBufferOffset:0];
+        }
     };
-    auto drawVehicle=[&](const std::string& mesh,float3 scale,float4x4 world,uint8_t alpha,const std::vector<DrawBatch>* instanceBatches=nullptr,float fov=-1,bool cockpit=false) {
+    auto drawVehicle=[&](const std::string& mesh,float3 scale,float4x4 world,uint8_t alpha,const std::vector<DrawBatch>* instanceBatches=nullptr,float fov=-1,bool cockpit=false,bool cabinShell=false) {
         if(mesh.empty()||alpha==0)return;
         if(!instanceBatches&&!vehicleBatches.count(mesh))throw std::runtime_error("Missing native mesh batches: "+mesh);
         world.columns[3].xyz+=float3{-extent/2,0,-extent/2};
@@ -4199,9 +4578,9 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
             // transparent StandardMesh phase at 0x5c6dc8. Preserve the sampled
             // pose and Metal buffers; encoding a second phase must not advance
             // propeller selection, track animation or simulation state.
-            if(fov!=-1)firstPersonMeshes.push_back({batch,modelView,clip,alpha,cockpit});
-            else if(batch.transparent)transparentVehicles.push_back({batch,modelView,clip,alpha,cockpit});
-            else drawVehicleBatch(batch,modelView,clip,alpha,cockpit);
+            if(fov!=-1)firstPersonMeshes.push_back({batch,modelView,clip,alpha,cockpit,cabinShell});
+            else if(batch.transparent)transparentVehicles.push_back({batch,modelView,clip,alpha,cockpit,cabinShell});
+            else drawVehicleBatch(batch,modelView,clip,alpha,cockpit,cabinShell);
         }
     };
     if(remoteLevel&&remoteLevel->remoteWorld())remoteLevel->remoteWorld()->visitDisplayedMeshes([&](bf::ObjectNode& object,const bf::StandardMeshInstance& instance,const bf::M4& displayed){
@@ -4235,7 +4614,9 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         if(instance.skinnedMesh&&(instance.hasChildBonePose||instance.hasSampledAnimationPose||(object.parent&&object.parent->templateClass==0x9493))){
             drawSkin(displayed,-1);return;
         }
-        drawVehicle(key,instance.scale(),displayed,255);
+        const bool internal=cabin&&cabinRoot==&object.root()&&remoteLevel->remoteWorld()->localCrosshairCameraMode()==3;
+        const bool cockpit=internal&&cabinMesh(key);
+        drawVehicle(key,instance.scale(),displayed,255,nullptr,-1,cockpit,internal&&!cockpit&&cabinHull(key));
     });
     const auto* flagGame=infantryEncounter?infantryEncounter->objectiveGame():nullptr;
     const auto& flagCatalog=flagGame?flagGame->catalog():conquestCatalog;
@@ -4377,6 +4758,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         if(!snapshotCamera&&jeepWorld&&jeepWorld->drivenModel()==vi&&jeepWorld->firstPersonVehicleCamera()&&jeepWorld->usesOutsideHud())continue;
         const auto& vehicle=jeepWorld?jeepWorld->modelDefinition(vi):vehicleModels.vehicles[vi];
         const auto& modelIndex=jeepWorld?jeepWorld->dynamics(vi).graph.modelIndex:vehicleModelIndices[vi];
+        const bool crewInterior=cabin&&!snapshotCamera&&jeepWorld&&jeepWorld->drivenModel()==vi&&jeepWorld->firstPersonVehicleCamera()&&!jeepWorld->usesOutsideHud();
         for(size_t ni=0;ni<vehicle.nodes.size();++ni) {
             const auto& node=vehicle.nodes[ni];if(node.mesh.empty()&&node.seatedMesh.empty()&&!node.seatedAlternative)continue;
             if(jeepWorld){
@@ -4434,7 +4816,8 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
                 }
                 instanceBatches=&track.batches;
             }
-            drawVehicle(mesh,scale,world,jeepWorld?jeepWorld->modelOpacity(vi,ni):255,instanceBatches,-1,useCockpit&&!node.seatedMesh.empty());
+            const bool cockpit=(useCockpit&&!node.seatedMesh.empty())||(crewInterior&&cabinMesh(mesh));
+            drawVehicle(mesh,scale,world,jeepWorld?jeepWorld->modelOpacity(vi,ni):255,instanceBatches,-1,cockpit,crewInterior&&!cockpit&&cabinHull(mesh));
         }
         for(const auto& visual:vehicle.distanceRender) {
             bool hidden=false;
@@ -4463,7 +4846,8 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
             const bool interior=!snapshotCamera&&jeepWorld&&jeepWorld->firstPersonVehicleCamera()&&
                 jeepWorld->drivenModel()==vi&&!jeepWorld->modelDestroyed(vi)&&owner&&
                 jeepWorld->occupiedControlNode()==owner&&bf::vehicleDistanceInteriorLeaf(visual,selected);
-            drawVehicle(node.mesh,node.meshScale,bf::originalMatrixMultiply(node.relative,root),jeepWorld?jeepWorld->modelOpacity(vi,visual.lodNode):255,nullptr,-1,interior);
+            const bool cockpit=interior||(crewInterior&&cabinMesh(node.mesh));
+            drawVehicle(node.mesh,node.meshScale,bf::originalMatrixMultiply(node.relative,root),jeepWorld?jeepWorld->modelOpacity(vi,visual.lodNode):255,nullptr,-1,cockpit,crewInterior&&!cockpit&&cabinHull(node.mesh));
         }
         for(size_t ei=0;ei<vehicle.engineRender.size();++ei) {
             const auto& definition=vehicle.engineRender[ei];
@@ -4543,7 +4927,8 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     // PatchShaderBuilder::beginDrawMesh halves and byte-packs fog RGB for
     // its two water passes; endDrawMesh restores the surrounding world state.
     auto waterFog= fog.waterColor(waterAppearance.specularEnabled);
-    float4 waterFogColor={waterFog.x,waterFog.y,waterFog.z,1};
+    waterFog=simd_mix(waterFog,fogColor.xyz,immersion);
+    float4 waterFogColor={waterFog.x,waterFog.y,waterFog.z,fogColor.w};
     [enc setFragmentBytes:&waterFogColor length:sizeof(waterFogColor) atIndex:4];
     struct WaterDraw { size_t sourceCell;float4x4 world,modelView,clip; };
     std::vector<WaterDraw> visibleWater;
@@ -4559,6 +4944,11 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     waterCellsAvailable=waterInstances.size();waterCellsDrawn=visibleWater.size();
     [enc setVertexBytes:&surfaceState length:sizeof(surfaceState) atIndex:8];
     [enc setFragmentBytes:&surfaceState length:sizeof(surfaceState) atIndex:2];
+    const float4 waterEyeTime={eye.x,eye.y,eye.z,surfaceState.x};
+    [enc setFragmentBytes:&waterEyeTime length:sizeof(waterEyeTime) atIndex:6];
+    const auto waterTint=underwater?underwater->color:float3(0);
+    const float4 waterOptics={waterTint.x,waterTint.y,waterTint.z,underwater&&surfaceState.z>0?1.f:0.f};
+    [enc setFragmentBytes:&waterOptics length:sizeof(waterOptics) atIndex:7];
     auto drawWater=[&] {
         for(const auto& [sourceCell,world,modelView,cellMvp]:visibleWater) {
             [enc setVertexBytes:&cellMvp length:sizeof(cellMvp) atIndex:1];[enc setVertexBytes:&modelView length:sizeof(modelView) atIndex:6];
@@ -4574,11 +4964,12 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     float4 offset=waterScroll.offsets(waterAppearance);
     [enc setFragmentBytes:&settings length:sizeof(settings) atIndex:0];[enc setFragmentBytes:&offset length:sizeof(offset) atIndex:1];
     drawWater();
-    if(waterAppearance.specularEnabled) {
+    if(waterAppearance.specularEnabled&&immersion<1) {
         [enc setRenderPipelineState:waterHighlightPipeline];[enc setDepthStencilState:depthState];
         float4 eye4={eye.x,eye.y,eye.z,1};auto rotation=bf::transform(float3{0,0,0},float3{180,0,0});
         [enc setVertexBytes:&eye4 length:sizeof(eye4) atIndex:3];[enc setVertexBytes:&rotation length:sizeof(rotation) atIndex:4];
-        auto normalOffset=waterScroll.normalOffset(waterAppearance);auto specular=waterAppearance.specularColor();
+        auto normalOffset=waterScroll.normalOffset(waterAppearance);auto specular=waterAppearance.specularColor()*(1.f-immersion);
+        if(night)specular*=night->moonlight;
         float4 settings={waterAppearance.normalTile,normalOffset.x,normalOffset.y,bf::WaterAppearance::normalMipBias(eye.y,sea)};
         float4 color={specular.x,specular.y,specular.z,1};
         [enc setFragmentBytes:&settings length:sizeof(settings) atIndex:0];[enc setFragmentBytes:&color length:sizeof(color) atIndex:1];
@@ -4604,18 +4995,29 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     // The transparent propeller disk intentionally does not write depth. If
     // submitted before water, later water erases it even when the disk is in
     // front. Keep the recovered world phase order instead of altering its RS.
-    for(const auto& draw:transparentVehicles)drawVehicleBatch(draw.batch,draw.modelView,draw.clip,draw.alpha,draw.cockpit);
+    for(const auto& draw:transparentVehicles)drawVehicleBatch(draw.batch,draw.modelView,draw.clip,draw.alpha,draw.cockpit,draw.cabinShell);
     auto particleCamera=bf::originalRigidInverse(view);particleCamera.columns[3].xyz+=float3{extent/2,0,extent/2};
     renderStage="sprite particles";
     // Environment-map meshes used vertex slot 8 for normals in the world pass.
     [enc setVertexBytes:&fogRange length:sizeof(fogRange) atIndex:8];
+    if(!nightGlows.empty()){
+        auto buffer=[device newBufferWithBytes:nightGlows.data() length:nightGlows.size()*sizeof(NightGlowDraw) options:MTLResourceStorageModeShared];
+        bf::demand(buffer!=nil,"Cannot allocate night lamp sprites");
+        [enc setRenderPipelineState:nightGlowPipeline];[enc setDepthStencilState:transparentDepthState];[enc setCullMode:MTLCullModeNone];
+        [enc setVertexBuffer:buffer offset:0 atIndex:0];
+        [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6 instanceCount:nightGlows.size()];
+    }
     [self encodeParticles:enc view:view projection:projection camera:particleCamera];
     if(precipitation&&!hidePrecipitationForAudit){
         const auto& verts=precipitation->frame(surfaceState.x,particleCamera,projection,width,height);
         precipitationVertices=verts.size();
-        if(!verts.empty()){
+        if(!verts.empty()&&immersion<1){
             auto buffer=[device newBufferWithBytes:verts.data() length:verts.size()*sizeof(verts.front()) options:MTLResourceStorageModeShared];
             bf::demand(buffer!=nil,"Cannot allocate precipitation geometry");
+            if(immersion>0){
+                auto* faded=static_cast<bf::MapPrecipitation::Vertex*>(buffer.contents);
+                for(size_t i=0;i<verts.size();++i)faded[i].color.w*=1.f-immersion;
+            }
             [enc setRenderPipelineState:menuPipeline];[enc setDepthStencilState:transparentDepthState];[enc setCullMode:MTLCullModeNone];
             [enc setVertexBuffer:buffer offset:0 atIndex:0];
             [enc setFragmentTexture:precipitationTexture atIndex:0];
@@ -4623,7 +5025,9 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
             [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:verts.size()];
         }
     }
-    if(!hud)return;
+    if(!night&&opticsTexture&&immersion<1)[self drawModFlare:enc camera:particleCamera projection:projection width:width height:height opacity:1.f-immersion];
+    if(goggles)[self probeNightLights:enc camera:particleCamera width:width height:height];
+    if(!hud){if(goggles)[self drawGoggles:enc width:width height:height];return;}
     radioCamera=particleCamera;radioProjectionY=std::abs(projection.columns[1].y);
     if(radioWheel.open){
         if(![self canUseRadioWheel])radioWheel.open=false;
@@ -4632,7 +5036,8 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
             nextRadioSpot=std::chrono::steady_clock::now()+std::chrono::milliseconds(90);
         }
     }
-    [self encodePlayerNames:enc view:view projection:projection camera:particleCamera width:width height:height];
+
+    if(!goggles)[self encodePlayerNames:enc view:view projection:projection camera:particleCamera width:width height:height];
     if(!firstPersonMeshes.empty()) {
         // Original RenderSetup0x5c6f00..24 clears Z=1 (flag2), after
         // world/particles and before StandardMeshRenderer::drawFov0x3267b4.
@@ -4648,8 +5053,10 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         [enc setFragmentBytes:&fogColor length:sizeof(fogColor) atIndex:4];
         [enc setVertexBytes:&right4 length:sizeof(right4) atIndex:2];
         [enc setVertexBytes:&up4 length:sizeof(up4) atIndex:5];
-        for(const auto& draw:firstPersonMeshes)drawVehicleBatch(draw.batch,draw.modelView,draw.clip,draw.alpha,draw.cockpit);
+        for(const auto& draw:firstPersonMeshes)drawVehicleBatch(draw.batch,draw.modelView,draw.clip,draw.alpha,draw.cockpit,draw.cabinShell);
     }
+    if(goggles){[self drawGoggles:enc width:width height:height];
+    [self encodePlayerNames:enc view:view projection:projection camera:particleCamera width:width height:height];}
     // Keep the authored tank/APC portal centered at its original proportions.
     // The added black side shroud is a native widescreen presentation policy;
     // eligibility follows original vehicle-type data and an actually rendered
@@ -4809,12 +5216,20 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     pass.depthAttachment.clearDepth=bf::metalDepthClearValue;
     if(driveWorld)[frameWorld prepareWorldFrame];
     stage="drawing";
-    auto command=[queue commandBuffer]; auto encoder=[command renderCommandEncoderWithDescriptor:pass];
+    auto command=[queue commandBuffer];
+    [frameWorld prepareSunQuery:pass command:command];
+    auto encoder=[command renderCommandEncoderWithDescriptor:pass];
     try{
         [self encode:encoder width:view.drawableSize.width height:view.drawableSize.height];
         [self finishMenuFrame];
     }catch(...){[encoder endEncoding];throw;}
-    [encoder endEncoding]; [command presentDrawable:drawable]; [command commit];
+    [encoder endEncoding];
+    if(auto history=frameMonitor){
+        history->submit(CACurrentMediaTime());
+        [drawable addPresentedHandler:^(id<MTLDrawable> shown){history->present(shown.presentedTime);}];
+        [command addCompletedHandler:^(id<MTLCommandBuffer> done){history->complete(done.GPUStartTime,done.GPUEndTime);}];
+    }
+    [command presentDrawable:drawable]; [command commit];
     stage="frame completion";
     if(driveWorld)[frameWorld finishWorldFrame];
     }catch(const std::exception& error){
@@ -4856,7 +5271,9 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     pass.depthAttachment.texture=depth; pass.depthAttachment.loadAction=MTLLoadActionClear;
     pass.depthAttachment.storeAction=MTLStoreActionDontCare; pass.depthAttachment.clearDepth=bf::metalDepthClearValue;
     auto begin=std::chrono::steady_clock::now();
-    auto command=[queue commandBuffer]; auto encoder=[command renderCommandEncoderWithDescriptor:pass];
+    auto command=[queue commandBuffer];
+    [(frontBackdrop?:self) prepareSunQuery:pass command:command];
+    auto encoder=[command renderCommandEncoderWithDescriptor:pass];
     try{
         if(worldOnly)[self encodeWorld:encoder width:width height:height hud:NO];
         else [self encode:encoder width:width height:height];
@@ -4870,6 +5287,13 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     if(!path)return; // Timing-only offscreen frame.
     auto bitmap=[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:nullptr pixelsWide:width pixelsHigh:height bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:width*4 bitsPerPixel:32];
     [color getBytes:bitmap.bitmapData bytesPerRow:width*4 fromRegion:MTLRegionMake2D(0,0,width,height) mipmapLevel:0];
+    // A world capture represents the opaque game window. Some cutout and
+    // blend passes use destination alpha as scratch. Preserve their final RGB
+    // when the bitmap encoder converts premultiplied pixels to PNG.
+    if(worldOnly){
+        auto* pixel=bitmap.bitmapData;
+        for(NSUInteger i=0;i<width*height;++i)pixel[4*i+3]=255;
+    }
     if (![[bitmap representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:path atomically:YES])
         throw std::runtime_error("Unable to save snapshot");
 }
@@ -4941,6 +5365,7 @@ struct FrontRemoteLoadResult {
     std::string contentBoundary;
 };
 @interface TerrainView : MTKView <NSMenuItemValidation> {
+    unsigned short monitorKeyToken,nightKeyToken;
     BOOL frontMenu,frontLevelReady,frontEditing,frontSelectAll;
     bf::RetailFrontPage frontPage;
     bf::RetailFrontFrame frontLayout;
@@ -5065,6 +5490,7 @@ static NSURL* onlineMovementDirectory(){
     NSMenu* game=[[NSMenu alloc] initWithTitle:@"Game"];
     [game addItemWithTitle:@"Main Menu…" action:@selector(showFrontMenu:) keyEquivalent:@""].target=self;
     [game addItemWithTitle:@"Mute Menu Music (M)" action:@selector(toggleMenuMusic:) keyEquivalent:@""].target=self;
+    [game addItemWithTitle:@"Master Server Address…" action:@selector(editMasterServer:) keyEquivalent:@""].target=self;
     [game addItemWithTitle:@"Multiplayer CD Key…" action:@selector(editNetworkKey:) keyEquivalent:@""].target=self;
     [game addItemWithTitle:@"Use Radio Wheel" action:@selector(toggleRadioWheel:) keyEquivalent:@""].target=self;
     [game addItemWithTitle:@"Set Radio Wheel Key…" action:@selector(setRadioWheelKey:) keyEquivalent:@""].target=self;
@@ -5086,21 +5512,6 @@ static NSURL* onlineMovementDirectory(){
             option.target=self;option.tag=n;option.representedObject=key;
         }
     }
-    [game addItem:NSMenuItem.separatorItem];
-    auto hosted=[game addItemWithTitle:@"Join Wake Bot Round" action:@selector(joinWakeRound:) keyEquivalent:@"w"];
-    hosted.keyEquivalentModifierMask=NSEventModifierFlagCommand|NSEventModifierFlagOption;hosted.target=self;
-    for(unsigned count:{2u,4u,8u,12u,defaultWakeBotCount}){
-        NSString* title=[NSString stringWithFormat:@"Start Wake Round with %u Bots",count];
-        auto item=[game addItemWithTitle:title action:@selector(joinWakeRound:) keyEquivalent:@""];
-        item.tag=count;item.target=self;
-    }
-    [game addItemWithTitle:@"Leave Wake Bot Round" action:@selector(leaveWakeRound:) keyEquivalent:@""].target=self;
-    auto objective=[game addItemWithTitle:@"Play Wake Flag Objective" action:@selector(playObjective:) keyEquivalent:@"b"];
-    objective.keyEquivalentModifierMask=NSEventModifierFlagCommand|NSEventModifierFlagOption;objective.target=self;
-    auto play=[game addItemWithTitle:@"Play Wake Infantry Encounter" action:@selector(playInfantry:) keyEquivalent:@"b"];
-    play.keyEquivalentModifierMask=NSEventModifierFlagCommand|NSEventModifierFlagShift;play.target=self;
-    auto watch=[game addItemWithTitle:@"Watch Wake Infantry Encounter" action:@selector(watchInfantry:) keyEquivalent:@"b"];
-    watch.target=self;
     return game;
 }
 - (void)stopHostedTimer {
@@ -5219,11 +5630,6 @@ static NSURL* onlineMovementDirectory(){
         if(!n)n=[item.representedObject isEqual:@"OpenBF42Samples"]?self.renderer->worldSamples:self.renderer->worldAnisotropy;
         item.state=n==item.tag?NSControlStateValueOn:NSControlStateValueOff;return YES;
     }
-    if(item.action==@selector(joinWakeRound:)){
-        if(!item.tag)item.title=self.renderer->rosterMode?@"Restart Wake Bot Round":@"Join Wake Bot Round";
-        return bf::canonical(self.renderer->terrain.name)=="wake";
-    }
-    if(item.action==@selector(leaveWakeRound:))return self.renderer->rosterMode;
     return [self respondsToSelector:item.action];
 }
 - (void)joinWakeRound:(id)sender {
@@ -5507,6 +5913,8 @@ static NSURL* onlineMovementDirectory(){
     return YES;
 }
 - (void)keyUp:(NSEvent*)e {
+    if(nightKeyToken==e.keyCode+1){nightKeyToken=0;return;}
+    if(monitorKeyToken==e.keyCode+1){monitorKeyToken=0;return;}
     if(vehicleMusicKeys.erase(e.keyCode))return;
     if(!frontMenu&&radioActivationKey&&e.keyCode+1==radioActivationKey){
         radioActivationKey=0;self.renderer->radioWheel.open=false;return;
@@ -5541,6 +5949,17 @@ static NSURL* onlineMovementDirectory(){
     if(self.renderer->radioWheel.open&&e.keyCode==53){self.renderer->radioWheel.open=false;return;}
     if(!self.renderer->ingameChat.active()&&[self handleVehicleMusicKey:e])return;
     if([self handleChatKey:e]){self.renderer->radioWheel.open=false;return;}
+    if(nightKeyToken==e.keyCode+1)return;
+    if(!self.renderer->ingameChat.active()&&!self.renderer->radioWheel.open&&[e.charactersIgnoringModifiers.lowercaseString isEqualToString:@"t"]&&
+       !self.renderer->spawnMenu.visible&&!(e.modifierFlags&(NSEventModifierFlagCommand|NSEventModifierFlagControl|NSEventModifierFlagOption))&&
+       (!e.isARepeat&&[self.renderer nightTap:CACurrentMediaTime()])){
+        nightKeyToken=e.keyCode+1;return;
+    }
+    if(!self.renderer->ingameChat.active()&&[e.charactersIgnoringModifiers.lowercaseString isEqualToString:@"f"]&&
+       !(e.modifierFlags&(NSEventModifierFlagCommand|NSEventModifierFlagControl|NSEventModifierFlagOption|NSEventModifierFlagShift))){
+        if(!e.isARepeat){auto& monitor=self.renderer->frameMonitor;monitor=monitor?nullptr:std::make_shared<bf::FrameMonitor>();}
+        monitorKeyToken=e.keyCode+1;return;
+    }
     if(self.renderer->radioWheel.enabled&&e.keyCode==[self radioWheelKeyCode]&&
        !(e.modifierFlags&(NSEventModifierFlagCommand|NSEventModifierFlagControl|NSEventModifierFlagOption))&&
        [self.renderer canUseRadioWheel]){

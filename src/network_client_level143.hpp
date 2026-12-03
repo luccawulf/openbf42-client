@@ -9,7 +9,7 @@
 #include "spawn_menu_state.hpp"
 
 namespace bf {struct RetailLoadMenuPictures;}
-namespace bf {struct LevelRenderSettings;struct PointProjectileFrame;class PointProjectileContacts;}
+namespace bf {struct Scene;struct LevelRenderSettings;struct PointProjectileFrame;class PointProjectileContacts;}
 namespace bf::net {
 std::optional<bool> readClientObjectLightmaps(const GameModActivation&,const std::string& profile);
 // Setup::initMenu passes 7 on interactive startup and 6 for +restart 1.
@@ -47,6 +47,7 @@ public:
     ~NetworkClientLevel143();
     NetworkClientLevel143(const NetworkClientLevel143&)=delete;
     void load();
+    size_t bindTreeSway(Scene&);
     const OriginalMenuStreamResult143& loadStartupMenuPrefix(Vfs& sharedFiles,const std::string& language,InternetJoinMenu route,
         const FrontProfiles* startupProfiles=nullptr,const RetailLoadMenuPictures* loadingPictures=nullptr,
         const MainMenuListPictures* listPictures=nullptr,const std::filesystem::path& userGameDirectory={});

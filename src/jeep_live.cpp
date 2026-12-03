@@ -84,6 +84,7 @@ void JeepLiveWorld::selectSeat(SoldierPreview& soldier,int number) {
 void JeepLiveWorld::forcedExit(SoldierPreview& soldier,bool remember) {
     auto& body=occupiedDynamics();const auto& exit=occupiedExit();
     auto world=originalMatrixMultiply(placementTransform(exit.position,exit.rotation),body.graph.nodes[*occupiedControlNode()]->object.worldTransform());
+    if(auto pose=body.eagleExitPose(*occupiedControlNode()))world=*pose;
     soldier.leaveVehicleSeat(world,body.body.linear.velocity);if(remember)soldier.rememberVehicleExit(body.graph.nodes.front()->object);
     clearOccupiedSeat();
 }
@@ -114,6 +115,7 @@ void JeepLiveWorld::detachSoldierObject(SoldierPreview& soldier) {
         if(&body->graph.nodes[position.seat]->object==parent){
             auto exit=VehicleExit::load(body->graph.model.nodes[position.owner]);
             auto world=originalMatrixMultiply(placementTransform(exit.position,exit.rotation),body->graph.nodes[position.owner]->object.worldTransform());
+            if(auto pose=body->eagleExitPose(position.owner))world=*pose;
             const bool occupied=hostedPlacements?hostedPlacements->seatOccupied(body->graph,position.owner):
                 (driving()&&&occupiedDynamics()==body&&occupiedControlNode()==position.owner);
             if(!occupied)body->graph.setStationSonar(position.owner,false);
@@ -197,8 +199,12 @@ size_t JeepLiveWorld::addVehicle(const VehicleModel& declaration) {
             bodies.push_back(&physics);
         }else {
             passive.push_back(std::make_unique<PassiveVehiclePhysics>(model,vehicleCatalog.meshes,terrain,contactMaterials));passive.back()->setPropellerFactory(propellerFactory);bodies.push_back(passive.back().get());
+            if(auto rig=vehicleCatalog.importedHelicopters.find(model.name);rig!=vehicleCatalog.importedHelicopters.end())
+                passive.back()->configureImportedHelicopter(rig->second);
+            if(auto binding=vehicleCatalog.importedFighterParts.find(model.name);binding!=vehicleCatalog.importedFighterParts.end())
+                passive.back()->configureImportedFighter(binding->second);
             if(auto binding=vehicleCatalog.importedTruckWheels.find(model.name);binding!=vehicleCatalog.importedTruckWheels.end())
-                passive.back()->configureImportedTruck(binding->second);
+                passive.back()->configureImportedTruck(binding->second,vehicleCatalog.importedWheelSettings.at(model.name));
             if(passive.back()->aircraft())planes.push_back(std::make_unique<Plane>(i,model,*passive.back()));
             else if(passive.back()->stationary()||passive.back()->tracked()||passive.back()->ship()||passive.back()->engineLessPlayerObject())mounts.push_back(std::make_unique<Mount>(i,model,*passive.back()));
             auto* p=passive.back().get();p->criticalDamage=[p](size_t index){p->criticalMessage(index);};
@@ -326,6 +332,12 @@ void JeepLiveWorld::explode(VehicleDynamics& source,size_t index) {
         {armor.lastHitPlayer,false,armor.lastHitCanTeamKill,{}});
 }
 void JeepLiveWorld::blast(const ExplosionParameters& explosion,uint32_t material,const ArmorState* excludedArmor,ObjectNode& excludedRoot,DamageAttribution attribution) {
+    if(weaponEvent&&explosion.radius>0){
+        VehicleWeaponEvent event;
+        event.kind=VehicleWeaponEvent::Kind::Blast;
+        event.world.columns[3].xyz=explosion.position;event.blastRadius=explosion.radius;
+        weaponEvent(event);
+    }
     if(!damageMaterials)return;
     auto soldierEffect=[&](SoldierPreview& soldier){
     if(soldier.healthEnabled()&&!soldier.removed()) {
@@ -783,7 +795,8 @@ bool JeepLiveWorld::toggle(SoldierPreview& soldier) {
     if(driving()) {
         auto& body=occupiedDynamics();auto world=body.graph.nodes[*occupiedControlNode()]->object.worldTransform();
         if(!body.allowSubmarineExit(*occupiedControlNode())){message="Exit submerged";return false;}
-        auto pose=occupiedExit().resolve(world,[&](V3 start,V3 end){
+        auto pose=body.eagleExitPose(*occupiedControlNode());
+        if(!pose)pose=occupiedExit().resolve(world,[&](V3 start,V3 end){
             return scenery.intersectsLine(start,end)||collisions.intersectsLine(start,end,body.graph.nodes.front()->object);
         });
         if(!pose){message="Exit blocked";return false;}

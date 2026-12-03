@@ -56,6 +56,7 @@ class VehicleProjectileWorld {
     std::vector<Message> messages;
     std::vector<MessageTarget> canceledMessages;
     std::vector<Destruction> pendingDestruction;
+    unsigned eagleTickFraction=0;
     uint64_t nextMessage=0;
     ParticleRandom constantRandom;
     ParticleRandom* sharedRandom=nullptr;
@@ -203,7 +204,7 @@ public:
     void finishFrame();
     void clear();
     size_t activeCount() const;
-    std::vector<VehicleProjectileVisual> visuals() const;
+    std::vector<VehicleProjectileVisual> visuals(bool inFlightOnly=false) const;
     using EngineSound=VehicleProjectileEngineSound;
     // Dynamic authored Engine sound owners, in object construction order.
     // Sample after updateNormal, before physics mutates submerged RPM; audio
@@ -227,6 +228,8 @@ public:
     // root for soldier exclusion at query time, never the launch soldier.
     // Null means that player no longer exists. Remote history is separate.
     std::function<ObjectNode*(int player)> controlledObjectForPlayer;
+    std::function<const VehicleDynamics*(uint64_t weaponOwner)> importedWeaponVehicle;
+    std::function<void(unsigned,V3,V3)> importedRocketSmoke;
     // Optional fixture/custom-world override. By default configureWorld's
     // adapters provide recovered segment culling, sorting and pair gates.
     std::function<void(const PointProjectileFrame&,ObjectNode& sourceRoot,ObjectNode* controlledObject,

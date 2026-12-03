@@ -173,9 +173,7 @@ std::shared_ptr<StandardMeshInstance> NetworkGeometryResources133::createMeshIns
         mesh->geometry.vertices=&tree.collision->vertices;mesh->geometry.faces=&tree.collision->faces;
         mesh->setScale(scale);
         // CollisionSwayer constructs its Swayer base only after setScale.
-        constexpr float turn=6.283185482025146484375f;
-        tree.swayPhasesAndSpeed={turn*settings_.treeSwayRandom(),turn*settings_.treeSwayRandom(),
-            std::fma(.4f,settings_.treeSwayRandom(),1.f)};
+        tree.swayPhasesAndSpeed=originalTreeSwayPhases(settings_.treeSwayRandom);
     }else if(definition->geometryClass==SceneryGeometryClass::AnimatedMesh){
         // IAnimatedMesh::setSkeleton keeps the prior skeleton if the counts disagree.
         // The ARM renderer skins on the CPU using the ordered source influences.

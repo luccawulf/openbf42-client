@@ -17,6 +17,11 @@ struct Endpoint {
     bool operator==(const Endpoint& other) const { return host == other.host && port == other.port; }
 };
 
+inline constexpr uint16_t masterServerPort = 28900;
+inline constexpr char defaultMasterHost[] = "master.bf1942.org";
+inline constexpr char openSpyMasterHost[] = "bfield1942.master.openspy.net";
+Endpoint parseMasterAddress(std::string_view address);
+
 struct DiscoveryOptions {
     std::chrono::milliseconds timeout{5000};
     size_t maxServers{4096};
@@ -33,8 +38,14 @@ struct ServerInfo {
 // Synchronous worker-thread APIs. DNS, connect and reads share one deadline;
 // cancellation uses 50 ms socket/DNS wait granularity.
 // Throws std::runtime_error with context; neither function joins a game.
-std::vector<Endpoint> discoverServers(const Endpoint& master = {"master.bf1942.org", 28900},
+std::vector<Endpoint> discoverServers(const Endpoint& master = {defaultMasterHost, masterServerPort},
                                      const DiscoveryOptions& options = {});
+struct MasterDirectoryResult {
+    std::vector<Endpoint> servers;
+    std::string warning;
+};
+MasterDirectoryResult discoverCommunityServers(const Endpoint& primary, const Endpoint& openSpy,
+                                              const DiscoveryOptions& options = {});
 ServerInfo queryServer(const Endpoint& query, const DiscoveryOptions& options = {});
 
 // Pure protocol helpers used by boundary/fixture tests. The public game key is

@@ -7,6 +7,8 @@ namespace bf {
 inline bool originalAiHostedPrimaryWeaponSupported(const VehicleWeaponDefinition& gun){
     return gun.magazineType==0&&!gun.projectile.empty();
 }
+class AiFireWeapon;
+bool originalAiHostedVirtualHandWeaponSupported(const AiFireWeapon&);
 class JeepLiveWorld;
 class AiServerPlacedSpawnWorld;
 class VehicleCollisionGraph;

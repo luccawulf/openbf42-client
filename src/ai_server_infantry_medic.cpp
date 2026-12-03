@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "ai_server_spawn_behaviors.hpp"
 #include "ai_infantry_special.hpp"
+#include "ai_server_infantry_frame.hpp"
 #include "ai_cover_selection.hpp"
 #include "ai_infantry_encounter_sight.hpp"
 #include "ai_server_vehicle_positions.hpp"
@@ -141,6 +142,7 @@ std::shared_ptr<AiDecisionBehavior> AiServerSpawnBehaviorCatalog::onFootMedic(
             },[this,&bot]{actorMain_->collision().projectiles().remove(bot.id());}});
     };
     AiMedicPlanServices p;
+    if(world.virtualInfantryShot)p.supportsVirtualWeapon=originalAiHostedVirtualHandWeaponSupported;
     p.targetUsesVirtualFire=[this,views](uint32_t h){
         const auto* view=views->resolve(h);
         if(!view)return false;
