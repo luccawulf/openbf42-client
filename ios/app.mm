@@ -3,6 +3,8 @@
 // renderer, plays it with a game controller and logs frame rate and memory.
 // Including viewer.mm compiles its Renderer; its AppKit half is guarded out.
 #include "../src/viewer.mm"
+#import "desktop_input_reader.h"
+#include "play_input.hpp"
 #import <AVFoundation/AVFoundation.h>
 #import <GameController/GameController.h>
 #import <QuartzCore/QuartzCore.h>
@@ -83,6 +85,8 @@ static std::filesystem::path gameDataPath(){
 - (void)touchesBegan:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
     (void)event;Renderer* r=self.renderer;
     if(!r||!r->spawnMenu.visible)return;
+    // While the pointer is locked, the mouse button is already handled as raw input.
+    if(touches.anyObject.type==UITouchTypeIndirectPointer&&self.window.windowScene.pointerLockState.isLocked)return;
     const auto point=[self menuPointForTouch:touches.anyObject];
     try{[r menuClick:point button:1];}
     catch(const std::exception& e){std::cerr<<"Menu click failed: "<<e.what()<<std::endl;}
@@ -112,6 +116,9 @@ static std::filesystem::path gameDataPath(){
     std::set<std::string> held;
     float resolution;
     NSString* shownDetail;
+    DesktopInputReader* input;
+    BOOL pointerReleased; // Escape gives the mouse back to iPadOS and takes it again.
+    unsigned windowMoves;
 }
 - (BOOL)prefersStatusBarHidden { return YES; }
 - (BOOL)prefersHomeIndicatorAutoHidden { return YES; }
@@ -139,6 +146,8 @@ static std::filesystem::path gameDataPath(){
     gameView.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
     gameView.paused=YES;gameView.enableSetNeedsDisplay=NO;gameView.autoResizeDrawable=NO;gameView.hidden=YES;
     [self.view addSubview:gameView];
+    [gameView addGestureRecognizer:[[UIHoverGestureRecognizer alloc] initWithTarget:self action:@selector(hover:)]];
+    input=[DesktopInputReader new];[input start];
     stats=[self labelWithText:@""];stats.font=[UIFont monospacedDigitSystemFontOfSize:13 weight:UIFontWeightMedium];
     stats.textColor=UIColor.yellowColor;stats.backgroundColor=[UIColor colorWithWhite:0 alpha:.55];
     stats.translatesAutoresizingMaskIntoConstraints=NO;[self.view addSubview:stats];
@@ -248,6 +257,7 @@ static std::filesystem::path gameDataPath(){
 }
 - (void)present:(Renderer*)next {
     renderer=next;gameView.renderer=next;
+    [input clear];[self setNeedsUpdateOfPrefersPointerLocked];
     gameView.device=next->device;
     gameView.colorPixelFormat=clientColorFormat;gameView.depthStencilPixelFormat=MTLPixelFormatDepth32Float;
     gameView.clearColor=MTLClearColorMake(.55,.70,.78,1);gameView.sampleCount=next->worldSamples;
@@ -269,59 +279,95 @@ static std::filesystem::path gameDataPath(){
 }
 - (void)viewDidLayoutSubviews { [super viewDidLayoutSubviews];if(renderer)[self sizeDrawable]; }
 - (void)setActiveState:(BOOL)active {
-    link.paused=!active;
+    link.paused=!active;[input clear];
     if(!renderer)return;
     renderer->focused=active;renderer->previous=std::chrono::steady_clock::now();lastTick=CACurrentMediaTime();
-    renderer->keys.clear();renderer->primaryMouseHeld=renderer->alternateMouseHeld=false;held.clear();
+    renderer->keys.clear();renderer->radioKeys.clear();renderer->primaryMouseHeld=renderer->alternateMouseHeld=false;held.clear();
 }
 // Returns true only on the frame the button goes down.
 - (bool)pressed:(const char*)name button:(GCControllerButtonInput*)button {
     if(!button.pressed){held.erase(name);return false;}
     return held.insert(name).second;
 }
-- (void)key:(unsigned short)code down:(bool)down {
-    if(down)renderer->keys.insert(code);else renderer->keys.erase(code);
+- (BOOL)pointerLocked { return self.view.window.windowScene.pointerLockState.isLocked; }
+// An iPhone may have no system pointer to lock, so raw movement drives the menu there.
+- (BOOL)rawMenuPointer { return [self pointerLocked]||UIDevice.currentDevice.userInterfaceIdiom==UIUserInterfaceIdiomPhone; }
+- (BOOL)prefersPointerLocked { return renderer!=nil&&!pointerReleased; }
+- (void)hover:(UIHoverGestureRecognizer*)gesture {
+    if(!renderer||!renderer->spawnMenu.visible||[self rawMenuPointer])return;
+    const CGPoint p=[gesture locationInView:gameView];
+    const bf::UiViewport ui(gameView.bounds.size.width,gameView.bounds.size.height);
+    renderer->menuMouse=ui.unproject({float(p.x),float(p.y)});
 }
-- (void)pollController:(double)dt {
+- (void)pollInput:(double)dt {
+    Renderer* r=renderer;
+    const bf::ios::DesktopFrame desktop=[input takeFrame];
+    windowMoves+=desktop.moves;
     GCExtendedGamepad* pad=GCController.current.extendedGamepad;
     if(!pad)for(GCController* controller in GCController.controllers)if((pad=controller.extendedGamepad))break;
-    Renderer* r=renderer;const bool menu=r->spawnMenu.visible;
-    r->menuPointerVisible=menu&&pad!=nil;r->mouseCaptured=!menu;
-    if(!pad||!r->jeepWorld)return;
-    const float lx=pad.leftThumbstick.xAxis.value,ly=pad.leftThumbstick.yAxis.value;
-    const float rx=pad.rightThumbstick.xAxis.value,ry=pad.rightThumbstick.yAxis.value;
-    const bool a=[self pressed:"a" button:pad.buttonA],x=[self pressed:"x" button:pad.buttonX];
-    const bool up=[self pressed:"up" button:pad.dpad.up],down=[self pressed:"down" button:pad.dpad.down];
-    const bool right=[self pressed:"right" button:pad.dpad.right];
-    const bool previousItem=[self pressed:"lb" button:pad.leftShoulder],nextItem=[self pressed:"rb" button:pad.rightShoulder];
-    const bool stick=[self pressed:"r3" button:pad.rightThumbstickButton];
-    if([self pressed:"menu" button:pad.buttonMenu])[r menuEnter];
+    const bool menu=r->spawnMenu.visible,raw=[self rawMenuPointer]&&input.mouseConnected;
+    r->menuPointerVisible=menu&&(pad!=nil||raw);r->mouseCaptured=!menu;
+    if(!r->jeepWorld)return;
+    bf::ios::PadFrame padFrame;float lookX=0,lookY=0;
+    bool a=false,x=false,up=false,down=false,right=false,previousItem=false,nextItem=false,stick=false,padMenu=false,padScores=false;
+    if(pad){
+        padFrame={true,pad.leftThumbstick.xAxis.value,pad.leftThumbstick.yAxis.value,bool(pad.buttonB.pressed),bool(pad.buttonY.pressed),
+            bool(pad.dpad.left.pressed),pad.rightTrigger.value>.3f,pad.leftTrigger.value>.3f};
+        a=[self pressed:"a" button:pad.buttonA];x=[self pressed:"x" button:pad.buttonX];
+        up=[self pressed:"up" button:pad.dpad.up];down=[self pressed:"down" button:pad.dpad.down];
+        right=[self pressed:"right" button:pad.dpad.right];
+        previousItem=[self pressed:"lb" button:pad.leftShoulder];nextItem=[self pressed:"rb" button:pad.rightShoulder];
+        stick=[self pressed:"r3" button:pad.rightThumbstickButton];
+        padMenu=[self pressed:"menu" button:pad.buttonMenu];padScores=pad.buttonOptions.pressed;
+        auto curve=[](float v){return v*std::fabs(v);};
+        lookX=curve(pad.rightThumbstick.xAxis.value)*float(dt)*900;lookY=-curve(pad.rightThumbstick.yAxis.value)*float(dt)*700;
+    }else held.clear();
+    const bool driving=r->jeepWorld->driving();
+    bool enter=padMenu,jump=a,reload=x,prone=down,parachute=up,fullMap=right,zoomMap=false,camera=stick;int seat=0;
+    for(const unsigned short code:desktop.pressed)switch(code){
+        case 36:enter=true;break;
+        case 49:jump=true;break;
+        case 6:prone=true;break;
+        case 15:reload=true;break;
+        case 46:fullMap=true;break;
+        case 45:zoomMap=true;break;
+        case 8:camera=true;break;
+        case 53:pointerReleased=!pointerReleased;[self setNeedsUpdateOfPrefersPointerLocked];break;
+        default:{
+            const auto digit=bf::ios::digitAction(code,driving);
+            if(digit.seat)seat=seat?std::min(seat,digit.seat):digit.seat;
+            parachute|=digit.parachute;
+        }
+    }
+    r->radioKeys=bf::ios::radioHeld(desktop);
     const auto* game=r->jeepWorld->conquestState();
-    r->scoreboardHeld=pad.buttonOptions.pressed&&game&&game->playing();
+    r->scoreboardHeld=(padScores||desktop.held.count(48))&&game&&game->playing();
+    if(enter)[r menuEnter];
     if(menu){
-        // 800x600 menu canvas: move the game's own pointer, then click with A.
-        if(r->menuMouse.x<0||r->menuMouse.y<0)r->menuMouse={400,300};
-        r->menuMouse.x=std::clamp(r->menuMouse.x+lx*std::fabs(lx)*float(dt)*700,0.f,799.f);
-        r->menuMouse.y=std::clamp(r->menuMouse.y-ly*std::fabs(ly)*float(dt)*700,0.f,599.f);
-        if(a)[r menuClick:r->menuMouse button:1];
+        // 800x600 menu canvas: move the game's own pointer, then click with A or the left button.
+        if((pad||raw)&&(r->menuMouse.x<0||r->menuMouse.y<0))r->menuMouse={400,300};
+        if(pad||raw){
+            const float mx=raw?desktop.mouseX:0,my=raw?desktop.mouseY:0;
+            r->menuMouse.x=std::clamp(r->menuMouse.x+mx+padFrame.moveX*std::fabs(padFrame.moveX)*float(dt)*700,0.f,799.f);
+            r->menuMouse.y=std::clamp(r->menuMouse.y+my-padFrame.moveY*std::fabs(padFrame.moveY)*float(dt)*700,0.f,599.f);
+        }
+        if(a||(raw&&desktop.leftPressed))[r menuClick:r->menuMouse button:1];
         return;
     }
-    // Mac virtual-key codes, as the renderer's keyboard path expects.
-    [self key:13 down:ly>.35f];[self key:1 down:ly<-.35f];[self key:2 down:lx>.35f];[self key:0 down:lx<-.35f];
-    [self key:59 down:pad.buttonB.pressed];      // crouch
-    [self key:14 down:pad.buttonY.pressed];      // enter or leave a vehicle
-    [self key:5 down:pad.dpad.left.pressed];     // pick up a kit
-    auto curve=[](float v){return v*std::fabs(v);};
-    r->pendingControls.mouseX+=curve(rx)*float(dt)*900;r->pendingControls.mouseY-=curve(ry)*float(dt)*700;
-    r->primaryMouseHeld=pad.rightTrigger.value>.3f;r->alternateMouseHeld=pad.leftTrigger.value>.3f;
-    if(a)r->pendingControls.jump=true;
-    if(x)r->pendingReload=true;
-    if(up)r->pendingControls.parachute=true;
-    if(down)r->pendingControls.prone=true;
-    if(right)r->gameplayMap.toggleFullscreen();
-    if(nextItem)r->pendingItemScroll=1;
-    if(previousItem)r->pendingItemScroll=-1;
-    if(stick&&r->jeepWorld->driving())r->jeepWorld->selectCamera(bf::VehicleCameraCommand::Cycle);
+    const auto map=r->jeepWorld->occupiedControlMap();
+    const auto play=bf::ios::mergeHeld(desktop,padFrame,map&&*map==bf::VehicleControlMap::Air);
+    r->keys=play.keys;r->primaryMouseHeld=play.fire;r->alternateMouseHeld=play.altFire;
+    r->pendingControls.mouseX+=lookX+desktop.mouseX;r->pendingControls.mouseY+=lookY+desktop.mouseY;
+    if(jump)r->pendingControls.jump=true;
+    if(reload)r->pendingReload=true;
+    if(parachute)r->pendingControls.parachute=true;
+    if(prone)r->pendingControls.prone=true;
+    if(seat)r->pendingSeat=r->pendingSeat?std::min(r->pendingSeat,seat):seat;
+    if(fullMap)r->gameplayMap.toggleFullscreen();
+    if(zoomMap)r->gameplayMap.toggleZoom();
+    if(nextItem||desktop.wheel<0)r->pendingItemScroll=1;
+    if(previousItem||desktop.wheel>0)r->pendingItemScroll=-1;
+    if(camera&&driving)r->jeepWorld->selectCamera(bf::VehicleCameraCommand::Cycle);
 }
 - (void)stopWith:(NSString*)message {
     [link invalidate];link=nil;
@@ -333,7 +379,7 @@ static std::filesystem::path gameDataPath(){
     const CFTimeInterval now=CACurrentMediaTime();const double dt=std::min(.1,now-lastTick);
     windowWorst=std::max(windowWorst,now-lastTick);lastTick=now;
     try{
-        [self pollController:dt];
+        [self pollInput:dt];
         [gameView draw];
     }catch(const std::exception& e){[self stopWith:[NSString stringWithUTF8String:e.what()]?:@"Unknown error"];return;}
     windowBusy+=CACurrentMediaTime()-now;++windowFrames;
@@ -347,10 +393,12 @@ static std::filesystem::path gameDataPath(){
         megabytes(os_proc_available_memory()),gameView.drawableSize.width,gameView.drawableSize.height];
     const std::string problem=renderer->previewProblem;
     NSString* detail=problem.empty()?(self.view.window.subtitle?:@""):[NSString stringWithUTF8String:problem.c_str()];
-    stats.text=[NSString stringWithFormat:@" %@ %@%@",line,detail.length?@"\n ":@"",detail];
+    NSString* devices=[NSString stringWithFormat:@"keyboard %@  mouse %@  pointer %@  mouse %.0f moves/s",input.keyboardConnected?@"yes":@"no",
+        input.mouseConnected?@"yes":@"no",[self pointerLocked]?@"locked":@"free",windowMoves/elapsed];
+    stats.text=[NSString stringWithFormat:@" %@ \n %@%@%@",line,devices,detail.length?@"\n ":@"",detail];
     if(detail.length&&![detail isEqualToString:shownDetail?:@""]){shownDetail=detail;std::cout<<"[status] "<<detail.UTF8String<<std::endl;}
-    std::cout<<"[frame] "<<line.UTF8String<<std::endl;
-    windowFrames=0;windowBusy=windowWorst=0;windowStart=now;
+    std::cout<<"[frame] "<<line.UTF8String<<std::endl<<"[input] "<<devices.UTF8String<<std::endl;
+    windowMoves=0;windowFrames=0;windowBusy=windowWorst=0;windowStart=now;
 }
 - (void)didReceiveMemoryWarning { [super didReceiveMemoryWarning];logMemory("iOS LOW-MEMORY WARNING"); }
 @end

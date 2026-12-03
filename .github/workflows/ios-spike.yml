@@ -41,12 +41,12 @@ jobs:
           restore-keys: ${{ env.ENGINE_KEY }}-
       - name: Keep restored objects newer than the checked-out sources
         run: git ls-files -z | xargs -0 touch -t 202001010000
-      # The key ignores viewer.mm and app.mm, so the shell is always compiled fresh.
+      # The key ignores viewer.mm and most of ios/, so the shell is always compiled fresh.
       - name: Compile the iOS app shell
         run: |
           set -o pipefail
-          rm -f build/ios/app.o
-          make -f ios/Makefile build/ios/app.o 2>&1 | tee app.log
+          rm -f build/ios/app.o build/ios/desktop_input_reader.o
+          make -f ios/Makefile build/ios/desktop_input_reader.o build/ios/app.o 2>&1 | tee app.log
       - name: Compile the engine
         timeout-minutes: 45
         run: |
