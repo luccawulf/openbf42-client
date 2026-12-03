@@ -109,7 +109,30 @@ static void shadingStaysInRange(){
     CHECK(down.w<.5f); // looking down into shallow water away from the surf, the sand shows through
     const auto clear=waterShade(hue,tint,tint,5,3,.2f,1,20,waterVec2(3,4),waterVec3(0,1,0),.01f,0,waterVec2(.6f,.8f),1,sun,
         waterVec3(1,1,1),waterVec3(.8f,.8f,.8f),waterVec3(.4f,.4f,.4f),waterVec3(.7f,.7f,.7f),waterVec3(.5f,.6f,.8f));
-    CHECK(clear.w>.3f); // a metre deep, even on a map whose water stays clear to 3 m, the water's colour shows
+    CHECK(clear.w>.37f); // a metre deep, even on a map whose water stays clear to 3 m, the water's colour shows
+}
+static void wavesComeFromOneSum(){ // height and slope from the same phases, as the shader works them out once
+    for(int i=0;i<30;++i){
+        const auto p=waterVec2(i*5.3f,i*-2.2f);const auto w=waterSurfaceWaves(p,i*.4f,wind,.01f,.8f);
+        CHECK(near(w.x,waterSurfaceHeight(p,i*.4f,wind,.01f,.8f)));
+        const auto s=waterSurfaceSlope(p,i*.4f,wind,.01f,.8f);CHECK(near(w.y,s.x));CHECK(near(w.z,s.y));
+    }
+}
+static void distantFoamDoesNotFlicker(){ // seen from far out, the foam's pattern evens out
+    const auto hue=waterVec3(.29f,.34f,.32f),tint=waterVec3(.9f,.9f,.9f),sun=normalize(waterVec3(.3f,.7f,.5f));
+    float low=1,high=0;
+    for(int i=0;i<40;++i){
+        const auto c=waterShade(hue,tint,tint,5,1.5f,.2f,.3f,1,waterVec2(i*.9f,i*1.3f),normalize(waterVec3(.2f,.05f,1)),40,0,
+            waterVec2(.6f,.8f),1,sun,waterVec3(1,1,1),waterVec3(.8f,.8f,.8f),waterVec3(.4f,.4f,.4f),waterVec3(.7f,.7f,.7f),waterVec3(.5f,.6f,.8f));
+        low=std::min(low,c.w);high=std::max(high,c.w);
+    }
+    CHECK(high-low<.2f);
+}
+static void aboveDryGroundTheMapDecides(){ // a map whose water fades out at the edge keeps doing so
+    const auto hue=waterVec3(.29f,.34f,.32f),tint=waterVec3(.9f,.9f,.9f),sun=normalize(waterVec3(.3f,.7f,.5f));
+    const auto c=waterShade(hue,tint,tint,5,1.5f,0,-.5f,0,waterVec2(3,4),normalize(waterVec3(0,.1f,1)),.01f,0,waterVec2(.6f,.8f),1,sun,
+        waterVec3(1,1,1),waterVec3(.8f,.8f,.8f),waterVec3(.4f,.4f,.4f),waterVec3(.7f,.7f,.7f),waterVec3(.5f,.6f,.8f));
+    CHECK(c.w<.05f);
 }
 int main(){
 #define RUN(test) current=#test;test()
@@ -126,5 +149,8 @@ int main(){
     RUN(eachMapKeepsItsPalette);
     RUN(seeThroughAsTheMapSays);
     RUN(shadingStaysInRange);
-    std::cout<<"13 water tests passed"<<std::endl;
+    RUN(wavesComeFromOneSum);
+    RUN(distantFoamDoesNotFlicker);
+    RUN(aboveDryGroundTheMapDecides);
+    std::cout<<"16 water tests passed"<<std::endl;
 }

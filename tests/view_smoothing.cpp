@@ -76,7 +76,15 @@ static void aStandingCameraOnlyAims(){
     CHECK(near(aimed.position[0],0));CHECK(near(aimed.position[2],-10));
     const float fx=aimed.rotation[6],fy=aimed.rotation[7],fz=aimed.rotation[8],l=std::sqrt(1+4+100.f);
     CHECK(near(fx,1/l));CHECK(near(fy,-2/l));CHECK(near(fz,10/l));
-    CHECK(std::fabs(aimed.rotation[1])<.02f); // its right side stays almost level: no roll from the vehicle
+    CHECK(std::fabs(aimed.rotation[1])<1e-5f); // its right side stays level: no roll at all
+}
+static void aStandingCameraStaysLevelWhileTheVehicleClimbs(){ // the shown vehicle is above and to the side: still no roll
+    const auto camera=lookingAt({0,2,-10},{0,0,0});const auto aimed=aimAtShown(camera,{0,0,0},{6,5,3},false);
+    CHECK(std::fabs(aimed.rotation[1])<1e-5f);CHECK(aimed.rotation[4]>0); // level, and not upside down
+}
+static void aCameraRightAboveTheVehicleKeepsItsAim(){ // straight down has no level heading: keep the old one
+    const auto camera=lookingAt({0,2,-10},{0,0,0});const auto aimed=aimAtShown(camera,{0,0,0},{0,-50,-10},false);
+    for(int i=0;i<9;++i)CHECK(near(aimed.rotation[i],camera.rotation[i]));
 }
 int main(){
 #define RUN(test) current=#test;test()
@@ -92,5 +100,7 @@ int main(){
     RUN(aStandingCameraTurnsToTheShownVehicle);
     RUN(aChaseCameraTravelsWithoutTurning);
     RUN(aStandingCameraOnlyAims);
-    std::cout<<"12 view tests passed"<<std::endl;
+    RUN(aStandingCameraStaysLevelWhileTheVehicleClimbs);
+    RUN(aCameraRightAboveTheVehicleKeepsItsAim);
+    std::cout<<"14 view tests passed"<<std::endl;
 }
