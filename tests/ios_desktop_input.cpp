@@ -115,6 +115,36 @@ static void clearForgetsHalfFinishedKeys(){
     CHECK(!router.gameUp(0x1A));CHECK(router.gameDown(0x04,false));
 }
 
+// A slow frame can deliver a key's down and up before UIKit's press for it.
+static void aLatePressAfterAHitchNeitherTypesNorLosesTheNextKey(){
+    KeyRouter router;
+    CHECK(router.gameDown(0x0E,false));CHECK(router.gameUp(0x0E)); // K opened chat
+    CHECK(!router.textDown(0x0E,true));                            // its own press arrives late
+    CHECK(router.gameDown(0x0E,false));CHECK(router.gameUp(0x0E));
+}
+static void aShortTapStaysDownForOneSimulationStep(){
+    TapKeeper taps;taps.down(14,10.0);
+    CHECK(!taps.up(14,10.005));CHECK(taps.due(10.01).empty());     // too soon
+    CHECK(taps.due(10.04)==(std::vector<unsigned short>{14}));CHECK(taps.due(11).empty());
+    taps.down(14,20.0);CHECK(taps.up(14,20.5));                    // a long press ends at once
+}
+static void pressingAgainFinishesTheEarlierTapFirst(){
+    TapKeeper taps;taps.down(14,1.0);CHECK(!taps.up(14,1.001));
+    CHECK(taps.down(14,1.01));CHECK(taps.due(1.02).empty());       // the caller sends the old "up" first
+    CHECK(taps.up(14,1.2));
+}
+static void menuButtonTapsAndHolds(){
+    TapOrHold button;using R=TapOrHold::Result;
+    CHECK(button.update(true,0)==R::None);CHECK(button.update(true,.2)==R::None);CHECK(button.update(false,.3)==R::Tap);
+    CHECK(button.update(true,1)==R::None);CHECK(button.update(true,1.7)==R::Hold);
+    CHECK(button.update(true,2)==R::None);CHECK(button.update(false,2.1)==R::None);
+}
+static void smallLookStepsAddUpOnline(){
+    WholeSteps steps;float x=0,y=0;
+    for(int i=0;i<10;++i){const auto [dx,dy]=steps.take(.3f,-.25f);CHECK(dx==std::trunc(dx)&&dy==std::trunc(dy));x+=dx;y+=dy;}
+    CHECK(x==3||x==2);CHECK(y==-2);
+}
+
 int main(){
 #define RUN(test) current=#test;test()
     RUN(clearReleasesButtonsAndDropsPendingMovement);
@@ -124,6 +154,11 @@ int main(){
     RUN(aTypedKeyDoesNotAlsoReachTheGame);
     RUN(textKeysAreIgnoredWhilePlaying);
     RUN(clearForgetsHalfFinishedKeys);
+    RUN(aLatePressAfterAHitchNeitherTypesNorLosesTheNextKey);
+    RUN(aShortTapStaysDownForOneSimulationStep);
+    RUN(pressingAgainFinishesTheEarlierTapFirst);
+    RUN(menuButtonTapsAndHolds);
+    RUN(smallLookStepsAddUpOnline);
     RUN(aKeyStaysDownUntilEverySourceLetsGo);
     RUN(repeatedPressesFromOneSourceCountOnce);
     RUN(releasingASourceOnlyLiftsKeysNobodyElseHolds);
@@ -133,5 +168,5 @@ int main(){
     RUN(addsUpSmallMouseMovement);
     RUN(turnsWheelFractionsIntoWholeNotches);
     RUN(doesNotMissAQuickClick);
-    std::cout<<"16 input tests passed"<<std::endl;
+    std::cout<<"21 input tests passed"<<std::endl;
 }

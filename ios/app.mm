@@ -77,8 +77,10 @@ static std::filesystem::path gameDataPath(){
 - (void)sendButton:(int)button down:(BOOL)down;
 - (void)sendWheel:(int)notches;
 - (void)sendLook:(CGVector)delta dragging:(BOOL)dragging;
+- (void)suspendSound;
+- (void)resumeSound;
 @end
-@implementation GameView { int waitDepth;CFTimeInterval lastClick;CGPoint lastClickPoint;NSInteger clicks; }
+@implementation GameView { int waitDepth;CFTimeInterval lastClick;CGPoint lastClickPoint;NSInteger clicks;bf::ios::WholeSteps onlineSteps;int resumeTrack; }
 // MTKView blocks here when no drawable is free. The depth guard avoids counting nested calls twice.
 - (MTLRenderPassDescriptor*)currentRenderPassDescriptor {
     const CFTimeInterval from=CACurrentMediaTime();++waitDepth;
@@ -119,6 +121,7 @@ static std::filesystem::path gameDataPath(){
     [self placePointer:CGPointMake(openbf42PointerLocation.x+delta.dx,openbf42PointerLocation.y-delta.dy) dragging:dragging];
 }
 - (void)sendLook:(CGVector)delta dragging:(BOOL)dragging {
+    if(self.renderer->remoteWorld){const auto [x,y]=onlineSteps.take(float(delta.dx),float(delta.dy));delta=CGVectorMake(x,y);if(x==0&&y==0)return;}
     OpenBF42Event* event=[self pointerEvent:NSEventTypeMouseMoved];event.deltaX=delta.dx;event.deltaY=delta.dy;
     [self deliver:event with:^{if(dragging)[self mouseDragged:event];else [self mouseMoved:event];}];
 }
@@ -135,6 +138,23 @@ static std::filesystem::path gameDataPath(){
 - (void)sendWheel:(int)notches {
     OpenBF42Event* event=[self pointerEvent:0];event.scrollingDeltaY=notches;
     [self deliver:event with:^{[self scrollWheel:event];}];
+}
+// iOS stops audio when the app leaves the screen, so stop cleanly and start again on return.
+- (void)suspendSound {
+    Renderer* world=self.renderer->frontBackdrop?self.renderer->frontBackdrop:self.renderer;
+    if(world->vehicleAudio)try{world->vehicleAudio->enable(false);}catch(const std::exception& e){std::cerr<<"Audio pause: "<<e.what()<<std::endl;}
+    resumeTrack=0;
+    if(frontMusic){
+        for(int track=1;track<=7;++track)if(frontMusic->playing(static_cast<bf::FrontMusicTrack>(track)))resumeTrack=track;
+        frontMusic->stop();
+    }
+}
+- (void)resumeSound {
+    NSError* error=nil;if(![AVAudioSession.sharedInstance setActive:YES error:&error])std::cerr<<"Audio session: "<<error.localizedDescription.UTF8String<<std::endl;
+    if(!frontMusic||!resumeTrack)return;
+    const auto track=static_cast<bf::FrontMusicTrack>(resumeTrack);resumeTrack=0;
+    if(track==bf::FrontMusicTrack::Level){if(!self.renderer->levelMusic.empty())frontMusic->playLevel(self.renderer->levelMusic);}
+    else [self playFrontMusic:track];
 }
 @end
 
@@ -160,6 +180,9 @@ static std::filesystem::path gameDataPath(){
     std::set<std::string> padHeld;
     std::set<unsigned short> padDown;
     bool mouseLeft,mouseRight,padFire,padAltFire,inTick,importing,touchDown;
+    bf::ios::TapKeeper taps;
+    bf::ios::TapOrHold menuButton;
+    bool modal;
     NSUInteger modifiers;
     CFTimeInterval lastTick,lastPoll,windowStart;
     unsigned windowFrames,windowMoves;
@@ -205,7 +228,8 @@ static std::filesystem::path gameDataPath(){
     status=[self labelWithText:@"" size:15];
     playButton=[self buttonWithTitle:@"Play" size:26 action:@selector(play)];
     addButton=[self buttonWithTitle:@"Add game files or a mod…" size:17 action:@selector(pickFolder)];
-    UIStackView* stack=[[UIStackView alloc] initWithArrangedSubviews:@[[self labelWithText:@"OpenBF42" size:28],status,playButton,addButton,
+    UIButton* keysButton=[self buttonWithTitle:@"Multiplayer CD keys…" size:17 action:@selector(editKeys)];
+    UIStackView* stack=[[UIStackView alloc] initWithArrangedSubviews:@[[self labelWithText:@"OpenBF42" size:28],status,playButton,addButton,keysButton,
         graphicsChoice,resolutionChoice,statsChoice,
         [self labelWithText:@"Works with a keyboard and mouse or a game controller. Unofficial fan project, not affiliated with EA. Uses your own game files." size:12]]];
     stack.axis=UILayoutConstraintAxisVertical;stack.spacing=12;stack.translatesAutoresizingMaskIntoConstraints=NO;
@@ -244,6 +268,28 @@ static std::filesystem::path gameDataPath(){
     }catch(const std::exception& e){message=[NSString stringWithFormat:@"The game files could not be read: %s",e.what()];}
     status.text=message;playButton.enabled=ready&&!importing;addButton.enabled=!importing;
     std::cout<<message.UTF8String<<std::endl;
+}
+// The same three fields as the Mac client's prompt. A blank field keeps its saved key.
+- (void)editKeys {
+    NSAlert* alert=[NSAlert new];alert.messageText=@"Multiplayer CD keys";
+    alert.informativeText=@"Saved only on this device. Hyphens and spaces are fine. Leave a field blank to keep its saved key.";
+    [alert addButtonWithTitle:@"Save"];[alert addButtonWithTitle:@"Cancel"];
+    UIView* fields=[UIView new];NSMutableArray<NSSecureTextField*>* inputs=[NSMutableArray new];
+    for(NSString* label in @[@"Battlefield 1942",@"Road to Rome (optional)",@"Secret Weapons of WWII (optional)"]){
+        NSSecureTextField* field=[[NSSecureTextField alloc] initWithFrame:CGRectZero];field.placeholderString=label;[inputs addObject:field];[fields addSubview:field];
+    }
+    alert.accessoryView=fields;
+    [alert beginSheetModalForWindow:self.view.window completionHandler:^(NSModalResponse response){
+        if(response!=NSAlertFirstButtonReturn)return;
+        std::array<std::string,3> keys;bool valid=true,any=false;int32_t problem=0;
+        for(size_t i=0;i<3;++i){
+            const std::string typed=inputs[i].stringValue.UTF8String;inputs[i].stringValue=@"";
+            if(!typed.empty()){any=true;valid&=bf::normalizeGameKey(typed,keys[i]);}
+        }
+        if(any&&valid)valid=bf::saveGameKeys({keys[0],keys[1],keys[2]},problem);
+        for(auto& key:keys)bf::eraseCredentialText(key);
+        self->status.text=!any?@"No CD keys were changed.":valid?@"CD keys saved.":problem?@"The CD keys could not be saved.":@"A CD key has characters that are not letters or numbers.";
+    }];
 }
 - (void)pickFolder {
     UIDocumentPickerViewController* picker=[[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeFolder]];
@@ -297,7 +343,7 @@ static std::filesystem::path gameDataPath(){
         lastTick=lastPoll=windowStart=CACurrentMediaTime();
         [link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
         UIApplication.sharedApplication.idleTimerDisabled=YES;
-        [self becomeFirstResponder];[self setNeedsUpdateOfPrefersPointerLocked];logMemory("menu ready");
+        [input clearMouse];[self becomeFirstResponder];[self setNeedsUpdateOfPrefersPointerLocked];logMemory("menu ready");
     }catch(const std::exception& e){
         [gameView removeFromSuperview];gameView=nil;setupView.hidden=NO;[self refreshStatus];
         status.text=[NSString stringWithFormat:@"The game could not start: %s",e.what()];std::cerr<<"Start failed: "<<e.what()<<std::endl;
@@ -313,14 +359,21 @@ static std::filesystem::path gameDataPath(){
 #pragma mark Keyboard
 
 - (void)keyboard:(long)usage down:(BOOL)down {
-    if(!link)return;
+    if(!link||modal)return;
     __weak GameViewController* weakSelf=self;
     pending.push_back([weakSelf,usage,down]{[weakSelf gameKey:usage down:down];});
 }
 - (void)gameKey:(long)usage down:(BOOL)down {
     const auto code=bf::ios::macKeyFromHid(usage);
-    if(!down){if(router.gameUp(usage)&&code&&held.release(0,*code))[self key:*code down:NO];return;}
-    if(router.gameDown(usage,[gameView wantsText])&&code&&held.press(0,*code))[self key:*code down:YES];
+    if(!down){if(router.gameUp(usage)&&code)[self hold:*code source:0 down:NO];return;}
+    if(router.gameDown(usage,[gameView wantsText])&&code)[self hold:*code source:0 down:YES];
+}
+// Keys and mouse buttons (1000 and up) from any source, down with the first and up with the last.
+- (void)send:(unsigned short)code down:(BOOL)down { if(code>=1000)[gameView sendButton:code-1000 down:down];else [self key:code down:down]; }
+- (void)hold:(unsigned short)code source:(int)source down:(BOOL)down {
+    const double now=CACurrentMediaTime();
+    if(down){if(held.press(source,code)){if(taps.down(code,now))[self send:code down:NO];[self send:code down:YES];}}
+    else if(held.release(source,code)&&taps.up(code,now))[self send:code down:NO];
 }
 static NSUInteger modifierFor(unsigned short code){
     switch(code){case 56:case 60:return NSEventModifierFlagShift;case 59:case 62:return NSEventModifierFlagControl;
@@ -340,7 +393,7 @@ static NSUInteger modifierFor(unsigned short code){
 - (void)pressesBegan:(NSSet<UIPress*>*)presses withEvent:(UIPressesEvent*)event {
     BOOL unhandled=NO;
     for(UIPress* press in presses){
-        UIKey* key=press.key;if(!key||!link){unhandled=YES;continue;}
+        UIKey* key=press.key;if(!key||!link||modal){unhandled=YES;continue;}
         const long usage=long(key.keyCode);NSUInteger flags=0;
         if(key.modifierFlags&UIKeyModifierCommand)flags|=NSEventModifierFlagCommand;
         if(key.modifierFlags&UIKeyModifierShift)flags|=NSEventModifierFlagShift;
@@ -371,10 +424,10 @@ static NSUInteger modifierFor(unsigned short code){
 - (void)menuTouch:(CGPoint)point phase:(UITouchPhase)phase {
     if(phase==UITouchPhaseBegan){
         if(![gameView wantsPointer])return;
-        touchDown=true;[gameView placePointer:point dragging:NO];[gameView sendButton:0 down:YES];
+        touchDown=true;[gameView placePointer:point dragging:NO];[self button:0 source:2 down:YES];
     }else if(touchDown){
         if(phase==UITouchPhaseMoved){[gameView placePointer:point dragging:YES];return;}
-        touchDown=false;[gameView sendButton:0 down:NO];
+        touchDown=false;[self button:0 source:2 down:NO];
     }
 }
 - (void)touchesBegan:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event { (void)event;[self touch:touches.anyObject phase:UITouchPhaseBegan]; }
@@ -382,10 +435,7 @@ static NSUInteger modifierFor(unsigned short code){
 - (void)touchesEnded:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event { (void)event;[self touch:touches.anyObject phase:UITouchPhaseEnded]; }
 - (void)touchesCancelled:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event { (void)event;[self touch:touches.anyObject phase:UITouchPhaseCancelled]; }
 
-- (void)button:(int)button source:(int)source down:(BOOL)down {
-    const unsigned short code=(unsigned short)(1000+button);
-    if(down?held.press(source,code):held.release(source,code))[gameView sendButton:button down:down];
-}
+- (void)button:(int)button source:(int)source down:(BOOL)down { [self hold:(unsigned short)(1000+button) source:source down:down]; }
 - (void)look:(CGVector)delta {
     if(delta.dx==0&&delta.dy==0)return;
     const BOOL dragging=mouseLeft||padFire||touchDown;
@@ -411,16 +461,19 @@ static NSUInteger modifierFor(unsigned short code){
     if(!frame.right&&mouseRight){mouseRight=false;[self button:1 source:0 down:NO];}
     for(int i=0;i<std::min(5,std::abs(frame.wheel));++i)[gameView sendWheel:frame.wheel>0?1:-1];
 }
-- (void)tapKey:(unsigned short)code { if(held.press(1,code))[self key:code down:YES];if(held.release(1,code))[self key:code down:NO]; }
+- (void)tapKey:(unsigned short)code { [self hold:code source:1 down:YES];[self hold:code source:1 down:NO]; }
 - (void)pollController:(double)dt {
     GCExtendedGamepad* pad=GCController.current.extendedGamepad;
     if(!pad)for(GCController* controller in GCController.controllers)if((pad=controller.extendedGamepad))break;
-    if(!pad){[self releaseController];return;}
+    if(!pad||[gameView wantsText]){[self releaseController];return;} // the stick must not type into chat
     auto curve=[](float v){return v*std::fabs(v);};
     const bool menu=[gameView wantsPointer];bf::ios::PadFrame frame;
     const bool b=[self pressed:"b" button:pad.buttonB];
-    if([self pressed:"l3" button:pad.leftThumbstickButton])[self tapKey:53]; // main menu
-    if([self pressed:"menu" button:pad.buttonMenu])[self tapKey:36];         // spawn menu
+    switch(menuButton.update(pad.buttonMenu.pressed,CACurrentMediaTime())){ // tap: spawn menu, hold: main menu
+        case bf::ios::TapOrHold::Result::Tap:[self tapKey:36];break;
+        case bf::ios::TapOrHold::Result::Hold:[self tapKey:53];break;
+        case bf::ios::TapOrHold::Result::None:break;
+    }
     if(menu){
         [self look:CGVectorMake(curve(pad.leftThumbstick.xAxis.value)*dt*900,-curve(pad.leftThumbstick.yAxis.value)*dt*900)];
         if(pad.buttonA.pressed!=padFire){padFire=pad.buttonA.pressed;[self button:0 source:1 down:padFire];}
@@ -441,25 +494,37 @@ static NSUInteger modifierFor(unsigned short code){
     }
     auto wanted=bf::ios::padKeys(frame);if(!menu&&pad.buttonOptions.pressed)wanted.insert(48); // scoreboard
     const auto before=padDown;padDown=wanted;
-    for(const auto code:before)if(!wanted.count(code)&&held.release(1,code))[self key:code down:NO];
-    for(const auto code:wanted)if(!before.count(code)&&held.press(1,code))[self key:code down:YES];
+    for(const auto code:before)if(!wanted.count(code))[self hold:code source:1 down:NO];
+    for(const auto code:wanted)if(!before.count(code))[self hold:code source:1 down:YES];
 }
 - (void)releaseController {
     if(padFire){padFire=false;[self button:0 source:1 down:NO];}
     if(padAltFire){padAltFire=false;[self button:1 source:1 down:NO];}
     const auto before=padDown;padDown.clear();padHeld.clear();
-    for(const auto code:before)if(held.release(1,code))[self key:code down:NO];
+    for(const auto code:before)[self hold:code source:1 down:NO];
 }
 - (void)releaseHeld {
     if(!gameView)return;
-    for(const auto code:held.releaseAll(0)){if(code<1000)[self key:code down:NO];else [gameView sendButton:code-1000 down:NO];}
-    mouseLeft=mouseRight=false;modifiers=0;router.clear();[input clearMouse];
+    for(const auto code:held.releaseAll(0))[self send:code down:NO];
+    for(const auto code:held.releaseAll(2))[self send:code down:NO];
+    for(const auto code:taps.due(INFINITY))[self send:code down:NO];
+    mouseLeft=mouseRight=touchDown=false;modifiers=0;router.clear();[input clearMouse];
+}
+- (void)finishTaps { for(const auto code:taps.due(CACurrentMediaTime()))[self send:code down:NO]; }
+// While a prompt is up, its text fields get the keyboard and the pointer, not the game.
+- (bool)updateModal {
+    const bool now=self.presentedViewController!=nil;
+    if(now!=modal){
+        modal=now;pending.clear();[self releaseHeld];[self releaseController];[self setNeedsUpdateOfPrefersPointerLocked];
+        if(!now)[self becomeFirstResponder];
+    }
+    return modal;
 }
 - (void)pollDevices {
-    if(!link)return;
+    if(!link||[self updateModal])return;
     const CFTimeInterval now=CACurrentMediaTime();const double dt=std::min(.1,now-lastPoll);lastPoll=now;
     __weak GameViewController* weakSelf=self;
-    pending.push_back([weakSelf,dt]{[weakSelf pollMouse];[weakSelf pollController:dt];});
+    pending.push_back([weakSelf,dt]{[weakSelf finishTaps];[weakSelf pollMouse];[weakSelf pollController:dt];});
 }
 // Handlers can start a map load, whose progress callback drains input again.
 - (void)drainInput {
@@ -468,6 +533,7 @@ static NSUInteger modifierFor(unsigned short code){
         try{event();}
         catch(const std::exception& e){
             std::cerr<<"Input: "<<e.what()<<std::endl;
+            if(self.presentedViewController)continue; // one prompt is enough
             NSAlert* alert=[NSAlert new];alert.messageText=@"Something went wrong";alert.informativeText=[NSString stringWithUTF8String:e.what()];[alert runModal];
         }
     }
@@ -481,12 +547,12 @@ static NSUInteger modifierFor(unsigned short code){
     Renderer* world=gameView.renderer->frontBackdrop?gameView.renderer->frontBackdrop:gameView.renderer;
     if(active){
         world->previous=gameView.renderer->previous=std::chrono::steady_clock::now();lastTick=lastPoll=CACurrentMediaTime();
-        [gameView setGameFocused:YES];if([gameView isFirstPerson])[gameView requestMouseCapture];
-        [self setNeedsUpdateOfPrefersPointerLocked];[self becomeFirstResponder];
+        [gameView resumeSound];[gameView setGameFocused:YES];if([gameView isFirstPerson])[gameView requestMouseCapture];
+        [self setNeedsUpdateOfPrefersPointerLocked];if(!self.presentedViewController)[self becomeFirstResponder];
     }else{
         pending.clear();[self releaseHeld];[self releaseController];touchDown=false;
         // iOS suspends the app soon after this, so a local round pauses instead of running on a timer.
-        [gameView setGameFocused:NO];[gameView stopHostedTimer];
+        [gameView setGameFocused:NO];[gameView stopHostedTimer];[gameView suspendSound];
     }
 }
 - (void)stopWith:(NSString*)message {
@@ -516,7 +582,9 @@ static NSUInteger modifierFor(unsigned short code){
         input.mouseConnected?@"yes":@"no",[self pointerLocked]?@"locked":@"free",windowMoves/elapsed];
     const std::string problem=gameView.renderer->previewProblem;
     NSString* detail=problem.empty()?(self.view.window.subtitle?:@""):[NSString stringWithUTF8String:problem.c_str()];
-    stats.text=statsChoice.selectedSegmentIndex==1?[NSString stringWithFormat:@" %@ \n %@%@%@",line,devices,detail.length?@"\n ":@"",detail]:@"";
+    // Problems and menu status always show; the numbers only when asked for.
+    NSString* message=detail.length&&(!problem.empty()||[gameView wantsPointer])?detail:@"";
+    stats.text=statsChoice.selectedSegmentIndex==1?[NSString stringWithFormat:@" %@ \n %@%@%@",line,devices,detail.length?@"\n ":@"",detail]:message;
     if(detail.length&&![detail isEqualToString:shownDetail?:@""]){shownDetail=detail;std::cout<<"[status] "<<detail.UTF8String<<std::endl;}
     std::cout<<"[frame] "<<line.UTF8String<<std::endl<<"[input] "<<devices.UTF8String<<std::endl;
     windowMoves=0;windowFrames=0;windowBusy=windowWorst=0;windowStart=now;

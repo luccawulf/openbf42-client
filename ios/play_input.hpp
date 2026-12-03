@@ -2,8 +2,11 @@
 // Controller keys, and who gets each keyboard press: the game or text entry.
 // Plain C++ so it can be tested on any machine.
 #pragma once
+#include <cmath>
 #include <map>
 #include <set>
+#include <utility>
+#include <vector>
 
 namespace bf::ios {
 struct PadFrame {
@@ -28,26 +31,73 @@ inline std::set<unsigned short> padKeys(const PadFrame& pad){
     if(pad.camera)keys.insert(8);
     return keys;
 }
-// GCKeyboard reports game keys and UIKit reports typed text, in either order.
-// Whichever claims a physical key first keeps it until the key comes up.
+// GCKeyboard reports game keys and UIKit reports typed text: two reports for each
+// physical press, in either order and sometimes late. Exactly one of them acts.
 class KeyRouter {
-    enum class Owner {Game,Text};
-    std::map<long,Owner> owner_; // by USB HID usage
+    enum class Game {None,Used,Ignored};     // a game report still waiting for its text report
+    enum class Text {None,Used,Ignored};     // a text report still waiting for its game report
+    struct Key {bool gameHeld=false;Game game=Game::None;Text text=Text::None;};
+    std::map<long,Key> keys_; // by USB HID usage
 public:
     bool gameDown(long usage,bool textMode){
-        if(owner_.count(usage)||textMode)return false;
-        owner_[usage]=Owner::Game;return true;
+        Key& key=keys_[usage];const Text earlier=std::exchange(key.text,Text::None);key.game=Game::None;
+        if(earlier==Text::Used)return false;
+        if(earlier==Text::None)key.game=textMode?Game::Ignored:Game::Used;
+        if(textMode)return false;
+        key.gameHeld=true;return true;
     }
     bool textDown(long usage,bool textMode){
-        const auto found=owner_.find(usage);
-        if(!textMode||(found!=owner_.end()&&found->second==Owner::Game))return false;
-        owner_[usage]=Owner::Text;return true;
+        Key& key=keys_[usage];const Game earlier=std::exchange(key.game,Game::None);
+        if(earlier==Game::Used)return false;
+        if(earlier==Game::None)key.text=textMode?Text::Used:Text::Ignored;
+        return textMode;
     }
     // True when the game saw this key go down and so needs to see it come up.
     bool gameUp(long usage){
-        const auto found=owner_.find(usage);if(found==owner_.end())return false;
-        const bool game=found->second==Owner::Game;owner_.erase(found);return game;
+        const auto found=keys_.find(usage);
+        return found!=keys_.end()&&std::exchange(found->second.gameHeld,false);
     }
-    void clear(){owner_.clear();}
+    void clear(){keys_.clear();}
+};
+// The simulation samples input 30 times a second, so a very short tap is held for one step.
+class TapKeeper {
+    static constexpr double step=.034;
+    std::map<unsigned short,double> down_,due_;
+public:
+    // True when an earlier, still delayed "up" must be sent before this press.
+    bool down(unsigned short code,double now){down_[code]=now;return due_.erase(code)!=0;}
+    // True when the "up" can be sent now; otherwise due() returns it later.
+    bool up(unsigned short code,double now){
+        const auto found=down_.find(code);if(found==down_.end()||now-found->second>=step)return true;
+        due_[code]=found->second+step;return false;
+    }
+    std::vector<unsigned short> due(double now){
+        std::vector<unsigned short> ready;
+        for(auto i=due_.begin();i!=due_.end();)if(now>=i->second){ready.push_back(i->first);i=due_.erase(i);}else ++i;
+        return ready;
+    }
+    void clear(){down_.clear();due_.clear();}
+};
+// One button, two jobs: a tap acts on release, a long press acts while held.
+class TapOrHold {
+    double since_=-1;bool held_=false;
+public:
+    enum class Result {None,Tap,Hold};
+    Result update(bool down,double now){
+        if(!down){
+            const bool tap=since_>=0&&!held_;since_=-1;held_=false;return tap?Result::Tap:Result::None;
+        }
+        if(since_<0)since_=now;
+        if(!held_&&now-since_>=.6){held_=true;return Result::Hold;}
+        return Result::None;
+    }
+};
+// Online play keeps only whole mouse steps, so fractions wait for the next frame.
+class WholeSteps {
+    float x_=0,y_=0;
+public:
+    std::pair<float,float> take(float dx,float dy){
+        x_+=dx;y_+=dy;const float x=std::trunc(x_),y=std::trunc(y_);x_-=x;y_-=y;return {x,y};
+    }
 };
 }
