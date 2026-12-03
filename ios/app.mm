@@ -73,6 +73,7 @@ void openbf42SetLight(bool lightmaps,bool shadows){
     [NSUserDefaults.standardUserDefaults setInteger:lightmaps forKey:@"iosLightmaps"];[NSUserDefaults.standardUserDefaults setInteger:shadows forKey:@"iosShadows"];
     loadLightChoices();
 }
+bool openbf42EnhancedWater(){return savedChoice(@"iosWater",0,2)==1;}
 void openbf42SetGraphicsQuality(int quality){[NSUserDefaults.standardUserDefaults setInteger:quality-1 forKey:@"iosGraphicsQuality"];}
 
 // AppKit declares these for the Mac; the shared view implements them.

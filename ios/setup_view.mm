@@ -14,6 +14,7 @@
     UISegmentedControl* inversion;
     UISegmentedControl* stats;
     UISegmentedControl* shadows;
+    UISegmentedControl* water;
 }
 static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alpha:1];}
 
@@ -72,6 +73,7 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
     speeds=[self choice:@[@"Slow",@"Normal",@"Fast",@"Fastest"] key:@"iosLookSpeed" fallback:1];
     inversion=[self choice:@[@"Normal",@"Inverted"] key:@"iosInvertLook" fallback:0];
     shadows=[self choice:@[@"Off",@"On"] key:@"iosShadows" fallback:1];
+    water=[self choice:@[@"Original",@"Enhanced"] key:@"iosWater" fallback:0];
     stats=[self choice:@[@"Hide",@"Show"] key:@"iosStats" fallback:0];
     NSString* version=[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"]?:@"";
     NSString* client=[NSBundle.mainBundle objectForInfoDictionaryKey:@"OpenBF42ClientBuild"]?:@"";
@@ -86,6 +88,7 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
     NSMutableArray<UIView*>* settings=[NSMutableArray arrayWithObjects:[self setting:@"Graphics" control:graphics],[self setting:@"Resolution" control:resolutions],nil];
     if(rates)[settings addObject:[self setting:@"Frame rate" control:rates]];
     [settings addObject:[self setting:@"Shadows" control:shadows]];
+    [settings addObject:[self setting:@"Water (from the next map)" control:water]];
     [settings addObjectsFromArray:@[
         [self setting:@"Controller look speed" control:speeds],[self setting:@"Controller look up and down" control:inversion],
         [self setting:@"Performance numbers" control:stats],devicesLabel,
