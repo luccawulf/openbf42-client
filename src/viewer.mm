@@ -563,7 +563,9 @@ static NSURL* roundStopLogURL(){
     return [library URLByAppendingPathComponent:@"Logs/OpenBF42/round-stops.log"];
 }
 static NSUserDefaults* clientPreferences=NSUserDefaults.standardUserDefaults;
-#if !TARGET_OS_IPHONE
+#if TARGET_OS_IPHONE
+static bool eventModifierDown(NSEvent* event){return event.keyIsDown;}
+#else
 static bool eventModifierDown(NSEvent* event){
     const auto flags=event.modifierFlags;
     auto pressed=[&](NSUInteger family,NSUInteger pair,NSUInteger side){
@@ -4944,7 +4946,7 @@ static Renderer* loadMapRenderer(const bf::Terrain& terrain,bf::Vfs& assets,cons
     return renderer;
 }
 
-// The iOS shell (ios/app.mm) replaces the AppKit view, menus, audits and main().
+// ios/app.mm hosts this view on iOS with stand-ins for AppKit; audits, menus and main() stay Mac-only.
 #if !TARGET_OS_IPHONE
 #include "../tools/viewer_hosted_guided_audit.inc"
 #include "../tools/viewer_visual_components120_audit.inc"
@@ -4957,6 +4959,7 @@ static Renderer* loadMapRenderer(const bf::Terrain& terrain,bf::Vfs& assets,cons
 #include "../tools/viewer_scenery_materials120_audit.inc"
 #include "../tools/viewer_hosted_b17_audit.inc"
 #include "../tools/viewer_hosted_car_audit.inc"
+#endif
 
 struct FrontRemoteLoadResult {
     std::shared_ptr<bf::OnlineMovementLog> movementLog;
@@ -5065,30 +5068,39 @@ struct FrontRemoteLoadResult {
 - (void)auditLoadingCursor176:(NSString*)output;
 @end
 static NSURL* onlineMovementDirectory();
+#if !TARGET_OS_IPHONE
 #include "../tools/viewer_neo_lock190.inc"
+#endif
 @implementation TerrainView
 #include "client_key_bindings.inc"
 #include "client_front_menu.inc"
 #include "client_cursor176.inc"
+#if !TARGET_OS_IPHONE
 #include "../tools/viewer_cursor176_audit.inc"
+#endif
 #include "client_chat126.inc"
 #include "client_radio_wheel_input.inc"
 static NSURL* onlineMovementDirectory(){
     NSURL* library=[NSFileManager.defaultManager URLsForDirectory:NSLibraryDirectory inDomains:NSUserDomainMask].firstObject;
     return [library URLByAppendingPathComponent:@"Logs/OpenBF42/OnlineMovement" isDirectory:YES];
 }
+#if !TARGET_OS_IPHONE
 - (void)showRoundStopLog:(id)sender {
     (void)sender;NSURL* file=roundStopLogURL();
     if(file)[NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[file]];
 }
+#endif
+#if !TARGET_OS_IPHONE
 - (void)showOnlineMovementLogs:(id)sender {
     (void)sender;NSURL* dir=onlineMovementDirectory();
     if(dir&&[NSFileManager.defaultManager fileExistsAtPath:dir.path])[NSWorkspace.sharedWorkspace openURL:dir];
 }
+#endif
 - (void)markOnlineMovement:(id)sender {
     (void)sender;auto r=self.renderer;
     if(r->movementLog&&r->movementLog->recording())r->movementLog->mark();
 }
+#if !TARGET_OS_IPHONE
 - (NSMenu*)gameMenu {
     NSMenu* game=[[NSMenu alloc] initWithTitle:@"Game"];
     [game addItemWithTitle:@"Main Menu…" action:@selector(showFrontMenu:) keyEquivalent:@""].target=self;
@@ -5131,6 +5143,7 @@ static NSURL* onlineMovementDirectory(){
     watch.target=self;
     return game;
 }
+#endif
 - (void)stopHostedTimer {
     [hostedBackgroundTimer invalidate];hostedBackgroundTimer=nil;
     if(hostingActivity){[NSProcessInfo.processInfo endActivity:hostingActivity];hostingActivity=nil;}
@@ -5228,7 +5241,10 @@ static NSURL* onlineMovementDirectory(){
         alert.informativeText=[NSString stringWithUTF8String:e.what()];[alert runModal];return NO;
     }
 }
+#if !TARGET_OS_IPHONE
 - (void)changeGraphics:(NSMenuItem*)item {[clientPreferences setInteger:item.tag forKey:item.representedObject];}
+#endif
+#if !TARGET_OS_IPHONE
 - (BOOL)validateMenuItem:(NSMenuItem*)item {
     if(item.action==@selector(toggleMenuMusic:)){
         item.state=frontMenuMusicMuted?NSControlStateValueOn:NSControlStateValueOff;
@@ -5254,6 +5270,13 @@ static NSURL* onlineMovementDirectory(){
     if(item.action==@selector(leaveWakeRound:))return self.renderer->rosterMode;
     return [self respondsToSelector:item.action];
 }
+#endif
+#if TARGET_OS_IPHONE
+- (void)joinWakeRound:(id)sender {
+    (void)sender;const unsigned count=self.renderer->rosterMode?self.renderer->wakeBotCount:defaultWakeBotCount;
+    if([self startWakeRoundWithBots:count]&&frontMenu)[self closeFrontMenu:nil];
+}
+#else
 - (void)joinWakeRound:(id)sender {
     unsigned count=self.renderer->rosterMode?self.renderer->wakeBotCount:defaultWakeBotCount;
     if([sender isKindOfClass:NSMenuItem.class]&&[sender tag]>0)count=unsigned([sender tag]);
@@ -5265,6 +5288,7 @@ static NSURL* onlineMovementDirectory(){
     }
     if([self startWakeRoundWithBots:count]&&frontMenu)[self closeFrontMenu:nil];
 }
+#endif
 - (void)leaveWakeRound:(id)sender {(void)sender;if(self.renderer->rosterMode)[self returnToFrontAfterRound];}
 - (void)watchInfantry:(id)sender { (void)sender;[self enterInfantry:bf::AiEncounterMode::Spectator]; }
 - (void)playObjective:(id)sender { (void)sender;[self enterInfantry:bf::AiEncounterMode::FlagObjective]; }
@@ -5319,6 +5343,9 @@ static NSURL* onlineMovementDirectory(){
     self.renderer->primaryMouseHeld=self.renderer->alternateMouseHeld=false;
     self.renderer->pendingReload=false;
 }
+#if TARGET_OS_IPHONE
+- (BOOL)centerMouse { return YES; } // iPadOS keeps a locked pointer still by itself
+#else
 - (BOOL)centerMouse {
     if(!self.window||NSIsEmptyRect(self.bounds))return NO;
     NSPoint point=[self convertPoint:NSMakePoint(NSMidX(self.bounds),NSMidY(self.bounds)) toView:nil];
@@ -5329,9 +5356,18 @@ static NSURL* onlineMovementDirectory(){
     auto screen=NSScreen.screens.firstObject;if(!screen)return NO;
     return CGWarpMouseCursorPosition(CGPointMake(point.x,NSMaxY(screen.frame)-point.y))==kCGErrorSuccess;
 }
+#endif
 - (void)requestMouseCapture {
     mouseCaptureRequested=[self isFirstPerson];[self captureMouseIfRequested];[self updateCursorPresentation];
 }
+#if TARGET_OS_IPHONE
+- (void)captureMouseIfRequested {
+    if(frontMenu||!mouseCaptureRequested||self.renderer->mouseCaptured||![self isFirstPerson]||!self.renderer->focused)return;
+    [self clearHeldInput];self.renderer->mouseCaptured=true;ignoreAcquireMotion=NO;
+    openbf42PointerCaptured=YES;if(openbf42PointerCaptureChanged)openbf42PointerCaptureChanged();
+    [self updateCursorPresentation];[self.renderer updateStatus];
+}
+#else
 - (void)captureMouseIfRequested {
     if(frontMenu||!mouseCaptureRequested||self.renderer->mouseCaptured||![self isFirstPerson]||
        !self.window.isKeyWindow||!NSApp.isActive||!self.renderer->focused)return;
@@ -5344,6 +5380,15 @@ static NSURL* onlineMovementDirectory(){
     [self clearHeldInput];self.renderer->mouseCaptured=true;ignoreAcquireMotion=YES;
     self.window.acceptsMouseMovedEvents=YES;[NSCursor hide];[self updateCursorPresentation];[self.renderer updateStatus];
 }
+#endif
+#if TARGET_OS_IPHONE
+- (void)releaseMouseCapture {
+    mouseCaptureRequested=NO;[self clearHeldInput];
+    if(openbf42PointerCaptured){openbf42PointerCaptured=NO;if(openbf42PointerCaptureChanged)openbf42PointerCaptureChanged();}
+    if(!self.renderer||!self.renderer->mouseCaptured){[self updateCursorPresentation];return;}
+    self.renderer->mouseCaptured=false;[self updateCursorPresentation];[self.renderer updateStatus];
+}
+#else
 - (void)releaseMouseCapture {
     mouseCaptureRequested=NO;[self clearHeldInput];
     if(!self.renderer||!self.renderer->mouseCaptured){[self updateCursorPresentation];return;}
@@ -5351,13 +5396,21 @@ static NSURL* onlineMovementDirectory(){
     [NSCursor unhide];[NSCursor.arrowCursor set];self.renderer->mouseCaptured=false;
     self.window.acceptsMouseMovedEvents=YES;[self updateCursorPresentation];[self.renderer updateStatus];
 }
+#endif
 - (void)recenterCapturedMouse {
     if(self.renderer&&self.renderer->mouseCaptured&&![self centerMouse])[self releaseMouseCapture];
 }
+#if TARGET_OS_IPHONE
+- (void)willMoveToWindow:(UIWindow*)window {
+    if(self.window&&self.window!=window)[self releaseMouseCapture];
+    [super willMoveToWindow:window];
+}
+#else
 - (void)viewWillMoveToWindow:(NSWindow*)window {
     if(self.window&&self.window!=window)[self releaseMouseCapture];
     [super viewWillMoveToWindow:window];
 }
+#endif
 - (void)dealloc { [frontIntroEnd invalidate];[self cancelFrontServerWork];[self stopHostedTimer];[self releaseMouseCapture]; }
 - (void)mouseDown:(NSEvent*)e {
     if(frontMenu){
@@ -5672,11 +5725,14 @@ static NSURL* onlineMovementDirectory(){
     else if ([key isEqualToString:@"j"]&&!e.isARepeat&&!self.renderer->rosterMode) {[self.renderer visitJeep];[self requestMouseCapture];}
     else if(self.renderer->mouseCaptured&&self.renderer->physicsPreview&&e.keyCode==49){if(!e.isARepeat)self.renderer->pendingControls.jump=true;}
     else if(self.renderer->mouseCaptured&&self.renderer->physicsPreview&&[key isEqualToString:@"z"]){if(!e.isARepeat)self.renderer->pendingControls.prone=true;}
+#if !TARGET_OS_IPHONE
     else [super keyDown:e];
+#endif
     if(![self isFirstPerson])[self releaseMouseCapture];
 }
 @end
 
+#if !TARGET_OS_IPHONE // audits, AppDelegate and main()
 #include "../tools/viewer_weapon_input_audit.inc"
 #include "../tools/viewer_playable_infantry_audit.inc"
 #include "../tools/viewer_damage126_audit.inc"

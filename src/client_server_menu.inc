@@ -549,6 +549,7 @@
         [self saveFrontServerFavorites];[self refreshFront];
     }
 }
+#if !TARGET_OS_IPHONE
 - (void)auditFrontNetwork:(NSString*)output {
     using Page=bf::RetailFrontPage;
     frontAuditMuted=YES;[self showStartupMenu];[self musicPlayer].setVolume(0);
@@ -689,3 +690,4 @@
     std::cout<<"PASS original Internet/Add Server menus, direct-address editing/cancel, wide information notice, "<<responding
         <<" local fixture responses, "<<frames<<" continuing render frames, original details/scroll/filter/sort, persistent startup, refusal, cancellation and stale callbacks; no public requests or local match created\n";
 }
+#endif

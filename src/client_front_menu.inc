@@ -223,6 +223,7 @@
     self.window.title=@"OpenBF42 Client";
     [self showFrontPage:returningToSkirmish?bf::RetailFrontPage::InstantBattle:bf::RetailFrontPage::Home];
 }
+#if !TARGET_OS_IPHONE
 - (void)auditDisconnectButton {
     auto* round=self.renderer;
     const bool remote=bool(round->remoteLevel);
@@ -249,6 +250,7 @@
         !frontRemoteBridge&&(!remote||frontPage==bf::RetailFrontPage::Internet),"Disconnect retained the session");
     std::cout<<"PASS Disconnect, Cancel, confirm, and return to the menu"<<std::endl;
 }
+#endif
 - (void)closeFrontMenu:(id)sender {
     auto* renderer=self.renderer;
     if(!renderer->jeepWorld&&!renderer->infantryEncounter&&!renderer->remoteLevel)return;
@@ -1176,6 +1178,7 @@
     }
     value=bf::menuUTF8(text);[self refreshFront];
 }
+#if !TARGET_OS_IPHONE // audits
 - (void)auditHostedDebriefing:(Renderer*)coop {
     auto& world=*coop->jeepWorld;auto& soldier=*coop->physicsPreview;
     auto* round=world.conquestState();const auto frame=coop->wakeRoster->ticks();
@@ -1922,3 +1925,4 @@
     std::cout<<"PASS retail menu clicks, editable name, level list and thumbnail, main/load music, Play, deployment on "
         <<current->terrain.name<<", resume, "<<self.sampleCount<<"x MSAA and "<<current->worldAnisotropy<<"x filtering"<<std::endl;
 }
+#endif

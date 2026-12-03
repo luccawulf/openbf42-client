@@ -12,6 +12,9 @@
     self.renderer->radioWheel.open=false;radioActivationKey=0;
     self.renderer->radioControls.timeOutCommandInterface();
 }
+#if TARGET_OS_IPHONE
+- (void)setRadioWheelKey:(id)sender { (void)sender; } // needs a blocking key prompt
+#else
 - (void)setRadioWheelKey:(id)sender {
     (void)sender;
     auto alert=[NSAlert new];alert.messageText=@"Set Radio Wheel Key";
@@ -28,6 +31,7 @@
     @try{[alert runModal];}@finally{[NSEvent removeMonitor:monitor];}
     if(chosen)[clientPreferences setObject:chosen forKey:@"OpenBF42RadioWheelKey"];
 }
+#endif
 - (void)releaseRadioMouseInputs {
     auto* r=self.renderer;
     for(unsigned i=0;i<8;++i){

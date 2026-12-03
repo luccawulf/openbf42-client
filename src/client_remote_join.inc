@@ -434,6 +434,7 @@
     }
     loadResult->done.store(true,std::memory_order_release);
 }
+#if !TARGET_OS_IPHONE // audits
 #include "client_remote_deployment_audit161.inc"
 #include "../tools/viewer_infantry_session_check.inc"
 - (void)auditFrontRemoteJoin:(NSString*)output {
@@ -686,3 +687,4 @@
     frontServerCredentials.reset();
     std::cout<<"PASS secure synthetic authentication through local UDP, real archive checksum, server-selected map loading, "<<frames<<" render frames, original loading screen and clean return; no local world, public requests or real keys\n";
 }
+#endif

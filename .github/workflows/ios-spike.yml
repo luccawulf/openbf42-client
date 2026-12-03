@@ -47,8 +47,12 @@ jobs:
       - name: Compile the iOS app shell
         run: |
           set -o pipefail
-          rm -f build/ios/app.o build/ios/desktop_input_reader.o
-          make -f ios/Makefile build/ios/desktop_input_reader.o build/ios/app.o 2>&1 | tee app.log
+          rm -f build/ios/app.o build/ios/desktop_input_reader.o build/ios/appkit_shim.o build/ios/game_importer.o
+          make -f ios/Makefile -k shell 2>&1 | tee app.log
+      - name: Check that the Mac client still compiles
+        run: |
+          set -o pipefail
+          make build/viewer.o 2>&1 | tee mac.log
       - name: Compile the engine
         timeout-minutes: 45
         run: |
