@@ -3,6 +3,7 @@
 // Run from the repository root; the key coverage test reads the engine's own table.
 #include "desktop_input.hpp"
 #include "play_input.hpp"
+#include "held_sources.hpp"
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
@@ -140,9 +141,26 @@ static void theGuardLeavesNormalPlayAlone(){
     MenuClickGuard guard;DesktopFrame f=holding({13});f.left=true;f.mouseX=3;
     const auto g=guard.filter(f,false);CHECK(g.left&&g.held.count(13)&&g.mouseX==3);
 }
+static void aKeyStaysDownUntilEverySourceLetsGo(){
+    HeldSources held;
+    CHECK(held.press(0,13));CHECK(!held.press(1,13)); // keyboard, then controller
+    CHECK(!held.release(1,13));CHECK(held.release(0,13));
+    CHECK(!held.release(0,13));                       // already up
+}
+static void repeatedPressesFromOneSourceCountOnce(){
+    HeldSources held;CHECK(held.press(0,2));CHECK(!held.press(0,2));CHECK(held.release(0,2));
+}
+static void releasingASourceOnlyLiftsKeysNobodyElseHolds(){
+    HeldSources held;held.press(0,13);held.press(0,2);held.press(1,13);
+    CHECK(held.releaseAll(0)==(std::vector<unsigned short>{2}));
+    CHECK(held.releaseAll(1)==(std::vector<unsigned short>{13}));CHECK(held.releaseAll(0).empty());
+}
 
 int main(){
 #define RUN(test) current=#test;test()
+    RUN(aKeyStaysDownUntilEverySourceLetsGo);
+    RUN(repeatedPressesFromOneSourceCountOnce);
+    RUN(releasingASourceOnlyLiftsKeysNobodyElseHolds);
     RUN(wheelUsesTheFirstAxisAndUpIsNegative);
     RUN(theClickThatClosesTheMenuDoesNotFire);
     RUN(aMenuClosedByTouchBetweenFramesDoesNotFireEither);
@@ -164,5 +182,5 @@ int main(){
     RUN(addsUpSmallMouseMovement);
     RUN(turnsWheelFractionsIntoWholeNotches);
     RUN(doesNotMissAQuickClick);
-    std::cout<<"21 input tests passed\n";
+    std::cout<<"24 input tests passed\n";
 }
