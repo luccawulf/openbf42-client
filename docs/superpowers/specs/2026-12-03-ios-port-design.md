@@ -61,6 +61,8 @@ Version 0.7 fixes the two checks that stopped those joins, spreads the on-foot v
 
 Version 0.7.1 merges OpenBF42 Client build 215 (308f7a3). Night lighting uses fragment buffer 12, so the shadow view moved to 15. Swaying trees keep local positions, so baked light and shadows have tree versions of their pipelines. Both are off on night maps. The iOS SDK has no expat; `ios/expat.h` offers the calls that are used on top of libxml2, and `tests/growth_xml.cpp` runs against both. The master server address is on the first screen. It compiles and passes its tests; it has not been run on a device yet.
 
+Version 0.7.1 has been played on the iPad (90 to 120 frames a second drawn). Version 0.7.2 smooths the player's own vehicle between simulation steps in local rounds, the same way as walking: the view from inside, the vehicle, its crew and the flashes at its guns. It takes the menu movie only from the active mod's own folder, as the original BfBinkNode does, doubles the baked light of buildings, and lets P pause a local round. It has not been run on a device yet.
+
 Asked for next: optional enhanced graphics, such as better water, particles and shadows, with the original look kept when they are off.
 
 ## Step 1: keyboard and mouse test
