@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // OpenBF42 on iPhone and iPad: hosts the shared Mac view (src/viewer.mm) and
 // turns keyboard, mouse, controller and touch into the events it expects.
+#include "device_graphics.hpp"
 #include "../src/viewer.mm"
 #import "desktop_input_reader.h"
 #import "game_importer.h"
@@ -69,12 +70,43 @@ static bool lightmapsOn=true,shadowsOn=true;
 static void loadLightChoices(){lightmapsOn=savedChoice(@"iosLightmaps",1,2)==1;shadowsOn=savedChoice(@"iosShadows",1,2)==1;}
 bool openbf42ObjectLightmaps(){return lightmapsOn;}
 bool openbf42Shadows(){return shadowsOn;}
+// A choice the player makes ends Automatic.
+static void markCustomGraphics(){[NSUserDefaults.standardUserDefaults setInteger:1 forKey:@"iosSettingsMode"];}
 void openbf42SetLight(bool lightmaps,bool shadows){
     [NSUserDefaults.standardUserDefaults setInteger:lightmaps forKey:@"iosLightmaps"];[NSUserDefaults.standardUserDefaults setInteger:shadows forKey:@"iosShadows"];
-    loadLightChoices();
+    loadLightChoices();markCustomGraphics();
 }
 bool openbf42EnhancedWater(){return savedChoice(@"iosWater",0,2)==1;}
-void openbf42SetGraphicsQuality(int quality){[NSUserDefaults.standardUserDefaults setInteger:quality-1 forKey:@"iosGraphicsQuality"];}
+void openbf42SetGraphicsQuality(int quality){[NSUserDefaults.standardUserDefaults setInteger:quality-1 forKey:@"iosGraphicsQuality"];markCustomGraphics();}
+
+// Automatic: the device's own settings, written over the saved ones at every launch, so an
+// update can improve them. docs/superpowers/specs/2026-12-03-ios-automatic-graphics-design.md
+bool openbf42AutomaticGraphics(){return savedChoice(@"iosSettingsMode",0,2)==0;} // a new or older install starts Automatic
+static int highestAppleGpuFamily(){
+    id<MTLDevice> device=MTLCreateSystemDefaultDevice();if(!device)return 0;
+    const std::pair<MTLGPUFamily,int> families[]={{MTLGPUFamilyApple9,9},{MTLGPUFamilyApple8,8},{MTLGPUFamilyApple7,7},
+        {MTLGPUFamilyApple6,6},{MTLGPUFamilyApple5,5},{MTLGPUFamilyApple4,4},{MTLGPUFamilyApple3,3}};
+    for(const auto& [family,number]:families)if([device supportsFamily:family])return number;
+    return 0;
+}
+static bf::ios::DeviceFacts currentDeviceFacts(){
+    return {NSProcessInfo.processInfo.physicalMemory,highestAppleGpuFamily(),UIScreen.mainScreen.maximumFramesPerSecond>=120};
+}
+static void applyAutomaticGraphics(){
+    const auto facts=currentDeviceFacts();const auto choices=bf::ios::automaticGraphics(facts);
+    NSUserDefaults* defaults=NSUserDefaults.standardUserDefaults;
+    [defaults setInteger:choices.quality forKey:@"iosGraphicsQuality"];[defaults setInteger:choices.resolution forKey:@"iosResolution"];
+    [defaults setInteger:choices.frameRate forKey:@"iosFrameRate"];[defaults setInteger:choices.shadows forKey:@"iosShadows"];
+    [defaults setInteger:choices.lightmaps forKey:@"iosLightmaps"];[defaults setInteger:choices.enhancedWater forKey:@"iosWater"];
+    loadLightChoices();
+    const char* names[]={"older","middle","strong"};
+    std::cout<<"[graphics] automatic: "<<names[int(bf::ios::deviceClass(facts))]<<" "<<int(double(facts.memoryBytes)/double(1ull<<30)*10+.5)/10.
+        <<" GB, GPU family "<<facts.appleGpuFamily<<std::endl;
+}
+void openbf42UseAutomaticGraphics(bool automatic){
+    if(automatic){[NSUserDefaults.standardUserDefaults setInteger:0 forKey:@"iosSettingsMode"];applyAutomaticGraphics();}
+    else markCustomGraphics();
+}
 
 // AppKit declares these for the Mac; the shared view implements them.
 @interface TerrainView (Events)
@@ -269,6 +301,7 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
     self.view.backgroundColor=UIColor.blackColor;gameController=self;
     openbf42CleanImports(gameDataPath());
     __weak GameViewController* weakSelf=self;
+    if(openbf42AutomaticGraphics())applyAutomaticGraphics(); // before the first screen shows the settings
     setupView=[[SetupView alloc] initWithFrame:self.view.bounds];
     setupView.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
     setupView.chosen=^(SetupAction action,UIView* button){
@@ -510,6 +543,7 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
 - (void)setDisplayMode:(size_t)mode {
     const size_t rates=[self fastScreen]?2:1;NSUserDefaults* defaults=NSUserDefaults.standardUserDefaults;if(mode>=3*rates)return;
     [defaults setInteger:NSInteger(2-mode/rates) forKey:@"iosResolution"];if(rates==2)[defaults setInteger:NSInteger(mode%rates) forKey:@"iosFrameRate"];
+    markCustomGraphics(); // the in-game Video page
     [self sizeDrawable];[self applyFrameRate];
 }
 - (void)viewDidLayoutSubviews { [super viewDidLayoutSubviews];[self sizeDrawable]; }
