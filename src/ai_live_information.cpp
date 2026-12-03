@@ -260,13 +260,12 @@ uint32_t AiLiveInformationWorld::migrateRealInformation(ObjectNode& object,int s
     return previous;
 }
 const AiLiveInformation* AiLiveInformationWorld::lookup(uint32_t handle)const{
-    const auto i=realHandles_.find(handle);
-    return i!=realHandles_.end()&&handles_.lookup(handle)==i->second?i->second:nullptr;
+    const auto* info=realHandles_.find(handle);
+    return info&&handles_.lookup(handle)==info?info:nullptr;
 }
 const AiLiveInformation* AiLiveInformationWorld::identify(const void* value)const{
-    if(!value)return nullptr;
-    for(const auto& [handle,info]:realHandles_)if(info==value)return lookup(handle);
-    return nullptr;
+    uint32_t handle=0;
+    return realHandles_.handleOf(value,handle)?lookup(handle):nullptr;
 }
 uint32_t AiLiveInformationWorld::objectPluginFlags(ObjectNode& root)const{
     auto i=objects_.find(&root);demand(i!=objects_.end() && i->second->initialized,"AI object plugins not initialized");

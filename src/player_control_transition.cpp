@@ -52,6 +52,7 @@ bool PlayerControlTransitions::setVehicleInner(PlayerConstruction& player,Object
     const auto& cameras=pco->cameras();
     demand(!cameras.empty(),"Native guard: original selected-camera list became empty during messages");
     state.selectedCamera=cameras.front();
+    if(state.controlled)state.controlled->root().firstVehicleEntry();
     return true;
 }
 void PlayerControlTransitions::clearObjects(PlayerConstruction& player,const PlayerControlServices& services){

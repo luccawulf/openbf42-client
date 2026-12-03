@@ -57,6 +57,9 @@ public:
     // A complete external terrain solver owns ground support; ordinary object
     // contacts, collision notifications, armor and seat attachment still run.
     bool handlesOwnTerrainContacts=false;
+    // ForceChangeVehicle uses a vertical offset for occupied, active CE bodies.
+    void configureEagleMobileExit(){eagleMobileExit=true;}
+    std::optional<M4> eagleExitPose(size_t owner) const;
     void integrateRoot(float seconds);
     virtual void integrate(bool)=0;
     virtual void integratePlayer(size_t owner){
@@ -77,6 +80,7 @@ public:
     }
     virtual void finishFrame()=0;
     // Component-indexed engine state for shared audio/presentation consumers.
+    virtual bool braking() const{return false;}
     virtual VehicleEngineState engineState(size_t node) const=0;
     virtual std::optional<float> rotationSoundModifier(size_t) const{return {};}
     // AnimatedBundle visual update queries its immediate parent Engine with
@@ -105,6 +109,7 @@ public:
     bool collision(size_t index,const ObjectContact&,uint64_t other,const ArmorParameters* attacker=nullptr,CollisionDamageSource source={});
 protected:
     const Terrain& damageTerrain;
+    bool eagleMobileExit=false;
     struct ArmorContactState {bool collision=false,water=false;float lastHeight=-1;};
     std::map<size_t,ArmorContactState> armorContacts;
     const DamageMaterials* damageMaterials=nullptr;

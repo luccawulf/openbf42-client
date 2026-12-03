@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "vehicle_tracks.hpp"
+#include "frame_share.hpp"
 #include "binary.hpp"
 #include <algorithm>
 #include <array>
@@ -141,7 +142,7 @@ void VehicleTrackMesh::update(const VehicleModel& model,float differentialRpm,fl
 void advanceAnimatedTextureOffset(V2& offset,V2 speed,float differentialRpm,float ratio) {
     demand(std::isfinite(differentialRpm)&&std::isfinite(ratio),"Nonfinite track engine state");
     // 0xc6a14 fmuls, then 0xc6a2c/4c fmadds. No dt, modulo, speed clamp.
-    const float engineSpeed=differentialRpm*ratio;
+    const float engineSpeed=frameStep(differentialRpm*ratio);
     offset.x=std::fma(engineSpeed,speed.x,offset.x);
     offset.y=std::fma(engineSpeed,speed.y,offset.y);
 }

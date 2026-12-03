@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "vehicle_model.hpp"
+#include "engine_uniform.hpp"
 #include "dds.hpp"
 #include <array>
 #include <optional>
@@ -24,7 +25,7 @@ std::array<ParticleCurve,4> originalParticleColorCurves(const std::string&);
 class ParticleRandom {
     uint32_t state;bool normalCached=false;float normalValue=0;
 public:
-    static constexpr uint32_t initialSeed=0x759dc150;
+    static constexpr uint32_t initialSeed=originalEngineRandomSeed;
     explicit ParticleRandom(uint32_t seed=initialSeed):state(seed){}
     float uniform();
     float sample(const ParticleDistribution&);

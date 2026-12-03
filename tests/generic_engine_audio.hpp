@@ -98,7 +98,7 @@ static void genericEngineAudioTests(const std::function<void(const char*,const s
         scene.update(.1f,input,matrix_identity_float4x4);auto world=pcm(scene);check(world[0]<world[1]);
         input[0].attachToListener=true;scene.update(.1f,input,matrix_identity_float4x4);auto attached=pcm(scene);
         check(attached[0]==attached[1]&&attached[1]>world[1]);
-        check(attached[0]==.5f*retailMacSoundGain(.28125f,1,1));
+        check(attached[0]==.5f*soundGain(.28125f,1,1));
         input[0].position={10,0,0};scene.update(.1f,input,matrix_identity_float4x4);check(scene.activeVoices()==0);
     });
     test("Generic engine release retains attachment until a running update changes it",[=]{
@@ -135,11 +135,11 @@ static void genericEngineAudioTests(const std::function<void(const char*,const s
         l.effects={envelope(Source::Engine,{.5f,.5f,0,1})};unsigned draws=0;
         VehicleSoundScene scene({script({l})},[&]{return draws++==0?0u:32767u;});std::vector<EngineSoundInput> input(1);input[0].running=true;input[0].rpm=1;
         scene.update(.1f,input,matrix_identity_float4x4);std::array<float,4> low{};scene.render(low.data(),2,16000);
-        check(draws==1&&low[0]==0&&low[2]==.125f*retailMacSoundGain(.5625f,1,1));
+        check(draws==1&&low[0]==0&&low[2]==.125f*soundGain(.5625f,1,1));
         scene.update(.1f,input,matrix_identity_float4x4);check(draws==1);
         input[0].rpm=0;scene.update(.1f,input,matrix_identity_float4x4);input[0].rpm=1;
         scene.update(.1f,input,matrix_identity_float4x4);std::array<float,4> high{};scene.render(high.data(),2,16000);
-        check(draws==2&&high[0]==0&&high[2]==.25f*retailMacSoundGain(.5625f,1,1));
+        check(draws==2&&high[0]==0&&high[2]==.25f*soundGain(.5625f,1,1));
     });
     test("Generic engine zero gain does not cut off an already playing one-shot",[=]{
         auto l=layer(false),silent=layer();l.effects={envelope(Source::Distance,{1,2,1,-1})};silent.volume=0;

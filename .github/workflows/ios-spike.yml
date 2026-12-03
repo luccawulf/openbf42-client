@@ -33,8 +33,23 @@ jobs:
           mkdir -p build
           clang++ -std=c++17 -Wall -Wextra -Iios tests/ios_desktop_input.cpp -o build/ios_desktop_input
           ./build/ios_desktop_input
+          clang++ -std=c++17 -Wall -Wextra -Iios tests/ios_game_import.cpp -o build/ios_game_import
+          ./build/ios_game_import
+          clang++ -std=c++17 -Wall -Wextra -Isrc tests/ios_performance.cpp -o build/ios_performance
+          ./build/ios_performance
+          clang++ -std=c++17 -Wall -Wextra -Isrc tests/sound_panning.cpp -o build/sound_panning
+          ./build/sound_panning
+          clang++ -std=c++17 -Wall -Wextra -Isrc tests/front_device_settings.cpp -o build/front_device_settings
+          ./build/front_device_settings
+          for test in online_join view_smoothing object_lightmaps sun_shadow; do
+            clang++ -std=c++17 -Wall -Wextra -Isrc tests/$test.cpp -o build/$test && ./build/$test || exit 1
+          done
+          # The same test with the Mac's expat and with the stand-in for iOS.
+          clang -O2 -Ivendor/minilzo -c vendor/minilzo/minilzo.c -o build/test_minilzo.o
+          clang++ -std=c++17 -Isrc -Ivendor/minilzo tests/growth_xml.cpp src/rfa.cpp build/test_minilzo.o -lexpat -o build/growth_expat && ./build/growth_expat || exit 1
+          clang++ -std=c++17 -Iios -Isrc -Ivendor/minilzo -I"$(xcrun --show-sdk-path)/usr/include/libxml2" tests/growth_xml.cpp src/rfa.cpp build/test_minilzo.o -lxml2 -o build/growth_xml2 && ./build/growth_xml2 || exit 1
       - name: Name the engine cache
-        run: echo "ENGINE_KEY=ios-engine-${{ matrix.runner }}-${{ hashFiles('src/**/*.cpp', 'src/**/*.hpp', 'src/**/*.h', 'src/**/*.inc', 'src/native_credentials.mm', 'vendor/**', 'ios/Makefile', 'ios/movie_stub.c') }}" >> "$GITHUB_ENV"
+        run: echo "ENGINE_KEY=ios-engine-${{ matrix.runner }}-${{ hashFiles('src/**/*.cpp', 'src/**/*.hpp', 'src/**/*.h', 'src/**/*.inc', 'src/native_credentials.mm', 'vendor/**', 'ios/Makefile', 'ios/expat.h', 'ios/build_movie.sh', 'tools/front_movie_codec.c') }}" >> "$GITHUB_ENV"
       - uses: actions/cache/restore@v4
         with:
           path: build/ios
@@ -46,15 +61,29 @@ jobs:
       - name: Compile the iOS app shell
         run: |
           set -o pipefail
-          rm -f build/ios/app.o build/ios/desktop_input_reader.o
-          make -f ios/Makefile build/ios/desktop_input_reader.o build/ios/app.o 2>&1 | tee app.log
+          rm -f build/ios/app.o build/ios/desktop_input_reader.o build/ios/appkit_shim.o build/ios/game_importer.o build/ios/setup_view.o
+          make -f ios/Makefile -k shell 2>&1 | tee app.log
+      # The app compiles its shaders when it starts, so a mistake would not show in the build.
+      - name: Compile the shaders
+        run: |
+          sed -n '/^static const char\* shader=/,/^;/p' src/viewer.mm > build/shader_text.inc
+          clang++ -std=c++17 -fobjc-arc -Isrc -Ibuild -framework Foundation -framework Metal tests/compile_shaders.mm -o build/compile_shaders
+          status=0; ./build/compile_shaders build/shaders.metal || status=$?
+          if [ $status = 2 ]; then
+            if xcrun --sdk iphoneos metal -v >/dev/null 2>&1; then xcrun --sdk iphoneos metal -std=ios-metal2.4 -c build/shaders.metal -o build/shaders.air && echo "shaders compiled with the metal tool"
+            else echo "::warning::No Metal device or metal tool, so the shaders were not checked"; fi
+          elif [ $status != 0 ]; then exit $status; fi
+      - name: Check that the Mac client still compiles
+        run: |
+          set -o pipefail
+          make build/viewer.o 2>&1 | tee mac.log
       - name: Compile the engine
         timeout-minutes: 45
         run: |
           set -o pipefail
           ( while sleep 60; do echo "[tick] $(date +%T) objects=$(ls build/ios/*.o | wc -l | tr -d ' ') swap=$(sysctl -n vm.swapusage)"; done ) &
           TICK=$!; trap 'kill $TICK' EXIT
-          make -f ios/Makefile -j3 build/ios/libopenbf42core.a adapters 2>&1 | tee engine.log
+          make -f ios/Makefile -j3 build/ios/libopenbf42core.a adapters movie 2>&1 | tee engine.log
       - uses: actions/cache/save@v4
         if: always()
         with:

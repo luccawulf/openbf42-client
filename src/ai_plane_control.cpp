@@ -154,6 +154,19 @@ AiPlanePointPlan::AiPlanePointPlan(AiPlaneMotionServices services,V3 target,floa
     previousPose=frame->pose;
     initialAheadAltitude=originalAiPilotAltitudeAhead(previousPose.columns[3].xyz,frame->velocity,services_.terrain);
 }
+bool AiPlaneMotionServices::applyRoute(const AiPlaneFlightFrame& frame,V3& destination,AiPlayerInput& input,bool aiming)const{
+    if(!route||!airborne||!frame.flight.drivePitch||!frame.flight.driveRoll)return false;
+    const auto controls=route({frame,destination,originalAiPilotAltitude(frame.pose.columns[3].xyz,terrain),*airborne,terrain,aiming});
+    if(!controls)return false;
+    *airborne=controls->airborne;
+    if(controls->waypoint){destination=*controls->waypoint;return false;}
+    const auto write=[&](unsigned key,float value){if(input.admits(key))input.values[key]=value;};
+    write(frame.base.controls[0],controls->throttle);
+    write(*frame.flight.drivePitch,controls->pitch);
+    write(*frame.flight.driveRoll,controls->roll);
+    write(frame.base.controls[1],controls->yaw);
+    return true;
+}
 uint64_t originalAiPlaneFlightControls(const AiPlaneFlightFrame& frame){
     const auto& mapping=frame.flight;demand(mapping.drivePitch&&mapping.driveRoll,"Unwritten aircraft drive input");
     const auto shift=[](unsigned key){return (key&63u)<32u?1u<<(key&63u):0u;};
@@ -220,9 +233,12 @@ bool AiPlanePointPlan::executeEntry(AiPlanContext& c,AiPlanFlow& flow){
     flow.done=stop_(c);
     const auto frame=services_.current();
     if(!frame){flow={false,true};return true;}
-    const auto goal=originalAiPilotWaypoint(frame->pose,frame->velocity,frame->speed,frame->maxSpeed,
-        target_,clearance_,*services_.airborne,services_.terrain,frame->airEquipment);
-    originalAiPlaneWaypointControls(goal,frame->pose,frame->angularVelocity,frame->base,frame->flight,c.input);
+    V3 destination=target_;
+    if(!services_.applyRoute(*frame,destination,c.input)){
+        const auto goal=originalAiPilotWaypoint(frame->pose,frame->velocity,frame->speed,frame->maxSpeed,
+            destination,clearance_,*services_.airborne,services_.terrain,frame->airEquipment);
+        originalAiPlaneWaypointControls(goal,frame->pose,frame->angularVelocity,frame->base,frame->flight,c.input);
+    }
     previousPose=frame->pose;flow.proceed=true;return true;
 }
 bool originalAiPlanePointEntry(AiPlanStatement& statement,AiPlanContext& c,AiPlanFlow& flow){

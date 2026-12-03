@@ -8,6 +8,7 @@
 #include <optional>
 
 namespace bf {
+float originalRenderViewFovModifier(float fieldOfView,float startFieldOfView);
 class PlayerRenderView;
 // These two globals belong to the renderer lifetime, not to each view. The
 // constructor does not capture the initial FOV; the first setFieldOfView does.

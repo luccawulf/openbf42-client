@@ -71,6 +71,37 @@ bool originalAiCoverTraceValidPoint(const AiPathfindingSetup& navigation,int typ
     const auto vehicle=navigation.localVehicle(size_t(type));
     return originalAiMapTraceValidPoint(vehicle.map->level(vehicle.minimumLevel),start,end,out);
 }
+// BBTakeCover 0x6d5320..0x6d599c. Vehicles project behind the obstacle
+// even when it owns portals. Portals change its score, never the destination.
+AiGroundCoverChoice originalAiGroundVehicleCover(V3 danger,ObjectNode* excluded,
+        const std::function<float(uint32_t)>& orderWeight,const AiCoverSelectionServices& s){
+    AiGroundCoverChoice result;const auto* own=call(s.current);
+    demand(own&&own->physical&&s.navigation,"Ground vehicle cover requires the driver's physical bounds and map");
+    const auto bounds=own->physical->localBounds();const auto center=View(*own).position();
+    const float ownWidth=horizontalWidth(bounds),ownHeight=bounds.maximum.y-bounds.minimum.y;
+    std::vector<uint32_t> handles;originalAiNearbyCover(handles,s);float best=0;
+    for(const auto h:handles){
+        const auto* candidate=call(s.resolve,h);
+        if(!candidate||!candidate->physical||!candidate->cover)continue;
+        const View v(*candidate);if((v.flags()&3)!=3||v.object()==excluded)continue;
+        const V3 position=v.position(),away=normalize(position-danger);
+        const V3 near=position+away*(.75f*candidate->physical->radius());
+        const V3 far=position+away*(3.f*candidate->physical->radius());
+        AiMapPoint point{};
+        if(!originalAiCoverTraceValidPoint(*s.navigation,call(s.actualMobileProperty).vehicleNumber,
+                {near.x,near.z},{far.x,far.z},point))continue;
+        const auto box=candidate->physical->localBounds();
+        const float width=clamp01(.2f*(horizontalWidth(box)/ownWidth));
+        const float height=clamp01(.5f*((box.maximum.y-box.minimum.y)/ownHeight));
+        float denominator=std::fma(.75f,height,.25f*width)*length(position-center);
+        if(candidate->cover->portalCount())denominator*=.1f;
+        const float score=(candidate->cover->shared().coverValue()/denominator)*orderWeight(h);
+        if(score>best){
+            best=score;result.handle=h;result.point={point[0],0,point[1]};result.multiplier*=1.3f;
+        }else if(score>0)result.multiplier*=std::fma(.3f,score/best,1.f);
+    }
+    return result;
+}
 bool originalAiCoverStrategicIntersection(AiMapPoint a,AiMapPoint b,AiMapPoint c,AiMapPoint d){
     // 6081f4 is not a conventional two-axis rectangle overlap test. When one
     // X interval is strictly inside the other it returns immediately, even

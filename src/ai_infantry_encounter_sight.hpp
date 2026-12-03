@@ -55,6 +55,7 @@ public:
     void bindObserverMemory(AiBotRuntimeEntry&,AiBotVisionMemory&);
     void configureCovers(const SceneAiHierarchies& hierarchy,AiLiveInformationWorld&,AiEnvironmentGrids&,const std::function<double()>& time);
     const AiCoverSelectionInformation* coverInfo(const AiLiveInformation&);
+    std::optional<V3> sampleVehicleCover(uint32_t,ObjectNode&);
     void bindCoverSampling(AiInfantryTakeCoverPlanServices&);
     AiSightQueryWorld& queryWorld();
     const void* objectIdentity(ObjectNode&)const;

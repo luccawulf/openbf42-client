@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "retail_front_menu.hpp"
+#include "front_credits.hpp"
+#include "menu_font.hpp"
 #include "meme_records.hpp"
+#include <algorithm>
 #include <set>
 namespace bf {
 std::string RetailMenuPictureRequest::handle(const std::string& mod)const{
@@ -80,7 +83,10 @@ struct Page {
         Reader input{m.b,p+8,p+r.size};
         if(type=="IndexDataData"){auto item=indexedItem(m,r);return item?string(m,*item,local):std::string{};}
         if(type=="BfLocaleStringData"){auto q=m.afterNext(r);local=true;return string(m,q+m.record(q).size,local);}
-        if(type=="StringData"){auto s=input.string();while(!s.empty()&&s.back()==0)s.pop_back();return s;}
+        if(type=="StringData"){ // one byte per letter, as in the credits' names; the rest of the menu uses UTF-8
+            auto s=input.string();while(!s.empty()&&s.back()==0)s.pop_back();
+            return std::any_of(s.begin(),s.end(),[](unsigned char c){return c>=0x80;})?menuByteStringUTF8(s):s;
+        }
         if(type=="WstringData"){std::string result;const auto n=input.count(1u<<16);
             for(uint32_t j=0;j<n;++j){
                 const auto code=input.u16();if(!code)continue;
@@ -152,17 +158,20 @@ struct Page {
         SpawnMenuDraw d;d.rectangle=state.rect;d.rgba=state.color;d.texture=std::move(picture);d.sourceOffset=p;
         out.draws.push_back(std::move(d));
     }
+    static constexpr unsigned deepest=1024; // some mods chain hundreds of credit lines
+    std::pair<size_t,size_t> creditDraws{};
     void visitAsset(std::string name,Paint state,unsigned depth){
         auto override=paths.find(name);if(override!=paths.end())name=override->second;
         auto it=assets.find(canonical(name));if(it==assets.end())return;
-        const auto& asset=*it->second;
+        const auto& asset=*it->second;const size_t first=out.draws.size();
         visitNode(asset.mem,asset.root,asset.root.at+2,state,depth+1);
+        if(it->first=="creditsmenu")creditDraws={first,out.draws.size()};
     }
     void visit(const MemeRecords& m,size_t p,Paint state,unsigned depth){
         visitNode(m,m.record(p),p+8,state,depth);
     }
     void visitNode(const MemeRecords& m,const Record& r,size_t next,Paint state,unsigned depth){
-        demand(depth<256&&++visits<12000,"Retail front page exceeded graph traversal limit");
+        demand(depth<deepest&&++visits<60000,"Retail front page exceeded graph traversal limit");
         const auto p=r.at;const auto type=m.type(r);
         if(type.empty()){const auto name=m.binding(r);if(!name.empty())visitAsset(name,state,depth);return;}
         const size_t end=p+r.size;
@@ -416,11 +425,13 @@ RetailFrontFrame RetailFrontMenu::frame(RetailFrontPage page,const SpawnMenuView
     demand(bool(impl_),"Unloaded front-end graph");
     Page state{impl_->assets,v,{},{},{},0,{}};
     const bool single=page==RetailFrontPage::SinglePlayer||page==RetailFrontPage::InstantBattle;
-    const bool options=page==RetailFrontPage::Options||page==RetailFrontPage::GeneralOptions||page==RetailFrontPage::Controls;
+    const bool options=page==RetailFrontPage::Options||page==RetailFrontPage::GeneralOptions||page==RetailFrontPage::Controls||
+        page==RetailFrontPage::Sound||page==RetailFrontPage::Video;
     const bool multi=page==RetailFrontPage::Multiplayer||page==RetailFrontPage::Internet||page==RetailFrontPage::Local||page==RetailFrontPage::CreateGame;
     const bool custom=page==RetailFrontPage::CustomGame;
-    const bool intro=page==RetailFrontPage::Intro;
-    const bool third=page==RetailFrontPage::Controls||page==RetailFrontPage::InstantBattle||page==RetailFrontPage::GeneralOptions||page==RetailFrontPage::Internet||page==RetailFrontPage::Local||page==RetailFrontPage::CreateGame||custom;
+    const bool intro=page==RetailFrontPage::Intro,credits=page==RetailFrontPage::Credits;
+    const bool third=page==RetailFrontPage::Controls||page==RetailFrontPage::InstantBattle||page==RetailFrontPage::GeneralOptions||page==RetailFrontPage::Internet||page==RetailFrontPage::Local||page==RetailFrontPage::CreateGame||
+        page==RetailFrontPage::Sound||page==RetailFrontPage::Video||custom;
     state.values={{"IsMainMenu",1},{"FocusEffect/Init/ShowBackground",1},{"Profile/ShowMainProfile",page==RetailFrontPage::Profile},
         {"FocusEffect/Init/AlphaRight",1},{"FocusEffect/Init/XPosRight",0},{"Profile/ShowProfile",0},{"Join/Internet/ShowLegend",0},{"FocusEffect/BGAlpha",0},{"Navigation/Level1/MouseClickedIndex",single?2.f:multi?1.f:options?3.f:custom?6.f:intro?5.f:0.f},
         {"Navigation/Level2/MouseClickedIndex2",page==RetailFrontPage::InstantBattle?3.f:page==RetailFrontPage::GeneralOptions?6.f:page==RetailFrontPage::Controls?1.f:page==RetailFrontPage::Internet?1.f:page==RetailFrontPage::Local?2.f:page==RetailFrontPage::CreateGame?3.f:0.f},
@@ -455,6 +466,12 @@ RetailFrontFrame RetailFrontMenu::frame(RetailFrontPage page,const SpawnMenuView
         state.paths["MainNavigationLayer"]="MainNavigationOptions";state.paths["SecondNavigationLayer"]="OptionsNavigation";
     }
     if(page==RetailFrontPage::GeneralOptions){state.paths["ButtonNavigationLayer"]="GeneralOptionsNavigation";state.paths["MenuLayer"]="GeneralOptionsMenu";}
+    if(page==RetailFrontPage::Sound){
+        state.paths["ButtonNavigationLayer"]="SoundNavigation";state.paths["MenuLayer"]="SoundMenu";
+        if(auto tab=v.strings.find("OpenBF42/SoundPageLayer");tab!=v.strings.end())state.paths["SoundOptionsPageLayer"]=tab->second;
+    }
+    if(page==RetailFrontPage::Video){state.paths["ButtonNavigationLayer"]="VideoNavigation";state.paths["MenuLayer"]="VideoMenu";}
+    if(credits){state.paths["MainNavigationLayer"]="MainNavigationCredits";state.paths["MenuLayer"]="CreditsMenu";}
     if(page==RetailFrontPage::Controls){
         state.paths["ButtonNavigationLayer"]="ControlsNavigation";state.paths["MenuLayer"]="ControlsMenu";
         if(auto tab=v.strings.find("OpenBF42/ControlsLayer");tab!=v.strings.end())state.paths["ControlsLayer"]=tab->second;
@@ -466,6 +483,10 @@ RetailFrontFrame RetailFrontMenu::frame(RetailFrontPage page,const SpawnMenuView
     if(page==RetailFrontPage::CreateGame){state.paths["ButtonNavigationLayer"]="CreateGameNavigation";state.paths["MenuLayer"]="CreateGameMenu";}
     if(custom){state.paths["MainNavigationLayer"]="MainNavigationCustomGame";state.paths["ButtonNavigationLayer"]="CustomGameNavigation";state.paths["MenuLayer"]="CustomGameMenu";}
     state.visitAsset(page==RetailFrontPage::Loading?"LoadMenu":"BattlefieldMenu",Paint{},0);
+    if(credits&&state.creditDraws.second>state.creditDraws.first){
+        const auto distance=v.numbers.find("OpenBF42/CreditsScroll");
+        scrollCredits(state.out.draws,state.creditDraws.first,state.creditDraws.second,distance==v.numbers.end()?0:distance->second);
+    }
     for(auto& b:state.out.buttons){
         const auto i=state.timedActions.find(b.action);
         if(i!=state.timedActions.end())b.action=i->second;

@@ -465,6 +465,16 @@
     bf::demand(!renderer->spawnMenu.visible&&renderer->spawnMenu.submittedGroup==group->id,"Deployment button did not submit the selected group");
     bf::demand(waitFor([&]{return world->localPlayer()->alive()&&world->controlMap()==bf::RemoteControlMap::Infantry;}),
         "Peer did not grant first-person infantry control after the deployment request");
+    if(const char* station=std::getenv("OPENBF42_AUDIT_ATTACHED_CAMERA")){
+        auto* vehicle=world->network().objects().at(uint16_t(std::stoul(station)));
+        bf::demand(waitFor([&]{
+            auto* peer=world->player(39);
+            auto* camera=peer?peer->controlState().defaultCamera.value_or(nullptr):nullptr;
+            return camera&&camera->parent && &camera->root()==vehicle;
+        }),"The server did not seat the peer with its independently owned camera");
+        [renderer snapshot:[output.stringByDeletingPathExtension stringByAppendingString:@"-peer-seated.png"] width:1280 height:900];
+        std::cout<<"Remote vehicle drawn while its passenger remains in the personal camera"<<std::endl;
+    }
     if(std::getenv("OPENBF42_AUDIT_SCOREBOARD_BOT_KIT")){
         const std::string icon="Debriefing/classes/class_bot_medic_16x16.tga";
         bf::demand(waitFor([&]{

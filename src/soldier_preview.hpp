@@ -130,6 +130,9 @@ public:
     bool seated() const;
     void updateInput(double seconds,const std::function<SoldierPreviewInput()>& sample);
     simd::float4x4 cameraWorld() const;
+    // The same camera as the next simulation step would turn it with this much
+    // mouse movement (scaled like SoldierPreviewInput). For drawing only.
+    simd::float4x4 cameraWorldAfterMouse(float mouseX,float mouseY) const;
     // Actual selected Camera IObject pose, before presentation shake/mode.
     simd::float4x4 cameraObjectWorld() const;
     const SoldierLook& look() const;

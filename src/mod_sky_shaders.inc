@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+R"METAL(
+struct CloudFrame {float4 right,up,forward,layer;};
+struct CloudOut {float4 position [[position]];float3 ray;};
+vertex CloudOut cloudVertex(uint id [[vertex_id]],constant CloudFrame& f [[buffer(0)]]) {
+    float2 xy=float2((id==1)?3.0:-1.0,(id==2)?3.0:-1.0);
+    return {float4(xy,0,1),f.forward.xyz+xy.x*f.right.xyz+xy.y*f.up.xyz};
+}
+fragment float4 cloudFragment(CloudOut in [[stage_in]],constant CloudFrame& f [[buffer(0)]],
+                             texture2d<float> density [[texture(0)]],sampler filter [[sampler(0)]]) {
+    float3 ray=normalize(in.ray);
+    if(ray.y*f.layer.z<=0) return float4(0);
+    float2 uv=f.layer.xy+ray.xz*(f.layer.z/ray.y);
+    float thickness=density.sample(filter,uv).a;
+    float alpha=f.layer.w*smoothstep(.12,.38,abs(ray.y))*smoothstep(.07,.84,thickness);
+    return float4(mix(float3(.89,.91,.94),float3(.99,.99,1),thickness),alpha);
+}
+struct OpticsSample {float2 cloudUV;float cloudOpacity;float unused;};
+fragment float4 opticsFragment(MenuOut in [[stage_in]],texture2d<float> atlas [[texture(0)]],
+                               texture2d<float> clouds [[texture(1)]],constant OpticsSample& s [[buffer(0)]]) {
+    constexpr sampler clamped(coord::normalized,address::clamp_to_edge,filter::linear);
+    constexpr sampler repeated(coord::normalized,address::repeat,filter::linear);
+    float cover=s.cloudOpacity*smoothstep(.07,.84,clouds.sample(repeated,s.cloudUV).a);
+    return float4(in.color.rgb,in.color.a*atlas.sample(clamped,in.uv).a*(1-cover));
+}
+)METAL"

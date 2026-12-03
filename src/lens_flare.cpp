@@ -63,11 +63,12 @@ AiStartupCommandResult applyLensFlareProperty(LensFlareDefinition& active,const 
     return {AiStartupCommandStatus::Applied,{}};
 }
 LensFlareScene readLensFlareScene(const AiStartupConsole::Reader& read,const std::string& entry,
-    const std::function<std::string(const std::string&)>& loadTexture){
+    const std::function<std::string(const std::string&)>& loadTexture,const SkyCommandObserver& observe){
     LensFlareScene result;std::map<std::string,std::shared_ptr<LensFlareDefinition>> definitions;
     std::shared_ptr<LensFlareDefinition> active;std::optional<size_t> object;
     AiStartupConsole console(read,[&](const AiStartupCommand& command)->AiStartupCommandResult{
         const auto name=canonical(command.name);const auto& a=command.args;
+        if(observe)observe(command,active.get());
         auto count=[&](size_t expected){demand(a.size()==expected,"Wrong LensFlare command argument count");};
         if(name=="objecttemplate.create"){
             count(2);active.reset();if(canonical(a[0])=="lensflare"){
@@ -92,7 +93,7 @@ LensFlareScene readLensFlareScene(const AiStartupConsole::Reader& read,const std
         return applyLensFlareProperty(*active,command,loadTexture);
     });
     console.relativePaths=true;
-    console.projectCommand=[](const std::string& name){return name.rfind("objecttemplate.",0)==0||name=="object.create"||name=="object.name"||name=="object.position"||name=="object.absoluteposition"||name=="sky.setsun"||name=="sky.sunlightdirectionvec";};
+    console.projectCommand=[&](const std::string& name){return (observe&&(name=="sky.addcloud"||name.rfind("cloud.",0)==0))||name.rfind("objecttemplate.",0)==0||name=="object.create"||name=="object.name"||name=="object.position"||name=="object.absoluteposition"||name=="sky.setsun"||name=="sky.sunlightdirectionvec";};
     console.run({entry});result.diagnostics=std::move(console.diagnostics);return result;
 }
 LensFlareScene LensFlareScene::load(Vfs& assets,const std::string& prefix){

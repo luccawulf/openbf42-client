@@ -3,6 +3,7 @@
 // Run from the repository root; the key coverage test reads the engine's own table.
 #include "desktop_input.hpp"
 #include "play_input.hpp"
+#include "held_sources.hpp"
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
@@ -39,26 +40,6 @@ static void reachesEveryKeyTheEngineKnows(){
     }
     CHECK(known>90);
 }
-static void reportsOnePressForAHeldKey(){
-    DesktopInput in;in.key(0x1A,true);in.key(0x1A,true);
-    auto f=in.take();CHECK(f.held.count(13));CHECK(f.pressed.size()==1&&f.pressed[0]==13);
-    f=in.take();CHECK(f.held.count(13));CHECK(f.pressed.empty());
-    in.key(0x1A,false);CHECK(in.take().held.empty());
-}
-static void keepsATapThatStartsAndEndsBetweenFrames(){
-    DesktopInput in;in.key(0x2C,true);in.key(0x2C,false);
-    const auto f=in.take();CHECK(f.held.empty());CHECK(f.pressed.size()==1&&f.pressed[0]==49);
-}
-static void ignoresKeysItDoesNotKnow(){
-    DesktopInput in;in.key(0x03,true);const auto f=in.take();CHECK(f.held.empty());CHECK(f.pressed.empty());
-}
-static void clearReleasesEverythingAndDropsPendingInput(){
-    DesktopInput in;in.key(0x1A,true);in.mouseMoved(5,5);in.mouseButton(0,true);in.mouseButton(1,true);in.scrolled(.6f);
-    in.clear();
-    auto f=in.take();CHECK(f.held.empty());CHECK(f.pressed.empty());CHECK(!f.left&&!f.right&&!f.leftPressed);
-    CHECK(f.mouseX==0&&f.mouseY==0&&f.moves==0);
-    in.scrolled(.6f);CHECK(in.take().wheel==0); // the old fraction must not carry over
-}
 static void addsUpSmallMouseMovement(){
     DesktopInput in;in.mouseMoved(.4f,.25f);in.mouseMoved(.4f,.25f);
     auto f=in.take();CHECK(std::fabs(f.mouseX-.8f)<1e-5f);CHECK(std::fabs(f.mouseY+.5f)<1e-5f);CHECK(f.moves==2);
@@ -76,93 +57,157 @@ static void doesNotMissAQuickClick(){
     CHECK(!in.take().leftPressed);
     in.mouseButton(1,true);f=in.take();CHECK(f.right&&!f.left&&!f.leftPressed);
 }
-static DesktopFrame holding(std::initializer_list<unsigned short> keys){DesktopFrame f;f.held=keys;return f;}
-static void anIdleControllerDoesNotCancelTheKeyboard(){
-    PadFrame idle;idle.connected=true;
-    const auto p=mergeHeld(holding({13,59}),idle,false);
-    CHECK(p.keys==(std::set<unsigned short>{13,59}));CHECK(!p.fire&&!p.altFire);
-}
-static void keyboardAndControllerAddTogether(){
-    PadFrame pad;pad.connected=true;pad.moveY=1;pad.crouch=true;pad.use=true;pad.kit=true;pad.fire=true;
-    DesktopFrame f=holding({2});f.right=true;
-    const auto p=mergeHeld(f,pad,false);
-    CHECK(p.keys==(std::set<unsigned short>{2,5,13,14,59}));CHECK(p.fire&&p.altFire);
-}
-static void stickNeedsAClearPush(){
-    PadFrame pad;pad.connected=true;pad.moveX=.2f;pad.moveY=-.2f;
-    CHECK(mergeHeld({},pad,false).keys.empty());
-    pad.moveX=-.9f;pad.moveY=-.9f;CHECK(mergeHeld({},pad,false).keys==(std::set<unsigned short>{0,1}));
-}
-static void eitherCtrlCrouchesAndEitherShiftWalks(){
-    CHECK(mergeHeld(holding({62}),{},false).keys==(std::set<unsigned short>{59}));
-    CHECK(mergeHeld(holding({56}),{},false).keys==(std::set<unsigned short>{56}));
-    CHECK(mergeHeld(holding({60}),{},false).keys==(std::set<unsigned short>{60}));
-}
-static void spaceIsAHeldKeyOnlyInAircraft(){
-    CHECK(mergeHeld(holding({49}),{},false).keys.empty());
-    CHECK(mergeHeld(holding({49}),{},true).keys==(std::set<unsigned short>{49}));
-}
-static void otherKeysDoNotLeakIntoMovement(){
-    CHECK(mergeHeld(holding({12,46,122,36}),{},false).keys.empty()); // Q, M, F1, Enter
-}
-static void onlyFunctionKeysAreRadioKeys(){
-    CHECK(radioHeld(holding({122,120,100,13}))==(std::set<unsigned short>{100,120,122}));
-}
-static void numberKeysPickWeaponsSeatsAndParachute(){
-    CHECK(digitAction(18,false).seat==1);CHECK(digitAction(22,false).seat==6);       // 1 and 6 on foot
-    CHECK(digitAction(26,false).seat==0&&!digitAction(26,false).parachute);          // 7 does nothing on foot
-    CHECK(digitAction(25,false).parachute&&digitAction(25,false).seat==0);           // 9 opens the parachute
-    CHECK(digitAction(25,true).seat==9&&!digitAction(25,true).parachute);            // 9 is a seat in a vehicle
-    CHECK(digitAction(28,true).seat==8);CHECK(digitAction(13,false).seat==0);
-}
 // Apple reports vertical wheel movement on the first axis, negative when the wheel moves up.
 static void wheelUsesTheFirstAxisAndUpIsNegative(){
     DesktopInput in;in.scrollAxes(-1,0);CHECK(in.take().wheel==1);
     in.scrollAxes(1,0);CHECK(in.take().wheel==-1);
     in.scrollAxes(0,1);CHECK(in.take().wheel==0); // sideways is not a weapon change
 }
-static DesktopFrame mouse(bool left,bool right=false){DesktopFrame f;f.left=left;f.right=right;return f;}
-static void theClickThatClosesTheMenuDoesNotFire(){
-    MenuClickGuard guard;
-    CHECK(!guard.filter(mouse(true),true).left);   // clicking Done, menu still up this frame
-    CHECK(!guard.filter(mouse(true),false).left);  // menu gone, button still down
-    CHECK(!guard.filter(mouse(false),false).left); // released
-    CHECK(guard.filter(mouse(true),false).left);   // the next press is a real shot
+static void aKeyStaysDownUntilEverySourceLetsGo(){
+    HeldSources held;
+    CHECK(held.press(0,13));CHECK(!held.press(1,13)); // keyboard, then controller
+    CHECK(!held.release(1,13));CHECK(held.release(0,13));
+    CHECK(!held.release(0,13));                       // already up
 }
-static void aMenuClosedByTouchBetweenFramesDoesNotFireEither(){
-    MenuClickGuard guard;
-    guard.filter(mouse(false),true);                              // menu up, nothing pressed yet
-    CHECK(!guard.filter(mouse(true,true),false).left);            // closed and pressed before this frame
-    CHECK(!guard.filter(mouse(true,true),false).right);
-    guard.filter(mouse(false),false);CHECK(guard.filter(mouse(false,true),false).right);
+static void repeatedPressesFromOneSourceCountOnce(){
+    HeldSources held;CHECK(held.press(0,2));CHECK(!held.press(0,2));CHECK(held.release(0,2));
 }
-static void theGuardLeavesNormalPlayAlone(){
-    MenuClickGuard guard;DesktopFrame f=holding({13});f.left=true;f.mouseX=3;
-    const auto g=guard.filter(f,false);CHECK(g.left&&g.held.count(13)&&g.mouseX==3);
+static void releasingASourceOnlyLiftsKeysNobodyElseHolds(){
+    HeldSources held;held.press(0,13);held.press(0,2);held.press(1,13);
+    CHECK(held.releaseAll(0)==(std::vector<unsigned short>{2}));
+    CHECK(held.releaseAll(1)==(std::vector<unsigned short>{13}));CHECK(held.releaseAll(0).empty());
+}
+
+static void clearReleasesButtonsAndDropsPendingMovement(){
+    DesktopInput in;in.mouseMoved(5,5);in.mouseButton(0,true);in.mouseButton(1,true);in.scrolled(.6f);in.clear();
+    const auto f=in.take();CHECK(!f.left&&!f.right&&!f.leftPressed&&!f.rightPressed);CHECK(f.mouseX==0&&f.mouseY==0&&f.moves==0);
+    in.scrolled(.6f);CHECK(in.take().wheel==0);
+}
+static void doesNotMissAQuickRightClick(){
+    DesktopInput in;in.mouseButton(1,true);in.mouseButton(1,false);
+    const auto f=in.take();CHECK(!f.right&&f.rightPressed&&!f.leftPressed);CHECK(!in.take().rightPressed);
+}
+static void stickAndButtonsBecomeTheDefaultKeys(){
+    PadFrame pad;CHECK(padKeys(pad).empty());
+    pad.moveX=.2f;pad.moveY=-.2f;CHECK(padKeys(pad).empty()); // resting drift
+    pad.moveX=-.9f;pad.moveY=.9f;pad.crouch=pad.use=pad.kit=pad.jump=pad.reload=pad.prone=pad.parachute=pad.map=pad.camera=true;
+    CHECK(padKeys(pad)==(std::set<unsigned short>{0,13,59,14,5,49,15,6,25,46,8}));
+}
+// Game keys come from one Apple API and typed text from another, in either order.
+static void aGameKeyIsNotAlsoTyped(){
+    KeyRouter router;
+    CHECK(router.gameDown(0x0E,false));      // K opens chat in the game...
+    CHECK(!router.textDown(0x0E,true));      // ...and must not also type "k"
+    CHECK(router.gameUp(0x0E));CHECK(router.textDown(0x0E,true)); // the next K is text
+}
+static void aTypedKeyDoesNotAlsoReachTheGame(){
+    KeyRouter router;
+    CHECK(!router.gameDown(0x1A,true));CHECK(router.textDown(0x1A,true));CHECK(!router.gameUp(0x1A));
+    CHECK(router.textDown(0x28,true));       // Enter sends the line and closes chat...
+    CHECK(!router.gameDown(0x28,false));     // ...and must not also open the spawn menu
+    CHECK(!router.gameUp(0x28));CHECK(router.gameDown(0x28,false));
+}
+static void textKeysAreIgnoredWhilePlaying(){
+    KeyRouter router;CHECK(!router.textDown(0x1A,false));CHECK(router.gameDown(0x1A,false));CHECK(router.gameUp(0x1A));
+}
+static void clearForgetsHalfFinishedKeys(){
+    KeyRouter router;router.gameDown(0x1A,false);router.textDown(0x04,true);router.clear();
+    CHECK(!router.gameUp(0x1A));CHECK(router.gameDown(0x04,false));
+}
+
+// A slow frame can deliver a key's down and up before UIKit's press for it.
+static void aLatePressAfterAHitchNeitherTypesNorLosesTheNextKey(){
+    KeyRouter router;
+    CHECK(router.gameDown(0x0E,false));CHECK(router.gameUp(0x0E)); // K opened chat
+    CHECK(!router.textDown(0x0E,true));                            // its own press arrives late
+    CHECK(router.gameDown(0x0E,false));CHECK(router.gameUp(0x0E));
+}
+static void aShortTapStaysDownForOneSimulationStep(){
+    TapKeeper taps;taps.down(14,10.0);
+    CHECK(!taps.up(14,10.005));CHECK(taps.due(10.01).empty());     // too soon
+    CHECK(taps.due(10.04)==(std::vector<unsigned short>{14}));CHECK(taps.due(11).empty());
+    taps.down(14,20.0);CHECK(taps.up(14,20.5));                    // a long press ends at once
+}
+static void pressingAgainFinishesTheEarlierTapFirst(){
+    TapKeeper taps;taps.down(14,1.0);CHECK(!taps.up(14,1.001));
+    CHECK(taps.down(14,1.01));CHECK(taps.due(1.02).empty());       // the caller sends the old "up" first
+    CHECK(taps.up(14,1.2));
+}
+static void menuButtonTapsAndHolds(){
+    TapOrHold button;using R=TapOrHold::Result;
+    CHECK(button.update(true,0)==R::None);CHECK(button.update(true,.2)==R::None);CHECK(button.update(false,.3)==R::Tap);
+    CHECK(button.update(true,1)==R::None);CHECK(button.update(true,1.7)==R::Hold);
+    CHECK(button.update(true,2)==R::None);CHECK(button.update(false,2.1)==R::None);
+}
+static void smallLookStepsAddUpOnline(){
+    WholeSteps steps;float x=0,y=0;
+    for(int i=0;i<10;++i){const auto [dx,dy]=steps.take(.3f,-.25f);CHECK(dx==std::trunc(dx)&&dy==std::trunc(dy));x+=dx;y+=dy;}
+    CHECK(x==3||x==2);CHECK(y==-2);
+}
+
+static void thePointerStaysInsideTheView(){ // a point on the far edge counts as outside, which hid the pointer
+    auto p=insideView({-5,900},800,600);CHECK(p.x==0);CHECK(p.y<600&&p.y>=599);
+    p=insideView({5000,-3},800,600);CHECK(p.x<800&&p.x>=799);CHECK(p.y>=0&&p.y<=1);
+    p=insideView({400,300},800,600);CHECK(p.x==400&&p.y==300);
+}
+static void controllerLookFollowsSpeedAndInversion(){
+    auto p=padLook(1,1,.1,1,false);CHECK(std::fabs(p.x-90)<1e-3);CHECK(std::fabs(p.y+70)<1e-3); // stick up looks up
+    p=padLook(.5f,-.5f,.1,1,false);CHECK(std::fabs(p.x-22.5)<1e-3);CHECK(std::fabs(p.y-17.5)<1e-3); // gentle near the centre
+    p=padLook(1,1,.1,2,true);CHECK(std::fabs(p.x-180)<1e-3);CHECK(std::fabs(p.y-140)<1e-3);
+}
+static void aHeldEditingKeyRepeatsAfterAPause(){
+    KeyRepeat keys;keys.press(0x2A,10);
+    CHECK(!keys.due(10.3));CHECK(keys.due(10.5)==0x2A);CHECK(!keys.due(10.51));CHECK(keys.due(10.6)==0x2A);
+    keys.release(0x2A);CHECK(!keys.due(20));
+}
+static void onlyEditingKeysRepeat(){
+    KeyRepeat keys;keys.press(0x04,10);CHECK(!keys.due(20)); // A
+    for(const long usage:{0x2A,0x4C,0x4F,0x50}){keys.press(usage,10);CHECK(keys.due(20)==usage);keys.clear();CHECK(!keys.due(30));}
+}
+static void theLatestHeldKeyRepeats(){
+    KeyRepeat keys;keys.press(0x2A,10);keys.press(0x50,11);keys.release(0x2A);CHECK(keys.due(12)==0x50);
+    keys.press(0x04,12);CHECK(!keys.due(20)); // typing a letter stops the repeat
+}
+
+static void thePictureLiftsOnlyWhenTheKeyboardCoversTheBox(){ // 400 high, the keyboard hides the lowest 200
+    CHECK(liftForKeyboard(50,400,200)==0);CHECK(liftForKeyboard(300,400,0)==0);
+    CHECK(liftForKeyboard(190,400,200)==50);CHECK(liftForKeyboard(395,400,200)==200); // never past the bottom edge
+}
+
+static void onlyAKeyboardAtTheBottomHidesThePicture(){ // iPadOS can report an empty or floating keyboard
+    CHECK(hiddenByKeyboard(200,400,400)==200);CHECK(hiddenByKeyboard(200,420,400)==200);
+    CHECK(hiddenByKeyboard(400,600,400)==0);CHECK(hiddenByKeyboard(0,0,400)==0);CHECK(hiddenByKeyboard(100,300,400)==0);
 }
 
 int main(){
 #define RUN(test) current=#test;test()
+    RUN(clearReleasesButtonsAndDropsPendingMovement);
+    RUN(doesNotMissAQuickRightClick);
+    RUN(stickAndButtonsBecomeTheDefaultKeys);
+    RUN(aGameKeyIsNotAlsoTyped);
+    RUN(aTypedKeyDoesNotAlsoReachTheGame);
+    RUN(textKeysAreIgnoredWhilePlaying);
+    RUN(clearForgetsHalfFinishedKeys);
+    RUN(aLatePressAfterAHitchNeitherTypesNorLosesTheNextKey);
+    RUN(aShortTapStaysDownForOneSimulationStep);
+    RUN(pressingAgainFinishesTheEarlierTapFirst);
+    RUN(menuButtonTapsAndHolds);
+    RUN(smallLookStepsAddUpOnline);
+    RUN(aKeyStaysDownUntilEverySourceLetsGo);
+    RUN(repeatedPressesFromOneSourceCountOnce);
+    RUN(releasingASourceOnlyLiftsKeysNobodyElseHolds);
     RUN(wheelUsesTheFirstAxisAndUpIsNegative);
-    RUN(theClickThatClosesTheMenuDoesNotFire);
-    RUN(aMenuClosedByTouchBetweenFramesDoesNotFireEither);
-    RUN(theGuardLeavesNormalPlayAlone);
-    RUN(anIdleControllerDoesNotCancelTheKeyboard);
-    RUN(keyboardAndControllerAddTogether);
-    RUN(stickNeedsAClearPush);
-    RUN(eitherCtrlCrouchesAndEitherShiftWalks);
-    RUN(spaceIsAHeldKeyOnlyInAircraft);
-    RUN(otherKeysDoNotLeakIntoMovement);
-    RUN(onlyFunctionKeysAreRadioKeys);
-    RUN(numberKeysPickWeaponsSeatsAndParachute);
     RUN(translatesUsbKeysToMacKeyCodes);
     RUN(reachesEveryKeyTheEngineKnows);
-    RUN(reportsOnePressForAHeldKey);
-    RUN(keepsATapThatStartsAndEndsBetweenFrames);
-    RUN(ignoresKeysItDoesNotKnow);
-    RUN(clearReleasesEverythingAndDropsPendingInput);
     RUN(addsUpSmallMouseMovement);
     RUN(turnsWheelFractionsIntoWholeNotches);
     RUN(doesNotMissAQuickClick);
-    std::cout<<"21 input tests passed\n";
+    RUN(thePointerStaysInsideTheView);
+    RUN(controllerLookFollowsSpeedAndInversion);
+    RUN(aHeldEditingKeyRepeatsAfterAPause);
+    RUN(onlyEditingKeysRepeat);
+    RUN(theLatestHeldKeyRepeats);
+    RUN(thePictureLiftsOnlyWhenTheKeyboardCoversTheBox);
+    RUN(onlyAKeyboardAtTheBottomHidesThePicture);
+    std::cout<<"28 input tests passed"<<std::endl;
 }

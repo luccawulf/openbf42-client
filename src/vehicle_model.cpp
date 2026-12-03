@@ -150,6 +150,7 @@ struct Catalog {
             else if(key=="geometrytemplate.setskin"&&!geometry.empty())geometries[geometry].skin=canonical(args);
             else if(key.rfind("objecttemplate.",0)==0&&!object.empty()) {
                 auto& o=objects[object];auto property=key.substr(15);
+                if(property=="setmaterial")property="material";
                 if(o.type=="spring"&&(property=="strength"||property=="setstrength"||property=="getstrength"||
                     property=="damping"||property=="setdamping"||property=="getdamping")){
                     // These retail console names all address two SpringTemplate
@@ -470,6 +471,59 @@ VehicleModels VehicleModels::load(Vfs& assets,const std::string& prefix,const st
         }
     }
     VehicleModels out;out.consoleWarnings=catalog.consoleWarnings;
+    const auto fighterFile=prefix+"/openbf42/cefighters.con";
+    if(hosting&&assets.contains(fighterFile)){
+        // The original sound-bank entry schedules both the motor and its
+        // looping recording. Headless vehicle simulation needs the same delay.
+        std::istringstream audio(assets.text(prefix+"/openbf42/cevehicleaudio.con"));
+        std::map<std::string,unsigned> delays;
+        for(std::string row;std::getline(audio,row);){
+            std::istringstream fields(row);std::string kind,name;unsigned delay;
+            if(fields>>kind&&kind=="controller"){
+                demand(bool(fields>>name>>delay)&&delay<=65535,"Invalid imported ignition delay");
+                demand(delays.emplace(canonical(name),delay).second,"Duplicate imported ignition delay");
+            }
+        }
+        std::istringstream lines(assets.text(fighterFile));
+        for(std::string row;std::getline(lines,row);){
+            std::istringstream fields(row);
+            std::string name,extra;
+            if(!(fields>>name))continue;
+            std::array<std::string,7> parts;
+            for(auto& part:parts){
+                demand(bool(fields>>part),"Incomplete imported aircraft rig");
+                part=canonical(part);
+            }
+            std::set<std::string> unique(parts.begin(),parts.end());
+            demand(unique.size()==parts.size(),"Duplicate imported aircraft rig member");
+            std::string secondPropeller;
+            if(fields>>extra){
+                demand(extra=="bomber"&&bool(fields>>secondPropeller)&&!(fields>>extra),"Invalid imported bomber rig");
+                secondPropeller=canonical(secondPropeller);
+                demand(unique.insert(secondPropeller).second,"Duplicate imported bomber propeller");
+            }
+            const auto key=canonical(name);
+            const auto found=delays.find(key);
+            demand(found!=delays.end(),"Missing imported fighter ignition bank");
+            demand(out.importedFighterParts.emplace(key,VehicleModels::ImportedFighterRig{parts,found->second,secondPropeller}).second,
+                   "Duplicate imported aircraft rig");
+        }
+    }
+    const auto helicopterFile=prefix+"/openbf42/cehelicopter.con";
+    if(hosting&&assets.contains(helicopterFile)){
+        std::istringstream rows(assets.text(helicopterFile));
+        for(std::string line;std::getline(rows,line);){
+            std::istringstream fields(line);
+            std::string name,extra;
+            if(!(fields>>name))continue;
+            VehicleModels::ImportedHelicopterRig rig{};
+            demand(bool(fields>>rig.delay)&&rig.delay<=65535,"Invalid helicopter ignition delay");
+            for(auto& part:rig.parts){demand(bool(fields>>part),"Incomplete helicopter assembly");part=canonical(part);}
+            demand(!(fields>>extra)&&std::set<std::string>(rig.parts.begin(),rig.parts.end()).size()==rig.parts.size(),
+                   "Invalid helicopter assembly");
+            demand(out.importedHelicopters.emplace(canonical(name),std::move(rig)).second,"Duplicate helicopter assembly");
+        }
+    }
     const auto truckFile=prefix+"/openbf42/cetrucks.con";
     if(hosting&&assets.contains(truckFile)){
         std::istringstream lines(assets.text(truckFile));
@@ -477,7 +531,22 @@ VehicleModels VehicleModels::load(Vfs& assets,const std::string& prefix,const st
             std::istringstream fields(line);std::string name,extra;std::array<std::string,4> wheels;
             if(!(fields>>name))continue;
             for(auto& wheel:wheels){demand(bool(fields>>wheel),"Incomplete map truck wheel list");wheel=canonical(wheel);}
-            demand(!(fields>>extra)&&std::set<std::string>(wheels.begin(),wheels.end()).size()==4,"Invalid map truck wheels");
+            ce::WheelSettings settings;
+            if(fields>>extra){
+                demand(extra=="v2"&&bool(fields>>settings.thrustFactor>>settings.steeringNumerator>>settings.ignitionTicks)&&
+                       std::isfinite(settings.thrustFactor)&&settings.thrustFactor>0&&std::isfinite(settings.steeringNumerator)&&
+                       settings.steeringNumerator>0&&settings.ignitionTicks<=65535,"Invalid imported wheel controller settings");
+                for(auto& spring:settings.springs)
+                    demand(bool(fields>>spring.flags>>spring.stiffness>>spring.damping)&&(spring.flags==6||spring.flags==14)&&
+                           std::isfinite(spring.stiffness)&&spring.stiffness>0&&std::isfinite(spring.damping)&&spring.damping>=0,
+                           "Invalid imported wheel suspension");
+                if(fields>>extra){
+                    demand(extra=="independentSteering" && !(fields>>extra),"Unknown imported wheel steering mode");
+                    settings.independentSteering=true;
+                }
+            }
+            demand(std::set<std::string>(wheels.begin(),wheels.end()).size()==4,"Invalid map truck wheels");
+            out.importedWheelSettings.emplace(canonical(name),settings);
             demand(out.importedTruckWheels.emplace(canonical(name),wheels).second,"Duplicate map truck controller");
         }
     }

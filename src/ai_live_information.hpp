@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include "ai_real_handles.hpp"
 #include "ai_runtime_lifecycle.hpp"
 #include "ai_template_registry.hpp"
 #include "object_graph.hpp"
@@ -78,7 +79,7 @@ class AiLiveInformationWorld {
     struct Binding;
     AiInformationHandles handles_;
     std::map<ObjectNode*,std::unique_ptr<Binding>> objects_;
-    std::map<uint32_t,const AiLiveInformation*> realHandles_;
+    RealHandles<AiLiveInformation> realHandles_;
     void setTime(Binding&,float);
     void validateOwnInformationProviders(const Binding&)const;
     void createOwnInformation(Binding&,uint32_t reuseHandle=UINT32_MAX);

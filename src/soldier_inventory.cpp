@@ -99,6 +99,12 @@ SoldierInventoryCatalog SoldierInventoryCatalog::load(Vfs& assets,const std::vec
         (diagnostic.originalError?out.consoleWarnings:out.issues).push_back(
             diagnostic.source.file+":"+std::to_string(diagnostic.source.line)+": "+diagnostic.message);
     std::map<std::string,int> startingRounds;
+    const auto shellFile=assets.levelPrefix()+"/openbf42/loose-shells-v1";
+    if(assets.contains(shellFile)){
+        std::istringstream row(assets.text(shellFile));int count;std::string extra;
+        demand(bool(row>>count)&&count>=0&&count<=50&&!(row>>extra),"Invalid imported shell grant");
+        out.startingShells=unsigned(count);
+    }
     const auto looseFile=assets.levelPrefix()+"/openbf42/loose-rounds-v1";
     if(assets.contains(looseFile)){
         std::istringstream rows(assets.text(looseFile));std::string row;
@@ -237,6 +243,7 @@ void SoldierInventory::putItemObjectsInKit(ObjectNode& kit){
     objectOwner_=nullptr;
 }
 void SoldierInventory::constructKitItems(const std::string& name) {
+    shells_=definitions_.startingShells;
     const auto& next=definitions_.kits.at(canonical(name));clearItems();selected_=-1;kit_=&next;
     // Bundle constructs each child in authored order. Item subtree variants and
     // worn variants consume the same world ordinal. Retained pickup reuses both.

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "ai_real_positions.hpp"
+#include "ai_plane_control.hpp"
 #include "ai_cover_information.hpp"
 #include "ai_vehicle_cover.hpp"
 #include "ai_sound_dispatch.hpp"
@@ -41,10 +42,12 @@ public:
     ~AiServerVehiclePositions();
     bool owns(ObjectNode&)const;
     const VehicleCollisionGraph& graph()const;
+    AiPilotRouteHandler botPilotRoute()const;
     AiRealPositions::Position& position(ObjectNode&)const;
     const AiCoverSelectionInformation* coverSelection(uint32_t,ObjectNode&);
     AiCoverInformation* coverInformation(ObjectNode&);
     std::optional<AiMountedAimWeapon> activeFirearm(uint32_t handle) const;
+    V3 fireWeaponPosition(uint32_t,int slot) const;
     std::shared_ptr<AiFireWeapon> fireWeapon(uint32_t,int slot) const;
     bool supportsOrdinaryMountedFire(ObjectNode& station) const;
     void rearm(uint32_t handle,float amount,int side);
@@ -63,6 +66,8 @@ public:
     uint32_t sector(uint32_t)const;
     bool isAntiAircraft(uint32_t)const;
     float knownHealth(uint32_t)const;
+    float knownMaximumHealth(uint32_t)const;
+    int physicalMaterial(ObjectNode&);
     int knownStrengthType(uint32_t)const;
     float knownRadius(uint32_t)const;
     float knownMass(uint32_t)const;

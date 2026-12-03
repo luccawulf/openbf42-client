@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "ai_server_spawn_behaviors.hpp"
+#include "ai_naval_fire.hpp"
 #include "ai_plane_fire.hpp"
 #include "ai_live_information.hpp"
 #include "ai_server_bot_movement.hpp"
@@ -68,12 +69,48 @@ class FixedLargeBoreFire final:public AiDecisionBehavior {
     AiChangeObjects targets_;
     bool needsRanking_=false;
 
-    bool potential(uint32_t handle)const{
+    bool potential(const AiLiveInformation& own,uint32_t handle,double now,const AiSpottedObject* seen)const{
         const auto* t=targets_(handle);if(!t)return false;
         const auto flags=t->real?t->real->flags:t->known->flags();
         const auto types=t->real?t->real->types:t->known->types();
         const auto side=t->real?t->real->side:t->known->side();
-        return side!=bot_.side&&(flags&1u)&&!(types&(0x40000u|0x200000u|0x1000000u))&&t->health()>0;
+        if(side==bot_.side||!(flags&1u)||(types&(0x40000u|0x200000u|0x1000000u))||!(t->health()>0))return false;
+        if(seen&&seen->field28){
+            if(!seen->field30)return true; // The original counter has no established value yet.
+            if(*seen->field30<0)return false;
+        }
+        if(float(now-double(services_.shared->feedbackFor(handle)))<20.f)return false;
+        const auto position=t->real?t->real->position():t->known->position();
+        const V3 point={position[0],position[1],position[2]};
+        if(!seen&&!(own.flags&4u)){
+            auto& control=station_.control(*own.object);
+            V3 direction=point-control.cameraBasePosition(own.handle);
+            const float square=std::fma(float(direction.z),float(direction.z),
+                std::fma(float(direction.x),float(direction.x),float(direction.y*direction.y)));
+            if(std::fabs(square-1.f)>=0x1p-23f){
+                if(std::fabs(square)<0x1p-23f)direction={0,0,0};
+                else direction*=1.f/float(std::sqrt(double(square)));
+            }
+            if(!control.validateDirection(own.handle,direction,true,false))return false;
+        }
+        const auto origin=own.position();
+        const V3 aim=t->mobile?t->mobile->positionEstimate():(seen?seen->worldPoint:point);
+        const V3 relative=aim-V3{origin[0],origin[1],origin[2]};
+        const float square=std::fma(float(relative.z),float(relative.z),
+            std::fma(float(relative.x),float(relative.x),float(relative.y*relative.y)));
+        const float distance=std::max(float(std::sqrt(double(square))),.5f);
+        const int slot=originalAiLargeBoreWeapon(station_,own.handle,t->strengthType(),distance,seen);
+        if(slot<0)return false;
+        if(seen&&!seen->lost&&!(own.flags&4u)){
+            auto& control=station_.control(*own.object);
+            (void)control.cameraBasePosition(own.handle);
+            const auto& pose=t->real?t->real->transformation():t->known->transformation();
+            const auto point=originalAiVisionWorldPoint(pose,seen->localPoint);
+            const auto direction=point-station_.fireWeaponPosition(own.handle,slot);
+            // The personal branch passes the offset directly to the yaw check.
+            if(!control.validateDirection(own.handle,direction,true,false))return false;
+        }
+        return true;
     }
     bool initiated()const override{return false;}
     std::shared_ptr<AiPlanStatement> createPlan(AiBotPlanState&)override{throw std::logic_error("Large-bore Fire has no initialized target");}
@@ -95,13 +132,11 @@ public:
         }
         needsRanking_=false;
         for(const auto* spotted:bot_.classifiedVision.enemies){
-            if(!spotted||!potential(spotted->information))continue;
-            if(spotted->field28&&spotted->field30&&*spotted->field30<0)continue;
-            needsRanking_=true;break;
+            if(spotted&&potential(*own,spotted->information,now,spotted))needsRanking_=true;
         }
-        if(!needsRanking_&&!station_.isAntiAircraft(own->handle)){
+        if(!station_.isAntiAircraft(own->handle)){
             const auto candidates=originalAiServerEnemyObjects(world_,bot_.side,own->position(),own->types,850.f,targets_);
-            needsRanking_=std::any_of(candidates.begin(),candidates.end(),[this](uint32_t h){return potential(h);});
+            for(auto h:candidates)if(potential(*own,h,now,nullptr))needsRanking_=true;
         }
         changed=true;
         if(!needsRanking_){
@@ -113,35 +148,6 @@ public:
     void resetGenerator()override{needsRanking_=false;}
     void forceInitiated()override{throw std::logic_error("Large-bore Fire requires a selected target before forcing a plan");}
     void reset()override{resetGenerator();urgency=0;activeUrgency=1e-4f;changed=true;}
-};
-// BBPIdle2d reuses a matching valid plan before consulting the debugger or
-// clearing the script context. Its original tree is While(True,ResetControls).
-// BBTakeCover::calculateUrgency 0x6d4310..0x6d43fc uses the observed
-// enemies and incoming-fire lists. Hearing alone never enters this branch.
-class GroundVehicleTakeCover final:public AiDecisionBehavior {
-    AiBotMainOwner& bot_;
-    bool missingDangerEvaluation_=false;
-protected:
-    bool initiated()const override{return false;}
-    std::shared_ptr<AiPlanStatement> createPlan(AiBotPlanState&)override{
-        throw std::logic_error("Uninitiated vehicle TakeCover has no plan");
-    }
-public:
-    GroundVehicleTakeCover(const AiBehaviorDeclaration& d,AiBotMainOwner& b):AiDecisionBehavior(d),bot_(b){}
-    void calculate(bool full,float)override{
-        changed=false;
-        if(!full)return;
-        const bool danger=!bot_.classifiedVision.enemies.empty()||bot_.incomingFire.incomingCount()!=0;
-        changed=missingDangerEvaluation_!=danger;
-        missingDangerEvaluation_=danger;
-        if(!danger)urgency=0;
-    }
-    const char* missingUrgencyProvider()const override{
-        return missingDangerEvaluation_?"Vehicle TakeCover needs the observed threats and cover-object evaluation":nullptr;
-    }
-    void resetGenerator()override{missingDangerEvaluation_=false;}
-    void reset()override{resetGenerator();urgency=0;activeUrgency=1e-4f;changed=true;}
-    void forceInitiated()override{throw std::logic_error("Vehicle TakeCover needs its danger and cover target");}
 };
 class Idle2D final:public AiDecisionBehavior {
     AiBotMainOwner& bot_;
@@ -261,9 +267,10 @@ std::unique_ptr<AiBotBehaviorSet> AiServerSpawnBehaviorCatalog::controlled(AiReg
             (d.planGenerator=="BBPGotoWaypointBoat"||d.planGenerator=="BBPGotoWaypoint2d");
         const bool airRoute=vehicle&&d.urgencyGenerator=="BBMoveTo"&&d.planGenerator=="BBPGotoWaypoint3d";
         const bool vehicleAvoid=vehicle&&d.urgencyGenerator=="BBAvoid"&&d.planGenerator=="BBPAvoidCollision2d";
+        const bool groundCover=vehicle&&d.urgencyGenerator=="BBTakeCover"&&d.planGenerator=="BBPTakeCover";
         const bool usesCover=!vehicle&&infantryCover&&d.urgencyGenerator=="BBTakeCoverInfantry";
         const bool infantryMovement=!vehicle&&(d.urgencyGenerator=="BBMoveTo"||d.urgencyGenerator=="BBAvoid"||d.urgencyGenerator=="BBMedicAssist");
-        if(actorMain_&&!bot.movement&&(vehicleRoute||vehicleAvoid||usesCover||infantryMovement)){
+        if(actorMain_&&!bot.movement&&(vehicleRoute||vehicleAvoid||groundCover||usesCover||infantryMovement)){
             demand(navigation_&&actorTerrain_,"Bot navigation requires the level world");
             bot.movement=std::make_shared<AiServerBotMovement>(registered,soldiers,*actorMain_,
                 *actorTerrain_,navigation_->areas,camera_,navigation_->sharedUniform,resolve);
@@ -310,8 +317,8 @@ std::unique_ptr<AiBotBehaviorSet> AiServerSpawnBehaviorCatalog::controlled(AiReg
             };
             behavior=originalAiPlaneFireBehavior(d,std::move(fire));
         }
-        else if(vehicle&&d.urgencyGenerator=="BBTakeCover"&&d.planGenerator=="BBPTakeCover")
-            behavior=std::make_shared<GroundVehicleTakeCover>(d,bot);
+        else if(groundCover)
+            behavior=groundVehicleCover(d,registered,soldiers,*vehicle,resolve,infantryServices());
         else if(vehicleRoute||airRoute||vehicleAvoid)
             behavior=originalAiServerInfantryNavigationRow(d,registered,soldiers,resolve,navigation_,vehicle,actorTerrain_);
         else if(!vehicle&&(d.urgencyGenerator=="BBMoveTo"||d.urgencyGenerator=="BBAvoid")){

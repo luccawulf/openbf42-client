@@ -149,6 +149,12 @@ bool WorldFog::setEnd(float value){
 }
 AiStartupCommandResult LevelRenderSettings::command(const AiStartupCommand& command,bool aiLevel){
     auto key=canonical(command.name);
+    if(key=="treerenderer.swayenable"||key=="treerenderer.setswayenable"){
+        if(command.args.size()!=1)return {AiStartupCommandStatus::Unsupported,"TreeRenderer.swayEnable requires one bool"};
+        try{treeSwayEnabled=treeSwayArgument.extract(command.args[0]);}
+        catch(const std::exception& e){return {AiStartupCommandStatus::Rejected,e.what()};}
+        return {AiStartupCommandStatus::Applied,{}};
+    }
     const bool viewDistance=key=="game.setviewdistance";
     if(!viewDistance){
         if(key.rfind("renderer.",0)!=0)return {};

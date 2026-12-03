@@ -1,10 +1,36 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "ce_drive_axes.hpp"
 #include "passive_vehicle_physics.hpp"
 #include "willy_ground_physics.hpp"
 #include "ce_truck_physics.hpp"
+#include "ce_helicopter_physics.hpp"
+#include "ce_fighter_physics.hpp"
 #include "mesh_landscape.hpp"
 namespace bf {
+namespace {
+ce::GroundQuery ceHostedGround(const Terrain& terrain) {
+    return [&terrain](float x,float z)->std::optional<ce::GroundSurface>{
+        if(terrain.landscape){
+            const auto face=terrain.landscape->at(x,z);
+            if(!face)return {};
+            return ce::GroundSurface{face->height,face->normal};
+        }
+        const auto face=terrain.facetedCollisionSurfaceAt(x,z);
+        return ce::GroundSurface{face.height,face.normal};
+    };
+}
+ce::GroundRay ceHostedRay(const Terrain& terrain) {
+    if(!terrain.landscape)return {};
+    return [&terrain](V3 start,V3 displacement)->std::optional<ce::GroundHit>{
+        auto hit=terrain.landscape->intersect(start,displacement);
+        if(!hit)return {};
+        return ce::GroundHit{hit->point,hit->normal,hit->penetration};
+    };
+}
+}
+#include "ce_fighter_hosted.inc"
 #include "ce_truck_hosted.inc"
+#include "ce_helicopter_hosted.inc"
 namespace {
 float scalar(const VehicleNode& n,const char* name,float fallback){return n.properties.count(name)?n.scalar(name):fallback;}
 CarEngineSettings stoppedGroundEngine(const VehicleNode& n) {
@@ -141,6 +167,22 @@ void PassiveVehiclePhysics::shipInput(bool occupied,const VehicleTurretInput& in
 float PassiveVehiclePhysics::aircraftRPM() const{return aircraftEngines.empty()?0:aircraftEngines.begin()->second.state.rpm;}
 float PassiveVehiclePhysics::aircraftThrottle() const{return aircraftEngines.empty()?0:aircraftEngines.begin()->second.state.settings.throttle.angle/aircraftEngines.begin()->second.state.settings.throttle.maximum;}
 void PassiveVehiclePhysics::controlRotations(std::optional<size_t> owner,const VehicleTurretInput& input) {
+    if(importedHelicopter){
+        auto& state=importedHelicopter->input;
+        state.occupied=owner==0&&!destroyed(0);
+        state.throttle=input.throttle;
+        state.pitch=input.pitch;
+        state.roll=-input.roll;
+        state.yaw=-input.yaw;
+    }
+    if(importedFighter){
+        auto& state=importedFighter->input;
+        state.occupied=owner==0&&!destroyed(0);
+        state.throttle=state.occupied?input.throttle:0;
+        state.pitch=state.occupied?input.pitch:0;
+        state.roll=state.occupied?-input.roll:0;
+        state.yaw=state.occupied?-input.yaw:0;
+    }
     if(importedTruck){
         importedTruck->occupied=owner==0;
         importedTruck->throttle=owner==0?input.throttle:0;
@@ -262,6 +304,8 @@ void PassiveVehiclePhysics::integratePlayer(size_t owner) {
 }
 void PassiveVehiclePhysics::integrateNode(size_t i) {
     constexpr float dt=1.f/30;auto& root=graph.nodes.front()->object;
+    if(importedHelicopter&&i==0){stepImportedHelicopter(dt);nodeSleepiness[0]=body.sleepiness;return;}
+    if(importedFighter&&i==0){stepImportedFighter(dt);nodeSleepiness[0]=body.sleepiness;return;}
     if(importedTruck&&i==0){stepImportedTruck(dt);nodeSleepiness[0]=body.sleepiness;return;}
     auto apply=[&](const PassiveVehicleForce& f){if(stationary())return;if(f.wake)body.sleepiness=parameters.framesBeforeSleep;
         if(f.apply){
@@ -364,6 +408,11 @@ std::optional<float> PassiveVehiclePhysics::rotationSoundModifier(size_t node) c
     if(removed())return 0;
     if(auto it=turrets.find(node);it!=turrets.end())return it->second.soundModifier();
     return {};
+}
+bool PassiveVehiclePhysics::braking() const{
+    for(const auto& entry:trackedEngines)if(entry.second.drive.braking)return true;
+    for(const auto& entry:groundEngines)if(entry.second.braking)return true;
+    return false;
 }
 VehicleEngineState PassiveVehiclePhysics::engineState(size_t node) const {
     demand(graph.model.nodes.at(node).type=="engine","Audio binding is not an engine component");

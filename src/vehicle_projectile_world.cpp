@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "vehicle_projectile_world.hpp"
+#include "ce_air_projectile.hpp"
 #include "soldier_vehicle_contacts.hpp"
 #include "object_identity_registry.hpp"
 #include "soldier_explosives.hpp"
@@ -23,6 +24,8 @@ struct VehicleProjectileWorld::Entry {
     ObjectNode pointRoot;
     GeometryBinding pointGeometry;
     PositionalPhysics pointBody;
+    std::unique_ptr<ce::AirProjectile> eagleBallistic;
+    std::optional<uint64_t> eagleSource;
     PointProjectileContacts contacts;
     VehicleModel model;
     std::unique_ptr<PassiveVehiclePhysics> full;
@@ -322,6 +325,18 @@ uint64_t VehicleProjectileWorld::spawn(const VehicleProjectileDefinition& d,cons
     if(e.full){e.full->body.linear.position=e.launchPosition;e.full->body.linear.velocity=shot.velocity;
         e.full->body.linear.acceleration={0,0,0};e.full->body.angular.velocity=d.pointPhysics?V3{0,0,0}:shot.angularVelocity;}
     else{e.pointBody.position=e.launchPosition;e.pointBody.velocity=shot.velocity;e.pointBody.acceleration={0,0,0};}
+    if(d.eagleWeapon){
+        e.eagleSource=weaponOwner;
+        const auto kind=d.eagleWeapon->kind;
+        const bool bomb=kind==EagleMountKind::ScoutBomb||kind==EagleMountKind::BomberBomb;
+        if(bomb||kind==EagleMountKind::HeliRocket){
+            demand(!e.full&&!d.model.nodes.front().mesh.empty(),"Imported ballistic requires a single mesh");
+            const auto& mesh=catalog.meshes.at(d.model.nodes.front().mesh);
+            float radius=0;
+            for(const auto& part:mesh.parts)for(const auto& v:part.vertices)radius=std::max(radius,simd_length(v.position));
+            e.eagleBallistic=std::make_unique<ce::AirProjectile>(shot.world,shot.velocity,radius,bomb);
+        }
+    }
     if(aiFired)aiFired(e.observation(root(e)));
     return identity;
 }
@@ -566,9 +581,23 @@ void VehicleProjectileWorld::updateNormal(float seconds,double timer,std::option
     }
 }
 void VehicleProjectileWorld::integrate(){
+    // CE 36.4 Hz advances exactly 91 source ticks per 75 host frames.
+    eagleTickFraction+=91;
+    const unsigned eagleTicks=eagleTickFraction/75;
+    eagleTickFraction%=75;
     // Physics managers insert newly registered objects at the head.
     for(auto p=entries.rbegin();p!=entries.rend();++p)if((*p)->active){auto& e=**p;
-        if(e.full){e.full->parameters.wind=wind;if(e.definition->pointPhysics)e.full->parameters.immersion=e.immersion;e.full->integrate(false);}
+        if(e.eagleBallistic){
+            const auto* vehicle=e.eagleSource&&importedWeaponVehicle?importedWeaponVehicle(*e.eagleSource):nullptr;
+            const auto* pilot=dynamic_cast<const PassiveVehiclePhysics*>(vehicle);
+            const V3 axes=pilot?pilot->importedBombAngularInput():V3{0,0,0};
+            e.eagleBallistic->advance(eagleTicks,axes,[&](unsigned tick,V3 p,V3 speed){
+                if(!e.ended&&importedRocketSmoke)importedRocketSmoke(tick,p,speed);
+            });
+            const auto pose=e.eagleBallistic->world();
+            e.pointBody.position=pose.columns[3].xyz;e.pointBody.velocity=e.eagleBallistic->velocity();
+            e.pointRoot.setRootAbsoluteTransformation(pose);
+        }else if(e.full){e.full->parameters.wind=wind;if(e.definition->pointPhysics)e.full->parameters.immersion=e.immersion;e.full->integrate(false);}
         else{CollisionTraversalContext context;
             originalPointPhysicsStep(e.pointBody,1.f/30,-14.729999542236328f,e.definition->gravityModifier,
                 wind,e.definition->drag,e.definition->mass,e.pointRoot.boundingRadius(context),e.immersion);
@@ -580,7 +609,7 @@ void VehicleProjectileWorld::gatherPoints(){
     // not merely the existence of the PointResponsePhysics component.
     for(auto& p:entries)if(p->active&&p->definition->pointPhysics&&(root(*p).flags&0x200)){auto& e=*p;
             auto& sourceObject=root(e);const auto position=sourceObject.worldPosition();
-            PointProjectileFrame frame{position,position,velocity(e),1.f/30};
+            PointProjectileFrame frame{position,position,e.eagleBallistic?e.eagleBallistic->sweepVelocity:velocity(e),1.f/30};
             ObjectNode* controlled=e.firingPlayer&&controlledObjectForPlayer?controlledObjectForPlayer(*e.firingPlayer):nullptr;
             if(pointCandidates)pointCandidates(frame,sourceObject,controlled,e.definition->collisionGroups,e.contacts);
             else if(scenery||vehicles){
@@ -590,7 +619,11 @@ void VehicleProjectileWorld::gatherPoints(){
                 if(scenery)scenery->pointSegmentBinary(request->origin,request->direction,candidates);
                 if(vehicles)vehicles->pointSegmentBinary(request->origin,request->direction,candidates);
                 sortGridSegmentResults(candidates,segmentSort);CollisionTraversalContext context;
+                const auto* parent=e.eagleSource&&importedWeaponVehicle?importedWeaponVehicle(*e.eagleSource):nullptr;
                 for(const auto& candidate:candidates){auto* object=candidate.object->owner;
+                    // CE 466802 and 46698a omit pairs in the same project.
+                    // A launcher can be inside its own hull or between its wings.
+                    if(parent&&&object->root()==&parent->graph.nodes.front()->object)continue;
                     if(!acceptsCollisionCandidateFlags(object->flags)||!objectQueryGeometry(*object,context))continue;
                     if(scenery&&scenery->considerPointCandidate(*candidate.object,frame,sourceObject,e.definition->collisionGroups,e.contacts))continue;
                     demand(vehicles&&vehicles->considerPointCandidate(*candidate.object,frame,sourceObject,controlled,e.definition->collisionGroups,e.contacts),"Unknown point projectile collision candidate");
@@ -628,9 +661,9 @@ void VehicleProjectileWorld::finishFrame(){
 }
 void VehicleProjectileWorld::clear(){for(auto& e:entries){removeChildSpawners(*e);if(e->stopAtDestruction)stopPresentation(*e);reset(*e);if(e->persistentChildEffects)childEffects(*e,VehicleWeaponEvent::Kind::ProjectileStop);if(vehicles&&e->full)vehicles->remove(e->full->graph);}messages.clear();canceledMessages.clear();pendingDestruction.clear();pools.clear();entries.clear();scoutCameras_.clear();}
 size_t VehicleProjectileWorld::activeCount()const{return size_t(std::count_if(entries.begin(),entries.end(),[](const auto& e){return e->active;}));}
-std::vector<VehicleProjectileVisual> VehicleProjectileWorld::visuals()const{
+std::vector<VehicleProjectileVisual> VehicleProjectileWorld::visuals(bool inFlightOnly)const{
     std::vector<VehicleProjectileVisual> out;
-    for(auto& e:entries)if(e->active&&!e->definition->invisible)out.push_back({e->identity,e->definition->name,pose(*e),e->scale});
+    for(auto& e:entries)if(e->active&&(inFlightOnly?!e->ended:!e->definition->invisible))out.push_back({e->identity,e->definition->name,pose(*e),e->scale});
     return out;
 }
 std::vector<VehicleProjectileWorld::EngineSound> VehicleProjectileWorld::engineSounds()const{

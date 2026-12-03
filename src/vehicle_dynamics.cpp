@@ -47,6 +47,22 @@ VehicleDynamics::VehicleDynamics(const VehicleModel& m,const std::map<std::strin
         };
     }
 }
+std::optional<M4> VehicleDynamics::eagleExitPose(size_t owner)const{
+    if(!eagleMobileExit)return {};
+    const auto station=graph.nodes.at(owner)->object.worldTransform();
+    auto forward=station.columns[2].xyz;
+    forward.y=0;
+    if(simd_length_squared(forward)<1.e-10f)
+        forward={-station.columns[0].z,0,station.columns[0].x};
+    forward=simd_normalize(forward);
+    const V3 right={forward.z,0,-forward.x};
+    V3 p=station.columns[3].xyz;
+    // 474fab..47502c. Active mobile hulls retain flag 4, and the rear gun has a parent.
+    p.y+=4;
+    const auto ground=damageTerrain.facetedCollisionSurfaceAt(p.x,p.z).height;
+    if(p.y<ground)p.y=ground+.5f;
+    return M4{simd_make_float4(right,0),simd::float4{0,1,0,0},simd_make_float4(forward,0),simd_make_float4(p,1)};
+}
 void VehicleDynamics::integrateRoot(float seconds) {
     auto& root=graph.nodes.front()->object;
     const auto& world=root.worldTransform();

@@ -27,6 +27,7 @@ struct AiHostedRound::Impl {
     std::function<Observation(size_t)> observation;
     std::function<SetupObservation()> setupObservation;
     std::function<bool(size_t,size_t,size_t)> auditEntry;
+    std::function<AiBotMainOwner&(size_t)> controller;
     std::function<bool(size_t)> auditExit;
     std::function<void(size_t)> auditTransfer;
     std::function<void()> simulate;
@@ -102,6 +103,7 @@ struct AiHostedRound::Impl {
             demand(info,"Bot vehicle request lacks its actual current vehicle AI");
             bot.requestPlayerControlObject(requester.player.team,*info,s.clock.gameTime());
         };
+        controller=[&s](size_t i)->AiBotMainOwner&{return s.registered.at(i)->bot();};
         auditTransfer=[&s](size_t index){s.spawnBehaviors.teleportBot(s.registered.at(index)->lifecycle().player());};
         auditExit=[this,&s](size_t i){return s.infantryFrame.exitVehicle(*bots.at(i));};
         auditEntry=[this,&s](size_t index,size_t model,size_t station){
@@ -196,6 +198,7 @@ AiHostedRound::~AiHostedRound()=default;
 AiHostedRound::SetupObservation AiHostedRound::setupObservation()const{return impl_->setupObservation();}
 void AiHostedRound::auditBotStrategicTransfer(size_t i){impl_->auditTransfer(i);}
 bool AiHostedRound::auditBotVehicleExit(size_t i){return impl_->auditExit(i);}
+AiBotMainOwner& AiHostedRound::auditBotController(size_t bot){return impl_->controller(bot);}
 bool AiHostedRound::auditBotVehicleEntry(size_t bot,size_t model,size_t station){return impl_->auditEntry(bot,model,station);}
 AiHostedRound::Observation AiHostedRound::botObservation(size_t i)const{return impl_->observation(i);}
 void AiHostedRound::step(){impl_->simulate();}
@@ -238,6 +241,6 @@ const SoldierBodyVisualModel* AiHostedRound::body(size_t i)const{
     return actor&&!actor->removed()?&impl_->actors->body(*actor):nullptr;
 }
 VehicleDynamics* AiHostedRound::vehicle(size_t i)const{return impl_->placement(i);}
-std::vector<VehicleProjectileVisual> AiHostedRound::projectileVisuals()const{return impl_->serverWeapons->projectileVisuals();}
+std::vector<VehicleProjectileVisual> AiHostedRound::projectileVisuals(bool inFlightOnly)const{return impl_->serverWeapons->projectileVisuals(inFlightOnly);}
 unsigned AiHostedRound::ticks()const{return impl_->frames;}
 }

@@ -62,6 +62,7 @@ public:
     void collidePlayer() override;
     void collidePlayerOwner(size_t owner) override;
     void finishFrame() override;
+    bool braking() const override;
     VehicleEngineState engineState(size_t node) const override;
 private:
     const Terrain& terrain;

@@ -63,6 +63,9 @@
     if(key=="Options/Controls/Tab"||key=="Options/Controls/WaitForKey"||key=="Options/Controls/Alternate"||
        key=="Options/Controls/Key/ActiveKey"||key=="Options/Controls/Key/DefineKeyX"||key=="Options/Controls/Key/DefineKeyY"||
        key=="Options/Controls/ShowControlsConfirmation"){frontNumbers[key]=value;return YES;}
+#if TARGET_OS_IPHONE
+    if(frontDevice.set(key,value)){[self applyDeviceSettings];return YES;}
+#endif
     if(frontSettings->set(key,value))return YES;
     if(bf::FrontCreateSettings::editable(key)&&frontCreate->numbers.count(key)){frontCreate->numbers[key]=value;return YES;}
     return NO;
@@ -147,12 +150,51 @@
     for(auto& w:frontLayout.widgets)if(!w.font.empty())w.font=prefix+w.font;
 }
 
+#if TARGET_OS_IPHONE
+// The Sound and Video pages. Volumes act at once; graphics quality waits for the next launch.
+- (void)loadDeviceSettings {
+    NSDictionary* saved=[clientPreferences dictionaryForKey:@"OpenBF42DeviceSettings"];
+    for(NSString* name in saved)if([saved[name] isKindOfClass:NSNumber.class])frontDevice.set(name.UTF8String,[saved[name] floatValue]);
+    frontDevice.set("Options/Video/GraphicsQuality",openbf42GraphicsQuality());
+    frontDevice.set("Options/Video/Lightmaps",openbf42ObjectLightmaps());frontDevice.set("Options/Video/Shadows",openbf42Shadows());
+    if(saved){
+        frontMusic->setLevels(frontDevice.musicGain(),frontDevice.effectsGain());bf::NativeVehicleAudio::setOutputLevel(frontDevice.worldGain());
+    }else frontDevice.startFrom(frontMusic->configuredMusicVolume());
+}
+- (void)applyDeviceSettings {
+    [self musicPlayer].setLevels(frontDevice.musicGain(),frontDevice.effectsGain());
+    bf::NativeVehicleAudio::setOutputLevel(frontDevice.worldGain());
+    if(openbf42ObjectLightmaps()!=frontDevice.lightmaps()||openbf42Shadows()!=frontDevice.shadows())openbf42SetLight(frontDevice.lightmaps(),frontDevice.shadows());
+    if(openbf42GraphicsQuality()!=frontDevice.graphicsQuality())openbf42SetGraphicsQuality(frontDevice.graphicsQuality());
+    if(frontDevice.musicGain()>0&&!frontMusic->playing())[self playFrontMusic:bf::FrontMusicTrack::Menu]; // the profile had music off
+    NSMutableDictionary* values=[NSMutableDictionary dictionary];
+    frontDevice.saved([&](const std::string& name,float value){values[[NSString stringWithUTF8String:name.c_str()]]=@(value);});
+    [clientPreferences setObject:values forKey:@"OpenBF42DeviceSettings"];
+}
+- (void)finishDeviceSettings { // menu clicks keep the volume they were loaded with
+    if(frontFeedback&&frontResources)frontFeedback->configure(*frontResources,[self musicPlayer].effectsVolume());
+}
+#endif
+- (void)stopFrontCredits { [frontCreditsTimer invalidate];frontCreditsTimer=nil; }
+- (void)startFrontCredits {
+    [self stopFrontCredits];frontCreditsStart=std::chrono::steady_clock::now();
+    __weak TerrainView* weakSelf=self;
+    frontCreditsTimer=[NSTimer timerWithTimeInterval:1./30 repeats:YES block:^(NSTimer* timer){
+        TerrainView* view=weakSelf;
+        if(!view||!view->frontMenu||view->frontPage!=bf::RetailFrontPage::Credits){[timer invalidate];return;}
+        try{[view refreshFront];}catch(const std::exception& error){[timer invalidate];std::cerr<<"Credits: "<<error.what()<<std::endl;}
+    }];
+    [NSRunLoop.mainRunLoop addTimer:frontCreditsTimer forMode:NSRunLoopCommonModes];
+}
 - (bf::FrontMusic&)musicPlayer {
     if(!frontMusic){
         frontMusic=std::make_unique<bf::FrontMusic>();
         const auto mod=self.renderer->levelArchive.parent_path().parent_path().parent_path().parent_path();
         const bool configured=frontMod?frontMusic->configure(*frontMod):frontMusic->configure(mod);
         frontMusic->setMenuMuted(frontMenuMusicMuted);
+#if TARGET_OS_IPHONE
+        [self loadDeviceSettings];
+#endif
         if(!configured)std::cerr<<"Menu music: "<<frontMusic->lastError()<<'\n';
     }
     return *frontMusic;
@@ -223,6 +265,7 @@
     self.window.title=@"OpenBF42 Client";
     [self showFrontPage:returningToSkirmish?bf::RetailFrontPage::InstantBattle:bf::RetailFrontPage::Home];
 }
+#if !TARGET_OS_IPHONE
 - (void)auditDisconnectButton {
     auto* round=self.renderer;
     const bool remote=bool(round->remoteLevel);
@@ -249,6 +292,7 @@
         !frontRemoteBridge&&(!remote||frontPage==bf::RetailFrontPage::Internet),"Disconnect retained the session");
     std::cout<<"PASS Disconnect, Cancel, confirm, and return to the menu"<<std::endl;
 }
+#endif
 - (void)closeFrontMenu:(id)sender {
     auto* renderer=self.renderer;
     if(!renderer->jeepWorld&&!renderer->infantryEncounter&&!renderer->remoteLevel)return;
@@ -385,6 +429,10 @@
 - (void)goFront:(bf::RetailFrontPage)page {
     self.renderer->frontBackdrop=nil;
     using Page=bf::RetailFrontPage;
+#if TARGET_OS_IPHONE
+    if(frontPage==Page::Sound&&page!=frontPage)[self finishDeviceSettings];
+#endif
+    if(page==Page::Credits)[self startFrontCredits];else [self stopFrontCredits];
     if(page==Page::Home||page==Page::Profile||(page==Page::InstantBattle&&frontListPictures.returningToSkirmish))frontListPictures.sawMain=true;
     else if(page==Page::Internet)frontListPictures.sawInternet=true;
     // Custom Game requests the installed icons below and records its paints in
@@ -446,7 +494,7 @@
             [self playFrontMusic:bf::FrontMusicTrack::Menu];[self goFront:Page::InstantBattle];return;
         case Page::InstantBattle:[self goFront:Page::SinglePlayer];return;
         case Page::Internet:case Page::Local:case Page::CreateGame:[self goFront:Page::Multiplayer];return;
-        case Page::GeneralOptions:case Page::Controls:[self goFront:Page::Options];return;
+        case Page::GeneralOptions:case Page::Controls:case Page::Sound:case Page::Video:[self goFront:Page::Options];return;
         default:[self goFront:Page::Home];return;
     }
 }
@@ -480,6 +528,16 @@
     }
     if(frontCreate)frontCreate->bind(state);
     if(frontPage==Page::GeneralOptions)frontSettings->bind(state);
+    if(frontPage==Page::Credits)
+        state.numbers["OpenBF42/CreditsScroll"]=45*std::chrono::duration<float>(std::chrono::steady_clock::now()-frontCreditsStart).count();
+#if TARGET_OS_IPHONE
+    if(frontPage==Page::Sound||frontPage==Page::Video)frontDevice.bind(state);
+    if(frontPage==Page::Video){
+        auto& modes=state.lists["Options/Video/DisplayModeList"];modes.columns={0};
+        for(auto& name:openbf42DisplayModes()){bf::SpawnMenuListCell cell;cell.text=std::move(name);modes.rows.push_back({std::move(cell)});}
+        modes.totalRows=modes.rows.size();modes.selectedRow=openbf42DisplayMode();
+    }
+#endif
     if(frontPage==Page::Controls){
         state.numbers["Options/Controls/WaitForKey"]=frontNumbers["Options/Controls/WaitForKey"];
         bf::bindFrontControlKeys(frontKeys,bf::frontControlsContext(frontControlsLayer),state,frontLexicon?&*frontLexicon:nullptr);
@@ -616,7 +674,10 @@
     if(frontPage==Page::Loading&&frontServerConnecting)
         state.strings["Briefing/EscapeToCancel"]=bf::menuUTF8(frontLexicon->at("LOADING_PRESS_ESCAPE_TO_CANCEL"));
     static const std::set<std::string> supported={
-        "MainNavigationIntro","IntroNavigation","PlayIntro",
+        "MainNavigationIntro","IntroNavigation","PlayIntro","MainNavigationCredits",
+#if TARGET_OS_IPHONE
+        "SoundNavigation","VideoNavigation","Options/Sound/SaveSoundOptions","Options/Video/SaveVideoOptions",
+#endif
         "MainNavigationSingleplayer","SingleplayerNavigation","SkirmishMenu","SkirmishNavigation","Skirmish/InitSkirmish",
         "MainNavigationOptions","OptionsNavigation","GeneralOptionsMenu","GeneralOptionsNavigation",
         "ControlsMenu","ControlsNavigation","ControlsAirMenu","CommonControlsMenu",
@@ -678,6 +739,10 @@
            action=="ServerInfo/ScrollUpPlayerInfoList"||action=="ServerInfo/ScrollDownPlayerInfoList"||
            action.rfind("Headings/Sort",0)==0||action.rfind("Headings/Flags/",0)==0))return true;
         if(action=="Join/Lan/JoinLanGame")return !frontHostedName.empty()&&r->jeepWorld&&r->jeepWorld->conquestState();
+#if TARGET_OS_IPHONE
+        if(frontPage==Page::Sound||frontPage==Page::Video)
+            if(bf::FrontDeviceSettings::adjustable(action)||(frontPage==Page::Video&&action.empty()))return true;
+#endif
         return supported.count(action)!=0||bf::FrontCreateSettings::editable(action);
     });
     if(frontPage!=Page::Loading){
@@ -906,6 +971,12 @@
     else if(action=="MainNavigationOptions"||action=="OptionsNavigation")[self goFront:Page::Options];
     else if(action=="GeneralOptionsMenu"||action=="GeneralOptionsNavigation")[self goFront:Page::GeneralOptions];
     else if(action=="ControlsMenu"||action=="ControlsNavigation")[self goFront:Page::Controls];
+    else if(action=="MainNavigationCredits")[self goFront:Page::Credits];
+#if TARGET_OS_IPHONE
+    else if(action=="SoundNavigation")[self goFront:Page::Sound];
+    else if(action=="VideoNavigation")[self goFront:Page::Video];
+    else if(action=="Options/Sound/SaveSoundOptions"||action=="Options/Video/SaveVideoOptions")[self goFront:Page::Options];
+#endif
     else if(const auto context=bf::frontControlsContext(action);!context.empty()){
         frontControlsLayer=action;frontControlsPage=context+"ControlsPage1";[self refreshFront];
     }else if(bf::frontControlsPageFor(bf::frontControlsContext(frontControlsLayer),action)){
@@ -984,6 +1055,7 @@
         }
     }
 }
+- (BOOL)frontQuickClick { return NSApp.currentEvent.type==NSEventTypeLeftMouseDown&&NSApp.currentEvent.clickCount>=2; }
 - (void)clickFront:(bf::V2)point {
     if(frontIntroEnd){[self finishFrontIntro];return;}
     if(frontLoadActive){
@@ -991,7 +1063,7 @@
         return;
     }
     [self frontSound:bf::RetailFrontFrame::AudioEvent::Kind::Press point:point];
-    [self finishFrontEdit];frontSlider.reset();frontListDrag.reset();
+    frontListClick.begin();[self finishFrontEdit];frontSlider.reset();frontListDrag.reset();
     auto hit=[&](const std::array<float,4>& box){return point.x>=box[0]&&point.y>=box[1]&&point.x<box[0]+box[2]&&point.y<box[1]+box[3];};
     for(const auto& w:frontLayout.widgets)if(w.enabled&&(!frontNumbers["Join/AddServer/ShowAddServer"]||w.binding.rfind("Join/AddServer/",0)==0)&&!frontNumbers["Exit/ShowExit"]&&!frontNumbers["Profile/ShowDeleteProfile"]&&!frontNumbers["Profile/ShowProfileError"]&&hit(w.rectangle)){
         if(w.kind==bf::RetailFrontWidget::Kind::List&&w.paintedRows&&hit(w.scrollHit)){
@@ -1005,7 +1077,9 @@
             auto index=frontFirstRow+size_t((point.y-w.firstRowY)/w.rowHeight);
             if(w.binding=="Host/Create/LevelsList")index=index<frontAvailable.size()?frontAvailable[index]:SIZE_MAX;
             if(index<frontLevels.size()){frontSelection=index;frontPreviewSelection=index;if(frontPage==bf::RetailFrontPage::InstantBattle&&!frontLevels[index].available[frontTeam])frontTeam=3-frontTeam;}
-            [self refreshFront];return;
+            const auto activate=index<frontLevels.size()&&frontListClick.second(w.binding,index,[self frontQuickClick])?w.doubleClickAction:std::string{};
+            [self refreshFront];if(!activate.empty())[self frontAction:activate];
+            return;
         }
         if(w.kind==bf::RetailFrontWidget::Kind::List&&w.rowHeight>0){
             if(point.y<w.firstRowY||point.y>=w.firstRowY+w.rowHeight*w.visibleRows)continue;
@@ -1019,22 +1093,31 @@
                 [self refreshFront];return;
             }
             if(w.binding=="Host/Create/SelectedLevelsList"){
-                if(frontRotationFirst+row<frontRotation.size()){frontRotationSelection=frontRotationFirst+row;frontPreviewSelection=frontRotation[frontRotationSelection];}
-                [self refreshFront];return;
+                const bool chosen=frontRotationFirst+row<frontRotation.size();
+                if(chosen){frontRotationSelection=frontRotationFirst+row;frontPreviewSelection=frontRotation[frontRotationSelection];}
+                const auto activate=chosen&&frontListClick.second(w.binding,frontRotation[frontRotationSelection],[self frontQuickClick])?w.doubleClickAction:std::string{};
+                [self refreshFront];if(!activate.empty())[self frontAction:activate];
+                return;
             }
             if(w.binding=="Join/Internet/InternetServerList"){
                 if(frontServerFirst+row<frontServerRows.size())frontServerSelection=frontServerRows[frontServerFirst+row];
                 frontServerPlayerFirst=frontServerRuleFirst=0;
-                const auto activate=w.doubleClickAction;
+                const auto activate=frontListClick.second(w.binding,frontServerSelection,[self frontQuickClick])?w.doubleClickAction:std::string{};
                 [self refreshFront];
-                if(NSApp.currentEvent.type==NSEventTypeLeftMouseDown&&NSApp.currentEvent.clickCount>=2&&!activate.empty())
+                if(!activate.empty())
                     [self frontServerAction:activate];
                 return;
             }
             if(w.binding=="Join/Lan/LanServerList"){[self refreshFront];return;}
+#if TARGET_OS_IPHONE
+            if(w.binding=="Options/Video/DisplayModeList"){
+                if(row<openbf42DisplayModes().size())openbf42SetDisplayMode(row);
+                [self refreshFront];return;
+            }
+#endif
         }
         if(w.kind==bf::RetailFrontWidget::Kind::Slider){
-            bf::SpawnMenuView state;frontSettings->bind(state);frontCreate->bind(state);if(frontAir)frontAir->bind(state);
+            bf::SpawnMenuView state;frontSettings->bind(state);frontCreate->bind(state);frontDevice.bind(state);if(frontAir)frontAir->bind(state);
             float current=state.numbers.at(w.binding);
             const float travel=w.rectangle[2]-w.thumbWidth;
             float cursor=(current-w.minimum)*(travel/(w.maximum-w.minimum));
@@ -1058,7 +1141,7 @@
         if(w.kind==bf::RetailFrontWidget::Kind::Edit&&(w.numeric||w.binding=="Options/General/PlayerName"||w.binding=="Profile/ProfileName"||w.binding=="Host/Create/ServerName"||w.binding=="Join/AddServer/IP1"||[self frontServerFilterString:w.binding])){
             frontEditBinding=w.binding;frontEditSource=w.sourceOffset;frontEditing=YES;
             auto& editor=*frontEditors.at({w.binding,w.sourceOffset});
-            if(w.numeric){bf::SpawnMenuView state;frontSettings->bind(state);frontCreate->bind(state);if(frontAir)frontAir->bind(state);
+            if(w.numeric){bf::SpawnMenuView state;frontSettings->bind(state);frontCreate->bind(state);frontDevice.bind(state);if(frontAir)frontAir->bind(state);
                 frontNumericEdits[w.binding]=std::to_string(w.binding=="Join/AddServer/Port"?frontServerPort:int(state.numbers.at(w.binding)));}
             const auto* filter=[self frontServerFilterString:w.binding];
             const auto& value=filter?*filter:w.numeric?frontNumericEdits.at(w.binding):w.binding=="Host/Create/ServerName"?frontCreate->strings.at(w.binding):w.binding=="Profile/ProfileName"?frontProfile:w.binding=="Join/AddServer/IP1"?frontServerHost:frontEdit;
@@ -1176,6 +1259,7 @@
     }
     value=bf::menuUTF8(text);[self refreshFront];
 }
+#if !TARGET_OS_IPHONE // audits
 - (void)auditHostedDebriefing:(Renderer*)coop {
     auto& world=*coop->jeepWorld;auto& soldier=*coop->physicsPreview;
     auto* round=world.conquestState();const auto frame=coop->wakeRoster->ticks();
@@ -1330,6 +1414,14 @@
         auto groups=active->jeepWorld->spawnMenuGroups();
         auto spawn=std::find_if(groups.begin(),groups.end(),[&](const auto& g){return g.active&&g.team==active->jeepWorld->playerState().team;});
         bf::demand(spawn!=groups.end()&&active->jeepWorld->chooseSpawnGroup(spawn->id),"Selected Coop map has no available human spawn");
+        if(const char* kit=std::getenv("OPENBF42_AUDIT_BOT_FIRE_KIT")){
+            for(const auto& [teamSlot,name]:active->jeepWorld->spawnCatalog().kits)if(bf::canonical(name)==bf::canonical(kit)){
+                auto group=std::find_if(groups.begin(),groups.end(),[&](const auto& g){return g.active&&g.team==teamSlot.first;});
+                bf::demand(group!=groups.end(),"Weapon encounter kit has no available team spawn");
+                for(size_t i=0;i<active->wakeRoster->botCount();++i)if(auto& b=active->wakeRoster->bot(i);b.player.team==teamSlot.first)
+                    b.requestSpawn(group->id,teamSlot.second);
+            }
+        }
         const auto before=active->wakeRoster->ticks();
         unsigned updates=0,observedSpawn=0;
         // A map may restart the wave timer as the server leaves pregame. Wait
@@ -1392,9 +1484,12 @@
             }
         }
         if(const char* aircraft=std::getenv("OPENBF42_AUDIT_LANDING_GEAR186"))auditLandingGear186(active,output,aircraft);
+#include "../tools/viewer_night_spotting214.inc"
 #include "../tools/viewer_coop_projectile189.inc"
 #include "../tools/viewer_coop_equipment190.inc"
 #include "../tools/viewer_radio_wheel191.inc"
+#include "../tools/viewer_bfv_growth208.inc"
+        if(std::getenv("OPENBF42_AUDIT_HOSTED_TICKS"))auditHostedMap(active);
         capture(@"coop-deployed");
         std::cout<<"PASS selected "<<map<<(instant?" Instant Battle":" Co-op")<<": human and "<<alive[1]+alive[2]<<" bots deployed (team 1: "<<alive[1]<<", team 2: "<<alive[2]<<"); "<<updates<<" complete updates\n";
         if(std::getenv("OPENBF42_AUDIT_FRONT_END_ROUND")){[self auditHostedDebriefing:active];capture(@"coop-aborted");}
@@ -1514,7 +1609,15 @@
             }
 #include "../tools/viewer_local_pickups202.inc"
 #include "../tools/viewer_local_ce_truck202.inc"
+#include "../tools/viewer_local_ce_fighter203.inc"
+#include "../tools/viewer_local_ce_helicopter204.inc"
+#include "../tools/viewer_local_ce210.inc"
+#include "../tools/viewer_underwater211.inc"
+#include "../tools/viewer_night_water212.inc"
 #include "../tools/viewer_local_weather201.inc"
+#include "../tools/viewer_neo_sky205.inc"
+#include "../tools/viewer_tree_sway206.inc"
+#include "../tools/viewer_bfv_growth208.inc"
 #include "../tools/viewer_local_vehicle_spawn_check.inc"
 #include "../tools/viewer_surface193.inc"
 #include "../tools/viewer_neo_playtest188.inc"
@@ -1922,3 +2025,4 @@
     std::cout<<"PASS retail menu clicks, editable name, level list and thumbnail, main/load music, Play, deployment on "
         <<current->terrain.name<<", resume, "<<self.sampleCount<<"x MSAA and "<<current->worldAnisotropy<<"x filtering"<<std::endl;
 }
+#endif

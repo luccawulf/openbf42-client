@@ -33,6 +33,10 @@ struct ObjectNode {
     static constexpr uint32_t absoluteMode=0x00010000,gridDirty=0x00400000;
     static constexpr uint32_t boundsDirty=0x00080000,gridRadiusDirty=0x00200000,quadMember=0x08000000;
     uint32_t flags=0;
+    // Local presentation switch. A fresh vehicle has never been entered.
+    std::optional<bool> vehicleLamps;
+    bool shoulderTorch=false,nightGoggles=false;
+    void firstVehicleEntry(){if(!vehicleLamps.has_value())vehicleLamps=true;}
     simd::float4x4 world=matrix_identity_float4x4,relative=matrix_identity_float4x4;
     ObjectNode* parent=nullptr;
     ObjectNode* firstChild=nullptr;
