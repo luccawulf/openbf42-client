@@ -120,6 +120,10 @@ public:
         next_=now+.05;return usage_;
     }
 };
+// How much of the view a docked on-screen keyboard covers. A floating or empty one covers nothing.
+inline double hiddenByKeyboard(double top,double bottom,double height){
+    return bottom<=top||bottom<height-1?0:std::max(0.,height-top);
+}
 // How far to move the picture up so the text box at y (from the top) clears the
 // on-screen keyboard, which hides the lowest part of the view.
 inline double liftForKeyboard(double y,double height,double hidden){

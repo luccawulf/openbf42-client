@@ -174,6 +174,11 @@ static void thePictureLiftsOnlyWhenTheKeyboardCoversTheBox(){ // 400 high, the k
     CHECK(liftForKeyboard(190,400,200)==50);CHECK(liftForKeyboard(395,400,200)==200); // never past the bottom edge
 }
 
+static void onlyAKeyboardAtTheBottomHidesThePicture(){ // iPadOS can report an empty or floating keyboard
+    CHECK(hiddenByKeyboard(200,400,400)==200);CHECK(hiddenByKeyboard(200,420,400)==200);
+    CHECK(hiddenByKeyboard(400,600,400)==0);CHECK(hiddenByKeyboard(0,0,400)==0);CHECK(hiddenByKeyboard(100,300,400)==0);
+}
+
 int main(){
 #define RUN(test) current=#test;test()
     RUN(clearReleasesButtonsAndDropsPendingMovement);
@@ -203,5 +208,6 @@ int main(){
     RUN(onlyEditingKeysRepeat);
     RUN(theLatestHeldKeyRepeats);
     RUN(thePictureLiftsOnlyWhenTheKeyboardCoversTheBox);
-    std::cout<<"27 input tests passed"<<std::endl;
+    RUN(onlyAKeyboardAtTheBottomHidesThePicture);
+    std::cout<<"28 input tests passed"<<std::endl;
 }

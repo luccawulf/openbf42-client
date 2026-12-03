@@ -83,8 +83,9 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
     UIView* page=[UIView new];page.translatesAutoresizingMaskIntoConstraints=NO;
     [page addSubview:columns];[scroll addSubview:page];[self addSubview:scroll];
     UILayoutGuide* safe=self.safeAreaLayoutGuide;
-    NSLayoutConstraint* wide=[columns.widthAnchor constraintEqualToConstant:860];wide.priority=UILayoutPriorityDefaultHigh;
-    [NSLayoutConstraint activateConstraints:@[wide,
+    NSLayoutConstraint* wide=[columns.widthAnchor constraintEqualToConstant:860];wide.priority=UILayoutPriorityRequired-1;
+    NSLayoutConstraint* noTaller=[page.heightAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.heightAnchor];noTaller.priority=UILayoutPriorityDefaultLow;
+    [NSLayoutConstraint activateConstraints:@[wide,noTaller,
         [scroll.topAnchor constraintEqualToAnchor:safe.topAnchor],[scroll.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor],
         [scroll.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor],[scroll.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor],
         [page.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor],[page.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor],
