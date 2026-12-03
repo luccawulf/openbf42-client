@@ -210,7 +210,7 @@ static std::vector<Vertex> sceneryVertices(const bf::MeshPart& part,bf::M4 m,flo
         // Animated trees keep local positions. Their shared per-frame transform
         // already includes the authored scale and centering used by static scenery.
         if(treeSlot)pos=simd_make_float4(v.position,1.f);
-        out.push_back({pos,color,{v.uv.x,v.uv.y,bf::packLightmap(lightmap,v.lightmapUv.x),v.lightmapUv.y},{v.spriteOffset.x*length(linear.columns[0]),v.spriteOffset.y*length(linear.columns[1]),float(treeSlot),0}});
+        out.push_back({pos,color,{v.uv.x,v.uv.y,bf::packLightmap(lightmap,v.lightmapUv.x),bf::lightmapRow(lightmap,v.lightmapUv.y)},{v.spriteOffset.x*length(linear.columns[0]),v.spriteOffset.y*length(linear.columns[1]),float(treeSlot),0}});
     }return out;
 }
 struct TrackDraw {
@@ -1267,7 +1267,8 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     worldSampler=[device newSamplerStateWithDescriptor:sampling];
     if(!worldSampler)throw std::runtime_error("Cannot create world texture sampler");
     NSError* error=nil;
-    id<MTLLibrary> lib=[device newLibraryWithSource:[NSString stringWithUTF8String:shader] options:nil error:&error];
+    auto compile=[MTLCompileOptions new];if(!night)compile.preprocessorMacros=@{@"OPENBF42_DAY":@1};
+    id<MTLLibrary> lib=[device newLibraryWithSource:[NSString stringWithUTF8String:shader] options:compile error:&error];
     if (!lib) throw std::runtime_error(error.localizedDescription.UTF8String);
     auto descriptor=[MTLRenderPipelineDescriptor new];
     descriptor.rasterSampleCount=worldSamples;
@@ -4528,7 +4529,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         [enc setRenderPipelineState:pipeline];[enc setDepthStencilState:depthState];
     }
 #if TARGET_OS_IPHONE
-    const bool shaded=shadowMapReady&&gameplay&&!night&&!directionalMeshLighting&&!terrain.landscape;const bool casting=openbf42Shadows()&&gameplay&&!night;
+    const bool casting=openbf42Shadows()&&gameplay&&!night&&!directionalMeshLighting&&!terrain.landscape,shaded=shadowMapReady&&casting;
     shadowEye=eye;shadowCasters.clear();
     if(shaded){
         const ShadowView shadowView{bf::screenToShadow(shadowMatrix,eye,projection,view),
@@ -6274,6 +6275,7 @@ static NSURL* onlineMovementDirectory(){
         nightKeyToken=e.keyCode+1;return;
     }
     if(!self.renderer->ingameChat.active()&&[e.charactersIgnoringModifiers.lowercaseString isEqualToString:@"f"]&&
+       playKeys.pressed([self playingKeyContext],bf::frontMacKey(e.keyCode)).empty()&& // the player's own use of F comes first
        !(e.modifierFlags&(NSEventModifierFlagCommand|NSEventModifierFlagControl|NSEventModifierFlagOption|NSEventModifierFlagShift))){
         if(!e.isARepeat){auto& monitor=self.renderer->frameMonitor;monitor=monitor?nullptr:std::make_shared<bf::FrameMonitor>();}
         monitorKeyToken=e.keyCode+1;return;

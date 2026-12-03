@@ -115,6 +115,11 @@ struct NightGlowDraw {float4 clip,color,size;};
             lights.push_back({{p.x,p.y,p.z,70.f},{2.45f,2.34f,2.03f,.918f},{dir.x,dir.y,dir.z,.042f}});
         };
         if(!remoteWorld&&jeepWorld){
+#if TARGET_OS_IPHONE
+            if(auto* own=[self nightSoldier];own&&[self smoothsFootView]){ // the light follows the view that is drawn
+                auto camera=bf::originalRigidInverse(view);camera.columns[3].xyz=eye;torch(*own,camera,nullptr);
+            }else
+#endif
             if(auto* o=[self nightSoldier])torch(*o,physicsPreview->cameraWorld(),soldierBody.model&&soldierBody.soldier==physicsPreview.get()?&soldierBody.model->body.skeleton():nullptr);
             if(wakeRoster)for(size_t i=0;i<wakeRoster->botCount();++i){auto& bot=wakeRoster->bot(i);
                 if(bot.player.alive&&bot.soldier()&&!bot.soldier()->seated()&&bot.soldier()->state().object.shoulderTorch)

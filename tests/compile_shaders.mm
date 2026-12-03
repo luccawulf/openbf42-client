@@ -17,6 +17,9 @@ int main(int argc, char** argv) {
         if (!device) device = MTLCopyAllDevices().firstObject;
         if (!device) { std::fprintf(stderr, "No Metal device here\n"); return 2; }
         NSError* error = nil;
+        MTLCompileOptions* day = [MTLCompileOptions new]; // as the client compiles them for all but night maps
+        day.preprocessorMacros = @{ @"OPENBF42_DAY" : @1 };
+        if (![device newLibraryWithSource:shaders options:day error:&error]) { std::fprintf(stderr, "day: %s\n", error.localizedDescription.UTF8String); return 1; }
         id<MTLLibrary> library = [device newLibraryWithSource:shaders options:nil error:&error];
         if (!library) { std::fprintf(stderr, "%s\n", error.localizedDescription.UTF8String); return 1; }
         for (NSString* name in @[ @"lightmapFragment", @"lightmapShadowFragment", @"terrainShadowFragment", @"shadowVertex", @"treeSceneryVertex", @"goggleFragment" ])
