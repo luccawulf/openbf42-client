@@ -1,7 +1,7 @@
 name: iOS compile test
 on:
   push:
-    branches: [ios-spike]
+    branches: [ios-spike, ios-port]
   workflow_dispatch:
 permissions:
   contents: read
@@ -27,6 +27,11 @@ jobs:
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
           sysctl -n hw.ncpu hw.memsize
+      - name: Input tests
+        run: |
+          mkdir -p build
+          clang++ -std=c++17 -Wall -Wextra -Iios tests/ios_desktop_input.cpp -o build/ios_desktop_input
+          ./build/ios_desktop_input
       - name: Name the engine cache
         run: echo "ENGINE_KEY=ios-engine-${{ matrix.runner }}-${{ hashFiles('src/**/*.cpp', 'src/**/*.hpp', 'src/**/*.h', 'src/**/*.inc', 'src/native_credentials.mm', 'vendor/**', 'ios/Makefile', 'ios/movie_stub.c') }}" >> "$GITHUB_ENV"
       - uses: actions/cache/restore@v4
