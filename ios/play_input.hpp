@@ -38,6 +38,20 @@ inline PlayHeld mergeHeld(const DesktopFrame& desktop,const PadFrame& pad,bool a
     }
     return result;
 }
+// The click that closes a menu must not also fire. Mouse buttons that were down
+// while the menu was up, or on the first frame after it, count again once released.
+class MenuClickGuard {
+    bool waiting_=false,menuBefore_=false;
+public:
+    DesktopFrame filter(DesktopFrame frame,bool menu){
+        const bool down=frame.left||frame.right;
+        if(menu||menuBefore_)waiting_=down;
+        else if(!down)waiting_=false;
+        menuBefore_=menu;
+        if(waiting_)frame.left=frame.right=false;
+        return frame;
+    }
+};
 // F1 to F8 open the radio menus.
 inline std::set<unsigned short> radioHeld(const DesktopFrame& desktop){
     std::set<unsigned short> result;

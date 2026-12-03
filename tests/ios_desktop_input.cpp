@@ -115,9 +115,38 @@ static void numberKeysPickWeaponsSeatsAndParachute(){
     CHECK(digitAction(25,true).seat==9&&!digitAction(25,true).parachute);            // 9 is a seat in a vehicle
     CHECK(digitAction(28,true).seat==8);CHECK(digitAction(13,false).seat==0);
 }
+// Apple reports vertical wheel movement on the first axis, negative when the wheel moves up.
+static void wheelUsesTheFirstAxisAndUpIsNegative(){
+    DesktopInput in;in.scrollAxes(-1,0);CHECK(in.take().wheel==1);
+    in.scrollAxes(1,0);CHECK(in.take().wheel==-1);
+    in.scrollAxes(0,1);CHECK(in.take().wheel==0); // sideways is not a weapon change
+}
+static DesktopFrame mouse(bool left,bool right=false){DesktopFrame f;f.left=left;f.right=right;return f;}
+static void theClickThatClosesTheMenuDoesNotFire(){
+    MenuClickGuard guard;
+    CHECK(!guard.filter(mouse(true),true).left);   // clicking Done, menu still up this frame
+    CHECK(!guard.filter(mouse(true),false).left);  // menu gone, button still down
+    CHECK(!guard.filter(mouse(false),false).left); // released
+    CHECK(guard.filter(mouse(true),false).left);   // the next press is a real shot
+}
+static void aMenuClosedByTouchBetweenFramesDoesNotFireEither(){
+    MenuClickGuard guard;
+    guard.filter(mouse(false),true);                              // menu up, nothing pressed yet
+    CHECK(!guard.filter(mouse(true,true),false).left);            // closed and pressed before this frame
+    CHECK(!guard.filter(mouse(true,true),false).right);
+    guard.filter(mouse(false),false);CHECK(guard.filter(mouse(false,true),false).right);
+}
+static void theGuardLeavesNormalPlayAlone(){
+    MenuClickGuard guard;DesktopFrame f=holding({13});f.left=true;f.mouseX=3;
+    const auto g=guard.filter(f,false);CHECK(g.left&&g.held.count(13)&&g.mouseX==3);
+}
 
 int main(){
 #define RUN(test) current=#test;test()
+    RUN(wheelUsesTheFirstAxisAndUpIsNegative);
+    RUN(theClickThatClosesTheMenuDoesNotFire);
+    RUN(aMenuClosedByTouchBetweenFramesDoesNotFireEither);
+    RUN(theGuardLeavesNormalPlayAlone);
     RUN(anIdleControllerDoesNotCancelTheKeyboard);
     RUN(keyboardAndControllerAddTogether);
     RUN(stickNeedsAClearPush);
@@ -135,5 +164,5 @@ int main(){
     RUN(addsUpSmallMouseMovement);
     RUN(turnsWheelFractionsIntoWholeNotches);
     RUN(doesNotMissAQuickClick);
-    std::cout<<"17 input tests passed\n";
+    std::cout<<"21 input tests passed\n";
 }
