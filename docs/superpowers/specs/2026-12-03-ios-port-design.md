@@ -69,6 +69,8 @@ Version 0.8.2 changes Enhanced water after the user's verdict ("looks ok"; the g
 
 Version 0.8.3 is 0.8.2 plus automatic graphics per device (made in another session on branch ios-081): Settings Automatic or Custom on the first screen, the device's choices applied at launch while Automatic. Automatic turns Enhanced water on only for the strongest class, so existing installs on older devices go back to Original water once. It has not been run on a device yet.
 
+Version 0.9.0 adds HD Remaster textures (`docs/superpowers/specs/2026-12-03-ios-hd-textures-design.md`). The player re-imports the game folder: files already on the device are skipped, and texture archives whose largest textures are over 1024 px go to an HD Textures folder beside Data. A Textures switch (Original or HD) picks which archives are mounted, and a Texture size choice (1K, 2K, Full) limits every world texture as it loads, greyed above what the device can hold (Full needs BC support and 6 GB). On GPUs that sample DXT directly, world textures stay compressed. A safety net shrinks the rest of a level's textures when less than 600 MB is left. It has not been run on a device yet.
+
 Asked for next: optional enhanced graphics, such as better water, particles and shadows, with the original look kept when they are off.
 
 ## Step 1: keyboard and mouse test
