@@ -23,6 +23,21 @@ inline std::array<float,9> turnBetween(const std::array<float,3>& from,const std
     for(int column=0;column<3;++column)for(int row=0;row<3;++row)m[column*3+row]=r[row][column];
     return m;
 }
+// An outside camera follows the vehicle as it is drawn without taking on its turns, rolls
+// and pitches: a chase camera travels by the vehicle's shift, a standing one only turns to aim.
+inline ViewPose aimAtShown(ViewPose camera,const std::array<float,3>& target,const std::array<float,3>& shownTarget,bool travels){
+    std::array<float,3> eye=camera.position,from{},to{};float a=0,b=0;
+    if(travels)for(int i=0;i<3;++i)eye[i]+=shownTarget[i]-target[i];
+    for(int i=0;i<3;++i){from[i]=target[i]-camera.position[i];to[i]=shownTarget[i]-eye[i];a+=from[i]*from[i];b+=to[i]*to[i];}
+    if(a>.01f&&b>.01f){
+        a=std::sqrt(a);b=std::sqrt(b);for(int i=0;i<3;++i){from[i]/=a;to[i]/=b;}
+        const auto turn=turnBetween(from,to);const auto old=camera.rotation;
+        for(int column=0;column<3;++column)for(int row=0;row<3;++row){
+            float v=0;for(int k=0;k<3;++k)v+=turn[k*3+row]*old[column*3+k];camera.rotation[column*3+row]=v;
+        }
+    }
+    camera.position=eye;return camera;
+}
 class ViewSmoother {
     std::array<float,3> offset_{},axis_{0,1,0};
     float angle_=0,farthest_;
