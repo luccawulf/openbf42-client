@@ -68,6 +68,37 @@ static void anOddSizeWithoutMipmapsHalvesSafely(){
     const auto image=decodeDDS(dds(1025,3,1,RGBA),512);
     CHECK(image.width==512);CHECK(image.height==1);CHECK(solid(image,redOf(0)));
 }
+// The bytes of one level, as the file stores them.
+static Bytes levelBytes(const Bytes& file,uint32_t w,uint32_t h,uint32_t blockBytes,uint32_t level){
+    size_t offset=128;
+    for(uint32_t i=0;i<level;++i){offset+=size_t((w+3)/4)*((h+3)/4)*blockBytes;w=std::max(w/2,1u);h=std::max(h/2,1u);}
+    const size_t length=size_t((w+3)/4)*((h+3)/4)*blockBytes;
+    return Bytes(file.begin()+offset,file.begin()+offset+length);
+}
+static void keepsTheBlocksOfTheLevelsWithinTheLimit(){
+    const auto file=dds(4096,4096,13,DXT5);const auto image=compressedDDS(file,1024);
+    CHECK(image.has_value());CHECK(image->format==BlockFormat::BC3);CHECK(image->width==1024);CHECK(image->height==1024);
+    CHECK(image->levels.size()==11);CHECK(image->levels[0]==levelBytes(file,4096,4096,16,2));
+    CHECK(image->levels.back().size()==16);
+}
+static void dxt1AndDxt3MapToBc1AndBc2(){
+    CHECK(compressedDDS(dds(256,256,9,DXT1),0)->format==BlockFormat::BC1);
+    CHECK(compressedDDS(dds(256,256,9,DXT3),0)->format==BlockFormat::BC2);
+    CHECK(compressedDDS(dds(256,256,9,DXT1),0)->levels[0].size()==size_t(64*64*8));
+}
+static void uncompressedFilesStayUncompressed(){CHECK(!compressedDDS(dds(256,256,9,RGBA),0));}
+static void filesWithoutMipmapsAreDecodedInstead(){CHECK(!compressedDDS(dds(256,256,1,DXT1),0));}
+static void aBaseThatIsNotAMultipleOfFourIsDecodedInstead(){
+    CHECK(!compressedDDS(dds(6,6,3,DXT1),0));
+    const auto wide=compressedDDS(dds(1024,512,11,DXT1),0);CHECK(wide.has_value());CHECK(wide->height==512);
+    CHECK(compressedDDS(dds(4096,2048,13,DXT1),1024)->height==512);
+}
+static void aChainThatStopsAboveTheLimitIsDecodedInstead(){CHECK(!compressedDDS(dds(4096,4096,2,DXT1),1024));}
+static void aTruncatedFileIsRefused(){
+    auto file=dds(256,256,9,DXT1);file.resize(file.size()-1);bool refused=false;
+    try{compressedDDS(file,0);}catch(const std::exception&){refused=true;}
+    CHECK(refused);
+}
 int main(){
 #define RUN(test) current=#test;test()
     RUN(aLargeTextureStartsAtTheFirstLevelWithinTheLimit);
@@ -78,5 +109,12 @@ int main(){
     RUN(decodeDDSMatchesTheFirstLevel);
     RUN(uncompressedFilesFollowTheSameRule);
     RUN(anOddSizeWithoutMipmapsHalvesSafely);
+    RUN(keepsTheBlocksOfTheLevelsWithinTheLimit);
+    RUN(dxt1AndDxt3MapToBc1AndBc2);
+    RUN(uncompressedFilesStayUncompressed);
+    RUN(filesWithoutMipmapsAreDecodedInstead);
+    RUN(aBaseThatIsNotAMultipleOfFourIsDecodedInstead);
+    RUN(aChainThatStopsAboveTheLimitIsDecodedInstead);
+    RUN(aTruncatedFileIsRefused);
     std::cout<<"dds limit tests passed\n";
 }
