@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #import "setup_view.h"
 
+// From platform.h, which this file can't include: the app's Automatic graphics.
+bool openbf42AutomaticGraphics();
+void openbf42UseAutomaticGraphics(bool automatic);
+
 @implementation SetupView {
     UILabel* statusLabel;
     UILabel* devicesLabel;
@@ -15,6 +19,7 @@
     UISegmentedControl* stats;
     UISegmentedControl* shadows;
     UISegmentedControl* water;
+    UISegmentedControl* mode;           // Automatic or Custom graphics
 }
 static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alpha:1];}
 
@@ -47,7 +52,20 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
     [control addTarget:self action:@selector(save:) forControlEvents:UIControlEventValueChanged];return control;
 }
 - (void)save:(UISegmentedControl*)control {
+    if(control==mode){ // Automatic puts back the device's values; Custom keeps what is shown
+        openbf42UseAutomaticGraphics(control.selectedSegmentIndex==0);[self showSavedGraphics];return;
+    }
     [NSUserDefaults.standardUserDefaults setInteger:control.selectedSegmentIndex forKey:control.accessibilityIdentifier];
+    if(control==graphics||control==resolutions||control==rates||control==shadows||control==water){
+        openbf42UseAutomaticGraphics(false);mode.selectedSegmentIndex=1;
+    }
+}
+- (void)showSavedGraphics {
+    NSUserDefaults* defaults=NSUserDefaults.standardUserDefaults;
+    for(UISegmentedControl* control in @[graphics,resolutions,shadows,water])
+        control.selectedSegmentIndex=[defaults integerForKey:control.accessibilityIdentifier];
+    if(rates)rates.selectedSegmentIndex=[defaults integerForKey:rates.accessibilityIdentifier];
+    mode.selectedSegmentIndex=openbf42AutomaticGraphics()?0:1;
 }
 - (UIView*)setting:(NSString*)name control:(UISegmentedControl*)control {
     control.accessibilityLabel=name;
@@ -67,6 +85,7 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
     NSUserDefaults* defaults=NSUserDefaults.standardUserDefaults; // before 0.6 there were only low and high
     if(![defaults objectForKey:@"iosGraphicsQuality"]&&[defaults objectForKey:@"iosGraphics"])
         [defaults setInteger:[defaults integerForKey:@"iosGraphics"]==0?0:2 forKey:@"iosGraphicsQuality"];
+    mode=[self choice:@[@"Automatic",@"Custom"] key:@"iosSettingsMode" fallback:0];
     graphics=[self choice:@[@"Low",@"Medium",@"High"] key:@"iosGraphicsQuality" fallback:2];
     resolutions=[self choice:@[@"50%",@"75%",@"100%"] key:@"iosResolution" fallback:2];
     if(UIScreen.mainScreen.maximumFramesPerSecond>=120)rates=[self choice:@[@"60 fps",@"120 fps"] key:@"iosFrameRate" fallback:0];
@@ -85,7 +104,7 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
         [self buttonWithTitle:@"Multiplayer CD keys…" action:SetupActionKeys],
         [self buttonWithTitle:@"Master server address…" action:SetupActionMaster],
         [self buttonWithTitle:@"Share logs…" action:SetupActionLogs]]];
-    NSMutableArray<UIView*>* settings=[NSMutableArray arrayWithObjects:[self setting:@"Graphics" control:graphics],[self setting:@"Resolution" control:resolutions],nil];
+    NSMutableArray<UIView*>* settings=[NSMutableArray arrayWithObjects:[self setting:@"Settings" control:mode],[self setting:@"Graphics" control:graphics],[self setting:@"Resolution" control:resolutions],nil];
     if(rates)[settings addObject:[self setting:@"Frame rate" control:rates]];
     [settings addObject:[self setting:@"Shadows" control:shadows]];
     [settings addObject:[self setting:@"Water (from the next map)" control:water]];

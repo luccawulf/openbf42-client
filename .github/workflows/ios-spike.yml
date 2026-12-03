@@ -34,6 +34,8 @@ jobs:
           ./build/ios_desktop_input
           clang++ -std=c++17 -Wall -Wextra -Iios tests/ios_game_import.cpp -o build/ios_game_import
           ./build/ios_game_import
+          clang++ -std=c++17 -Wall -Wextra -Iios tests/device_graphics.cpp -o build/device_graphics
+          ./build/device_graphics
           clang++ -std=c++17 -Wall -Wextra -Isrc tests/ios_performance.cpp -o build/ios_performance
           ./build/ios_performance
           clang++ -std=c++17 -Wall -Wextra -Isrc tests/sound_panning.cpp -o build/sound_panning
