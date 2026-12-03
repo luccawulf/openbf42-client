@@ -36,6 +36,8 @@ jobs:
           ./build/ios_game_import
           clang++ -std=c++17 -Wall -Wextra -Iios tests/device_graphics.cpp -o build/device_graphics
           ./build/device_graphics
+          clang++ -std=c++17 -Wall -Wextra -Isrc tests/dds_limit.cpp src/dds.cpp -o build/dds_limit
+          ./build/dds_limit
           clang++ -std=c++17 -Wall -Wextra -Isrc tests/ios_performance.cpp -o build/ios_performance
           ./build/ios_performance
           clang++ -std=c++17 -Wall -Wextra -Isrc tests/sound_panning.cpp -o build/sound_panning
