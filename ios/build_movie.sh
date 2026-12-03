@@ -15,7 +15,10 @@ target="-target arm64-apple-ios$minimum -isysroot $sdk"
 mkdir -p "$out/ffmpeg"
 out=$(cd "$out" && pwd -P)
 work=$out/ffmpeg
-[ -f "$work/$archive" ] || curl -fL --retry 4 --proto '=https' "https://ffmpeg.org/releases/$archive" -o "$work/$archive"
+if [ ! -f "$work/$archive" ]; then # a dropped connection is tried again and leaves no half file behind
+    curl -fL --retry 4 --retry-all-errors --connect-timeout 20 --proto '=https' "https://ffmpeg.org/releases/$archive" -o "$work/$archive.part"
+    mv "$work/$archive.part" "$work/$archive"
+fi
 printf '%s  %s\n' "$sha" "$work/$archive" | shasum -a 256 --check --status
 src=$work/source
 if [ ! -f "$src/.configured" ]; then
