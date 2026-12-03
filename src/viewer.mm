@@ -155,8 +155,9 @@ using namespace simd;
 static uint32_t hostedSpawnRandomState=uint32_t(std::time(nullptr));
 struct Vertex { float4 position, color, uv, sprite; };
 #include "bfv_undergrowth_render.inc"
-// The sun, sky and wind the Enhanced water reads (iOS). wind: direction, wave strength.
-struct WaterLook { float4 sunDirection,sunColor,horizon,zenith,wind; };
+// What the Enhanced water reads (iOS): the map's sun, light, sky and water colours.
+// depths: colour depth, alpha depth, alpha above dry ground. wind: direction, wave strength.
+struct WaterLook { float4 sunDirection,glint,light,ambient,horizon,zenith,hue,shallowTint,deepTint,depths,wind; };
 struct HudVertex { float4 position,color; };
 static const HudVertex depthClearTriangle[]={
     {{-1,-1,bf::metalDepthClearValue,1},{0,0,0,0}},
@@ -670,27 +671,16 @@ fragment float4 waterFragment(WaterOut in [[stage_in]], texture2d<float> layer1 
     }
     return worldFog(waterUnderside(c,fogColor,fogRange.w,in.world,eyeTime),in.fogDepth,fogRange,fogColor);
 }
-// Enhanced water: the map's own water as waterFragment draws it, with waves, the sky's
-// reflection, a sun glint and foam at the shore. The original highlight pass is left out.
-struct WaterLook { float4 sunDirection,sunColor,horizon,zenith,wind; };
-fragment float4 enhancedWaterFragment(WaterOut in [[stage_in]], texture2d<float> layer1 [[texture(0)]], texture2d<float> layer2 [[texture(1)]],
-    constant float4& settings [[buffer(0)]], constant float4& offset [[buffer(1)]],
-    constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],constant float4& eyeTime [[buffer(6)]],
-    constant WaterLook& look [[buffer(16)]], sampler waterSampler [[sampler(0)]]) {
-    const float4 second=layer2.sample(waterSampler,in.uv.xy*settings.y+offset.zw);
-    const float4 base=in.color*layer1.sample(waterSampler,in.uv.xy*settings.x+offset.xy)*second;
-    const float3 view=normalize(eyeTime.xyz-in.world);
+// Enhanced water, coloured by waterShade (enhanced_water.inc) from the map's palette instead of
+// its water textures. The original highlight pass is left out.
+struct WaterLook { float4 sunDirection,glint,light,ambient,horizon,zenith,hue,shallowTint,deepTint,depths,wind; };
+fragment float4 enhancedWaterFragment(WaterOut in [[stage_in]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],
+    constant float4& eyeTime [[buffer(6)]],constant WaterLook& look [[buffer(16)]]) {
     const float footprint=max(max(length(dfdx(in.world.xz)),length(dfdy(in.world.xz))),.001f);
-    const float depth=max(in.uv.w,0.f);
-    const float3 normal=waterSurfaceNormal(in.world.xz,eyeTime.w,look.wind.xy,footprint,look.wind.z*(.35f+.65f*waterSaturate(depth/6.f)));
-    float3 mirrored=reflect(-view,normal);mirrored.y=abs(mirrored.y);
-    const float3 sky=mix(look.horizon.rgb,look.zenith.rgb,sqrt(waterSaturate(mirrored.y)));
-    const float fresnel=waterFresnel(dot(normal,view));
-    const float glint=waterSaturate(dot(mirrored,look.sunDirection.xyz));
-    const float foam=waterFoam(in.uv.z,in.uv.w,waterSaturate(dot(second.rgb,float3(.3f,.59f,.11f))),eyeTime.w);
-    float3 color=mix(base.rgb,sky,fresnel)+look.sunColor.rgb*(pow(glint,600.f)*6.f+pow(glint,60.f)*.25f)*(1.f-foam);
-    color=mix(color,float3(.86f,.9f,.88f),foam);
-    return worldFog(float4(color,mix(max(base.a,fresnel*.9f),1.f,foam*.8f)),in.fogDepth,fogRange,fogColor);
+    const float4 colour=waterShade(look.hue.rgb,look.shallowTint.rgb,look.deepTint.rgb,look.depths.x,look.depths.y,look.depths.z,
+        in.uv.w,in.uv.z,in.world.xz,normalize(eyeTime.xyz-in.world),footprint,eyeTime.w,look.wind.xy,look.wind.z,
+        look.sunDirection.xyz,look.glint.rgb,look.light.rgb,look.ambient.rgb,look.horizon.rgb,look.zenith.rgb);
+    return worldFog(colour,in.fogDepth,fogRange,fogColor);
 }
 struct WaterHighlight { float4 position [[position]]; float4 color; float2 uv; float3 lookup; float fogDepth; };
 vertex WaterHighlight waterHighlightVertex(uint id [[vertex_id]], const device Vertex* vertices [[buffer(0)]],
@@ -1115,6 +1105,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     id<MTLRenderPipelineState> enhancedWaterPipeline; // iOS, when chosen on the first screen
     bool enhancedWater; // read when the map loaded
     float3 skyZenith;   // the sky texture's average colour, which the water reflects overhead
+    float3 waterHue;    // the map's water textures' average colour, made richer
     id<MTLRenderPipelineState> particlePipeline,particleAdditivePipeline,particleInversePipeline,particleInverseAdditivePipeline;
     id<MTLRenderPipelineState> particleDestAlphaPipeline,particleInverseDestAlphaPipeline;
     id<MTLRenderPipelineState> vehicleTransparentPipeline,solidSceneryPipeline,lightmapPipeline;
@@ -2013,6 +2004,14 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         draw.count=part.indices.size();draw.texture=retailTexture(part.texture);skyBatches.push_back(draw);
     }
     skyZenith=fog.color; // a map without a sky mesh reflects its fog overhead too
+    waterHue=float3{.26f,.35f,.35f};
+    if(enhancedWater)try{ // the colour of the map's water without its pattern
+        auto average=[&](const std::string& path){
+            return path.size()>=4&&bf::canonical(path).substr(path.size()-4)==".tga"?bf::averageColour(bf::decodeMenuTGA(assets.read(path))):
+                bf::averageColour(bf::decodeDDSMipmaps(assets.read(path)).back());
+        };
+        waterHue=bf::waterHue(average(waterAppearance.layer1),average(waterAppearance.layer2));
+    }catch(const std::exception& e){std::cerr<<"Enhanced water colour: "<<e.what()<<std::endl;}
     if(enhancedWater&&!skyAppearance.mesh.parts.empty())try{ // the smallest mipmap is already an average
         const auto& path=skyAppearance.mesh.parts.front().texture;
         skyZenith=path.size()>=4&&bf::canonical(path).substr(path.size()-4)==".tga"?bf::averageColour(bf::decodeMenuTGA(assets.read(path))):
@@ -5357,8 +5356,12 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         // The map's highlight colour; a map without highlights gets a softer glint.
         const float3 glint=waterAppearance.specularEnabled?simd_clamp(waterAppearance.specular,float3(0),float3(1)):float3(.5f);
         const auto wind=bf::waterWind(waterAppearance.direction1);
-        const WaterLook look{{sun.x,sun.y,sun.z,0},{glint.x,glint.y,glint.z,1},{fog.color.x,fog.color.y,fog.color.z,1},
-            {skyZenith.x,skyZenith.y,skyZenith.z,1},{wind.x,wind.y,1,0}};
+        const auto light=standardMeshLighting.diffuse,ambient=standardMeshLighting.globalAmbient+standardMeshLighting.ambient;
+        const auto shallow=waterAppearance.shallow,deep=waterAppearance.deep;
+        const WaterLook look{{sun.x,sun.y,sun.z,0},{glint.x,glint.y,glint.z,1},{light.x,light.y,light.z,1},{ambient.x,ambient.y,ambient.z,1},
+            {fog.color.x,fog.color.y,fog.color.z,1},{skyZenith.x,skyZenith.y,skyZenith.z,1},{waterHue.x,waterHue.y,waterHue.z,1},
+            {shallow.x,shallow.y,shallow.z,1},{deep.x,deep.y,deep.z,1},
+            {waterAppearance.colorDepth,waterAppearance.alphaDepth,waterAppearance.shallowAlpha,0},{wind.x,wind.y,1,0}};
         [enc setFragmentBytes:&look length:sizeof(look) atIndex:16];
     }
     [enc setFragmentTexture:waterTexture1 atIndex:0];[enc setFragmentTexture:waterTexture2 atIndex:1];
