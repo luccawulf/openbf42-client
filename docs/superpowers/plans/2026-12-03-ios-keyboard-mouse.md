@@ -65,7 +65,7 @@ f=in.take(); assert(!f.left&&f.leftPressed);                          // a quick
 
 - [ ] **Step 2: Run it and see it fail**
 
-Run: `g++ -std=c++17 -Iios tests/ios_desktop_input.cpp -o build/ios_desktop_input`
+Run: `mkdir -p build && g++ -std=c++17 -Iios tests/ios_desktop_input.cpp -o build/ios_desktop_input`
 Expected: FAIL, `desktop_input.hpp` not found.
 
 - [ ] **Step 3: Write `ios/desktop_input.hpp`** to the interface above.
@@ -116,12 +116,12 @@ git commit -m "Add keyboard and mouse input collector for iOS"
 
 - [ ] **Step 6: Clear input** in `setActiveState:` when the app becomes inactive.
 
-- [ ] **Step 7: Build.** Push `ios-port` once the user agrees to the push.
+- [ ] **Step 7: Commit.** `git commit -m "Play the iOS test app with keyboard and mouse"`
+
+- [ ] **Step 8: Push `ios-port` (the user agreed to this with the plan) and build.**
 
 Run: `gh run watch --repo luccawulf/openbf42-client --exit-status <run id>`
 Expected: success, with an `OpenBF42Test-ipa-macos-26-intel` artifact, version 0.3.
-
-- [ ] **Step 8: Commit** (before the push): `git commit -m "Play the iOS test app with keyboard and mouse"`
 
 ### Task 3: Try it on both devices
 
