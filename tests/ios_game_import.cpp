@@ -103,6 +103,73 @@ static void neverRemovesTheGameOrAnythingElse(){
     for(const auto* file:{"Safe/BF1942.exe","Safe/Mods/bf1942/init.con","Safe/Mods/XPack1/init.con","Safe/Mods/notes/readme.txt","outside/init.con"})CHECK(fs::exists(root/file));
 }
 
+// HD Remaster textures and files already on the device: docs/superpowers/specs/2026-12-03-ios-hd-textures-design.md
+static bool stubHd(const fs::path& file){std::error_code error;return fs::file_size(file,error)==999;} // stands in for reading the headers
+static ImportPlan planWith(const fs::path& picked,const fs::path& data,const fs::path& hd="HD"){return planImport(root/picked,root/data,root/hd,stubHd);}
+static std::set<std::string> hdTargets(const ImportPlan& plan){
+    std::set<std::string> result;for(const auto& file:plan.hdFiles)result.insert(file.second.generic_string());return result;
+}
+static void putText(const fs::path& file,const std::string& text){
+    fs::create_directories((root/file).parent_path());std::ofstream(root/file,std::ios::binary)<<text;
+}
+// The same game, as an earlier import left it in Data.
+static void installed(const fs::path& data,size_t texture=100){
+    put(data/"BF1942.exe");put(data/"Mods"/"BF1942"/"init.con");put(data/"Mods"/"BF1942"/"Archives"/"texture.rfa",texture);
+    put(data/"Mods"/"BF1942"/"Archives"/"bf1942"/"levels"/"Wake.rfa");
+}
+static void skipsFilesAlreadyOnTheDevice(){
+    game("again");installed("againData");const auto plan=planWith("again","againData");
+    CHECK(plan.kind==ImportKind::Game);CHECK(plan.files.empty());CHECK(plan.hdFiles.empty());CHECK(plan.bytes==0);CHECK(plan.unchanged==4);
+}
+static void copiesAFileThatChangedInItsLastMegabyte(){
+    game("changed");installed("changedData");putText("changedData/Mods/BF1942/Archives/bf1942/levels/Wake.rfa","xxxxxxxxxy");
+    const auto plan=planWith("changed","changedData");
+    CHECK(targets(plan)==(std::set<std::string>{"Mods/BF1942/Archives/bf1942/levels/Wake.rfa"}));CHECK(plan.bytes==10);CHECK(plan.unchanged==3);
+}
+static void hdTextureArchivesGoToTheHdFolder(){
+    game("hd");put("hd/mods/Bf1942/Archives/texture.rfa",999);const auto plan=planWith("hd","hdData","hdHD");
+    CHECK(plan.kind==ImportKind::Game);
+    CHECK(hdTargets(plan)==(std::set<std::string>{"Mods/BF1942/Archives/texture.rfa"}));
+    CHECK(!targets(plan).count("Mods/BF1942/Archives/texture.rfa"));CHECK(targets(plan).count("BF1942.exe"));
+    CHECK(plan.bytes==999+30);
+}
+static void originalTextureArchivesStayInData(){
+    game("orig");const auto plan=planWith("orig","origData");
+    CHECK(targets(plan).count("Mods/BF1942/Archives/texture.rfa"));CHECK(plan.hdFiles.empty());
+}
+static void importingTheSameHdFilesTwiceCopiesNothing(){
+    game("twice");put("twice/mods/Bf1942/Archives/texture.rfa",999);
+    installed("twiceData");put("twiceHD/Mods/bf1942/Archives/texture.rfa",999);
+    const auto plan=planWith("twice","twiceData","twiceHD");
+    CHECK(plan.files.empty());CHECK(plan.hdFiles.empty());CHECK(plan.bytes==0);CHECK(plan.unchanged==4);
+}
+static void aFolderWithOnlyHdArchivesIsAccepted(){
+    put("hdonly/Mods/XPack1/Archives/Texture.rfa",999);put("hdonly/Mods/XPack1/Archives/objects.rfa",999);put("hdonly/readme.txt");
+    const auto plan=planWith("hdonly","hdonlyData");
+    CHECK(plan.kind==ImportKind::HdTextures);CHECK(plan.problem.empty());CHECK(plan.files.empty());
+    CHECK(hdTargets(plan)==(std::set<std::string>{"Mods/XPack1/Archives/Texture.rfa"}));CHECK(plan.bytes==999);
+}
+static void aFolderWithOnlyOriginalArchivesSaysWhatIsMissing(){
+    put("plain/Mods/bf1942/Archives/texture.rfa",100);const auto plan=planWith("plain","plainData");
+    CHECK(plan.kind==ImportKind::Unknown);CHECK(plan.problem.find("BF1942.exe")!=std::string::npos);
+    CHECK(plan.problem.find("HD Remaster")!=std::string::npos);CHECK(plan.files.empty());CHECK(plan.hdFiles.empty());
+}
+static void onlyTextureArchivesAreCheckedForHd(){
+    game("objs");put("objs/mods/Bf1942/Archives/objects.rfa",999);const auto plan=planWith("objs","objsData");
+    CHECK(targets(plan).count("Mods/BF1942/Archives/objects.rfa"));CHECK(plan.hdFiles.empty());
+}
+static void removesTheHdFolderAndReportsItsSize(){
+    put("HDrm/Mods/bf1942/Archives/texture.rfa",999);put("HDrm/Mods/XPack1/Archives/Texture.rfa",1);
+    CHECK(hdTextureBytes(root/"HDrm")==1000);CHECK(hdTextureBytes(root/"HDnone")==0);
+    std::string problem;CHECK(removeHdTextures(root/"HDrm",problem));CHECK(problem.empty());CHECK(!fs::exists(root/"HDrm"));
+    CHECK(!removeHdTextures(root/"HDnone",problem));CHECK(!problem.empty());
+}
+static void sameFileComparesSizeAndBothEnds(){
+    putText("same/a","hello world");putText("same/b","hello world");putText("same/c","hello worlD");putText("same/d","hello");
+    CHECK(sameFile(root/"same/a",root/"same/b"));CHECK(!sameFile(root/"same/a",root/"same/c"));CHECK(!sameFile(root/"same/a",root/"same/d"));
+    CHECK(!sameFile(root/"same/a",root/"same/missing"));
+}
+
 int main(){
     root=fs::temp_directory_path()/("openbf42-import-"+std::to_string(std::rand())+"-"+std::to_string(size_t(&root)));
     fs::remove_all(root);fs::create_directories(root);
@@ -119,6 +186,16 @@ int main(){
     RUN(listsModsButNotTheGameItself);
     RUN(removesOnlyTheChosenMod);
     RUN(neverRemovesTheGameOrAnythingElse);
+    RUN(skipsFilesAlreadyOnTheDevice);
+    RUN(copiesAFileThatChangedInItsLastMegabyte);
+    RUN(hdTextureArchivesGoToTheHdFolder);
+    RUN(originalTextureArchivesStayInData);
+    RUN(importingTheSameHdFilesTwiceCopiesNothing);
+    RUN(aFolderWithOnlyHdArchivesIsAccepted);
+    RUN(aFolderWithOnlyOriginalArchivesSaysWhatIsMissing);
+    RUN(onlyTextureArchivesAreCheckedForHd);
+    RUN(removesTheHdFolderAndReportsItsSize);
+    RUN(sameFileComparesSizeAndBothEnds);
     fs::remove_all(root);
-    std::cout<<"12 import tests passed\n";
+    std::cout<<"22 import tests passed\n";
 }

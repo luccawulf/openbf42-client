@@ -5,19 +5,23 @@
 #include <cctype>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
+#include <fstream>
 #include <string>
 #include <system_error>
 #include <utility>
 #include <vector>
 
 namespace bf::ios {
-enum class ImportKind {Game,Mod,Unknown};
+enum class ImportKind {Game,Mod,HdTextures,Unknown};
 struct ImportPlan {
     ImportKind kind=ImportKind::Unknown;
     std::filesystem::path source;  // the game or mod folder itself
     std::string modName,problem;   // problem is shown to the player as it is
-    uint64_t bytes=0;
-    std::vector<std::pair<std::filesystem::path,std::filesystem::path>> files; // full source, target relative to Data
+    uint64_t bytes=0;              // what will be copied
+    std::vector<std::pair<std::filesystem::path,std::filesystem::path>> files;   // full source, target relative to Data
+    std::vector<std::pair<std::filesystem::path,std::filesystem::path>> hdFiles; // full source, target relative to the HD Textures folder
+    size_t unchanged=0;            // files skipped because the device already has them
 };
 
 inline std::string lowered(std::string text){
@@ -56,7 +60,55 @@ inline void addFolder(ImportPlan& plan,const std::filesystem::path& folder,const
         plan.files.push_back({it->path(),target/relative});plan.bytes+=it->file_size(ignored);
     }
 }
-inline ImportPlan planImport(const std::filesystem::path& picked){
+// Two files hold the same thing when their sizes match and so do their first and last megabyte.
+// Enough for game archives, and cheap for 2 GB ones.
+inline bool sameFile(const std::filesystem::path& a,const std::filesystem::path& b){
+    std::error_code first,second;const auto size=std::filesystem::file_size(a,first);
+    if(first||std::filesystem::file_size(b,second)!=size||second)return false;
+    const uint64_t part=std::min<uint64_t>(size,1ull<<20);
+    auto read=[](const std::filesystem::path& file,uint64_t at,uint64_t count,std::string& out){
+        std::ifstream in(file,std::ios::binary);out.assign(size_t(count),'\0');
+        in.seekg(std::streamoff(at));in.read(out.data(),std::streamsize(count));return bool(in);
+    };
+    std::string x,y;
+    return read(a,0,part,x)&&read(b,0,part,y)&&x==y&&read(a,size-part,part,x)&&read(b,size-part,part,y)&&x==y;
+}
+// texture.rfa and texture_001.rfa of the game and its expansions: the archives the HD Remaster replaces.
+inline bool textureArchiveTarget(const std::filesystem::path& target){
+    std::vector<std::string> parts;for(const auto& part:target)parts.push_back(lowered(part.string()));
+    return parts.size()==4&&parts[0]=="mods"&&(parts[1]=="bf1942"||parts[1]=="xpack1"||parts[1]=="xpack2")&&parts[2]=="archives"
+        &&(parts[3]=="texture.rfa"||parts[3]=="texture_001.rfa");
+}
+// Decides where each planned file goes, and drops the ones the device already has. isHdArchive
+// reads an archive's largest textures; it may be empty (then nothing is HD).
+inline void settleFiles(ImportPlan& plan,const std::filesystem::path& data,const std::filesystem::path& hdRoot,
+    const std::function<bool(const std::filesystem::path&)>& isHdArchive){
+    std::vector<std::pair<std::filesystem::path,std::filesystem::path>> files;plan.bytes=0;
+    for(auto& file:plan.files){
+        const bool hd=isHdArchive&&textureArchiveTarget(file.second)&&isHdArchive(file.first);
+        const auto& root=hd?hdRoot:data;std::error_code error;
+        if(!root.empty())if(const auto there=resolveTarget(root,file.second);std::filesystem::exists(there,error)&&sameFile(file.first,there)){
+            ++plan.unchanged;continue;
+        }
+        plan.bytes+=std::filesystem::file_size(file.first,error);
+        (hd?plan.hdFiles:files).push_back(std::move(file));
+    }
+    plan.files=std::move(files);
+}
+// HD Remaster archives alone, in the usual Mods/<game or expansion>/Archives layout, with no BF1942.exe.
+inline bool findHdTextures(ImportPlan& plan,const std::filesystem::path& folder,const std::function<bool(const std::filesystem::path&)>& isHdArchive){
+    const auto mods=childNamed(folder,"Mods");if(mods.empty()||!isHdArchive)return false;
+    for(const auto* game:{"bf1942","XPack1","XPack2"}){
+        const auto archives=childNamed(childNamed(mods,game),"Archives");if(archives.empty())continue;
+        const auto target=std::filesystem::path("Mods")/(lowered(game)=="bf1942"?"BF1942":game)/"Archives";
+        for(const auto* name:{"texture.rfa","texture_001.rfa"})
+            if(const auto file=childNamed(archives,name);!file.empty()&&isHdArchive(file))plan.files.push_back({file,target/file.filename()});
+    }
+    if(plan.files.empty())return false;
+    plan.kind=ImportKind::HdTextures;return true;
+}
+// What the picked folder holds, before anything is compared with the device.
+inline ImportPlan findImport(const std::filesystem::path& picked,const std::function<bool(const std::filesystem::path&)>& isHdArchive){
     ImportPlan plan;plan.source=picked;std::error_code error;
     if(!std::filesystem::is_directory(picked,error)){plan.problem="That folder could not be opened.";return plan;}
     auto holdsGame=[](const std::filesystem::path& folder){
@@ -67,15 +119,20 @@ inline ImportPlan planImport(const std::filesystem::path& picked){
             if(std::error_code ignored;it->is_directory(ignored)&&holdsGame(it->path())){plan.source=it->path();break;}
     const auto& folder=plan.source;
     const auto mods=childNamed(folder,"Mods"),base=mods.empty()?mods:childNamed(mods,"bf1942");
+    if(childNamed(folder,"BF1942.exe").empty()&&findHdTextures(plan,folder,isHdArchive))return plan;
     if(!base.empty()){
         const auto program=childNamed(folder,"BF1942.exe");
-        if(program.empty()){plan.problem="BF1942.exe was not found next to Mods. Pick the Battlefield 1942 folder itself.";return plan;}
+        if(program.empty()){
+            plan.problem=std::string("BF1942.exe was not found next to Mods. Pick the Battlefield 1942 folder itself")+
+                (isHdArchive?", or a folder with HD Remaster textures.":".");
+            return plan;
+        }
         auto levels=childNamed(base,"Archives");if(!levels.empty())levels=childNamed(levels,"bf1942");if(!levels.empty())levels=childNamed(levels,"levels");
         if(levels.empty()||childNamed(levels,"Wake.rfa").empty()){
             plan.problem="Mods/bf1942 is incomplete: Archives/bf1942/levels/Wake.rfa is missing.";return plan;
         }
         plan.kind=ImportKind::Game;
-        plan.files.push_back({program,"BF1942.exe"});plan.bytes+=std::filesystem::file_size(program,error);
+        plan.files.push_back({program,"BF1942.exe"});
         addFolder(plan,base,"Mods/BF1942");
         for(const auto* expansion:{"XPack1","XPack2"})
             if(const auto extra=childNamed(mods,expansion);!extra.empty())addFolder(plan,extra,std::filesystem::path("Mods")/expansion);
@@ -89,6 +146,23 @@ inline ImportPlan planImport(const std::filesystem::path& picked){
     plan.problem="No Battlefield 1942 or mod was found there. Pick the folder with BF1942.exe and Mods, or a mod folder with init.con.";
     return plan;
 }
+// data and hdRoot are the device's Data and HD Textures folders; either may be empty (nothing is skipped
+// there). HD texture archives go to hdRoot, everything else to data. docs/superpowers/specs/2026-12-03-ios-hd-textures-design.md
+inline ImportPlan planImport(const std::filesystem::path& picked,const std::filesystem::path& data,const std::filesystem::path& hdRoot,
+    const std::function<bool(const std::filesystem::path&)>& isHdArchive){
+    auto plan=findImport(picked,isHdArchive);
+    if(plan.kind==ImportKind::HdTextures){plan.hdFiles=std::move(plan.files);plan.files.clear();
+        std::error_code error;std::vector<std::pair<std::filesystem::path,std::filesystem::path>> kept;
+        for(auto& file:plan.hdFiles){
+            if(const auto there=resolveTarget(hdRoot,file.second);!hdRoot.empty()&&std::filesystem::exists(there,error)&&sameFile(file.first,there)){++plan.unchanged;continue;}
+            plan.bytes+=std::filesystem::file_size(file.first,error);kept.push_back(std::move(file));
+        }
+        plan.hdFiles=std::move(kept);
+    }
+    else if(plan.kind!=ImportKind::Unknown)settleFiles(plan,data,hdRoot,isHdArchive);
+    return plan;
+}
+inline ImportPlan planImport(const std::filesystem::path& picked){return planImport(picked,{},{},nullptr);}
 struct InstalledMod {std::string name;uint64_t bytes=0;};
 // Mods the player can remove: everything with an init.con except the game and its expansions.
 inline std::vector<InstalledMod> removableMods(const std::filesystem::path& data){
@@ -113,6 +187,20 @@ inline bool removeMod(const std::filesystem::path& data,const std::string& name,
     if(std::none_of(mods.begin(),mods.end(),[&](const auto& mod){return mod.name==name;})){problem="That mod is not installed.";return false;}
     std::error_code error;std::filesystem::remove_all(childNamed(data,"Mods")/name,error);
     if(error)problem=error.message();
+    return !error;
+}
+// The HD Textures folder, which the remove-a-mod list offers as one entry.
+inline uint64_t hdTextureBytes(const std::filesystem::path& hdRoot){
+    uint64_t bytes=0;std::error_code error;
+    for(std::filesystem::recursive_directory_iterator file(hdRoot,error),last;!error&&file!=last;file.increment(error)){
+        std::error_code ignored;if(file->is_regular_file(ignored))if(const auto size=file->file_size(ignored);!ignored)bytes+=size;
+    }
+    return bytes;
+}
+inline bool removeHdTextures(const std::filesystem::path& hdRoot,std::string& problem){
+    std::error_code error;
+    if(!std::filesystem::is_directory(hdRoot,error)){problem="There are no HD textures on this device.";return false;}
+    std::filesystem::remove_all(hdRoot,error);if(error)problem=error.message();
     return !error;
 }
 }

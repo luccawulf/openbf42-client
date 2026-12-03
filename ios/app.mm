@@ -56,6 +56,10 @@ static NSURL* documentsURL(){
 static std::filesystem::path gameDataPath(){
     return std::filesystem::path(documentsURL().fileSystemRepresentation)/"Data";
 }
+// HD Remaster texture archives, laid out like Data, next to it.
+static std::filesystem::path hdTexturesPath(){
+    return std::filesystem::path(documentsURL().fileSystemRepresentation)/"HD Textures";
+}
 
 // Choices made on the first screen or in the game's Video page.
 static NSInteger savedChoice(NSString* key,NSInteger fallback,NSInteger count){
@@ -473,7 +477,7 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
 - (void)documentPicker:(UIDocumentPickerViewController*)picker didPickDocumentsAtURLs:(NSArray<NSURL*>*)urls {
     (void)picker;NSURL* folder=urls.firstObject;if(!folder||setupView.busy)return;
     setupView.busy=YES;UIApplication.sharedApplication.idleTimerDisabled=YES;
-    openbf42ImportFolder(folder,gameDataPath(),^(NSString* line){self->setupView.status=line;},^(BOOL ok,NSString* message){
+    openbf42ImportFolder(folder,gameDataPath(),hdTexturesPath(),^(NSString* line){self->setupView.status=line;},^(BOOL ok,BOOL hdAdded,NSString* message){
         self->setupView.busy=NO;UIApplication.sharedApplication.idleTimerDisabled=NO;[self refreshStatus];
         if(!ok||self->setupView.canPlay)self->setupView.status=message;
     });
