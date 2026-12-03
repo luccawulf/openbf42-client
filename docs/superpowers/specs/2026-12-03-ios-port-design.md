@@ -40,7 +40,7 @@ Play Battlefield 1942 on iPhone and iPad, built on the native Mac client in this
 
 - Shared engine and renderer: unchanged, with small iOS guards as now.
 - `ios/`: app start-up, input from keyboard, mouse, controller and touch, pop-ups, and later the game-folder picker.
-- Game files: `Documents/Data`, as in the test app, until the picker exists.
+- Game files: `Documents/Data`, filled by the in-app folder picker or by hand. Music and Movies are needed too: joining a server reads the movie sizes.
 - Audit and test-only code in the menu files stays Mac-only.
 
 ## Order
@@ -51,7 +51,7 @@ Play Battlefield 1942 on iPhone and iPad, built on the native Mac client in this
 4. **Multiplayer.** Server browser, joining, and players entering their own CD keys on the device.
 5. **Game-folder picker.** Choose a BF1942 folder in the Files app, copy what is needed, and say plainly what is missing.
 
-Each step gets a short check-in before it starts.
+Step 1 passed on both devices with version 0.3. Steps 2 to 5 were built together as version 0.4, which compiles and passes its input and import tests but has not been run on a device yet.
 
 ## Step 1: keyboard and mouse test
 
@@ -72,5 +72,5 @@ How Mac-style input events are represented on iOS, the exact key table, mouse se
 
 - Keyboard and mouse on iPad: playable with version 0.3 (10.5-inch iPad Pro, iPadOS 17.7). iPadOS locked the pointer and delivered raw movement.
 - Keyboard and mouse on iPhone: works with version 0.3 (iPhone 15 Pro Max, iOS 27.0.1), reported by the tester; no log yet, and whether AssistiveTouch was needed is not recorded.
-- Slow memory creep of about 4 MB a minute in the iPad test. Look into it during step 2.
+- Slow memory creep of about 4 MB a minute in the iPad test. Not looked into yet.
 - Frame rate with 63 bots on the iPad, and on larger maps.
