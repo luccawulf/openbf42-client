@@ -119,6 +119,9 @@ void RemoteActorWorld143::visit(const std::function<void(ObjectNode&,const Objec
     RestoreComparison restore{traversal_.comparisonLodValue,traversal_.comparisonLodValue};
     if(mode==Traversal::Render)traversal_.comparisonLodValue=1;
     const auto visit=[&](const auto& self,ObjectNode& object)->void{
+        // SeatObject::enter can attach the previous PCO while a player still
+        // controls a FreeCamera. Its separate factory owns a meshless leaf.
+        if(object.templateClass==0x948b)return;
         auto* owner=resources_->simpleOwner(object);demand(owner,"Remote rendering needs the actual object owner");
         if(owner->released()||object.destroyed)return;callback(object,*owner);
         if(mode==Traversal::AllLodLevels&&object.lod){

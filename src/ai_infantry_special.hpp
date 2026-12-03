@@ -71,6 +71,7 @@ struct AiMedicPlanServices {
     AiPlayerInput* input=nullptr;
     std::function<bool()> isDead;
     std::function<bool(uint32_t)> targetUsesVirtualFire;
+    std::function<bool(const AiFireWeapon&)> supportsVirtualWeapon;
 };
 // Full self/ordinary Unit-target tree, including real MoveToObjectFinding,
 // LookAtObject and single fire pulses. Special vehicle approach is guarded;

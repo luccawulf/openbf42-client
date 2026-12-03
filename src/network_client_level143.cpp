@@ -333,6 +333,32 @@ std::optional<uint32_t> NetworkClientLevel143::verifiedChecksum(const std::array
 const std::string& NetworkClientLevel143::loadingBoundary()const{return impl_->boundary;}
 NetworkContentRuntime132& NetworkClientLevel143::runtime(){return *impl_->runtime;}
 NetworkContentTextureResources132& NetworkClientLevel143::textureResources(){return impl_->textures;}
+size_t NetworkClientLevel143::bindTreeSway(Scene& scene){
+    // The renderer flattens scenery separately from the server-selected world.
+    // Object template and world location survive in both. Exact duplicates
+    // consume their original registration/placement order at that location.
+    using Key=std::tuple<std::string,float,float,float>;
+    auto key=[](const std::string& name,simd::float3 p){return Key{canonical(name),float(p.x),float(p.y),float(p.z)};};
+    std::map<Key,std::vector<Instance*>> placements;
+    for(auto i=scene.instances.rbegin();i!=scene.instances.rend();++i)
+        if(i->treeSway)placements[key(i->object,i->matrix.columns[3].xyz)].push_back(&*i);
+    if(placements.empty())return 0;
+    size_t bound=0;
+    for(const auto& entry:identities().allRegisteredObjects()){
+        auto* owner=contentObjects().simpleOwner(*entry.second);
+        if(!owner)continue;
+        auto* mesh=owner->geometryInstance();
+        if(!mesh||!mesh->tree)continue;
+        const auto found=placements.find(key(owner->definition()->name,entry.second->worldPosition()));
+        if(found==placements.end())continue;
+        auto& matches=found->second;
+        matches.back()->treeSway=SceneTreeSway{mesh->declaration().treeSway,mesh->tree->swayPhasesAndSpeed};
+        matches.pop_back();if(matches.empty())placements.erase(found);
+        ++bound;
+        if(placements.empty())break;
+    }
+    return bound;
+}
 const LevelRenderSettings& NetworkClientLevel143::renderSettings() const{return impl_->renderSettings;}
 NetworkGeometryResources133& NetworkClientLevel143::geometry(){return *impl_->geometry;}
 NetworkContentObjectResources136& NetworkClientLevel143::contentObjects(){return *impl_->objects;}

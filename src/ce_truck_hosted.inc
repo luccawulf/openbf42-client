@@ -1,24 +1,31 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Included inside namespace bf in the passive vehicle provider.
 struct PassiveVehiclePhysics::ImportedTruck {
+    ce::DriveAxes controls;
     ce::TruckPhysics physics;
     std::array<size_t,4> wheelNodes;
     double tickFraction=0;
-    float throttle=0,turn=0;
+    float throttle=0,turn=0,damage=0;
+    uint64_t ticks=0;
+    unsigned ignitionTicks=0;
+    ce::VehicleIgnition ignition;
     bool occupied=false;
 
     ImportedTruck(M4 pose,const std::array<std::vector<V3>,5>& vertices,const std::array<float,5>& radii,
-                  const std::array<size_t,4>& wheels):physics(pose,vertices,radii),wheelNodes(wheels){}
+                  const std::array<size_t,4>& wheels,const std::array<V3,4>& mounts,const ce::WheelSettings& settings):
+                  physics(pose,vertices,radii,mounts,settings),wheelNodes(wheels),ignitionTicks(settings.ignitionTicks){}
 };
 
-void PassiveVehiclePhysics::configureImportedTruck(const std::array<std::string,4>& wheels) {
+void PassiveVehiclePhysics::configureImportedTruck(const std::array<std::string,4>& wheels,const ce::WheelSettings& settings) {
     demand(!importedTruck&&!stationary()&&engineLessPlayerObject(),"Imported truck needs a mobile engine-less player root");
     std::array<std::vector<V3>,5> vertices;
     std::array<size_t,4> nodes{};
     std::array<float,5> radii{};
+    std::array<V3,4> mounts;
     for(size_t i=0;i<vertices.size();++i){
         const auto n=i?graph.model.find(wheels[i-1]):0;
-        if(i){demand(graph.model.nodes.at(n).parent==0,"Imported truck wheel must belong to chassis");nodes[i-1]=n;}
+        if(i){demand(graph.model.nodes.at(n).parent==0,"Imported truck wheel must belong to chassis");nodes[i-1]=n;
+            mounts[i-1]=graph.model.nodes[n].relative.columns[3].xyz/.1f;}
         const auto* mesh=graph.geometryMesh(n);
         demand(mesh&&!mesh->collisionLods.empty()&&!mesh->collisionLods.front().vertices.empty(),"Imported truck lost its source collision vertices");
         for(const auto& part:mesh->parts)for(const auto& vertex:part.vertices)
@@ -27,7 +34,8 @@ void PassiveVehiclePhysics::configureImportedTruck(const std::array<std::string,
         vertices[i].reserve(source.size());
         for(const auto& v:source)vertices[i].push_back(v.position*graph.model.nodes[n].meshScale);
     }
-    importedTruck=std::make_shared<ImportedTruck>(graph.nodes.front()->object.worldTransform(),vertices,radii,nodes);
+    importedTruck=std::make_shared<ImportedTruck>(graph.nodes.front()->object.worldTransform(),vertices,radii,nodes,mounts,settings);
+    configureEagleMobileExit();
     handlesOwnTerrainContacts=true;
 }
 
@@ -42,26 +50,17 @@ void PassiveVehiclePhysics::stepImportedTruck(float seconds) {
                                  body.linear.velocity-physics.velocity());
     body.linear.finishRotationalFriction();
     body.angular.acceleration={0,0,0};
-    auto ground=[&](float x,float z)->std::optional<ce::GroundSurface>{
-        if(terrain.landscape){
-            const auto face=terrain.landscape->at(x,z);
-            if(!face)return {};
-            return ce::GroundSurface{face->height,face->normal};
-        }
-        const auto face=terrain.facetedCollisionSurfaceAt(x,z);
-        return ce::GroundSurface{face.height,face.normal};
-    };
-    ce::GroundRay ray;
-    if(terrain.landscape)ray=[&](V3 start,V3 displacement)->std::optional<ce::GroundHit>{
-        auto hit=terrain.landscape->intersect(start,displacement);
-        if(!hit)return {};
-        return ce::GroundHit{hit->point,hit->normal,hit->penetration};
-    };
+    auto ground=ceHostedGround(terrain);
+    auto ray=ceHostedRay(terrain);
     const auto* health=armorFor(0);
-    const float damage=health&&health->maxHitpoints>0?std::clamp(1.f-health->hitpoints/health->maxHitpoints,0.f,1.f):0.f;
+    truck.damage=health&&health->maxHitpoints>0?std::clamp(1.f-health->hitpoints/health->maxHitpoints,0.f,1.f):0.f;
     truck.tickFraction+=double(seconds)*ce::TruckPhysics::frequency;
     while(truck.tickFraction>=1){
-        physics.step(truck.throttle,truck.turn,truck.occupied,damage,ground,ray);
+        truck.ignition.sample(physics.soundSample(truck.occupied,truck.ticks,truck.damage),
+                              truck.ignitionTicks,[](unsigned){},[](unsigned){});
+        truck.controls.sample(truck.occupied,truck.throttle,truck.turn,.025f);
+        physics.step(truck.controls.throttle,truck.controls.yaw,truck.ignition.engineRunning(),truck.damage,ground,ray);
+        ++truck.ticks;
         truck.tickFraction-=1;
     }
     root.setRootAbsoluteTransformation(physics.rootPose());
@@ -72,4 +71,10 @@ void PassiveVehiclePhysics::stepImportedTruck(float seconds) {
         auto& node=graph.nodes[truck.wheelNodes[i]]->object;
         node.relative=simd_mul(inverse,physics.wheelPoses()[i]);node.updatePoseFlags(0x00500020);
     }
+}
+
+std::optional<ce::VehicleSoundSample> PassiveVehiclePhysics::importedWheelSound() const {
+    if(!importedTruck)return {};
+    const auto& truck=*importedTruck;
+    return truck.physics.soundSample(truck.occupied,truck.ticks,truck.damage);
 }

@@ -340,6 +340,11 @@
         };
     }
     renderer->remoteLevel->load();
+    if(renderer->remoteLevel->loaded()){
+        const size_t bound=renderer->remoteLevel->bindTreeSway(renderer->scene);
+        if(std::getenv("OPENBF42_AUDIT_TREE_SWAY"))
+            std::cout<<"Remote tree sway bindings="<<bound<<'\n';
+    }
     renderer->remoteLevel->renderSettings().applyTo(renderer->fog,renderer->standardMeshLighting);
     renderer->remoteView->setViewDistance(renderer->fog.viewDistance);
 }

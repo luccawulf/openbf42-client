@@ -7,9 +7,13 @@ void JeepLiveWorld::validateMovementAction(const PlayerAction& action,bool allow
     uint64_t supported=0;for(unsigned id:{9u,12u,22u,28u,29u})supported|=uint64_t(1)<<(id-8);
     if(allowItemMessages){
         for(unsigned id=14;id<=21;++id)supported|=uint64_t(1)<<(id-8);
-        supported|=(uint64_t(1)<<(24-8))|1u; // Reload and primary fire.
+        for(unsigned id:{8u,23u,24u,25u})supported|=uint64_t(1)<<(id-8);
     }
-    demand(!(action.payload.buttons&~supported),"Independent action requires an unconnected weapon, vehicle, pickup or menu provider");
+    const auto missing=action.payload.buttons&~supported;
+    if(missing){
+        unsigned bit=0;while(!(missing&(uint64_t{1}<<bit)))++bit;
+        throw std::runtime_error("Independent soldier has no handler for input "+std::to_string(bit+8));
+    }
     for(auto axis:action.payload.axes)demand(axis<=4095,"Independent action has an invalid original fixed axis");
 }
 namespace {
@@ -174,7 +178,7 @@ bool JeepLiveWorld::beginIndependentPlayerNormal(SoldierPlayerOwner& owner,const
     auto& actor=*owner.soldier();actor.setWorldTime(gameTime);actor.advanceVehicleMessages(1.f/30);
     auto input=movementInput(packet);
     if(owner.hand.inventory&&owner.hand.inventory->hasActiveParts())input.equipmentActions=activeKitActions(packet);
-    input.fire=packet.test(8);prepareIndependentWeaponInput(owner,input,gameTime);
+    input.fire=packet.test(8);input.alternateFire=packet.test(23);prepareIndependentWeaponInput(owner,input,gameTime);
     const bool updated=actor.beginPlayerSimulation(input);
     updateIndependentWeaponNormal(owner);
     return updated;

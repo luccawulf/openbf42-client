@@ -49,7 +49,7 @@ inline net::NetworkGhostPayload drivingSnapshot(RemoteGameWorld& world,RemoteAct
     return {bits.bytes(),bits.bitSize()};
 }
 inline void drivingRtt(RemoteGameWorld& world,RemoteActorWorld143& actors,net::NetworkClientLevel143& level,ObjectNode& root,
-                       uint16_t id,unsigned throttle,unsigned steer,float dt){
+                       uint16_t id,unsigned throttle,unsigned steer,float dt,const Terrain& terrain){
     auto& objects=level.worldObjects();
     auto& queue=world.localPlayer()->identity().actions();queue.clear(48000);
     const auto start=root.worldPosition();auto* body=actors.owner(root)->dynamicPhysics();
@@ -131,6 +131,61 @@ inline void drivingRtt(RemoteGameWorld& world,RemoteActorWorld143& actors,net::N
         };
         const float stopped=collision(0),closing=collision(-2);
         demand(closing>stopped,"Vehicle-to-vehicle contact ignored the peer's closing speed");
+        if(std::getenv("OPENBF42_AUDIT_RAMMED_DRIVER207")){
+            // A server-owned vehicle reaches an idle local driver. Use the
+            // real hulls and suspension phases, preserving the peer's motion.
+            body->linear.velocity={};body->sleepiness=0;
+            auto* response=chassis.dynamicResponse();
+            response->contacts=SoldierResponse(response->permanentGrip());
+            peerBody->sleepiness=20;
+            const auto before=root.worldPosition();
+            actors.solveVehicleWheels(&terrain,&root,false);
+            demand(!response->contacts.count,"Queued a peer collision when no numbered driver tick would consume it");
+            actors.solveVehicleWheels(&terrain,&root,true);
+            const auto queued=response->contacts.penetrationCorrection;
+            const auto contacts=response->contacts.count;
+            demand(contacts>0&&queued.z<0,"An approaching occupied vehicle did not queue its impact on the sleeping local driver");
+            demand(actors.solveControlledVehicleContacts(root,{&root},terrain,false),"Sleeping driver failed its separate contact solve");
+            const auto shift=root.worldPosition()-before;
+            demand(simd_distance(shift,queued)<.0002f&&simd_equal(peerPose,peer->worldTransform())&&
+                simd_all(peerBody->linear.velocity==V3{0,0,-2}),"Sleeping hull missed the pending impact or changed its network-owned peer");
+            std::cout<<"PASS approaching peer rammed sleeping "<<chassis.definition()->name
+                <<" with "<<contacts<<" contacts, shifting the local chassis "<<simd_length(shift)<<" m before the next receipt"<<std::endl;
+            // Repeat the impact through the game world's normal ordered phases,
+            // then acknowledge that impact with three newer inputs still queued.
+            constexpr uint32_t impactSequence=52500;
+            queue.clear(impactSequence);
+            auto tickToContact=[&]{
+                world.beginClientFrame(dt,1,0,{});world.advanceSimulationTick();
+                const auto& action=queue.add(originalAiPlayerAction({}));
+                world.applyLocalStationInput(originalServerActionInput(action.payload),dt);
+                world.updateControlledObjects(dt);world.updateVehicleSprings(dt);world.predictSimulationObjects();
+            };
+            tickToContact();
+            root.setRootAbsoluteTransformation(approach);body->linear.velocity={};body->sleepiness=0;
+            peer->setRootAbsoluteTransformation(peerPose);peerBody->linear.velocity={0,0,-2};peerBody->sleepiness=20;
+            response->contacts=SoldierResponse(response->permanentGrip());
+            world.solveVehicleWheels();world.finishObjectUpdate();
+            demand(simd_distance(root.worldPosition(),before)>.001f,"The game's ordinary contact phases lost the incoming impact");
+            const auto impactPosition=root.worldPosition();
+            const auto impactState=drivingSnapshot(world,actors,id,true);
+            auto clearRoad=peerPose;clearRoad.columns[3].x+=100;
+            peer->setRootAbsoluteTransformation(clearRoad);peerBody->linear.velocity={};active(51031);
+            for(int tick=0;tick<3;++tick){tickToContact();world.solveVehicleWheels();world.finishObjectUpdate();}
+            const auto predicted=root.worldPosition();
+            net::NetworkGhostBatch receipt;receipt.simulationFrame=803;
+            auto& ack=receipt.control.emplace();ack.networkId=id;ack.inputSequence=impactSequence;ack.state=impactState;
+            world.applyGhosts(receipt);
+            const float error=simd_distance(predicted,root.worldPosition());
+            const auto first=root.worldTransform();
+            demand(queue.size()==3,"An impact receipt did not leave exactly three outstanding inputs");
+            world.applyGhosts(receipt);
+            std::cout<<"driving207 travelled "<<simd_distance(impactPosition,predicted)<<" m after impact; ACK three inputs late: "<<error<<" m, duplicate displacement "
+                <<simd_distance(first.columns[3].xyz,root.worldPosition())<<" m"<<std::endl;
+            demand(simd_distance(impactPosition,predicted)>.001f&&error<.025f&&simd_distance(first.columns[3].xyz,root.worldPosition())<.0001f,
+                "Replaying a delayed or duplicate impact receipt changed subsequent driving");
+            peer->setRootAbsoluteTransformation(peerPose);
+        }
         peerBody->linear.velocity={};root.setRootAbsoluteTransformation(ourPose);
         std::cout<<"PASS non-intersecting mobile hulls and contact using relative speed ("<<stopped<<" vs "<<closing<<") with server-owned peer intact\n";
     };

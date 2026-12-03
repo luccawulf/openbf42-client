@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include "ce_wheel_settings.hpp"
 #include "scene.hpp"
 #include "object_spawner.hpp"
 #include <memory>
@@ -177,7 +178,16 @@ struct VehicleModels {
     std::map<std::string,ControlPointRender> controlPoints;
     // Initial Conquest placements including carrier/destroyer child spawners.
     // Optional hosted controller bindings from the selected map's import.
+    struct ImportedFighterRig {
+        std::array<std::string,7> parts;
+        unsigned ignitionTicks;
+        std::string secondPropeller;
+    };
+    std::map<std::string,ImportedFighterRig> importedFighterParts;
+    struct ImportedHelicopterRig {std::array<std::string,6> parts;unsigned delay;};
+    std::map<std::string,ImportedHelicopterRig> importedHelicopters;
     std::map<std::string,std::array<std::string,4>> importedTruckWheels;
+    std::map<std::string,ce::WheelSettings> importedWheelSettings;
     static VehicleModels load(Vfs&,const std::string& levelPrefix);
     static VehicleModels load(Vfs&,const std::string& levelPrefix,const std::string& modeDirectory);
     static VehicleModels load(Vfs&,const std::string& levelPrefix,const std::string& modeDirectory,const ConquestCatalog& initialMode,bool hosting=true);

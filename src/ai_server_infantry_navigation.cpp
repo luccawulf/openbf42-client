@@ -203,6 +203,7 @@ AiPlaneMotionServices originalAiServerPlaneMotion(AiBotMainOwner& bot,AiServerSo
             return AiPlaneFlightFrame{i->transformation(),mobile.speed(h),mobile.rotationalSpeed(h),mobile.speedMagnitude(h),
                 mobile.maximumSpeed(h),currentVehicle->control(*i->object).property(h),*declaration->control3d,bool(i->types&0x10u),mobile.property(h).turnRadius};
         };
+    flight.route=station.botPilotRoute();
     flight.timeIncrease=std::move(timeIncrease);return flight;
 }
 std::shared_ptr<AiDecisionBehavior> originalAiServerInfantryNavigationRow(

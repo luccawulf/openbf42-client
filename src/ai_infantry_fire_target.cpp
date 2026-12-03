@@ -36,6 +36,11 @@ bool orderedTarget(const AiFireTargetServices& s,uint8_t behavior,unsigned count
 }
 void clear(AiFireTargetState& state,const AiFireTargetServices& s,bool changed,bool invalidate){state.changed=changed;call(s.setFiringTarget,UINT32_MAX);call(s.resetGenerator);state.urgency=0;if(invalidate)state.target=UINT32_MAX;}
 }
+float originalAiFireWeaponStrength(int strength,int ammunition,float unconfirmed){
+    if(ammunition==-1)ammunition=65536;
+    if(ammunition<1)return 0;
+    return float(strength)/(1.f+std::fma(20.f,unconfirmed,10.f)/float(ammunition));
+}
 float& AiFireTargetShared::feedbackFor(uint32_t h){return feedback.try_emplace(h,-10000.f).first->second;}
 const std::array<float,101>& originalAiFireDecliningCurveValues(){return retailGameplayTables().declining;}
 float originalAiFireDecliningCurve(float value){
@@ -183,9 +188,9 @@ float originalAiInfantryFireTargetUrgency(AiFireTargetState& state,uint8_t behav
         for(size_t n=0;n<slotCount;++n){
             std::shared_ptr<AiFireWeapon> weapon=s.station?s.station->fireWeapon(self.handle(),int(n)):s.armament->weapon(self.handle(),int(n));
             if(!weapon)continue;
-            const auto& definition=weapon->definition();const int targetClass=category(*target);const float strength=float(definition.battleStrength[size_t(targetClass)]);
-            int ammo=weapon->ammunition();if(ammo==-1)ammo=65536;const float spent=spotted->estimates[n]-spotted->previousEstimates[n];
-            weaponScores[n]=ammo>0?strength/float(1.f+float(std::fma(20.f,spent,10.f)/float(ammo))):0;
+            const auto& definition=weapon->definition();const int targetClass=category(*target);const int strength=definition.battleStrength[size_t(targetClass)];
+            const float spent=spotted->estimates[n]-spotted->previousEstimates[n];
+            weaponScores[n]=originalAiFireWeaponStrength(strength,weapon->ammunition(),spent);
             if(weaponScores[n]>bestWeapon){bestWeapon=weaponScores[n];selected=weapon;slot=int(n);}if(definition.maximumRange>maxRange)maxRange=definition.maximumRange;
         }
         if(bestWeapon==0)continue;demand(bool(selected),"Fire weapon maximum has no original IWeapon");

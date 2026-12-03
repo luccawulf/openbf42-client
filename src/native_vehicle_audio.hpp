@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "vehicle_audio.hpp"
+#include "ce_vehicle_audio.hpp"
 #include "gameplay_audio.hpp"
 #include "object_gameplay_sound.hpp"
 #include "ambient_audio.hpp"
@@ -21,6 +22,7 @@ class NativeVehicleAudio {
     AudioQueueBufferRef buffers[3]={};
     VehicleEngineSounds engines;
     VehicleRotationSounds rotations;
+    ce::VehicleAudio imported;
     size_t initialEngines=0,initialRotations=0;
     VehicleSoundScene scene;
     VehicleSoundScene rotationScene;
@@ -50,6 +52,7 @@ public:
     void update(float,const JeepLiveWorld&,M4 listener);
     void updateRemote(float seconds,M4 listener,std::optional<bool> environmentEnabled);
     std::vector<SoundVoiceSnapshot> audibleGameplaySources();
+    void configureImported(Vfs&,const VehicleModels&);
     void sampleEngines(const JeepLiveWorld&);
     std::vector<std::string> addVehicle(Vfs&,const VehicleModel&,size_t modelIndex);
     void sampleProjectileEngines(const JeepLiveWorld&);

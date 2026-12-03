@@ -65,9 +65,8 @@ static void auditHostedRound(Renderer* initial,NSString* prefix,const std::strin
         auditRoundFocus(view, "Conquest");
     }
     NSMenu* gameMenu=[view gameMenu];
-    auto joinItem=[gameMenu itemWithTitle:@"Join Wake Bot Round"];
-    bf::demand(window.titlebarAccessoryViewControllers.count==0&&joinItem&&[view validateMenuItem:joinItem],
-        "Wake deployment requires a menu launcher and a clear title bar");
+    bf::demand(window.titlebarAccessoryViewControllers.count==0&&[gameMenu itemWithTitle:@"Master Server Address…"]&&
+        ![gameMenu itemWithTitle:@"Join Wake Bot Round"],"Unexpected entries in the public Game menu");
     const bool checkRadio=check=="--wake-round-radio-check";
     const bool fullAxis=check=="--wake-round-full-axis-check";
     const bool full=check=="--wake-round-full-check"||fullAxis;
@@ -83,10 +82,7 @@ static void auditHostedRound(Renderer* initial,NSString* prefix,const std::strin
     hostedSpawnRandomState=seed?uint32_t(std::stoul(seed)):1;
     std::cout<<"Wake audit spawn seed "<<hostedSpawnRandomState<<std::endl;
     const bool larger=count>2;
-    auto launchItem=count==defaultWakeBotCount?joinItem:[gameMenu itemWithTag:count];
-    bf::demand(launchItem&&[view validateMenuItem:launchItem],"Missing Wake roster size in Game menu");
-    [gameMenu performActionForItemAtIndex:[gameMenu indexOfItem:launchItem]];
-    bf::demand([view validateMenuItem:joinItem]&&[joinItem.title isEqualToString:@"Restart Wake Bot Round"],"Game menu cannot restart the active round");
+    bf::demand([view startWakeRoundWithBots:count],"Unable to start hosted round fixture");
     Renderer* r=view.renderer;
     bf::demand(r!=initial&&r->rosterMode&&r->wakeRoster&&r->spawnMenu.visible,"Launcher failed to open hosted deployment");
     if(check=="--wake-round-complete-check"){

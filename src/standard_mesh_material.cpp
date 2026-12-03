@@ -89,8 +89,10 @@ void applyStandardMeshMaterialScript(Mesh& mesh,Vfs& assets,const LevelTexturePa
         // Script names are canonicalized; original typed getters leave the
         // constructor defaults intact for a wrong-type/absent property.
         part.lightingSpecular=flag("lightingspecular",false);
-        auto materialVector=[&](const char* key){const auto value=p.find(key);return value!=p.end()&&value->second.kind==Property::Vector?value->second.vector:simd::float3{1,1,1};};
+        auto materialVector=[&](const char* key,simd::float3 fallback=simd::float3{1,1,1}){const auto value=p.find(key);return value!=p.end()&&value->second.kind==Property::Vector?value->second.vector:fallback;};
         part.materialDiffuse=materialVector("materialdiffuse");part.materialSpecular=materialVector("materialspecular");
+        part.materialAmbient=materialVector("materialambient",simd::float3{0,0,0});
+        part.selfIllum=materialVector("selfillum",simd::float3{0,0,0});
         const auto power=p.find("materialspecularpower");part.materialSpecularPower=power!=p.end()&&power->second.kind==Property::Number?power->second.number:20.f;
         part.alphaTest=true;part.alphaTestRef=0;
         if(const auto ref=p.find("alphatestref");ref!=p.end()&&ref->second.kind==Property::Number){

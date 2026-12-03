@@ -26,6 +26,7 @@ struct AiFireTargetInformation {
     std::function<uint32_t()> childrenCursor;
     std::function<uint32_t(uint32_t&,int)> nextChild;
 };
+float originalAiFireWeaponStrength(int strength,int ammunition,float unconfirmed);
 struct AiFireTargetState {
     bool changed=true;float urgency=0;
     uint32_t target=UINT32_MAX;int weapon=-1;

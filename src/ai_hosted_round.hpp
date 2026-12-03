@@ -19,6 +19,7 @@ struct ConquestControlEvent;
 class JeepLiveWorld;
 class SoldierPlayerOwner;
 class SoldierPreview;
+class AiBotMainOwner;
 class SoldierBodyVisualModel;
 struct FrontMatchSettings;
 
@@ -55,13 +56,14 @@ public:
     SoldierPlayerOwner& bot(size_t) const;
     // Uses ordinary server validation and equipment notifications when an
     // audit needs to isolate behavior in an already occupied root station.
+    AiBotMainOwner& auditBotController(size_t bot);
     bool auditBotVehicleExit(size_t bot);
     // Explicit strategic server command; does not assert a human E decision.
     void auditBotStrategicTransfer(size_t bot);
     bool auditBotVehicleEntry(size_t bot,size_t model,size_t station=0);
     const SoldierBodyVisualModel* body(size_t) const;
     VehicleDynamics* vehicle(size_t modelIndex) const;
-    std::vector<VehicleProjectileVisual> projectileVisuals() const;
+    std::vector<VehicleProjectileVisual> projectileVisuals(bool inFlightOnly=false) const;
     unsigned ticks() const;
 };
 }

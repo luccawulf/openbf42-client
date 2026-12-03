@@ -75,7 +75,8 @@ struct WorldFog {
 struct LevelRenderSettings {
     WorldFog fog;
     StandardMeshLighting lighting;
-    OriginalConsoleBoolArgument fogEnableArgument;
+    OriginalConsoleBoolArgument fogEnableArgument,treeSwayArgument;
+    bool treeSwayEnabled=true; // Setup::loadWorld writes this before running scripts.
     bool assignedFogEnable=false,assignedFogColor=false,assignedFogStart=false,assignedFogEnd=false,assignedViewDistance=false;
     std::array<bool,4> assignedLighting{};
     // Remote clients have no AI settings owner. A command requiring its

@@ -276,6 +276,7 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
             case SetupActionAdd:[weakSelf pickFolder];break;
             case SetupActionMods:[weakSelf showMods];break;
             case SetupActionKeys:[weakSelf editKeys];break;
+            case SetupActionMaster:[weakSelf editMaster];break;
             case SetupActionLogs:[weakSelf shareLogsFrom:button];break;
         }
     };
@@ -366,6 +367,28 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
         NSString* result=!any?@"No CD keys were changed.":valid?@"CD keys saved.":problem?@"The CD keys could not be saved.":@"A CD key has characters that are not letters or numbers.";
         self->setupView.status=result;std::cout<<"[keys] "<<result.UTF8String<<std::endl;
     }];
+}
+// The Mac client has this in its Game menu.
+- (void)editMaster {
+    UIAlertController* alert=[UIAlertController alertControllerWithTitle:@"Master server address" message:
+        @"An IPv4 address or host name. You can include a port, such as example.org:28900. The Internet page also searches OpenSpy." preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField* field){
+        field.text=[clientPreferences stringForKey:@"OpenBF42MasterServer"]?:@(bf::net::defaultMasterHost);
+        field.keyboardType=UIKeyboardTypeURL;field.clearButtonMode=UITextFieldViewModeWhileEditing;
+        field.autocorrectionType=UITextAutocorrectionTypeNo;field.autocapitalizationType=UITextAutocapitalizationTypeNone;
+    }];
+    __weak UIAlertController* weakAlert=alert;
+    [alert addAction:[UIAlertAction actionWithTitle:@"Save" style:UIAlertActionStyleDefault handler:^(UIAlertAction*){
+        NSString* typed=[weakAlert.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]?:@"";
+        try{(void)bf::net::parseMasterAddress(typed.UTF8String);}
+        catch(const std::exception&){self->setupView.status=@"That is not a valid address, so nothing was changed.";return;}
+        [clientPreferences setObject:typed forKey:@"OpenBF42MasterServer"];self->setupView.status=@"Master server address saved.";
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Use default" style:UIAlertActionStyleDefault handler:^(UIAlertAction*){
+        [clientPreferences removeObjectForKey:@"OpenBF42MasterServer"];self->setupView.status=@"The default master server is used.";
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 - (void)showMods {
     const auto mods=bf::ios::removableMods(gameDataPath());

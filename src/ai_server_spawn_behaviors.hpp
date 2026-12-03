@@ -25,6 +25,8 @@ class AiServerSpawnBehaviorCatalog {
     const Terrain* actorTerrain_=nullptr;
     AiInfantryEncounterSight* coverSight_=nullptr;
     AiInfantryTakeCoverPlanServices onFootCoverPlan(AiRegisteredBot&,AiServerSoldierWorld&,const AiInfantryTakeCoverBehaviorServices&);
+    std::shared_ptr<AiDecisionBehavior> groundVehicleCover(const AiBehaviorDeclaration&,AiRegisteredBot&,
+        AiServerSoldierWorld&,AiServerVehiclePositions&,const AiServerVehicleResolver&,const AiInfantryFireDecisionServices&);
     std::shared_ptr<AiDecisionBehavior> onFootScout(const AiBehaviorDeclaration&,AiRegisteredBot&,AiServerSoldierWorld&,AiScoutDummyWorld&,AiFireTargetServices);
     std::function<const char*(uint32_t)> seatSwitchAdmission(AiRegisteredBot&,AiServerSoldierWorld&,
         AiServerVehicleResolver,const AiBehaviorRegistry&);

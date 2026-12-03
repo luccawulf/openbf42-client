@@ -6,3 +6,6 @@ jeepWorld->aircraftControlExtension=[owner=(__bridge void*)self](const bf::Vehic
     bf::applyLocalAircraftControlExtension(runtime,vehicle,input,enabled,seconds);
 };
 jeepWorld->setPropellerFactory(bf::localPropellerFactory(modExtensions.get()));
+jeepWorld->botPilotRouteFactory=[owner=(__bridge void*)self](const std::string& root){
+    return bf::localBotPilotRoute(((__bridge Renderer*)owner)->modExtensions.get(),root);
+};

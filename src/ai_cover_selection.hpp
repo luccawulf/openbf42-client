@@ -44,6 +44,11 @@ void originalAiNearbyCover(std::vector<uint32_t>&,const AiCoverSelectionServices
 // first-valid-point line traversal. Output is unchanged on failure.
 bool originalAiCoverTraceValidPoint(const AiPathfindingSetup&,int searchType,
     AiMapPoint start,AiMapPoint end,AiMapPoint& output);
+struct AiGroundCoverChoice {
+    uint32_t handle=UINT32_MAX;V3 point{};float multiplier=1;
+};
+AiGroundCoverChoice originalAiGroundVehicleCover(V3 danger,ObjectNode* excluded,
+    const std::function<float(uint32_t)>& orderWeight,const AiCoverSelectionServices&);
 // Boolean result of the original box-intersections helper. Preserve its early
 // X-containment success, which does not check the Z intervals.
 bool originalAiCoverStrategicIntersection(AiMapPoint lowA,AiMapPoint highA,

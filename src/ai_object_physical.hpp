@@ -39,6 +39,7 @@ public:
     bool hasInformation(const AiLiveInformation&)const;
     // AIObjectPhysical queries used by Known factories before an own-side Real exists.
     float objectHealth()const;
+    float objectMaximumHealth()const;
     float objectRadius()const;
     float objectMass()const;
     int objectStrengthType()const;

@@ -18,7 +18,7 @@ ADAPTERS = $(OUT)/front_feedback.o $(OUT)/front_music.o $(OUT)/front_movie.o $(O
 MOVIE = $(OUT)/libopenbf42movie.a
 FRAMEWORKS = -framework Foundation -framework UIKit -framework QuartzCore -framework CoreGraphics -framework Metal -framework MetalKit \
 	-framework GameController -framework UniformTypeIdentifiers -framework AVFoundation -framework JavaScriptCore -framework AudioToolbox -framework Accelerate \
-	-framework CoreFoundation -framework CoreVideo -framework CoreMedia
+	-framework CoreFoundation -framework CoreVideo -framework CoreMedia -lxml2
 APP = $(OUT)/Payload/OpenBF42Test.app
 
 .PHONY: all core adapters link ipa shell movie
@@ -33,6 +33,8 @@ shell: $(OUT)/app.o $(OUT)/desktop_input_reader.o $(OUT)/appkit_shim.o $(OUT)/ga
 $(OUT):
 	mkdir -p $@
 $(OUT)/ai_hosted_round.o: CXXFLAGS += -std=c++20
+# ios/expat.h stands in for expat.
+$(OUT)/bfv_growth_config.o: CPPFLAGS += -I$(SDK)/usr/include/libxml2
 $(OUT)/%.o: src/%.cpp | $(OUT)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -MMD -MP -c $< -o $@
 $(OUT)/%.o: src/%.mm | $(OUT)

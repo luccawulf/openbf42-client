@@ -74,12 +74,14 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
     shadows=[self choice:@[@"Off",@"On"] key:@"iosShadows" fallback:1];
     stats=[self choice:@[@"Hide",@"Show"] key:@"iosStats" fallback:0];
     NSString* version=[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"]?:@"";
+    NSString* client=[NSBundle.mainBundle objectForInfoDictionaryKey:@"OpenBF42ClientBuild"]?:@"";
     UIStackView* left=[self columnWith:@[
         [self labelWithText:@"OpenBF42" font:[UIFont boldSystemFontOfSize:32] color:khaki()],statusLabel,
         [self buttonWithTitle:@"Play" action:SetupActionPlay],
         [self buttonWithTitle:@"Add game files or a mod…" action:SetupActionAdd],
         [self buttonWithTitle:@"Installed mods…" action:SetupActionMods],
         [self buttonWithTitle:@"Multiplayer CD keys…" action:SetupActionKeys],
+        [self buttonWithTitle:@"Master server address…" action:SetupActionMaster],
         [self buttonWithTitle:@"Share logs…" action:SetupActionLogs]]];
     NSMutableArray<UIView*>* settings=[NSMutableArray arrayWithObjects:[self setting:@"Graphics" control:graphics],[self setting:@"Resolution" control:resolutions],nil];
     if(rates)[settings addObject:[self setting:@"Frame rate" control:rates]];
@@ -87,7 +89,7 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
     [settings addObjectsFromArray:@[
         [self setting:@"Controller look speed" control:speeds],[self setting:@"Controller look up and down" control:inversion],
         [self setting:@"Performance numbers" control:stats],devicesLabel,
-        [self labelWithText:[NSString stringWithFormat:@"Version %@. Unofficial fan project, not affiliated with EA. Uses your own game files.",version]
+        [self labelWithText:[NSString stringWithFormat:@"Version %@, from OpenBF42 Client build %@. Unofficial fan project, not affiliated with EA. Uses your own game files.",version,client]
             font:[UIFont systemFontOfSize:12] color:UIColor.lightGrayColor]]];
     UIStackView* right=[self columnWith:settings];
     UIStackView* columns=[[UIStackView alloc] initWithArrangedSubviews:@[left,right]];

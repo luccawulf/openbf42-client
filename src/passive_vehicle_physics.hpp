@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include "ce_vehicle_sound_state.hpp"
 #include "vehicle_dynamics.hpp"
 #include "passive_vehicle_forces.hpp"
 #include "aircraft_controls.hpp"
@@ -14,7 +15,13 @@ namespace bf {
 class PassiveVehiclePhysics : public VehicleDynamics {
 public:
     PassiveVehiclePhysics(const VehicleModel&,const std::map<std::string,Mesh>&,const Terrain&,const ContactMaterials&);
-    void configureImportedTruck(const std::array<std::string,4>& wheelNames);
+    std::optional<ce::VehicleSoundSample> importedAircraftSound() const;
+    void configureImportedFighter(const VehicleModels::ImportedFighterRig&);
+    void configureImportedTruck(const std::array<std::string,4>& wheelNames,const ce::WheelSettings&);
+    std::optional<ce::VehicleSoundSample> importedWheelSound() const;
+    void configureImportedHelicopter(const VehicleModels::ImportedHelicopterRig&);
+    std::optional<ce::VehicleSoundSample> importedHelicopterSound() const;
+    V3 importedBombAngularInput() const;
     void input(bool,float,float) override;
     void integrate(bool) override;
     void integratePlayer(size_t owner) override;
@@ -26,6 +33,7 @@ public:
     void collidePlayer() override;
     void collidePlayerOwner(size_t owner) override;
     void finishFrame() override;
+    bool braking() const override;
     VehicleEngineState engineState(size_t node) const override;
     PassiveVehicleFloater* componentFloater(size_t node) override {
         auto found=floaters.find(node);return found==floaters.end()?nullptr:&found->second;
@@ -35,7 +43,7 @@ public:
     void criticalMessage(size_t armorIndex);
     // Only the selected root PCO drives engines in these occupied providers;
     // nested gunner physics traversal remains a separate integration step.
-    bool aircraft() const{return !aircraftEngines.empty()||(!rocketEngines.empty()&&graph.model.nodes.front().type=="playercontrolobject");}
+    bool aircraft() const{return importedHelicopter||importedFighter||!aircraftEngines.empty()||(!rocketEngines.empty()&&graph.model.nodes.front().type=="playercontrolobject");}
     // A local mod may replace propeller thrust for a particular vehicle while
     // retaining the installed engine sounds, model animation, wheels and armor.
     using PropellerStep=std::function<std::optional<std::vector<PassiveVehicleForce>>(
@@ -49,6 +57,9 @@ public:
     // drives the same articulated gear components until the pilot leaves.
     std::optional<bool> toggleManualLandingGear();
     void releaseManualLandingGear(){manualGearRetract.reset();}
+    bool gearStowed(size_t node)const{
+        auto gear=landingGear.find(node);return gear!=landingGear.end()&&gear->second.retract;
+    }
     bool tracked() const{return !trackedEngines.empty();}
     bool ship() const{return !shipEngines.empty();}
     void aircraftInput(bool occupied,float throttle,float yaw,float pitch,float roll);
@@ -75,6 +86,12 @@ private:
         int,const std::function<void(ObjectNode&)>&);
     const Terrain& terrain;
     const ContactMaterials& materials;
+    struct ImportedFighter;
+    std::shared_ptr<ImportedFighter> importedFighter;
+    void stepImportedFighter(float seconds);
+    struct ImportedHelicopter;
+    std::shared_ptr<ImportedHelicopter> importedHelicopter;
+    void stepImportedHelicopter(float seconds);
     struct ImportedTruck;
     std::shared_ptr<ImportedTruck> importedTruck;
     void stepImportedTruck(float seconds);
