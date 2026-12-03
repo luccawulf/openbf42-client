@@ -624,6 +624,7 @@ fragment float4 finiteWaterFragment(WaterOut in [[stage_in]],texture2d<float> ba
 R"METAL(
 inline float2 waterVec2(float x,float y){return float2(x,y);}
 inline float3 waterVec3(float x,float y,float z){return float3(x,y,z);}
+inline float4 waterVec4(float3 c,float w){return float4(c,w);}
 )METAL"
 #define OPENBF42_ENHANCED_WATER(...) #__VA_ARGS__
 #include "enhanced_water.inc"
@@ -2016,7 +2017,8 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
             return path.size()>=4&&bf::canonical(path).substr(path.size()-4)==".tga"?bf::averageColour(bf::decodeMenuTGA(assets.read(path))):
                 bf::averageColour(bf::decodeDDSMipmaps(assets.read(path)).back());
         };
-        waterHue=bf::waterHue(average(waterAppearance.layer1),average(waterAppearance.layer2));
+        const auto hue=bf::waterHue(average(waterAppearance.layer1),average(waterAppearance.layer2));
+        if(hue.x+hue.y+hue.z>.03f)waterHue=hue; // a texture that comes out black keeps the default
     }catch(const std::exception& e){std::cerr<<"Enhanced water colour: "<<e.what()<<std::endl;}
     if(enhancedWater&&!skyAppearance.mesh.parts.empty())try{ // the smallest mipmap is already an average
         const auto& path=skyAppearance.mesh.parts.front().texture;

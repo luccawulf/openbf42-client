@@ -21,24 +21,29 @@ inline float2 waterWaveSlope(float2 xz,float time,float2 direction,float wavelen
     return direction*(steepness*cos(waterWavePhase(xz,time,direction,wavelength))*waterWaveFade(wavelength,footprint));
 }
 inline float2 waterTurn(float2 v,float angle){float c=cos(angle),s=sin(angle);return waterVec2(v.x*c-v.y*s,v.x*s+v.y*c);}
-// Six waves spread around the wind, from long, gentle swells to short ripples.
+// One wave's height and slope from one phase: x height, y and z slope along x and z.
+inline float3 waterWave(float2 xz,float time,float2 direction,float wavelength,float steepness,float footprint){
+    float phase=waterWavePhase(xz,time,direction,wavelength),fade=waterWaveFade(wavelength,footprint);
+    float slope=steepness*cos(phase)*fade;
+    return waterVec3(steepness/waterWaveNumber(wavelength)*sin(phase)*fade,direction.x*slope,direction.y*slope);
+}
+inline float2 waterTurnBy(float2 v,float c,float s){return waterVec2(v.x*c-v.y*s,v.x*s+v.y*c);}
+// Six waves spread around the wind, from long, gentle swells to short ripples. The turns are
+// 0.5, -0.6, 1.1, -1.3 and 0.25 radians, written as their cosines and sines.
+inline float3 waterSurfaceWaves(float2 xz,float time,float2 wind,float footprint,float strength){
+    float3 w=waterWave(xz,time,wind,38.f,.05f,footprint)
+        +waterWave(xz,time,waterTurnBy(wind,.87758f,.47943f),21.f,.07f,footprint)
+        +waterWave(xz,time,waterTurnBy(wind,.82534f,-.56464f),12.5f,.09f,footprint)
+        +waterWave(xz,time,waterTurnBy(wind,.45360f,.89121f),7.3f,.1f,footprint)
+        +waterWave(xz,time,waterTurnBy(wind,.26750f,-.96356f),4.1f,.07f,footprint)
+        +waterWave(xz,time,waterTurnBy(wind,.96891f,.24740f),2.3f,.05f,footprint);
+    return w*strength;
+}
 inline float waterSurfaceHeight(float2 xz,float time,float2 wind,float footprint,float strength){
-    float h=waterWaveHeight(xz,time,wind,38.f,.05f,footprint)
-        +waterWaveHeight(xz,time,waterTurn(wind,.5f),21.f,.07f,footprint)
-        +waterWaveHeight(xz,time,waterTurn(wind,-.6f),12.5f,.09f,footprint)
-        +waterWaveHeight(xz,time,waterTurn(wind,1.1f),7.3f,.1f,footprint)
-        +waterWaveHeight(xz,time,waterTurn(wind,-1.3f),4.1f,.07f,footprint)
-        +waterWaveHeight(xz,time,waterTurn(wind,.25f),2.3f,.05f,footprint);
-    return h*strength;
+    return waterSurfaceWaves(xz,time,wind,footprint,strength).x;
 }
 inline float2 waterSurfaceSlope(float2 xz,float time,float2 wind,float footprint,float strength){
-    float2 s=waterWaveSlope(xz,time,wind,38.f,.05f,footprint)
-        +waterWaveSlope(xz,time,waterTurn(wind,.5f),21.f,.07f,footprint)
-        +waterWaveSlope(xz,time,waterTurn(wind,-.6f),12.5f,.09f,footprint)
-        +waterWaveSlope(xz,time,waterTurn(wind,1.1f),7.3f,.1f,footprint)
-        +waterWaveSlope(xz,time,waterTurn(wind,-1.3f),4.1f,.07f,footprint)
-        +waterWaveSlope(xz,time,waterTurn(wind,.25f),2.3f,.05f,footprint);
-    return s*strength;
+    float3 w=waterSurfaceWaves(xz,time,wind,footprint,strength);return waterVec2(w.y,w.z);
 }
 inline float3 waterSurfaceNormal(float2 xz,float time,float2 wind,float footprint,float strength){
     float2 s=waterSurfaceSlope(xz,time,wind,footprint,strength);
@@ -107,39 +112,43 @@ inline float4 waterShade(float3 hue,float3 shallowTint,float3 deepTint,float col
     float calm=waterSaturate(footprint/1.5f); // far away the water settles into a mirror
     float patches=waterNoise(waterVec2(xz.x/45.f+time*.01f,xz.y/45.f-time*.007f)).x;
     float gusts=.55f+.9f*waterNoise(waterVec2(xz.x/90.f-time*.02f,xz.y/90.f+time*.015f)).x; // rougher and calmer stretches
-    float2 slope=waterSurfaceSlope(xz,time,wind,footprint,strength*gusts*(.35f+.65f*waterSaturate(wet/6.f)))
-        +waterRippleSlope(xz,time,footprint)*(1.f-.7f*calm);
+    float3 waves=waterSurfaceWaves(xz,time,wind,footprint,strength*gusts*(.35f+.65f*waterSaturate(wet/6.f)));
+    float2 slope=waterVec2(waves.y,waves.z)+waterRippleSlope(xz,time,footprint)*(1.f-.7f*calm);
     float3 normal=normalize(waterVec3(-slope.x,1.f,-slope.y));
     float facing=dot(normal,view);
     float fresnel=waterFresnel(facing);
     float3 mirrored=normal*(2.f*facing)-view;
     mirrored.y=mirrored.y<0.f?-mirrored.y:mirrored.y;
     float towardSun=waterSaturate(dot(mirrored,sun));
-    float3 sky=horizon+(zenith-horizon)*sqrt(waterSaturate(mirrored.y))+glint*(pow(towardSun,8.f)*.2f);
+    float toward2=towardSun*towardSun,toward4=toward2*toward2;
+    float3 sky=horizon+(zenith-horizon)*sqrt(waterSaturate(mirrored.y))+glint*(toward4*toward4*.2f);
     float3 body=waterBodyColour(hue,shallowTint,deepTint,colorDepth,wet)*(.9f+.2f*patches);
     // The original water ignores the map's light, so only the change across the waves is applied.
     float3 daylight=ambient+light*waterSaturate(sun.y);
-    float brightness=waterMax(daylight.x*.3f+daylight.y*.59f+daylight.z*.11f,.05f);
+    float brightness=waterMax(daylight.x*.3f+daylight.y*.59f+daylight.z*.11f,.3f); // a dim map gives at most a little over 3 times
     float3 lit=body*((ambient+light*waterSaturate(dot(normal,sun)))/brightness);
     // Light that shines through a wave: a lighter, greener glow on the side facing the viewer when the sun is behind it.
     float behind=waterSaturate(-(view.x*sun.x+view.z*sun.z)/waterMax(sqrt(view.x*view.x+view.z*view.z),.001f));
-    float crest=waterSaturate(.5f+waterSurfaceHeight(xz,time,wind,footprint,strength)*1.2f);
-    lit=lit+hue*shallowTint*(light/brightness)*(pow(behind,3.f)*crest*.35f*(1.f-calm));
+    float crest=waterSaturate(.5f+waves.x*1.2f);
+    lit=lit+hue*shallowTint*(light/brightness)*(behind*behind*behind*crest*.35f*(1.f-calm));
     // The sun's highlight: a sharp core and a softer edge, wider far away.
-    float3 halfway=normalize(view+sun); // "half" is a type in Metal
+    float3 halfway=normalize(view+sun+waterVec3(0.f,1e-4f,0.f)); // "half" is a type in Metal; never zero
     float nh=waterSaturate(dot(normal,halfway));
     float rough=.22f+.22f*calm;float a2=rough*rough*rough*rough;
     float denominator=nh*nh*(a2-1.f)+1.f;
     float highlight=a2/(3.14159f*denominator*denominator)*waterFresnel(dot(halfway,view))*.25f/waterMax(facing,.05f);
     // Foam at the shore, and a few whitecaps on steep crests in deep open water.
     float pattern=waterNoise(waterVec2(xz.x/2.3f-time*.05f,xz.y/2.3f+time*.04f)).x;
+    pattern=.5f+(pattern-.5f)*waterWaveFade(4.6f,footprint); // evens out far away instead of flickering
     float slopeSize=sqrt(slope.x*slope.x+slope.y*slope.y);
     float caps=waterSaturate((slopeSize-.32f)*6.f)*waterSaturate((pattern-.62f)*5.f)*waterSaturate((wet-3.f)/6.f)*strength*(1.f-calm);
     float foam=waterMax(waterFoam(shore,depth,pattern,time),caps);
     float3 colour=lit+(sky-lit)*fresnel+glint*(highlight<1.4f?highlight:1.4f)*(1.f-foam);
     colour=colour+((daylight/brightness)*waterVec3(.84f,.88f,.86f)-colour)*foam;
     // Even clear water shows its colour once it is a little deep; the map's own value takes over beyond.
-    float alpha=waterMax(waterMax(waterAlpha(depth,alphaDepth,shallowAlpha),.38f*waterSaturate(wet/.8f)),fresnel*.9f);
-    return waterVec4(colour,alpha+(1.f-alpha)*foam*.8f);
+    // Above dry ground the map's own value decides, as in the original.
+    float wetEdge=waterSaturate(depth*4.f+1.f);
+    float alpha=waterMax(waterMax(waterAlpha(depth,alphaDepth,shallowAlpha),.38f*waterSaturate(wet/.8f)),fresnel*.9f*wetEdge);
+    return waterVec4(colour,alpha+(1.f-alpha)*foam*.8f*wetEdge);
 }
 )
