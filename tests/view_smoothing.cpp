@@ -48,6 +48,11 @@ static void theResultStaysARotation(){
     for(int c=0;c<3;++c){float n=0;for(int r=0;r<3;++r)n+=p.rotation[c*3+r]*p.rotation[c*3+r];CHECK(near(n,1));}
 }
 
+static void aFastPlaneIsStillSmoothed(){ // 250 km/h is about 2.3 m a step; fast jets reach 10
+    ViewSmoother vehicle(ViewSmoother::vehicleReach);vehicle.step(at(0),at(9));CHECK(near(vehicle.apply(at(9),.5f).position[0],4.5f));
+    ViewSmoother foot;foot.step(at(0),at(9));CHECK(near(foot.apply(at(9),.5f).position[0],9)); // on foot 9 m is a respawn
+    vehicle.step(at(0),at(40));CHECK(near(vehicle.apply(at(40),.5f).position[0],40));
+}
 int main(){
 #define RUN(test) current=#test;test()
     RUN(withoutAStepThePoseIsUnchanged);
@@ -58,5 +63,6 @@ int main(){
     RUN(onAMovingDeckOnlyTheTurnFades);
     RUN(resetForgetsTheFade);
     RUN(theResultStaysARotation);
-    std::cout<<"8 view tests passed"<<std::endl;
+    RUN(aFastPlaneIsStillSmoothed);
+    std::cout<<"9 view tests passed"<<std::endl;
 }
