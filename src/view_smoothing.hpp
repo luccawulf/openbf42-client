@@ -13,8 +13,8 @@ struct ViewPose {
 };
 class ViewSmoother {
     std::array<float,3> offset_{},axis_{0,1,0};
-    float angle_=0;
-    static constexpr float farthest=4,widest=1.2f; // more than one step can move or turn: a respawn or a teleport
+    float angle_=0,farthest_;
+    static constexpr float widest=1.2f; // more than one step can turn or move: a respawn or a teleport
     // The rotation by angle around axis, then the pose's own.
     static std::array<float,9> turned(const std::array<float,3>& k,float angle,const std::array<float,9>& m){
         const float c=std::cos(angle),s=std::sin(angle),t=1-c;
@@ -25,6 +25,8 @@ class ViewSmoother {
         return out;
     }
 public:
+    static constexpr float footReach=4,vehicleReach=15; // metres in one step; a fast jet covers about 10
+    explicit ViewSmoother(float farthest=footReach):farthest_(farthest){}
     void reset(){offset_={};angle_=0;}
     // shown is what the last frame would show now, stepped the pose after the step.
     void step(const ViewPose& shown,const ViewPose& stepped,bool movePosition=true){
@@ -34,7 +36,7 @@ public:
         float d[3][3]={};for(int r=0;r<3;++r)for(int c=0;c<3;++c)for(int i=0;i<3;++i)d[r][c]+=shown.rotation[i*3+r]*stepped.rotation[i*3+c];
         const float x=d[2][1]-d[1][2],y=d[0][2]-d[2][0],z=d[1][0]-d[0][1],length=std::sqrt(x*x+y*y+z*z);
         const float angle=std::atan2(length,d[0][0]+d[1][1]+d[2][2]-1);
-        if(!(distance<=farthest*farthest)||!(angle<=widest)){offset_={};return;}
+        if(!(distance<=farthest_*farthest_)||!(angle<=widest)){offset_={};return;}
         if(!movePosition)offset_={};
         if(length>1e-6f){axis_={x/length,y/length,z/length};angle_=angle;}
     }
