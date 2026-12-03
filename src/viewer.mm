@@ -236,7 +236,7 @@ struct AnimatedBundleDraw {
 #if TARGET_OS_IPHONE
 // Something drawn in the last frame that casts a shadow in this one.
 struct ShadowCaster {id<MTLBuffer> vertices,indices;NSUInteger count;float4x4 world;};
-struct ShadowView {float4x4 fromScreen;float4 screen;};
+struct ShadowView {float4x4 fromScreen;float4 screen,viewRay,sunView;};
 static bf::ViewPose viewPose(const bf::M4& m){
     bf::ViewPose pose;for(int c=0;c<3;++c)for(int r=0;r<3;++r)pose.rotation[c*3+r]=m.columns[c][r];
     pose.position={m.columns[3].x,m.columns[3].y,m.columns[3].z};return pose;
@@ -449,15 +449,21 @@ float3 bakedLight(Out in,texture2d_array<float> lightmaps,texture2d<float> palet
     return 2*palette.sample(bakedSampler,float2((shade*255+.5f)/256,.5f)).rgb; // stored at half, so sunlight can brighten a texture
 }
 // screen: one over the size in pixels, then what is left of the light in a shadow.
-struct ShadowView { float4x4 fromScreen; float4 screen; };
-float sunlight(float4 at,constant ShadowView& view,depth2d<float> map) {
+// viewRay turns a pixel and its view depth into a view-space point, as nightShade does; sunView points at the sun.
+struct ShadowView { float4x4 fromScreen; float4 screen,viewRay,sunView; };
+float sunlight(float4 at,float depth,constant ShadowView& view,depth2d<float> map) {
+    // A face turned away from the sun already has its shade: a shadow on it would darken it twice.
+    const float3 q=float3(at.xy*view.viewRay.xy+view.viewRay.zw,1)*depth;float3 normal=cross(dfdx(q),dfdy(q));
+    if(dot(normal,q)>0)normal=-normal;
+    if(dot(normal,view.sunView.xyz)<=0)return 1;
     float4 p=view.fromScreen*float4(at.x*view.screen.x*2-1,1-at.y*view.screen.y*2,at.z,1);p/=p.w;
     const float rim=max(abs(p.x),abs(p.y));
     if(rim>=1||p.z<=0||p.z>=1)return 1;
     constexpr sampler nearer(coord::normalized,filter::linear,address::clamp_to_edge,compare_func::less_equal);
     const float2 uv=float2(p.x*.5f+.5f,.5f-p.y*.5f);const float texel=.75f/map.get_width();
-    const float lit=.25f*(map.sample_compare(nearer,uv+float2(-texel,-texel),p.z)+map.sample_compare(nearer,uv+float2(texel,-texel),p.z)
-        +map.sample_compare(nearer,uv+float2(-texel,texel),p.z)+map.sample_compare(nearer,uv+float2(texel,texel),p.z));
+    const float z=p.z-.0004f; // about 12 cm in the 300 m deep map, against speckles on surfaces that also cast
+    const float lit=.25f*(map.sample_compare(nearer,uv+float2(-texel,-texel),z)+map.sample_compare(nearer,uv+float2(texel,-texel),z)
+        +map.sample_compare(nearer,uv+float2(-texel,texel),z)+map.sample_compare(nearer,uv+float2(texel,texel),z));
     return mix(1.f,mix(view.screen.z,1.f,lit),saturate((1-rim)*8));
 }
 fragment float4 lightmapFragment(Out in [[stage_in]], texture2d<float> tex [[texture(0)]],texture2d_array<float> lightmaps [[texture(2)]],
@@ -472,13 +478,13 @@ fragment float4 lightmapShadowFragment(Out in [[stage_in]], texture2d<float> tex
     constant float& alphaReference [[buffer(5)]],constant ShadowView& shadowView [[buffer(15)]], sampler sampleFilter [[sampler(0)]]) {
     float4 color=tex.sample(sampleFilter,in.uv.xy);
     if(color.a<=alphaReference)discard_fragment();
-    return worldFog(float4(color.rgb*bakedLight(in,lightmaps,palette)*sunlight(in.position,shadowView,shadows),1),in.fogDepth,fogRange,fogColor);
+    return worldFog(float4(color.rgb*bakedLight(in,lightmaps,palette)*sunlight(in.position,in.fogDepth,shadowView,shadows),1),in.fogDepth,fogRange,fogColor);
 }
 fragment float4 terrainShadowFragment(Out in [[stage_in]], texture2d<float> tex [[texture(0)]], texture2d<float> detail [[texture(1)]],depth2d<float> shadows [[texture(4)]],
     constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],constant ShadowView& shadowView [[buffer(15)]], sampler sampleFilter [[sampler(0)]]) {
     float4 color=tex.sample(sampleFilter,in.uv.xy)*in.color;
     if(in.uv.z>0.5)color.rgb*=detail.sample(sampleFilter,in.uv.xy*in.uv.w).rgb*2;
-    color.rgb*=sunlight(in.position,shadowView,shadows);
+    color.rgb*=sunlight(in.position,in.fogDepth,shadowView,shadows);
     return worldFog(float4(color.rgb,1),in.fogDepth,fogRange,fogColor);
 }
 fragment float4 solidShadowFragment(Out in [[stage_in]], texture2d<float> tex [[texture(0)]],depth2d<float> shadows [[texture(4)]],
@@ -486,7 +492,7 @@ fragment float4 solidShadowFragment(Out in [[stage_in]], texture2d<float> tex [[
     constant ShadowView& shadowView [[buffer(15)]], sampler sampleFilter [[sampler(0)]]) {
     float4 color=tex.sample(sampleFilter,in.uv.xy)*in.color;
     if(color.a<=alphaReference)discard_fragment();
-    return worldFog(float4(color.rgb*sunlight(in.position,shadowView,shadows),1),in.fogDepth,fogRange,fogColor);
+    return worldFog(float4(color.rgb*sunlight(in.position,in.fogDepth,shadowView,shadows),1),in.fogDepth,fogRange,fogColor);
 }
 vertex float4 shadowVertex(uint id [[vertex_id]],const device Vertex* vertices [[buffer(0)]],constant float4x4& mvp [[buffer(1)]]) {
     return mvp*float4(vertices[id].position.xyz,1);
@@ -4488,7 +4494,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     auto enc=[command renderCommandEncoderWithDescriptor:pass];if(!enc)return;
     shadowMatrix=bf::sunShadowMatrix(standardMeshLighting.sunDirection,shadowEye,45,150,int(size));
     [enc setRenderPipelineState:shadowPipeline];[enc setDepthStencilState:shadowDepthState];[enc setCullMode:MTLCullModeNone];
-    [enc setDepthBias:.0004f slopeScale:2.f clamp:.004f]; // about 6 cm in the 150 m deep map, more on slopes
+    [enc setDepthBias:0 slopeScale:2.f clamp:.004f]; // more on slopes; the constant part is in sunlight()
     for(const auto& caster:casters){
         const float4x4 mvp=shadowMatrix*caster.world;[enc setVertexBytes:&mvp length:sizeof(mvp) atIndex:1];[enc setVertexBuffer:caster.vertices offset:0 atIndex:0];
         [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:caster.count indexType:MTLIndexTypeUInt32 indexBuffer:caster.indices indexBufferOffset:0];
@@ -4544,6 +4550,8 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
                 const float3 target=jeepWorld->cameraObjectWorld().columns[3].xyz;
                 const float3 shown=(vehicleToView*float4{target.x,target.y,target.z,1}).xyz;
                 camera=viewMatrix4(bf::aimAtShown(viewPose(camera),{target.x,target.y,target.z},{shown.x,shown.y,shown.z},mode!=bf::VehicleCameraMode::Flyby));
+                if(mode==bf::VehicleCameraMode::Chase||mode==bf::VehicleCameraMode::Front) // the original keeps them 1 m above the ground
+                    camera.columns[3].y=std::max(camera.columns[3].y,1.f+terrain.facetedCollisionSurfaceAt(camera.columns[3].x,camera.columns[3].z).height);
             }
         }
 #endif
@@ -4649,8 +4657,11 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     const bool casting=openbf42Shadows()&&gameplay&&!night&&!directionalMeshLighting&&!terrain.landscape,shaded=shadowMapReady&&casting;
     shadowEye=eye;shadowCasters.clear();
     if(shaded){
+        const auto sun=bf::shadowSun(standardMeshLighting.sunDirection);const auto sunView=view*float4{sun.x,sun.y,sun.z,0};
         const ShadowView shadowView{bf::screenToShadow(shadowMatrix,eye,projection,view),
-            {1/width,1/height,bf::shadowStrength(standardMeshLighting.globalAmbient+standardMeshLighting.ambient,standardMeshLighting.diffuse),0}};
+            {1/width,1/height,bf::shadowStrength(standardMeshLighting.globalAmbient+standardMeshLighting.ambient,standardMeshLighting.diffuse),0},
+            {2/(width*projection.columns[0].x),-2/(height*projection.columns[1].y),-1/projection.columns[0].x,1/projection.columns[1].y},
+            {sunView.x,sunView.y,sunView.z,0}};
         [enc setFragmentBytes:&shadowView length:sizeof(shadowView) atIndex:15];[enc setFragmentTexture:shadowMap atIndex:4];
     }
     [enc setRenderPipelineState:shaded?terrainShadowPipeline:pipeline];[enc setDepthStencilState:depthState];
@@ -4847,6 +4858,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
 #if TARGET_OS_IPHONE
     bool vehiclesReceiveShadows=shaded; // not for the first-person pass, which has its own projection
 #endif
+    bool stillReceiver=false; // set for each local vehicle: casters are a frame old, so a moving one would catch its own shadow late
     auto drawVehicleBatch=[&](const DrawBatch& batch,const float4x4& vehicleView,const float4x4& vehicleMvp,uint8_t alpha,bool cockpit,bool cabinShell) {
         if(cockpit){if(batch.transparent)++cockpitTransparentBatches;else ++cockpitOpaqueBatches;}
         // StandardMeshShader::beginPass 0x328834 retains the authored cull,
@@ -4862,7 +4874,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         [enc setRenderPipelineState:batch.particleMesh?(batch.transparent?(batch.additive?meshParticleAdditivePipeline:meshParticlePipeline):(alpha==255?meshParticleOpaquePipeline:meshParticlePipeline)):batch.transparent?vehicleTransparentPipeline:batch.alphaTest?(alpha==255?meshParticleOpaquePipeline:meshParticlePipeline):(alpha==255?solidSceneryPipeline:vehicleFadePipeline)];
         [enc setFragmentBytes:&batch.alphaTestRef length:sizeof(batch.alphaTestRef) atIndex:5];
 #if TARGET_OS_IPHONE
-        if(vehiclesReceiveShadows&&!batch.particleMesh&&!batch.transparent&&alpha==255&&!cockpit){ // decks and hulls catch shadows too
+        if(vehiclesReceiveShadows&&stillReceiver&&!batch.particleMesh&&!batch.transparent&&alpha==255&&!cockpit){ // decks and hulls catch shadows too
             const float reference=batch.alphaTest?batch.alphaTestRef:-1.f;
             [enc setRenderPipelineState:vehicleShadowPipeline];[enc setFragmentBytes:&reference length:sizeof(reference) atIndex:5];
         }
@@ -5125,6 +5137,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     if(!flagGame&&!remoteWorld)for(size_t vi=0;vi<(jeepWorld?jeepWorld->modelCount():vehicleModels.vehicles.size());++vi) {
         if(jeepWorld&&jeepWorld->modelRemoved(vi))continue;
         moveWith=jeepWorld&&!snapshotCamera&&jeepWorld->drivenModel()==vi?&vehicleToView:nullptr;
+        stillReceiver=jeepWorld&&simd_length(jeepWorld->dynamics(vi).body.linear.velocity)<6; // a parked plane, a ship at anchor
         // Requested clean F9 presentation. Camera offset and mode math are
         // recovered separately; original final self-visibility is unresolved.
         if(!snapshotCamera&&jeepWorld&&jeepWorld->drivenModel()==vi&&jeepWorld->firstPersonVehicleCamera()&&jeepWorld->usesOutsideHud())continue;
@@ -5252,7 +5265,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
             }
         }
     }
-    moveWith=nullptr;
+    moveWith=nullptr;stillReceiver=false;
     auto drawProjectile=[&](const bf::VehicleProjectileVisual& visual){
         const auto& projectile=weaponCatalog.projectiles.at(visual.projectile);if(projectile.invisible)return;
         if(projectile.poolSpriteChildren&&particles){
