@@ -30,6 +30,9 @@ bool openbf42EnhancedWater();               // read when a map loads
 uint32_t openbf42TextureLimit();             // the longest side allowed: 1024, 2048 or 4096
 bool openbf42CompressedTextures();           // the GPU samples DXT textures directly (BC1 to BC3)
 uint64_t openbf42MemoryLeft();               // bytes left before the iOS limit, for the safety net
+int openbf42LargestTextureSize();            // the largest Texture size choice allowed: 0 to 2 (1K, 2K, Full)
+void openbf42TextureSets(bool* original,bool* hd); // which texture sets are on the device
+void openbf42ApplyTextureSet();              // hands the saved Original/HD choice to the archive mounting
 
 // Vehicle radio playback, backed by AVAudioPlayer.
 @interface OpenBF42Sound : NSObject

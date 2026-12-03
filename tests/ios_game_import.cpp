@@ -170,6 +170,13 @@ static void sameFileComparesSizeAndBothEnds(){
     CHECK(!sameFile(root/"same/a",root/"same/missing"));
 }
 
+// The switch greys out a set that isn't on the device.
+static void findsTextureArchivesInEitherFolder(){
+    put("SetA/Mods/XPack2/Archives/TEXTURE_001.RFA");CHECK(holdsTextureArchives(root/"SetA"));
+    put("SetB/Mods/bf1942/Archives/objects.rfa");put("SetB/Mods/DesertCombat/Archives/texture.rfa");CHECK(!holdsTextureArchives(root/"SetB"));
+    CHECK(!holdsTextureArchives(root/"SetMissing"));
+}
+
 int main(){
     root=fs::temp_directory_path()/("openbf42-import-"+std::to_string(std::rand())+"-"+std::to_string(size_t(&root)));
     fs::remove_all(root);fs::create_directories(root);
@@ -196,6 +203,7 @@ int main(){
     RUN(onlyTextureArchivesAreCheckedForHd);
     RUN(removesTheHdFolderAndReportsItsSize);
     RUN(sameFileComparesSizeAndBothEnds);
+    RUN(findsTextureArchivesInEitherFolder);
     fs::remove_all(root);
-    std::cout<<"22 import tests passed\n";
+    std::cout<<"23 import tests passed\n";
 }

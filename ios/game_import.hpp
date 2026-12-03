@@ -189,6 +189,14 @@ inline bool removeMod(const std::filesystem::path& data,const std::string& name,
     if(error)problem=error.message();
     return !error;
 }
+// Whether a Data-like folder holds texture.rfa or texture_001.rfa for the game or an expansion.
+inline bool holdsTextureArchives(const std::filesystem::path& root){
+    for(const auto* game:{"bf1942","XPack1","XPack2"}){
+        const auto archives=childNamed(childNamed(childNamed(root,"Mods"),game),"Archives");if(archives.empty())continue;
+        for(const auto* name:{"texture.rfa","texture_001.rfa"})if(!childNamed(archives,name).empty())return true;
+    }
+    return false;
+}
 // The HD Textures folder, which the remove-a-mod list offers as one entry.
 inline uint64_t hdTextureBytes(const std::filesystem::path& hdRoot){
     uint64_t bytes=0;std::error_code error;
