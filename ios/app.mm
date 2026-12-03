@@ -94,8 +94,17 @@ static int highestAppleGpuFamily(){
     return 0;
 }
 static bf::ios::DeviceFacts currentDeviceFacts(){
-    return {NSProcessInfo.processInfo.physicalMemory,highestAppleGpuFamily(),UIScreen.mainScreen.maximumFramesPerSecond>=120};
+    static const bool bcTextures=[MTLCreateSystemDefaultDevice() supportsBCTextureCompression];
+    return {NSProcessInfo.processInfo.physicalMemory,highestAppleGpuFamily(),UIScreen.mainScreen.maximumFramesPerSecond>=120,bcTextures};
 }
+// The Texture size choice, never above what the device can hold.
+static bf::ios::TextureSize chosenTextureSize(){
+    const auto allowed=bf::ios::largestAllowedTextures(currentDeviceFacts());
+    return bf::ios::TextureSize(std::min<NSInteger>(savedChoice(@"iosTextureSize",NSInteger(allowed),3),NSInteger(allowed)));
+}
+uint32_t openbf42TextureLimit(){return bf::ios::textureLimit(chosenTextureSize());}
+bool openbf42CompressedTextures(){return currentDeviceFacts().bcTextures;}
+uint64_t openbf42MemoryLeft(){return os_proc_available_memory();}
 static void applyAutomaticGraphics(){
     const auto facts=currentDeviceFacts();const auto choices=bf::ios::automaticGraphics(facts);
     NSUserDefaults* defaults=NSUserDefaults.standardUserDefaults;

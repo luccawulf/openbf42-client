@@ -26,6 +26,10 @@ void openbf42SetLight(bool lightmaps,bool shadows);
 bool openbf42AutomaticGraphics();               // the device chooses the graphics settings
 void openbf42UseAutomaticGraphics(bool automatic); // true writes the device's settings now; false marks Custom
 bool openbf42EnhancedWater();               // read when a map loads
+// World textures (docs/superpowers/specs/2026-12-03-ios-hd-textures-design.md), read when a map loads:
+uint32_t openbf42TextureLimit();             // the longest side allowed: 1024, 2048 or 4096
+bool openbf42CompressedTextures();           // the GPU samples DXT textures directly (BC1 to BC3)
+uint64_t openbf42MemoryLeft();               // bytes left before the iOS limit, for the safety net
 
 // Vehicle radio playback, backed by AVAudioPlayer.
 @interface OpenBF42Sound : NSObject
