@@ -93,7 +93,7 @@
     }
 }
 - (void)boundInput:(const std::string&)token down:(BOOL)down {
-    if(token.empty())return;
+    if(token.empty()||(down&&self.renderer->gamePaused))return; // a paused round takes no new commands
     [self recordDeviceInput:token down:down];
     auto* r=self.renderer;const auto context=[self playingKeyContext];
     if(context!=heldContext){
