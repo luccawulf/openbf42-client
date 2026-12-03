@@ -2,6 +2,7 @@
 // Runs on any machine: g++ -std=c++17 -Iios tests/ios_desktop_input.cpp
 // Run from the repository root; the key coverage test reads the engine's own table.
 #include "desktop_input.hpp"
+#include "play_input.hpp"
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
@@ -75,9 +76,56 @@ static void doesNotMissAQuickClick(){
     CHECK(!in.take().leftPressed);
     in.mouseButton(1,true);f=in.take();CHECK(f.right&&!f.left&&!f.leftPressed);
 }
+static DesktopFrame holding(std::initializer_list<unsigned short> keys){DesktopFrame f;f.held=keys;return f;}
+static void anIdleControllerDoesNotCancelTheKeyboard(){
+    PadFrame idle;idle.connected=true;
+    const auto p=mergeHeld(holding({13,59}),idle,false);
+    CHECK(p.keys==(std::set<unsigned short>{13,59}));CHECK(!p.fire&&!p.altFire);
+}
+static void keyboardAndControllerAddTogether(){
+    PadFrame pad;pad.connected=true;pad.moveY=1;pad.crouch=true;pad.use=true;pad.kit=true;pad.fire=true;
+    DesktopFrame f=holding({2});f.right=true;
+    const auto p=mergeHeld(f,pad,false);
+    CHECK(p.keys==(std::set<unsigned short>{2,5,13,14,59}));CHECK(p.fire&&p.altFire);
+}
+static void stickNeedsAClearPush(){
+    PadFrame pad;pad.connected=true;pad.moveX=.2f;pad.moveY=-.2f;
+    CHECK(mergeHeld({},pad,false).keys.empty());
+    pad.moveX=-.9f;pad.moveY=-.9f;CHECK(mergeHeld({},pad,false).keys==(std::set<unsigned short>{0,1}));
+}
+static void eitherCtrlCrouchesAndEitherShiftWalks(){
+    CHECK(mergeHeld(holding({62}),{},false).keys==(std::set<unsigned short>{59}));
+    CHECK(mergeHeld(holding({56}),{},false).keys==(std::set<unsigned short>{56}));
+    CHECK(mergeHeld(holding({60}),{},false).keys==(std::set<unsigned short>{60}));
+}
+static void spaceIsAHeldKeyOnlyInAircraft(){
+    CHECK(mergeHeld(holding({49}),{},false).keys.empty());
+    CHECK(mergeHeld(holding({49}),{},true).keys==(std::set<unsigned short>{49}));
+}
+static void otherKeysDoNotLeakIntoMovement(){
+    CHECK(mergeHeld(holding({12,46,122,36}),{},false).keys.empty()); // Q, M, F1, Enter
+}
+static void onlyFunctionKeysAreRadioKeys(){
+    CHECK(radioHeld(holding({122,120,100,13}))==(std::set<unsigned short>{100,120,122}));
+}
+static void numberKeysPickWeaponsSeatsAndParachute(){
+    CHECK(digitAction(18,false).seat==1);CHECK(digitAction(22,false).seat==6);       // 1 and 6 on foot
+    CHECK(digitAction(26,false).seat==0&&!digitAction(26,false).parachute);          // 7 does nothing on foot
+    CHECK(digitAction(25,false).parachute&&digitAction(25,false).seat==0);           // 9 opens the parachute
+    CHECK(digitAction(25,true).seat==9&&!digitAction(25,true).parachute);            // 9 is a seat in a vehicle
+    CHECK(digitAction(28,true).seat==8);CHECK(digitAction(13,false).seat==0);
+}
 
 int main(){
 #define RUN(test) current=#test;test()
+    RUN(anIdleControllerDoesNotCancelTheKeyboard);
+    RUN(keyboardAndControllerAddTogether);
+    RUN(stickNeedsAClearPush);
+    RUN(eitherCtrlCrouchesAndEitherShiftWalks);
+    RUN(spaceIsAHeldKeyOnlyInAircraft);
+    RUN(otherKeysDoNotLeakIntoMovement);
+    RUN(onlyFunctionKeysAreRadioKeys);
+    RUN(numberKeysPickWeaponsSeatsAndParachute);
     RUN(translatesUsbKeysToMacKeyCodes);
     RUN(reachesEveryKeyTheEngineKnows);
     RUN(reportsOnePressForAHeldKey);
@@ -87,5 +135,5 @@ int main(){
     RUN(addsUpSmallMouseMovement);
     RUN(turnsWheelFractionsIntoWholeNotches);
     RUN(doesNotMissAQuickClick);
-    std::cout<<"9 input tests passed\n";
+    std::cout<<"17 input tests passed\n";
 }

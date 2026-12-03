@@ -8,7 +8,7 @@ OUT = build/ios
 CXX = xcrun --sdk iphoneos clang++
 CC = xcrun --sdk iphoneos clang
 TARGET = -target arm64-apple-ios$(IOS_MIN) -isysroot $(SDK)
-CPPFLAGS = -Isrc -Ivendor/minilzo
+CPPFLAGS = -Isrc -Iios -Ivendor/minilzo
 CXXFLAGS = $(TARGET) -std=c++17 -O2 -ferror-limit=40
 
 # Same split as the macOS Makefile: the engine, then the Apple-framework adapters.
@@ -40,8 +40,10 @@ $(OUT)/movie_stub.o: ios/movie_stub.c | $(OUT)
 $(OUT)/minilzo.o: vendor/minilzo/minilzo.c | $(OUT)
 	$(CC) $(CPPFLAGS) $(TARGET) -O2 -c $< -o $@
 # app.mm includes src/viewer.mm, so it is compiled as one large unit.
-$(OUT)/app.o: ios/app.mm src/viewer.mm ios/platform.h | $(OUT)
+$(OUT)/app.o: ios/app.mm src/viewer.mm ios/platform.h ios/desktop_input_reader.h ios/desktop_input.hpp ios/play_input.hpp | $(OUT)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -fobjc-arc -Wno-unused-function -MMD -MP -c $< -o $@
+$(OUT)/desktop_input_reader.o: ios/desktop_input_reader.mm ios/desktop_input_reader.h ios/desktop_input.hpp | $(OUT)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -fobjc-arc -MMD -MP -c $< -o $@
 $(OUT)/libopenbf42core.a: $(CORE)
 	rm -f $@
 	xcrun --sdk iphoneos libtool -static -o $@ $^
@@ -49,8 +51,8 @@ $(OUT)/libopenbf42core.a: $(CORE)
 $(OUT)/link-check: $(OUT)/link_check.o $(ADAPTERS) $(OUT)/libopenbf42core.a
 	$(CXX) $(TARGET) $(OUT)/link_check.o $(ADAPTERS) -Wl,-all_load $(OUT)/libopenbf42core.a $(FRAMEWORKS) -o $@
 # The engine was written against the Mac's 8 MB main-thread stack; iOS defaults to 1 MB.
-$(OUT)/OpenBF42Test: $(OUT)/app.o $(ADAPTERS) $(OUT)/libopenbf42core.a
-	$(CXX) $(TARGET) $(OUT)/app.o $(ADAPTERS) $(OUT)/libopenbf42core.a $(FRAMEWORKS) -Wl,-dead_strip -Wl,-stack_size,0x800000 -o $@
+$(OUT)/OpenBF42Test: $(OUT)/app.o $(OUT)/desktop_input_reader.o $(ADAPTERS) $(OUT)/libopenbf42core.a
+	$(CXX) $(TARGET) $(OUT)/app.o $(OUT)/desktop_input_reader.o $(ADAPTERS) $(OUT)/libopenbf42core.a $(FRAMEWORKS) -Wl,-dead_strip -Wl,-stack_size,0x800000 -o $@
 # Ad-hoc signed only. Sideloadly re-signs the app for the person installing it.
 $(OUT)/OpenBF42Test.ipa: $(OUT)/OpenBF42Test ios/Info.plist LICENSE
 	rm -rf $(OUT)/Payload $@
