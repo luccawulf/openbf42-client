@@ -60,6 +60,8 @@ public:
         else if(index==1)frame_.right=down;
     }
     void scrolled(float amountUp){wheelRemainder_+=amountUp;}
+    // GCMouse reports vertical movement on the first axis, negative when the wheel moves up.
+    void scrollAxes(float vertical,float horizontal){(void)horizontal;scrolled(-vertical);}
     // Focus lost or a device went away: nothing may stay held.
     void clear(){frame_={};wheelRemainder_=0;}
     DesktopFrame take(){

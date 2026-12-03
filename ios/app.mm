@@ -119,6 +119,7 @@ static std::filesystem::path gameDataPath(){
     DesktopInputReader* input;
     BOOL pointerReleased; // Escape gives the mouse back to iPadOS and takes it again.
     unsigned windowMoves;
+    bf::ios::MenuClickGuard menuClicks;
 }
 - (BOOL)prefersStatusBarHidden { return YES; }
 - (BOOL)prefersHomeIndicatorAutoHidden { return YES; }
@@ -306,6 +307,7 @@ static std::filesystem::path gameDataPath(){
     GCExtendedGamepad* pad=GCController.current.extendedGamepad;
     if(!pad)for(GCController* controller in GCController.controllers)if((pad=controller.extendedGamepad))break;
     const bool menu=r->spawnMenu.visible,raw=[self rawMenuPointer]&&input.mouseConnected;
+    const bf::ios::DesktopFrame playing=menuClicks.filter(desktop,menu); // leftPressed still clicks the menu
     r->menuPointerVisible=menu&&(pad!=nil||raw);r->mouseCaptured=!menu;
     if(!r->jeepWorld)return;
     bf::ios::PadFrame padFrame;float lookX=0,lookY=0;
@@ -355,7 +357,7 @@ static std::filesystem::path gameDataPath(){
         return;
     }
     const auto map=r->jeepWorld->occupiedControlMap();
-    const auto play=bf::ios::mergeHeld(desktop,padFrame,map&&*map==bf::VehicleControlMap::Air);
+    const auto play=bf::ios::mergeHeld(playing,padFrame,map&&*map==bf::VehicleControlMap::Air);
     r->keys=play.keys;r->primaryMouseHeld=play.fire;r->alternateMouseHeld=play.altFire;
     r->pendingControls.mouseX+=lookX+desktop.mouseX;r->pendingControls.mouseY+=lookY+desktop.mouseY;
     if(jump)r->pendingControls.jump=true;
