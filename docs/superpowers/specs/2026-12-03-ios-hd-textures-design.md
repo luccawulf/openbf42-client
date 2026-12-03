@@ -1,6 +1,6 @@
 # HD Remaster textures on iOS: design
 
-Date: 2026-12-03. Status: waiting for approval. Branch: `ios-hd-textures`, from `ios-port` 0.8.3.
+Date: 2026-12-03. Status: approved by the user, with the Original/HD switch they asked for. Branch: `ios-hd-textures`, from `ios-port` 0.8.3.
 
 ## Why
 
@@ -21,26 +21,52 @@ textures as it loads them.
 
 ## Goals
 
-- The HD archives work as on PC: they replace the original texture archives, and `texture_001.rfa`
-  already wins over `texture.rfa` (`src/game_mods.cpp`), as in the original game.
-- A **Textures** choice on the first screen: 1K, 2K, Full. Sizes the device can't hold are greyed
+- The HD archives are kept next to the original ones, and a **Textures: Original / HD** switch on
+  the first screen picks which set the game reads. With HD on, the game sees the same archives it
+  would see on a PC with HD installed.
+- A **Texture size** choice on the first screen: 1K, 2K, Full. Sizes the device can't hold are greyed
   out. Automatic picks the largest allowed size.
 - Texture memory never gets the app closed by iOS: a safety net shrinks the rest of a level's
   textures when memory runs low.
 - The original textures and mods look the same as today (they are at most 1024 px, so 1K and up
   leave them alone).
 
-Not part of this: an Original/HD switch (to go back, import the original files again); changes to
-the Mac build (it keeps full size); redistributing any HD file (players bring their own).
+Not part of this: changes to the Mac build (it keeps full size and has no switch); redistributing
+any HD file (players bring their own).
 
 ## How it works
 
 ### Getting the files onto the device
 
-The player imports the game folder again with **Add game files or a mod…**. New: a file already on
-the device is skipped when its size and its first and last megabyte match, so only the HD archives
-are copied. Today every file is copied again, which would need about 8 GB of free space instead of
-about 6.4 GB. The free-space check stays.
+The player imports the game folder again with **Add game files or a mod…**. Two changes to the
+import:
+
+- A file already on the device is skipped when its size and its first and last megabyte match.
+  Today every file is copied again, which would need about 8 GB of free space instead of about
+  6.4 GB. The free-space check stays.
+- A texture archive (`texture.rfa` or `texture_001.rfa` in `Mods/bf1942`, `XPack1` or `XPack2`) is
+  **HD** when the largest textures inside it are over 1024 px; the importer reads the headers of
+  its few largest entries to find out. An HD archive goes to an **HD Textures** folder next to
+  `Data`, at the same path it has under `Data`. The original archives stay where they are.
+
+So a player like you, whose PC has HD installed over the originals, gets both sets: the originals
+already on the device stay, and the HD archives land beside them. The import also accepts a folder
+that holds only the HD archives in the usual `Mods/…/Archives` layout, with no `BF1942.exe`. After an
+HD import the switch turns to HD. The **remove a mod** list gains an **HD textures** entry with its
+size, which deletes the HD Textures folder.
+
+### The Original/HD switch
+
+- When the game mounts a mod's archives (`GameModActivation::mountShared` in `src/game_mods.cpp`),
+  each `texture.rfa` and `texture_001.rfa` is swapped for the HD Textures copy when HD is on and that
+  copy exists. File by file, as on PC: an HD set that only replaces `texture.rfa` still keeps the
+  original `texture_001.rfa`.
+- With Original on, a texture archive missing from `Data` is taken from HD Textures, so a player who
+  only ever imported an HD install still has textures.
+- Either choice is greyed out when its set isn't on the device. The switch is about content, not
+  speed, so it stays outside Automatic: changing it doesn't turn the settings to Custom. It applies
+  from the next map.
+- Online play isn't affected: textures never leave the device.
 
 ### Shrinking while loading
 
@@ -100,7 +126,8 @@ steps, so the test shows how close each device runs.
 Unit tests:
 - Mip selection: a 4096 px file with mipmaps gives its 1024 px level; a file without mipmaps is
   halved; small textures pass unchanged; non-square sizes and DXT block sizes are handled.
-- The import's skip rule.
+- The import's skip rule, HD detection, where an HD archive goes, and an HD-only folder.
+- Which texture archive is mounted for Original and HD, including a set missing on either side.
 - The allowed-size table.
 
 Device test:
