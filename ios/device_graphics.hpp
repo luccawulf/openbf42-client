@@ -6,31 +6,36 @@
 #include <cstdint>
 
 namespace bf::ios {
-struct DeviceFacts {uint64_t memoryBytes=0;int appleGpuFamily=0;bool fastScreen=false;};
+// bcTextures: the GPU samples DXT (BC1 to BC3) textures directly, so they stay compressed in memory.
+struct DeviceFacts {uint64_t memoryBytes=0;int appleGpuFamily=0;bool fastScreen=false;bool bcTextures=false;};
 enum class DeviceClass {Older,Middle,Strong};
 enum class TextureSize {K1,K2,Full};
 // quality and resolution are the first screen's indices: 2 is High and 100%.
 struct GraphicsChoices {int quality=2;int resolution=2;int frameRate=0;bool shadows=true,lightmaps=true,enhancedWater=false;TextureSize largestTextures=TextureSize::K2;};
 
 // Installed memory reads a little below the size on the box, so the classes start lower.
-inline constexpr uint64_t sixGigabytes=uint64_t(5.5*double(1ull<<30)),fourGigabytes=uint64_t(3.5*double(1ull<<30));
+inline constexpr uint64_t sixGigabytes=uint64_t(5.5*double(1ull<<30));
 inline constexpr int firstStrongGpuFamily=7,firstMiddleGpuFamily=4; // A14 and A11
 
 inline DeviceClass deviceClass(const DeviceFacts& device){
     if(device.appleGpuFamily>=firstStrongGpuFamily&&device.memoryBytes>=sixGigabytes)return DeviceClass::Strong;
     return device.appleGpuFamily>=firstMiddleGpuFamily?DeviceClass::Middle:DeviceClass::Older;
 }
-inline TextureSize largestAllowedTextures(uint64_t memoryBytes){
-    return memoryBytes>=sixGigabytes?TextureSize::Full:memoryBytes>=fourGigabytes?TextureSize::K2:TextureSize::K1;
+// The largest texture size the player may choose. Unpacked textures take 4 to 8 times the memory of
+// compressed ones, so without BC support the sizes are one step smaller.
+// docs/superpowers/specs/2026-12-03-ios-hd-textures-design.md
+inline TextureSize largestAllowedTextures(const DeviceFacts& device){
+    const bool big=device.memoryBytes>=sixGigabytes;
+    if(device.bcTextures)return big?TextureSize::Full:TextureSize::K2;
+    return big?TextureSize::K2:TextureSize::K1;
 }
+inline uint32_t textureLimit(TextureSize size){return size==TextureSize::K1?1024:size==TextureSize::K2?2048:4096;}
 // Every class keeps High, 100% and the screen's own frame rate: the old iPad's logs show 90 to 120 fps there.
 inline GraphicsChoices automaticGraphics(const DeviceFacts& device){
     GraphicsChoices choices;
     choices.frameRate=device.fastScreen?1:0;
     choices.enhancedWater=deviceClass(device)==DeviceClass::Strong;
-    // Full is for the strong class; others start at 2K but may still choose Full when their memory allows it.
-    const auto allowed=largestAllowedTextures(device.memoryBytes);
-    choices.largestTextures=choices.enhancedWater||allowed!=TextureSize::Full?allowed:TextureSize::K2;
+    choices.largestTextures=largestAllowedTextures(device);
     return choices;
 }
 }
