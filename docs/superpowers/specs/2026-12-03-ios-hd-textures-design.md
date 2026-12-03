@@ -66,7 +66,9 @@ size, which deletes the HD Textures folder.
 - Either choice is greyed out when its set isn't on the device. The switch is about content, not
   speed, so it stays outside Automatic: changing it doesn't turn the settings to Custom. It applies
   from the next map.
-- Online play isn't affected: textures never leave the device.
+- Online, the textures never leave the device, but the content checksum the client sends when it
+  joins covers the loaded textures, so with HD on it sends what a PC with HD installed sends. If a
+  server refuses that, switching to Original fixes it. To be checked in the device test.
 
 ### Shrinking while loading
 

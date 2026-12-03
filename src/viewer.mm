@@ -1657,7 +1657,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     effectSounds=bf::VehicleEffectSounds::load(assets,presentationModels,bank,projectileMaterials,weaponEffects);
     for(auto material:projectileMaterials){auto names=effectSounds.collisionTemplateNames(material);weaponEffects.insert(weaponEffects.end(),names.begin(),names.end());}
     weaponEffects.insert(weaponEffects.end(),vehicleModels.vehicleEffectResources.begin(),vehicleModels.vehicleEffectResources.end());
-    particleEffects=bf::ParticleEffects::load(assets,presentationModels,weaponEffects);
+    particleEffects=bf::ParticleEffects::load(assets,presentationModels,weaponEffects,textureLimit);
     for(const auto& issue:particleEffects.issues)std::cout<<"Particle import: "<<issue<<'\n';
     particles=std::make_unique<bf::ParticleScene>(particleEffects,effectRandom);particles->setWaterLevel(t.waterLevel);
     if(t.finiteWater)particles->setWaterSurface([water=t.finiteWater](bf::V3 p){return water->height(p.x,p.z).value_or(-1.f);});
@@ -1743,11 +1743,13 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     };
     auto retailTexture=[&](const std::string& path) {
         if(path.size()>=4&&bf::canonical(path).substr(path.size()-4)==".tga")return texture(bf::decodeMenuTGA(assets.read(path)));
-        auto levels=bf::decodeDDSMipmaps(assets.read(path));const auto& first=levels.front();
+        // Sky, water, growth and effect textures: the same size limit as the world's (iOS; none on the Mac).
+        auto levels=bf::decodeDDSMipmaps(assets.read(path),textureLimit);const auto& first=levels.front();
         auto td=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:first.width height:first.height mipmapped:levels.size()>1];
         td.mipmapLevelCount=levels.size();td.storageMode=MTLStorageModeShared;td.usage=MTLTextureUsageShaderRead;
         id<MTLTexture> tex=[device newTextureWithDescriptor:td];if(!tex)throw std::runtime_error("Cannot allocate retail environment texture");
         for(size_t i=0;i<levels.size();++i){const auto& level=levels[i];[tex replaceRegion:MTLRegionMake2D(0,0,level.width,level.height) mipmapLevel:i withBytes:level.rgba.data() bytesPerRow:level.width*4];}
+        textureBytes+=tex.allocatedSize;
         return tex;
     };
     if(assets.contains(t.prefix+"/growth/undergrowth.wst")){
@@ -2009,7 +2011,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         modSky.alignSunToSky(assets,skyAppearance);
         if(!modSky.cloudImage.empty()){
             const auto& art=modExtensions->hudImages();
-            auto i=art.find(modSky.cloudImage);if(i!=art.end())cloudTexture=texture(bf::decodeDDS(i->second));
+            auto i=art.find(modSky.cloudImage);if(i!=art.end())cloudTexture=texture(bf::decodeDDS(i->second,textureLimit));
         }
         auto atlas=modHudImages.find(modSky.flareImage);if(atlas!=modHudImages.end())opticsTexture=atlas->second;
     }
@@ -2026,7 +2028,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     if(enhancedWater)try{ // the colour of the map's water without its pattern
         auto average=[&](const std::string& path){
             return path.size()>=4&&bf::canonical(path).substr(path.size()-4)==".tga"?bf::averageColour(bf::decodeMenuTGA(assets.read(path))):
-                bf::averageColour(bf::decodeDDSMipmaps(assets.read(path)).back());
+                bf::averageColour(bf::decodeDDSMipmaps(assets.read(path),textureLimit).back());
         };
         const auto hue=bf::waterHue(average(waterAppearance.layer1),average(waterAppearance.layer2));
         if(hue.x+hue.y+hue.z>.03f)waterHue=hue; // a texture that comes out black keeps the default
@@ -2034,7 +2036,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     if(enhancedWater&&!skyAppearance.mesh.parts.empty())try{ // the smallest mipmap is already an average
         const auto& path=skyAppearance.mesh.parts.front().texture;
         skyZenith=path.size()>=4&&bf::canonical(path).substr(path.size()-4)==".tga"?bf::averageColour(bf::decodeMenuTGA(assets.read(path))):
-            bf::averageColour(bf::decodeDDSMipmaps(assets.read(path)).back());
+            bf::averageColour(bf::decodeDDSMipmaps(assets.read(path),textureLimit).back());
     }catch(const std::exception& e){skyZenith=fog.color;std::cerr<<"Enhanced water sky: "<<e.what()<<std::endl;}
     std::cout<<"Sky: "<<skyAppearance.meshPath<<" ("<<skyBatches.size()<<" textured faces); water: "<<waterAppearance.layer1<<" + "<<waterAppearance.layer2<<"; alpha depth="<<waterAppearance.alphaDepth<<"m\n";
     environmentStart=std::chrono::steady_clock::now();
@@ -2136,7 +2138,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     std::cout<<"Animated scenery components="<<sceneAnimation->componentCount()<<" moving meshes="<<movingScenery.size()<<'\n';
     std::cout<<"Static triangles="<<objectTriangles<<" loaded textures="<<texturesLoaded<<"\n";
 #if TARGET_OS_IPHONE
-    std::cout<<"[textures] "<<worldTextureCount<<" loaded, "<<(textureBytes>>20)<<" MB, limit "
+    std::cout<<"[textures] "<<worldTextureCount<<" world textures, "<<(textureBytes>>20)<<" MB with sky and water, limit "
         <<(textureLimit?std::to_string(textureLimit):std::string("none"))<<", compressed "<<(compressedTextures?"yes":"no")
         <<", safety steps "<<(textureBudget?textureBudget->steps():0);
     if(textureBudget&&textureBudget->steps())std::cout<<" (now "<<textureBudget->limit()<<")";

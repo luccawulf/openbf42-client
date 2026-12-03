@@ -122,11 +122,16 @@ std::vector<Image> decodeDDSMipmaps(const Bytes& bytes,uint32_t largestSide) {
 }
 Image decodeDDS(const Bytes& bytes,uint32_t largestSide) {
     if(!largestSide)return decodeDDS(bytes);
-    const auto layout=layoutOf(bytes);
-    return fitted(decodeLevel(bytes,layout,firstWithin(layout,largestSide)),largestSide);
+    try{
+        const auto layout=layoutOf(bytes);
+        return fitted(decodeLevel(bytes,layout,firstWithin(layout,largestSide)),largestSide);
+    }catch(const std::exception&){ // a mip chain the old path never read: decode the first level, as before
+        return fitted(decodeDDS(bytes),largestSide);
+    }
 }
 std::optional<CompressedImage> compressedDDS(const Bytes& bytes,uint32_t largestSide) {
-    const auto layout=layoutOf(bytes);
+    Layout layout;
+    try{layout=layoutOf(bytes);}catch(const std::exception&){return std::nullopt;} // the decoding path reports it
     if(!layout.compressed||layout.sizes.size()<2)return std::nullopt;
     CompressedImage image;
     if(layout.code==0x31545844)image.format=BlockFormat::BC1;
@@ -139,7 +144,7 @@ std::optional<CompressedImage> compressedDDS(const Bytes& bytes,uint32_t largest
     if(largestSide&&std::max(image.width,image.height)>largestSide)return std::nullopt; // a short chain: decoded and halved instead
     for(size_t level=first;level<layout.sizes.size();++level){
         const size_t offset=layout.offsets[level],length=layout.lengths[level];
-        demand(offset<=bytes.size()&&length<=bytes.size()-offset,"Truncated DDS mip level");
+        if(offset>bytes.size()||length>bytes.size()-offset)return std::nullopt; // cut short: decoded instead
         image.levels.emplace_back(bytes.begin()+offset,bytes.begin()+offset+length);
     }
     return image;
