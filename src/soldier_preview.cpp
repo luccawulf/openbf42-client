@@ -107,6 +107,7 @@ struct SoldierPreview::Impl {
     V3 camera={0,0,0};
     std::optional<float> fixedHeading;
     std::optional<SoldierLookLimits> lookLimits;
+    float lookForward=0,lookStrafe=0,lookFire=0; // of the last step, to predict the next turn
     SoldierLook look;
     bool swimmingEnabled=false;
     bool laddersEnabled=false;
@@ -607,6 +608,7 @@ struct SoldierPreview::Impl {
         // without replacing the raw mouse channels used by ASM transitions.
         if(controls){mouseX+=controls->recoilX;mouseY+=controls->recoilY;}
         const float fire=controls&&controls->fire?1.f:0.f;
+        lookForward=forward;lookStrafe=strafe;lookFire=fire;
         float turn=0,action=0,animationForward=1;
         const bool swimInput=swimmingEnabled&&(originalFlags&8);
         if(swimmingEnabled&&lower&&(lower->flags()&8))jump=false; // handleSwimAction reads live flags after climbing.
@@ -1093,6 +1095,22 @@ simd::float4x4 SoldierPreview::cameraWorld() const {
     // The cached matrix also contains the upper/lower ASM contribution. It
     // must not be gated by the separate explicit firearm instance.
     return originalMatrixMultiply(impl->shakeTransform,camera);
+}
+simd::float4x4 SoldierPreview::cameraWorldAfterMouse(float mouseX,float mouseY) const {
+    auto camera=cameraWorld();const auto& i=*impl;
+    if((mouseX==0&&mouseY==0)||!i.lookLimits||!i.lower||i.dead)return camera;
+    // Copies of the look and the body, run through the original step arithmetic.
+    const auto after=[&](float x,float y){
+        auto look=i.look;auto world=i.soldier.worldTransform();AnimationInput input;const float fps=i.parameters.simulationFps;
+        float turn=look.beforeTransitions(sanitizeSoldierLookAxis(x),i.lookForward,i.lookStrafe,i.lookFire,1.0f/fps,fps,*i.lookLimits,input);
+        turn*=i.definitions.states.at(i.lower->current).movement[1];
+        const auto basis=look.afterTransitions({world.columns[0].xyz,world.columns[1].xyz,world.columns[2].xyz},
+            turn,sanitizeSoldierLookAxis(y),i.lookForward,i.lookStrafe,i.lookFire,1.0f/fps,fps,*i.lookLimits);
+        for(unsigned n=0;n<3;++n)world.columns[n].xyz=basis.columns[n];
+        return originalMatrixMultiply(look.cameraRelative(i.camera),world);
+    };
+    const auto still=after(0,0),moved=after(mouseX,mouseY);
+    return originalMatrixMultiply(originalMatrixMultiply(camera,originalRigidInverse(still)),moved);
 }
 const SoldierLook& SoldierPreview::look() const {return impl->look;}
 SoldierRecoveryState& SoldierPreview::recoveryState(){return impl->recovery;}

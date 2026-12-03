@@ -27,6 +27,10 @@ static void onlyWhatWorksCanBeChanged(){
     View view;settings.bind(view);CHECK(view.numbers["Options/Sound/MasterVolume"]==40);CHECK(view.numbers["Options/Video/Viewdistance"]==100);
     CHECK(FrontDeviceSettings::adjustable("Options/Sound/MusicOnOff"));CHECK(!FrontDeviceSettings::adjustable("Options/Sound/Channel"));
 }
+static void shadowsAndLightmapsAreRealSwitches(){
+    FrontDeviceSettings settings;CHECK(settings.shadows());CHECK(settings.lightmaps());
+    CHECK(settings.set("Options/Video/Shadows",0));CHECK(!settings.shadows());CHECK(settings.set("Options/Video/Lightmaps",0));CHECK(!settings.lightmaps());
+}
 static void valuesStayInRange(){
     FrontDeviceSettings settings;settings.set("Options/Sound/MasterVolume",400);CHECK(near(settings.effectsGain(),1));
     settings.set("Options/Sound/MasterVolume",-3);CHECK(settings.effectsGain()==0);settings.set("Options/Sound/MasterVolume",NAN);CHECK(settings.effectsGain()==0);
@@ -71,6 +75,7 @@ int main(){
 #define RUN(test) current=#test;test()
     RUN(everySliderOnThePagesHasAValue);
     RUN(onlyWhatWorksCanBeChanged);
+    RUN(shadowsAndLightmapsAreRealSwitches);
     RUN(valuesStayInRange);
     RUN(volumesCombineLikeTheOriginal);
     RUN(creditsStartAtTheBottomAndMoveUp);
@@ -78,5 +83,5 @@ int main(){
     RUN(theSlidersStartAtWhatIsHeardNow);
     RUN(onlyTwoQuickClicksOnOneRowActivateIt);
     RUN(aClickElsewhereStartsOver);
-    std::cout<<"9 menu page tests passed"<<std::endl;
+    std::cout<<"10 menu page tests passed"<<std::endl;
 }

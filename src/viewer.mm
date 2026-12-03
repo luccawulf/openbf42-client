@@ -16,6 +16,9 @@ static bf::SystemExactTime clientSystemClock(bf::nativeAiPerformanceCounter());
 #include <mach-o/dyld.h>
 #include "client_data.hpp"
 #include "frame_buffers.hpp"
+#include "view_smoothing.hpp"
+#include "object_lightmaps.hpp"
+#include "sun_shadow.hpp"
 #include "front_device_settings.hpp"
 #include "front_list_click.hpp"
 #include "setup_bridge.inc"
@@ -179,7 +182,7 @@ struct MovingSceneDraw {
     size_t instance;uint64_t revision=~uint64_t(0);
     std::vector<DrawBatch> batches;std::vector<size_t> parts;
 };
-static std::vector<Vertex> sceneryVertices(const bf::MeshPart& part,bf::M4 m,float extent,bf::V3 defaultColor, const bf::StandardMeshLighting* worldLight) {
+static std::vector<Vertex> sceneryVertices(const bf::MeshPart& part,bf::M4 m,float extent,bf::V3 defaultColor, const bf::StandardMeshLighting* worldLight,int lightmap=-1) {
     float3x3 linear{m.columns[0].xyz,m.columns[1].xyz,m.columns[2].xyz};
     auto normals=transpose(inverse(linear));std::vector<Vertex> out;out.reserve(part.vertices.size());
     for(const auto& v:part.vertices){
@@ -195,7 +198,7 @@ static std::vector<Vertex> sceneryVertices(const bf::MeshPart& part,bf::M4 m,flo
                 color[channel]=std::clamp(ambient+diffuse,0.f,255.f)/255.f;
             }
         }
-        out.push_back({pos,color,{v.uv.x,v.uv.y,0,0},{v.spriteOffset.x*length(linear.columns[0]),v.spriteOffset.y*length(linear.columns[1]),0,0}});
+        out.push_back({pos,color,{v.uv.x,v.uv.y,bf::packLightmap(lightmap,v.lightmapUv.x),v.lightmapUv.y},{v.spriteOffset.x*length(linear.columns[0]),v.spriteOffset.y*length(linear.columns[1]),0,0}});
     }return out;
 }
 struct TrackDraw {
@@ -214,6 +217,19 @@ struct AnimatedBundleDraw {
     uint64_t visualFrame=~uint64_t(0);
     bool active=false;
 };
+#if TARGET_OS_IPHONE
+// Something drawn in the last frame that casts a shadow in this one.
+struct ShadowCaster {id<MTLBuffer> vertices,indices;NSUInteger count;float4x4 world;};
+struct ShadowView {float4x4 fromScreen;float4 screen;};
+static bf::ViewPose viewPose(const bf::M4& m){
+    bf::ViewPose pose;for(int c=0;c<3;++c)for(int r=0;r<3;++r)pose.rotation[c*3+r]=m.columns[c][r];
+    pose.position={m.columns[3].x,m.columns[3].y,m.columns[3].z};return pose;
+}
+static bf::M4 viewMatrix4(const bf::ViewPose& pose){
+    bf::M4 m=matrix_identity_float4x4;for(int c=0;c<3;++c)for(int r=0;r<3;++r)m.columns[c][r]=pose.rotation[c*3+r];
+    m.columns[3]={pose.position[0],pose.position[1],pose.position[2],1};return m;
+}
+#endif
 // Every frame this client sends to the GPU, whichever Renderer draws it.
 // Never destroyed: the GPU can report a frame while the app is closing.
 static bf::FrameClock& gpuFrameClock=*new bf::FrameClock;
@@ -353,6 +369,51 @@ fragment float4 solidSceneryFragment(Out in [[stage_in]], texture2d<float> tex [
     float4 color=tex.sample(sampleFilter,in.uv.xy)*in.color;
     color.a=1; // Opaque coverage, including the offscreen PNG target.
     return worldFog(color,in.fogDepth,fogRange,fogColor);
+}
+// Buildings with baked light: uv.z holds the layer and the horizontal coordinate
+// (packLightmap), uv.w the vertical one. Everything else keeps its vertex colour.
+float3 bakedLight(Out in,texture2d_array<float> lightmaps,texture2d<float> palette) {
+    constexpr sampler bakedSampler(filter::linear,address::clamp_to_edge);
+    if(in.uv.z<2)return in.color.rgb;
+    const float layer=floor(in.uv.z*.5f);
+    const float shade=lightmaps.sample(bakedSampler,float2(in.uv.z-layer*2,in.uv.w),uint(layer)-1).r;
+    return palette.sample(bakedSampler,float2((shade*255+.5f)/256,.5f)).rgb;
+}
+// screen: one over the size in pixels, then what is left of the light in a shadow.
+struct ShadowView { float4x4 fromScreen; float4 screen; };
+float sunlight(float4 at,constant ShadowView& view,depth2d<float> map) {
+    float4 p=view.fromScreen*float4(at.x*view.screen.x*2-1,1-at.y*view.screen.y*2,at.z,1);p/=p.w;
+    const float rim=max(abs(p.x),abs(p.y));
+    if(rim>=1||p.z<=0||p.z>=1)return 1;
+    constexpr sampler nearer(coord::normalized,filter::linear,address::clamp_to_edge,compare_func::less_equal);
+    const float2 uv=float2(p.x*.5f+.5f,.5f-p.y*.5f);const float texel=.75f/map.get_width();
+    const float lit=.25f*(map.sample_compare(nearer,uv+float2(-texel,-texel),p.z)+map.sample_compare(nearer,uv+float2(texel,-texel),p.z)
+        +map.sample_compare(nearer,uv+float2(-texel,texel),p.z)+map.sample_compare(nearer,uv+float2(texel,texel),p.z));
+    return mix(1.f,mix(view.screen.z,1.f,lit),saturate((1-rim)*8));
+}
+fragment float4 lightmapFragment(Out in [[stage_in]], texture2d<float> tex [[texture(0)]],texture2d_array<float> lightmaps [[texture(2)]],
+    texture2d<float> palette [[texture(3)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],
+    constant float& alphaReference [[buffer(5)]], sampler sampleFilter [[sampler(0)]]) {
+    float4 color=tex.sample(sampleFilter,in.uv.xy);
+    if(color.a<=alphaReference)discard_fragment();
+    return worldFog(float4(color.rgb*bakedLight(in,lightmaps,palette),1),in.fogDepth,fogRange,fogColor);
+}
+fragment float4 lightmapShadowFragment(Out in [[stage_in]], texture2d<float> tex [[texture(0)]],texture2d_array<float> lightmaps [[texture(2)]],
+    texture2d<float> palette [[texture(3)]],depth2d<float> shadows [[texture(4)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],
+    constant float& alphaReference [[buffer(5)]],constant ShadowView& shadowView [[buffer(12)]], sampler sampleFilter [[sampler(0)]]) {
+    float4 color=tex.sample(sampleFilter,in.uv.xy);
+    if(color.a<=alphaReference)discard_fragment();
+    return worldFog(float4(color.rgb*bakedLight(in,lightmaps,palette)*sunlight(in.position,shadowView,shadows),1),in.fogDepth,fogRange,fogColor);
+}
+fragment float4 terrainShadowFragment(Out in [[stage_in]], texture2d<float> tex [[texture(0)]], texture2d<float> detail [[texture(1)]],depth2d<float> shadows [[texture(4)]],
+    constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],constant ShadowView& shadowView [[buffer(12)]], sampler sampleFilter [[sampler(0)]]) {
+    float4 color=tex.sample(sampleFilter,in.uv.xy)*in.color;
+    if(in.uv.z>0.5)color.rgb*=detail.sample(sampleFilter,in.uv.xy*in.uv.w).rgb*2;
+    color.rgb*=sunlight(in.position,shadowView,shadows);
+    return worldFog(float4(color.rgb,1),in.fogDepth,fogRange,fogColor);
+}
+vertex float4 shadowVertex(uint id [[vertex_id]],const device Vertex* vertices [[buffer(0)]],constant float4x4& mvp [[buffer(1)]]) {
+    return mvp*float4(vertices[id].position.xyz,1);
 }
 fragment float4 vehicleTransparentFragment(Out in [[stage_in]], texture2d<float> tex [[texture(0)]],constant float& objectOpacity [[buffer(2)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]], sampler filter [[sampler(0)]]) {
 
@@ -664,6 +725,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     std::map<std::pair<size_t,size_t>,TrackDraw> vehicleTracks;
     std::map<int,AnimatedBundleDraw> canopyModels;
     std::map<int,SoldierModelDraw> soldierModels;
+    bf::ViewSmoother footView;
     bf::RemoteInfantryView remoteInfantryView;
     float remoteFrameSeconds,remoteSubmarineFrameSeconds;
     bf::HudView remoteHud;
@@ -890,7 +952,16 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     id<MTLRenderPipelineState> pipeline,vehicleFadePipeline,waterPipeline,skyPipeline,waterHighlightPipeline,crosshairPipeline,menuPipeline,menuChatPipeline,clearDepthPipeline;
     id<MTLRenderPipelineState> particlePipeline,particleAdditivePipeline,particleInversePipeline,particleInverseAdditivePipeline;
     id<MTLRenderPipelineState> particleDestAlphaPipeline,particleInverseDestAlphaPipeline;
-    id<MTLRenderPipelineState> vehicleTransparentPipeline,solidSceneryPipeline;
+    id<MTLRenderPipelineState> vehicleTransparentPipeline,solidSceneryPipeline,lightmapPipeline;
+    id<MTLTexture> objectLightmaps,lightmapPalette; // nil when the level has none or they are off
+#if TARGET_OS_IPHONE
+    id<MTLRenderPipelineState> lightmapShadowPipeline,terrainShadowPipeline,shadowPipeline;
+    id<MTLDepthStencilState> shadowDepthState;
+    id<MTLTexture> shadowMap,emptyLayers;
+    std::vector<ShadowCaster> shadowCasters;
+    float3 shadowEye;float4x4 shadowMatrix;
+    BOOL shadowMapReady; // holds this frame's shadows
+#endif
     id<MTLRenderPipelineState> environmentOpaquePipeline,environmentTransparentPipeline;
     id<MTLRenderPipelineState> environment2DOpaquePipeline,environment2DTransparentPipeline;
     id<MTLRenderPipelineState> meshParticleOpaquePipeline,meshParticlePipeline,meshParticleAdditivePipeline;
@@ -1084,6 +1155,23 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     descriptor.fragmentFunction=[lib newFunctionWithName:@"solidSceneryFragment"];
     solidSceneryPipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
     if(!solidSceneryPipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
+#if TARGET_OS_IPHONE
+    descriptor.fragmentFunction=[lib newFunctionWithName:@"lightmapFragment"];
+    lightmapPipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
+    if(!lightmapPipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
+    descriptor.fragmentFunction=[lib newFunctionWithName:@"lightmapShadowFragment"];
+    lightmapShadowPipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
+    descriptor.fragmentFunction=[lib newFunctionWithName:@"terrainShadowFragment"];
+    if(lightmapShadowPipeline)terrainShadowPipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
+    auto casting=[MTLRenderPipelineDescriptor new];casting.vertexFunction=[lib newFunctionWithName:@"shadowVertex"];
+    casting.depthAttachmentPixelFormat=MTLPixelFormatDepth32Float;
+    if(terrainShadowPipeline)shadowPipeline=[device newRenderPipelineStateWithDescriptor:casting error:&error];
+    if(!shadowPipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
+    auto casterDepth=[MTLDepthStencilDescriptor new];casterDepth.depthCompareFunction=MTLCompareFunctionLess;casterDepth.depthWriteEnabled=YES;
+    shadowDepthState=[device newDepthStencilStateWithDescriptor:casterDepth];
+    auto layers=[MTLTextureDescriptor new];layers.textureType=MTLTextureType2DArray;layers.pixelFormat=MTLPixelFormatR8Unorm;layers.width=layers.height=1;
+    emptyLayers=[device newTextureWithDescriptor:layers];
+#endif
     descriptor.fragmentFunction=[lib newFunctionWithName:@"skyFragment"];
     skyPipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
     descriptor.fragmentFunction=[lib newFunctionWithName:@"waterFragment"];
@@ -1680,12 +1768,14 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     struct CpuBatch {std::vector<Vertex> vertices;std::vector<uint32_t> indices;};
     using SceneryMaterial=std::tuple<std::string,bool,bool,bool,bool,float>;
     std::map<SceneryMaterial,CpuBatch> grouped;
+    const auto lightmapLayers=[self loadObjectLightmaps:assets terrain:t];
     for(size_t i=0;i<scene.instances.size();++i) {
         const auto& instance=scene.instances[i];
         if(instance.moving||(collectibles&&collectibles->owns(i)))continue;
         for(const auto& part:scene.meshes.at(instance.mesh).parts) {
             auto& batch=grouped[{part.texture,part.transparent,part.depthWrite,part.twoSided,part.alphaTest,part.alphaTestRef}];auto base=uint32_t(batch.vertices.size());
-            auto sceneryData=sceneryVertices(part,instance.matrix,t.worldSize,defaultModelColor,directionalMeshLighting?&standardMeshLighting:nullptr);
+            const auto layer=lightmapLayers.find(i);
+            auto sceneryData=sceneryVertices(part,instance.matrix,t.worldSize,defaultModelColor,directionalMeshLighting?&standardMeshLighting:nullptr,layer==lightmapLayers.end()?-1:layer->second);
             batch.vertices.insert(batch.vertices.end(),sceneryData.begin(),sceneryData.end());
             for(auto index:part.indices)batch.indices.push_back(base+index);
         }
@@ -3407,6 +3497,39 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         }
     }
 }
+// One layer for each building that has baked light, by its place in the scene.
+- (std::map<size_t,int>)loadObjectLightmaps:(bf::Vfs&)assets terrain:(const bf::Terrain&)t {
+    std::map<size_t,int> layers;objectLightmaps=lightmapPalette=nil;
+#if TARGET_OS_IPHONE
+    if(!openbf42ObjectLightmaps()||directionalMeshLighting)return layers;
+    auto prefix=bf::canonical(t.prefix);if(prefix.empty()||prefix.back()!='/')prefix+='/';
+    const auto base=prefix+"objectlightmaps/palette";const bool pal=assets.contains(base+".pal");
+    if(!pal&&!assets.contains(base+".act"))return layers;
+    const auto colors=bf::decodeLightmapPalette(assets.read(base+(pal?".pal":".act")),pal);if(colors.empty())return layers;
+    constexpr int size=256;constexpr size_t most=512;std::vector<std::vector<uint8_t>> maps;std::map<std::string,int> loaded;
+    for(size_t i=0;i<scene.instances.size()&&maps.size()<most;++i){
+        const auto& instance=scene.instances[i];if(instance.moving||!scene.meshes.at(instance.mesh).objectLightmap)continue;
+        const auto at=instance.matrix.columns[3];const auto file=bf::objectLightmapFile(prefix,instance.geometry,at.x,at.y,at.z);
+        if(const auto found=loaded.find(file);found!=loaded.end()){if(found->second>=0)layers[i]=found->second;continue;}
+        loaded[file]=-1;if(!assets.contains(file))continue;
+        auto map=bf::decodeObjectLightmap(assets.read(file),size);if(map.empty())continue;
+        layers[i]=loaded[file]=int(maps.size());maps.push_back(std::move(map));
+    }
+    if(maps.empty())return layers;
+    auto description=[MTLTextureDescriptor new];description.textureType=MTLTextureType2DArray;description.pixelFormat=MTLPixelFormatR8Unorm;
+    description.width=description.height=size;description.arrayLength=maps.size();description.usage=MTLTextureUsageShaderRead;
+    objectLightmaps=[device newTextureWithDescriptor:description];
+    lightmapPalette=[device newTextureWithDescriptor:[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:256 height:1 mipmapped:NO]];
+    if(!objectLightmaps||!lightmapPalette){objectLightmaps=lightmapPalette=nil;return {};} // light is optional, the map is not
+    for(size_t n=0;n<maps.size();++n)
+        [objectLightmaps replaceRegion:MTLRegionMake2D(0,0,size,size) mipmapLevel:0 slice:n withBytes:maps[n].data() bytesPerRow:size bytesPerImage:size*size];
+    [lightmapPalette replaceRegion:MTLRegionMake2D(0,0,256,1) mipmapLevel:0 withBytes:colors.data() bytesPerRow:1024];
+    std::cout<<"Object lightmaps: "<<maps.size()<<" layers for "<<layers.size()<<" buildings"<<std::endl;
+#else
+    (void)assets;(void)t;
+#endif
+    return layers;
+}
 - (SoldierPartDraw)soldierBuffers:(const bf::Mesh&)mesh name:(const std::string&)name {
     if(!vehicleBatches.count(name))[self loadMeshBatches:std::map<std::string,bf::Mesh>{{name,mesh}}];
     SoldierPartDraw draw;draw.batches=vehicleBatches.at(name);
@@ -3733,6 +3856,11 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         if(previewProblem.empty())try {
             physicsPreview->setFirstPersonAnimation(!snapshotCamera&&!physicsPreview->dead()&&
                 (!jeepWorld||jeepWorld->firstPersonVehicleCamera()));
+#if TARGET_OS_IPHONE
+            // What the last frame's view would show now, before the next simulation step.
+            const bool onFoot=[self smoothsFootView];const auto steps=physicsPreview->frames();bf::ViewPose shown;
+            if(onFoot)shown=viewPose([self steppedFootCamera]);else footView.reset();
+#endif
             if(jeepWorld)jeepWorld->update(dt,*physicsPreview,[&](bool driving){
                 if(!focused)return bf::JeepLiveInput{};
                 if(!ingameChat.active())[self sampleRadioInput];
@@ -3786,6 +3914,12 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
                 return sample;
             });
             else physicsPreview->updateInput(dt,[&]{return pendingControls.sample(held,mouseSettings.sensitivity,mouseSettings.invert);});
+#if TARGET_OS_IPHONE
+            if(onFoot&&physicsPreview->frames()!=steps){
+                if([self smoothsFootView])footView.step(shown,viewPose([self steppedFootCamera]),!jeepWorld->onMovingVehicle(*physicsPreview));
+                else footView.reset();
+            }
+#endif
         }
         catch(const std::exception& e){
             previewProblem=e.what();
@@ -3998,6 +4132,37 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     }
     [self encodeWorld:enc width:width height:height hud:YES];
 }
+#if TARGET_OS_IPHONE
+// Draws what the last frame showed near the viewer, as seen from the sun.
+- (void)encodeShadowMap:(id<MTLCommandBuffer>)command {
+    shadowMapReady=NO;std::vector<ShadowCaster> casters;casters.swap(shadowCasters);
+    if(!openbf42Shadows()){shadowMap=nil;return;}
+    if(casters.empty())return;
+    const NSUInteger size=openbf42GraphicsQuality()>=3?2048:1024;
+    if(shadowMap.width!=size){
+        auto description=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float width:size height:size mipmapped:NO];
+        description.storageMode=MTLStorageModePrivate;description.usage=MTLTextureUsageRenderTarget|MTLTextureUsageShaderRead;
+        shadowMap=[device newTextureWithDescriptor:description];if(!shadowMap)return;
+    }
+    auto pass=[MTLRenderPassDescriptor renderPassDescriptor];pass.depthAttachment.texture=shadowMap;
+    pass.depthAttachment.loadAction=MTLLoadActionClear;pass.depthAttachment.storeAction=MTLStoreActionStore;pass.depthAttachment.clearDepth=1;
+    auto enc=[command renderCommandEncoderWithDescriptor:pass];if(!enc)return;
+    shadowMatrix=bf::sunShadowMatrix(standardMeshLighting.sunDirection,shadowEye,45,150,int(size));
+    [enc setRenderPipelineState:shadowPipeline];[enc setDepthStencilState:shadowDepthState];[enc setCullMode:MTLCullModeNone];
+    for(const auto& caster:casters){
+        const float4x4 mvp=shadowMatrix*caster.world;[enc setVertexBytes:&mvp length:sizeof(mvp) atIndex:1];[enc setVertexBuffer:caster.vertices offset:0 atIndex:0];
+        [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:caster.count indexType:MTLIndexTypeUInt32 indexBuffer:caster.indices indexBufferOffset:0];
+    }
+    [enc endEncoding];shadowMapReady=YES;
+}
+// Local rounds only: online play already smooths its own view.
+- (BOOL)smoothsFootView { return physicsPreview&&jeepWorld&&!remoteWorld&&!infantryEncounter&&!jeepWorld->driving()&&jeepWorld->playerState().alive&&!physicsPreview->dead(); }
+// The camera of the last simulation step, plus the mouse movement waiting for the next one.
+- (bf::M4)steppedFootCamera {
+    return physicsPreview->cameraWorldAfterMouse(bf::soldierMouseAxis(pendingControls.mouseX,1.f/30,mouseSettings.sensitivity,false),
+        bf::soldierMouseAxis(pendingControls.mouseY,1.f/30,mouseSettings.sensitivity,mouseSettings.invert));
+}
+#endif
 - (void)encodeWorld:(id<MTLRenderCommandEncoder>)enc width:(float)width height:(float)height hud:(BOOL)hud {
     [enc setFragmentSamplerState:worldSampler atIndex:0];
     if(remoteWorld)++remoteRenderFrame;
@@ -4006,9 +4171,16 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     float3 target={0,sea,0};
     float3 eye=target+float3{std::sin(yaw)*std::cos(pitch),std::sin(pitch),std::cos(yaw)*std::cos(pitch)}*distance;
     if(walking) {eye=player.feet+float3{-extent/2,player.eyeHeight(),-extent/2};target=eye+float3{sinf(yaw)*cosf(pitch),sinf(pitch),cosf(yaw)*cosf(pitch)};}
-    float4x4 view=bf::viewMatrix(eye,target);
+    float4x4 view=bf::viewMatrix(eye,target),handsToView=matrix_identity_float4x4;
     if(physicsPreview) {
-        auto camera=jeepWorld?jeepWorld->playerCamera(*physicsPreview):physicsPreview->cameraWorld();camera.columns[3].xyz+=float3{-extent/2,0,-extent/2};
+        auto camera=jeepWorld?jeepWorld->playerCamera(*physicsPreview):physicsPreview->cameraWorld();
+#if TARGET_OS_IPHONE
+        if([self smoothsFootView]&&!snapshotCamera){
+            const auto stepped=physicsPreview->cameraWorld();camera=viewMatrix4(footView.apply(viewPose([self steppedFootCamera]),jeepWorld->stepPart()));
+            handsToView=bf::originalMatrixMultiply(bf::originalRigidInverse(stepped),camera); // the hands and weapon follow the view
+        }
+#endif
+        camera.columns[3].xyz+=float3{-extent/2,0,-extent/2};
         eye=camera.columns[3].xyz;target=eye+camera.columns[2].xyz;
         view=bf::originalRigidInverse(camera);
     }
@@ -4063,7 +4235,18 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     [enc setRenderPipelineState:skyPipeline];[enc setDepthStencilState:skyDepthState];
     [enc setVertexBytes:&skyMvp length:sizeof(skyMvp) atIndex:1];
     for(auto& batch:skyBatches){[enc setVertexBuffer:batch.vertices offset:0 atIndex:0];[enc setFragmentTexture:batch.texture atIndex:0];[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:batch.count indexType:MTLIndexTypeUInt32 indexBuffer:batch.indices indexBufferOffset:0];}
+#if TARGET_OS_IPHONE
+    const bool shaded=shadowMapReady&&gameplay&&!directionalMeshLighting&&!terrain.landscape;const bool casting=openbf42Shadows()&&gameplay;
+    shadowEye=eye;shadowCasters.clear();
+    if(shaded){
+        const ShadowView shadowView{bf::screenToShadow(shadowMatrix,eye,projection,view),
+            {1/width,1/height,bf::shadowStrength(standardMeshLighting.globalAmbient+standardMeshLighting.ambient,standardMeshLighting.diffuse),0}};
+        [enc setFragmentBytes:&shadowView length:sizeof(shadowView) atIndex:12];[enc setFragmentTexture:shadowMap atIndex:4];
+    }
+    [enc setRenderPipelineState:shaded?terrainShadowPipeline:pipeline];[enc setDepthStencilState:depthState];
+#else
     [enc setRenderPipelineState:pipeline];[enc setDepthStencilState:depthState];
+#endif
     [enc setVertexBytes:&mvp length:sizeof(mvp) atIndex:1];
     [enc setFragmentTexture:detailTexture atIndex:1];
     [enc setFragmentTexture:terrainTexture atIndex:0];
@@ -4121,10 +4304,17 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         [enc setFrontFacingWinding:MTLWindingClockwise];
         [enc setCullMode:batch.twoSided?MTLCullModeNone:MTLCullModeBack];
         [enc setDepthStencilState:batch.depthWrite?depthState:transparentDepthState];
-        [enc setRenderPipelineState:directionalMeshLighting?meshLandscapePipeline:batch.transparent?vehicleTransparentPipeline:batch.alphaTest?meshParticleOpaquePipeline:solidSceneryPipeline];
+#if TARGET_OS_IPHONE
+        const bool baked=(objectLightmaps||shaded)&&!batch.transparent;const auto bakedPipeline=shaded?lightmapShadowPipeline:lightmapPipeline;
+        const id<MTLTexture> bakedLayers=objectLightmaps?:emptyLayers,bakedPalette=lightmapPalette?:whiteTexture;
+#else
+        const bool baked=false;const id<MTLRenderPipelineState> bakedPipeline=nil;const id<MTLTexture> bakedLayers=nil,bakedPalette=nil;
+#endif
+        [enc setRenderPipelineState:baked?bakedPipeline:directionalMeshLighting?meshLandscapePipeline:batch.transparent?vehicleTransparentPipeline:batch.alphaTest?meshParticleOpaquePipeline:solidSceneryPipeline];
         if(directionalMeshLighting)[enc setFragmentTexture:whiteTexture atIndex:1];
+        if(baked){[enc setFragmentTexture:bakedLayers atIndex:2];[enc setFragmentTexture:bakedPalette atIndex:3];}
         const float opacity=1;[enc setFragmentBytes:&opacity length:sizeof(opacity) atIndex:2];
-        const float reference=directionalMeshLighting&&!batch.alphaTest?-1.f:batch.alphaTestRef;
+        const float reference=(directionalMeshLighting||baked)&&!batch.alphaTest?-1.f:batch.alphaTestRef;
         [enc setFragmentBytes:&reference length:sizeof(reference) atIndex:5];
         [enc setVertexBuffer:batch.vertices offset:0 atIndex:0];[enc setFragmentTexture:batch.texture atIndex:0];
         [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:batch.count indexType:MTLIndexTypeUInt32 indexBuffer:batch.indices indexBufferOffset:0];
@@ -4216,7 +4406,13 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         for(unsigned axis=0;axis<3;++axis)world.columns[axis].xyz*=scale[axis];
         const auto selectedProjection=fov!=-1?bf::metalReversedProjectionMatrix(width/height,fov,.05f,gameplay?fog.viewDistance:30000.f):projection;
         const auto clip=selectedProjection*view*world,modelView=view*world;
+#if TARGET_OS_IPHONE
+        const bool casts=casting&&fov==-1&&!cockpit&&alpha==255&&simd_distance(world.columns[3].xyz,eye)<70;
+#endif
         for(const auto& batch:instanceBatches?*instanceBatches:vehicleBatches.at(mesh)) {
+#if TARGET_OS_IPHONE
+            if(casts&&!batch.transparent&&!batch.particleMesh&&shadowCasters.size()<1200)shadowCasters.push_back({batch.vertices,batch.indices,batch.count,world});
+#endif
             // Posed vertices use independent buffers. Only the original rigid
             // vertex upload is guaranteed to be enclosed by this stored box.
             if(!instanceBatches){
@@ -4279,7 +4475,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         for(size_t p=0;p<draw.parts.size();++p) {
             const auto& part=draw.model->parts[p].definition;
             if(!bf::soldierVisualPartVisible(part,true,physicsPreview->seated(),0))continue;
-            drawVehicle(part.mesh,part.scale,physicsPreview->state().object.worldTransform(),255,
+            drawVehicle(part.mesh,part.scale,bf::originalMatrixMultiply(physicsPreview->state().object.worldTransform(),handsToView),255,
                 &draw.parts[p].batches,draw.model->currentFieldOfView());
         }
         const auto* inventory=jeepWorld->soldierInventory();
@@ -4289,7 +4485,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
                     if(!item->second->nodeVisible(node,physicsPreview->state().object.worldTransform(),cameraWorldPosition,fieldOfView))continue;
                     (void)mesh;const auto& definition=item->second->definition.nodes[node];
                     drawVehicle(definition.mesh,definition.scale,
-                        bf::originalMatrixMultiply(item->second->transforms[node],physicsPreview->state().object.worldTransform()),
+                        bf::originalMatrixMultiply(bf::originalMatrixMultiply(item->second->transforms[node],physicsPreview->state().object.worldTransform()),handsToView),
                         255,nullptr,draw.model->currentFieldOfView());
                 }
     }
@@ -4837,7 +5033,11 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     pass.depthAttachment.clearDepth=bf::metalDepthClearValue;
     if(driveWorld)[frameWorld prepareWorldFrame];
     stage="drawing";
-    auto command=[queue commandBuffer]; auto encoder=[command renderCommandEncoderWithDescriptor:pass];
+    auto command=[queue commandBuffer];
+#if TARGET_OS_IPHONE
+    [self encodeShadowMap:command];if(frontBackdrop)[frontBackdrop encodeShadowMap:command];
+#endif
+    auto encoder=[command renderCommandEncoderWithDescriptor:pass];
     try{
         [self encode:encoder width:view.drawableSize.width height:view.drawableSize.height];
         [self finishMenuFrame];

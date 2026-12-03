@@ -40,6 +40,9 @@ jobs:
           ./build/sound_panning
           clang++ -std=c++17 -Wall -Wextra -Isrc tests/front_device_settings.cpp -o build/front_device_settings
           ./build/front_device_settings
+          for test in online_join view_smoothing object_lightmaps sun_shadow; do
+            clang++ -std=c++17 -Wall -Wextra -Isrc tests/$test.cpp -o build/$test && ./build/$test || exit 1
+          done
       - name: Name the engine cache
         run: echo "ENGINE_KEY=ios-engine-${{ matrix.runner }}-${{ hashFiles('src/**/*.cpp', 'src/**/*.hpp', 'src/**/*.h', 'src/**/*.inc', 'src/native_credentials.mm', 'vendor/**', 'ios/Makefile', 'ios/build_movie.sh', 'tools/front_movie_codec.c') }}" >> "$GITHUB_ENV"
       - uses: actions/cache/restore@v4

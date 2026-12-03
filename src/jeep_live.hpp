@@ -28,6 +28,7 @@
 #include "player_action.hpp"
 #include "vehicle_projectile_world.hpp"
 #include "object_identity_registry.hpp"
+#include <algorithm>
 #include <set>
 namespace bf {
 class AiServerPlacedSpawnWorld;
@@ -222,6 +223,10 @@ public:
     std::function<std::optional<ModItemPlacement>(const std::string& item,const std::string& projectile)> itemDeploy;
     std::function<void(const GameplaySoundEvent&)> weaponSound;
     std::optional<M4> sonarSoundPose(uint64_t owner)const;
+    // How much of the current 1/30 second simulation step has passed, for drawing.
+    float stepPart() const {return float(std::clamp((elapsed-cadence.last())*30,0.,1.));}
+    // Standing on something that moves, such as a ship's deck.
+    bool onMovingVehicle(const SoldierPreview&) const;
     bool driving() const{return driver.has_value()||pilot.has_value()||mounted.has_value();}
     // Called once on the local authority's copy of pilot input before equipment consumes it.
     // Low mask bits correspond to yaw, pitch, roll and throttle in original PlayerInput order.

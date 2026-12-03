@@ -156,6 +156,7 @@
     NSDictionary* saved=[clientPreferences dictionaryForKey:@"OpenBF42DeviceSettings"];
     for(NSString* name in saved)if([saved[name] isKindOfClass:NSNumber.class])frontDevice.set(name.UTF8String,[saved[name] floatValue]);
     frontDevice.set("Options/Video/GraphicsQuality",openbf42GraphicsQuality());
+    frontDevice.set("Options/Video/Lightmaps",openbf42ObjectLightmaps());frontDevice.set("Options/Video/Shadows",openbf42Shadows());
     if(saved){
         frontMusic->setLevels(frontDevice.musicGain(),frontDevice.effectsGain());bf::NativeVehicleAudio::setOutputLevel(frontDevice.worldGain());
     }else frontDevice.startFrom(frontMusic->configuredMusicVolume());
@@ -163,6 +164,7 @@
 - (void)applyDeviceSettings {
     [self musicPlayer].setLevels(frontDevice.musicGain(),frontDevice.effectsGain());
     bf::NativeVehicleAudio::setOutputLevel(frontDevice.worldGain());
+    if(openbf42ObjectLightmaps()!=frontDevice.lightmaps()||openbf42Shadows()!=frontDevice.shadows())openbf42SetLight(frontDevice.lightmaps(),frontDevice.shadows());
     if(openbf42GraphicsQuality()!=frontDevice.graphicsQuality())openbf42SetGraphicsQuality(frontDevice.graphicsQuality());
     if(frontDevice.musicGain()>0&&!frontMusic->playing())[self playFrontMusic:bf::FrontMusicTrack::Menu]; // the profile had music off
     NSMutableDictionary* values=[NSMutableDictionary dictionary];

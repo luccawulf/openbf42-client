@@ -30,7 +30,7 @@ static void collisionTriangles(Mesh& mesh) {
 }
 Mesh decodeStandardMesh(const Bytes& bytes,bool omitInvalidUvTriangles,NonfiniteMeshUv nonfiniteUv) {
     Reader r{bytes};auto version=r.u32();demand(version==9||version==10,"Unsupported StandardMesh version");
-    r.u32();Mesh result;result.bounds.minimum=vec(r);result.bounds.maximum=vec(r);if(version==10)r.skip(1);
+    r.u32();Mesh result;result.bounds.minimum=vec(r);result.bounds.maximum=vec(r);if(version==10)result.objectLightmap=r.u8()!=0;
     auto collisions=r.count(16);
     for(uint32_t i=0;i<collisions;++i) {
         auto size=r.u32();r.need(size);size_t end=r.p+size;
@@ -49,7 +49,9 @@ Mesh decodeStandardMesh(const Bytes& bytes,bool omitInvalidUvTriangles,Nonfinite
                 if(!omitInvalidUvTriangles&&nonfiniteUv==NonfiniteMeshUv::Reject)v.uv[axis]=r.f32();
                 else {uint32_t bits=r.u32();float value;std::memcpy(&value,&bits,4);v.uv[axis]=value;}
             }
-            r.skip(h.stride-32);part.vertices.push_back(v);}
+            // Only lightmapped meshes have the longer vertices.
+            if(h.stride==40)for(unsigned axis=0;axis<2;++axis){uint32_t bits=r.u32();float value;std::memcpy(&value,&bits,4);v.lightmapUv[axis]=std::isfinite(value)?value:0;}
+            part.vertices.push_back(v);}
         std::vector<uint32_t> values;for(uint32_t j=0;j<h.ni;++j){auto ix=r.u16();demand(ix<h.nv,"Render index out of range");values.push_back(ix);}
         if(h.type==4){demand(h.ni%3==0,"Triangle list is incomplete");part.indices=std::move(values);}
         else for(size_t j=2;j<values.size();++j){auto a=values[j-2],b=values[j-1],c=values[j];if(a!=b&&b!=c&&a!=c){if(j&1)std::swap(a,b);part.indices.insert(part.indices.end(),{a,b,c});}}
@@ -288,7 +290,7 @@ Scene Scene::load(Vfs& assets,const std::string& prefix) {
                 }
                 if(scene.meshes.count(meshName)){
                     const V3 scale=placement.hasGeometryScale?placement.scale:g->second.scale;
-                    scene.instances.push_back({meshName,parent*transform(V3{0,0,0},V3{0,0,0},scale),name,bool(object.collisionGroups&4),object.type,objectId,rootId,object.obstacleDamage,objectIndex,scale,false,0,object.collisionGroups,g->second.scale});
+                    scene.instances.push_back({meshName,parent*transform(V3{0,0,0},V3{0,0,0},scale),name,bool(object.collisionGroups&4),object.type,objectId,rootId,object.obstacleDamage,objectIndex,scale,false,0,object.collisionGroups,g->second.scale,g->first});
                 }
             }
         }

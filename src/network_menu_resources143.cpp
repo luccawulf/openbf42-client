@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "network_menu_resources143.hpp"
+#include "network_menu_rules.hpp"
 #include "meme_records.hpp"
 #include "network_menu_update150.hpp"
 #include "game_mods.hpp"
@@ -10,6 +11,7 @@
 #include <sstream>
 #ifdef __APPLE__
 #include <dlfcn.h>
+#include <TargetConditionals.h>
 #endif
 namespace bf::net {
 const std::vector<std::string>& originalMainMenuPictureNames143(){
@@ -437,23 +439,10 @@ OriginalMenuStreamResult143 replayOriginalMenuStartup(uint32_t flags,const Origi
     return std::move(replay.result);
 }
 namespace {
-bool originalLevelMetadataCommand(const std::string& key){
-    // LevelManager's contiguous setters at 0x4c1ff4..0x4c26bc write only
-    // the current level's boolean or string. Menus consume those later.
-    static const std::set<std::string> names{
-        "game.setlocalized","game.setalliedcampaign","game.setalliedhints","game.setalliedobjectives","game.setalliedskirmish",
-        "game.setaxiscampaign","game.setaxishints","game.setaxisobjectives","game.setaxisskirmish",
-        "game.setallieddebriefingmajorvictory","game.setallieddebriefingminorvictory","game.setallieddebriefingmajordefeat",
-        "game.setallieddebriefingminordefeat","game.setaxisdebriefingmajorvictory","game.setaxisdebriefingminorvictory",
-        "game.setaxisdebriefingmajordefeat","game.setaxisdebriefingminordefeat","game.setmultiplayerbriefingobjectives",
-        "game.setloadpicture","game.setserverinfoicon","game.setmapid","game.setbackgroundmusic","game.setmultiplayerbriefingmaptype",
-        "game.setobjectivebriefing","game.setobjectivealliedvictory","game.setobjectiveallieddefeat",
-        "game.setobjectiveaxisvictory","game.setobjectiveaxisdefeat"
-    };
-    return names.count(key)!=0;
-}
 unsigned originalMacProfileQuality(){
-#ifdef __APPLE__
+#if TARGET_OS_IPHONE
+    return profileQuality(0,uint32_t(INT32_MAX)>>20,1); // iOS reports no clock speed, the same as Apple silicon Macs
+#elif defined(__APPLE__)
     // Mac CheckConfig leaves the BSS CPU value at zero when neither clock
     // selector is implemented. Current ARM64 macOS still exports these calls.
     const auto library=dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices",RTLD_LAZY|RTLD_LOCAL);
@@ -467,11 +456,8 @@ unsigned originalMacProfileQuality(){
         clock=gestalt(0x70636c6b,&hz)==0?hz/1000000:0;
     }
     gestalt(0x72616d20,&ram);
-    uint32_t mhz=uint32_t(clock);
-    if(processors()>1)mhz+=mhz>>2;
-    dlclose(library);
-    if((ram>>20)<250||mhz<=1000)return 1;
-    return mhz>=2000?3:2;
+    const auto count=processors();dlclose(library);
+    return profileQuality(uint32_t(clock),uint32_t(ram)>>20,count);
 #else
     return 0;
 #endif
@@ -605,7 +591,7 @@ OriginalMenuStreamResult143 loadOriginalClientMenuResources(uint32_t flags,const
         return pictures.textures().dispatchSettings(command);
     });
     console.relativePaths=true;
-    console.projectCommand=[&](const auto& name){return (cataloguing&&(!originalLevelMetadataCommand(name)||(settings.returningToSkirmish&&name=="game.setserverinfoicon")))||
+    console.projectCommand=[&](const auto& name){return (cataloguing&&(levelMenuCommandNeedsDispatch(name)||(settings.returningToSkirmish&&name=="game.setserverinfoicon")))||
         (settings.returningToSkirmish&&!cataloguing&&skirmishBindings.count(name))||name=="game.setprofile"||name=="game.setdetailtexture"||name=="game.setlightmaps"||
         name.rfind("texturemanager.",0)==0;};
     console.sourceOpened=[&](const std::string& name,const std::string&,bool){

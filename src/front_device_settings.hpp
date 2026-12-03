@@ -18,8 +18,8 @@ class FrontDeviceSettings {
             {"Options/Sound/Quality",{3,1,3,false}},{"Options/Sound/SoundDetail",{3,1,3,false}},
             {"Options/Video/GraphicsQuality",{3,1,3,true}},{"Options/Video/EffectsQuality",{3,1,3,false}},
             {"Options/Video/DetailTexture",{5,1,5,false}},{"Options/Video/Viewdistance",{100,50,100,false}},
-            {"Options/Video/EnvironmentMapping",{1,0,1,false}},{"Options/Video/Lightmaps",{1,0,1,false}},
-            {"Options/Video/Shadows",{1,0,1,false}},{"Options/Video/RenderWhenSpawnMenu",{1,0,1,false}}};
+            {"Options/Video/EnvironmentMapping",{1,0,1,false}},{"Options/Video/Lightmaps",{1,0,1,true}},
+            {"Options/Video/Shadows",{1,0,1,true}},{"Options/Video/RenderWhenSpawnMenu",{1,0,1,false}}};
     }
     float at(const char* name)const{return values_.at(name).value;}
 public:
@@ -42,6 +42,8 @@ public:
         set("Options/Sound/MasterVolume",100*mixed);set("Options/Sound/MusicOnOff",music>0);
         set("Options/Sound/MusicVolume",music>0?100*music/mixed:100);
     }
+    bool lightmaps()const{return at("Options/Video/Lightmaps")!=0;}
+    bool shadows()const{return at("Options/Video/Shadows")!=0;}
     int graphicsQuality()const{return int(at("Options/Video/GraphicsQuality"));}
 };
 }

@@ -8,7 +8,7 @@
 #include <map>
 namespace bf {
 using V3=simd::float3;using V2=simd::float2;using M4=simd::float4x4;
-struct MeshVertex {V3 position,normal;V2 uv;V2 spriteOffset={0,0};};
+struct MeshVertex {V3 position,normal;V2 uv;V2 spriteOffset={0,0};V2 lightmapUv={0,0};};
 struct MeshPart {
     std::string material,texture;std::vector<MeshVertex> vertices;std::vector<uint32_t> indices;
     // Authored StandardMesh/Default states. Existing scenery keeps its prior
@@ -33,6 +33,7 @@ struct Mesh {
     std::vector<Triangle> collision; // LOD zero, used by the provisional viewer.
     std::vector<CollisionMeshData> collisionLods; // Serialized order, no LOD selection implied.
     size_t omittedInvalidUvTriangles=0; // Optional partial rendering projection only.
+    bool objectLightmap=false; // Placements of this mesh may have baked light.
 };
 enum class NonfiniteMeshUv { Reject,PreserveOriginal };
 Mesh decodeStandardMesh(const Bytes& bytes,bool omitInvalidUvTriangles=false,
@@ -59,6 +60,7 @@ struct Instance {
     uint64_t poseRevision=0;
     uint32_t collisionGroups=0;
     V3 meshTemplateScale={1,1,1}; // Scale associated with the mesh's file bounds before placement.
+    std::string geometry={}; // The geometry template, which names this placement's lightmap.
 };
 struct Collider {V3 low,high;std::vector<Triangle> triangles;size_t sceneInstance=SIZE_MAX;};
 struct SceneObject {

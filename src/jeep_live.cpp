@@ -688,6 +688,16 @@ void JeepLiveWorld::updatePlayer(SoldierPreview& soldier,bool pollRespawns) {
     if(pollRespawns)updateRespawns(soldier);
     if(deathCamera.active)deathCamera.update(1.f/30,[&](float x,float z){return terrain.facetedCollisionSurfaceAt(x,z).height;});
 }
+bool JeepLiveWorld::onMovingVehicle(const SoldierPreview& soldier) const {
+    const auto& support=soldier.state().support;if(support.terrain||!support.hasContact())return false;
+    const V3 at=soldier.state().object.worldPosition();
+    for(auto* body:bodies){
+        if(body->removed()||simd::length(body->body.linear.velocity)<.2f)continue;
+        auto& root=body->graph.nodes.front()->object;
+        if(simd::length(root.worldPosition()-at)<root.boundingRadius(body->graph.context)+1)return true;
+    }
+    return false;
+}
 M4 JeepLiveWorld::playerCamera(SoldierPreview& soldier) {
     if(deathCamera.active)return deathCamera.transformation(terrain.waterLevel,[&](float x,float z){return terrain.facetedCollisionSurfaceAt(x,z).height;});
     return driving()?cameraWorld():soldier.cameraWorld();
