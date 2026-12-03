@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#import "setup_view.h"
+
+@implementation SetupView {
+    UILabel* statusLabel;
+    UILabel* devicesLabel;
+    NSMutableArray<UIButton*>* buttons; // tagged with their SetupAction
+    UISegmentedControl* graphics;
+    UISegmentedControl* resolutions;
+    UISegmentedControl* speeds;
+    UISegmentedControl* inversion;
+    UISegmentedControl* stats;
+}
+static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alpha:1];}
+
+- (UILabel*)labelWithText:(NSString*)text font:(UIFont*)font color:(UIColor*)color {
+    UILabel* label=[UILabel new];label.text=text;label.font=font;label.textColor=color;label.numberOfLines=0;return label;
+}
+- (UIStackView*)columnWith:(NSArray<UIView*>*)views {
+    UIStackView* column=[[UIStackView alloc] initWithArrangedSubviews:views];
+    column.axis=UILayoutConstraintAxisVertical;column.spacing=10;return column;
+}
+- (UIButton*)buttonWithTitle:(NSString*)title action:(SetupAction)action {
+    const BOOL play=action==SetupActionPlay;
+    UIButtonConfiguration* look=play?[UIButtonConfiguration filledButtonConfiguration]:[UIButtonConfiguration grayButtonConfiguration];
+    look.attributedTitle=[[NSAttributedString alloc] initWithString:title
+        attributes:@{NSFontAttributeName:play?[UIFont boldSystemFontOfSize:24]:[UIFont systemFontOfSize:16 weight:UIFontWeightSemibold]}];
+    look.baseForegroundColor=play?UIColor.blackColor:khaki();if(play)look.baseBackgroundColor=khaki();
+    look.buttonSize=play?UIButtonConfigurationSizeLarge:UIButtonConfigurationSizeMedium;
+    __weak SetupView* weakSelf=self;
+    UIButton* button=[UIButton buttonWithConfiguration:look primaryAction:[UIAction actionWithHandler:^(UIAction* sent){
+        SetupView* view=weakSelf;if(view.chosen)view.chosen(action,[sent.sender isKindOfClass:UIView.class]?sent.sender:view);
+    }]];
+    button.tag=action;[buttons addObject:button];return button;
+}
+- (UISegmentedControl*)choice:(NSArray<NSString*>*)items key:(NSString*)key fallback:(NSInteger)fallback {
+    UISegmentedControl* control=[[UISegmentedControl alloc] initWithItems:items];
+    NSNumber* saved=[NSUserDefaults.standardUserDefaults objectForKey:key];
+    const NSInteger index=[saved isKindOfClass:NSNumber.class]?saved.integerValue:fallback;
+    control.selectedSegmentIndex=index>=0&&index<NSInteger(items.count)?index:fallback;
+    control.accessibilityIdentifier=key;
+    [control addTarget:self action:@selector(save:) forControlEvents:UIControlEventValueChanged];return control;
+}
+- (void)save:(UISegmentedControl*)control {
+    [NSUserDefaults.standardUserDefaults setInteger:control.selectedSegmentIndex forKey:control.accessibilityIdentifier];
+}
+- (UIView*)setting:(NSString*)name control:(UISegmentedControl*)control {
+    control.accessibilityLabel=name;
+    UIStackView* setting=[self columnWith:@[[self labelWithText:name font:[UIFont systemFontOfSize:13 weight:UIFontWeightMedium] color:UIColor.lightGrayColor],control]];
+    setting.spacing=4;return setting;
+}
+- (instancetype)initWithFrame:(CGRect)frame {
+    self=[super initWithFrame:frame];if(!self)return nil;
+    self.overrideUserInterfaceStyle=UIUserInterfaceStyleDark;
+    self.backgroundColor=[UIColor colorWithRed:.07 green:.08 blue:.06 alpha:1];
+    buttons=[NSMutableArray new];
+    statusLabel=[self labelWithText:@"" font:[UIFont systemFontOfSize:15] color:UIColor.whiteColor];
+    devicesLabel=[self labelWithText:@"" font:[UIFont systemFontOfSize:13] color:UIColor.lightGrayColor];
+    graphics=[self choice:@[@"Low",@"High"] key:@"iosGraphics" fallback:1];
+    resolutions=[self choice:@[@"50%",@"75%",@"100%"] key:@"iosResolution" fallback:2];
+    speeds=[self choice:@[@"Slow",@"Normal",@"Fast",@"Fastest"] key:@"iosLookSpeed" fallback:1];
+    inversion=[self choice:@[@"Normal",@"Inverted"] key:@"iosInvertLook" fallback:0];
+    stats=[self choice:@[@"Hide",@"Show"] key:@"iosStats" fallback:0];
+    NSString* version=[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"]?:@"";
+    UIStackView* left=[self columnWith:@[
+        [self labelWithText:@"OpenBF42" font:[UIFont boldSystemFontOfSize:32] color:khaki()],statusLabel,
+        [self buttonWithTitle:@"Play" action:SetupActionPlay],
+        [self buttonWithTitle:@"Add game files or a mod…" action:SetupActionAdd],
+        [self buttonWithTitle:@"Installed mods…" action:SetupActionMods],
+        [self buttonWithTitle:@"Multiplayer CD keys…" action:SetupActionKeys],
+        [self buttonWithTitle:@"Share logs…" action:SetupActionLogs]]];
+    UIStackView* right=[self columnWith:@[
+        [self setting:@"Graphics" control:graphics],[self setting:@"Resolution" control:resolutions],
+        [self setting:@"Controller look speed" control:speeds],[self setting:@"Controller look up and down" control:inversion],
+        [self setting:@"Performance numbers" control:stats],devicesLabel,
+        [self labelWithText:[NSString stringWithFormat:@"Version %@. Unofficial fan project, not affiliated with EA. Uses your own game files.",version]
+            font:[UIFont systemFontOfSize:12] color:UIColor.grayColor]]];
+    UIStackView* columns=[[UIStackView alloc] initWithArrangedSubviews:@[left,right]];
+    columns.distribution=UIStackViewDistributionFillEqually;columns.alignment=UIStackViewAlignmentTop;columns.spacing=32;
+    columns.translatesAutoresizingMaskIntoConstraints=NO;
+    // Small screens scroll; on larger ones the columns sit in the middle.
+    UIScrollView* scroll=[UIScrollView new];scroll.translatesAutoresizingMaskIntoConstraints=NO;scroll.alwaysBounceVertical=NO;
+    UIView* page=[UIView new];page.translatesAutoresizingMaskIntoConstraints=NO;
+    [page addSubview:columns];[scroll addSubview:page];[self addSubview:scroll];
+    UILayoutGuide* safe=self.safeAreaLayoutGuide;
+    NSLayoutConstraint* wide=[columns.widthAnchor constraintEqualToConstant:860];wide.priority=UILayoutPriorityDefaultHigh;
+    [NSLayoutConstraint activateConstraints:@[wide,
+        [scroll.topAnchor constraintEqualToAnchor:safe.topAnchor],[scroll.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor],
+        [scroll.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor],[scroll.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor],
+        [page.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor],[page.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor],
+        [page.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor],[page.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor],
+        [page.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor],
+        [page.heightAnchor constraintGreaterThanOrEqualToAnchor:scroll.frameLayoutGuide.heightAnchor],
+        [columns.centerXAnchor constraintEqualToAnchor:page.centerXAnchor],[columns.centerYAnchor constraintEqualToAnchor:page.centerYAnchor],
+        [columns.topAnchor constraintGreaterThanOrEqualToAnchor:page.topAnchor constant:12],
+        [columns.bottomAnchor constraintLessThanOrEqualToAnchor:page.bottomAnchor constant:-12],
+        [columns.widthAnchor constraintLessThanOrEqualToAnchor:page.widthAnchor constant:-24]]];
+    return self;
+}
+- (void)refreshButtons {
+    for(UIButton* button in buttons)
+        button.enabled=button.tag==SetupActionLogs||(!_busy&&(_canPlay||button.tag!=SetupActionPlay));
+}
+- (void)setCanPlay:(BOOL)canPlay { _canPlay=canPlay;[self refreshButtons]; }
+- (void)setBusy:(BOOL)busy { _busy=busy;[self refreshButtons]; }
+- (NSString*)status { return statusLabel.text; }
+- (void)setStatus:(NSString*)status { statusLabel.text=status; }
+- (NSString*)devices { return devicesLabel.text; }
+- (void)setDevices:(NSString*)devices { devicesLabel.text=devices; }
+- (BOOL)highGraphics { return graphics.selectedSegmentIndex==1; }
+- (BOOL)showStats { return stats.selectedSegmentIndex==1; }
+- (BOOL)invertLook { return inversion.selectedSegmentIndex==1; }
+- (float)resolution { const float choices[]={.5f,.75f,1.f};return choices[resolutions.selectedSegmentIndex]; }
+- (float)lookSpeed { const float choices[]={.6f,1.f,1.5f,2.2f};return choices[speeds.selectedSegmentIndex]; }
+@end

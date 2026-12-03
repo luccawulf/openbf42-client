@@ -15,6 +15,7 @@
 static bf::SystemExactTime clientSystemClock(bf::nativeAiPerformanceCounter());
 #include <mach-o/dyld.h>
 #include "client_data.hpp"
+#include "frame_buffers.hpp"
 #include "setup_bridge.inc"
 #include "retail_ai_curves.hpp"
 #include "ai_infantry_encounter.hpp"
@@ -211,10 +212,14 @@ struct AnimatedBundleDraw {
     uint64_t visualFrame=~uint64_t(0);
     bool active=false;
 };
+// Every frame this client sends to the GPU, whichever Renderer draws it.
+// Never destroyed: the GPU can report a frame while the app is closing.
+static bf::FrameClock& gpuFrameClock=*new bf::FrameClock;
 struct SoldierPartDraw {
     std::vector<DrawBatch> batches;
     std::vector<size_t> parts;
     std::vector<std::vector<Vertex>> vertices;
+    std::vector<bf::FrameRing<id<MTLBuffer>>> buffers;
 };
 struct RemoteSkinDraw {
     SoldierPartDraw draw;
@@ -3417,6 +3422,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     [self updateSoldierBuffers:draw mesh:mesh textureOffsetU:0];
 }
 - (void)updateSoldierBuffers:(SoldierPartDraw&)draw mesh:(const bf::Mesh&)mesh textureOffsetU:(float)offset {
+    if(draw.buffers.size()!=draw.parts.size())draw.buffers.resize(draw.parts.size());
     for(size_t b=0;b<draw.parts.size();++b) {
         const auto& part=mesh.parts[draw.parts[b]];auto& data=draw.vertices[b];
         bf::demand(data.size()==part.vertices.size(),"Soldier mesh topology changed during animation");
@@ -3424,8 +3430,10 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
             data[v].position.xyz=part.vertices[v].position;
             data[v].uv.x=part.vertices[v].uv.x-offset;
         }
-        auto buffer=[device newBufferWithBytes:data.data() length:data.size()*sizeof(Vertex) options:MTLResourceStorageModeShared];
-        bf::demand(buffer!=nil,"Cannot allocate animated soldier vertices");draw.batches[b].vertices=buffer;
+        const size_t length=data.size()*sizeof(Vertex);
+        auto buffer=draw.buffers[b].next(gpuFrameClock,[&]{return [device newBufferWithLength:length options:MTLResourceStorageModeShared];});
+        bf::demand(buffer!=nil,"Cannot allocate animated soldier vertices");
+        std::memcpy([buffer contents],data.data(),length);draw.batches[b].vertices=buffer;
     }
 }
 #include "viewer_infantry_encounter.inc"
@@ -4836,6 +4844,8 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
 #if TARGET_OS_IPHONE
     [command addCompletedHandler:^(id<MTLCommandBuffer> done){openbf42GpuFrame(done.GPUEndTime-done.GPUStartTime);}];
 #endif
+    const uint64_t submitted=gpuFrameClock.submit();
+    [command addCompletedHandler:^(id<MTLCommandBuffer> done){(void)done;gpuFrameClock.finish(submitted);}];
     [command commit];
     stage="frame completion";
     if(driveWorld)[frameWorld finishWorldFrame];
@@ -5070,6 +5080,16 @@ struct FrontRemoteLoadResult {
 static NSURL* onlineMovementDirectory();
 #if !TARGET_OS_IPHONE
 #include "../tools/viewer_neo_lock190.inc"
+#endif
+// Where the CD keys are kept, in words the player can act on.
+#if TARGET_OS_IPHONE
+static constexpr const char* cdKeyPlace="Keys are saved only on this device and used automatically.";
+static constexpr const char* cdKeySaveProblem="The CD keys could not be saved or read. Enter them again with Multiplayer CD keys on the first screen of the app.";
+static constexpr const char* cdKeyReadProblem="The saved CD keys could not be read. Enter them again with Multiplayer CD keys on the first screen of the app.";
+#else
+static constexpr const char* cdKeyPlace="Keys are saved in ~/Library/Application Support/OpenBF42/cdkeys.txt and used automatically.";
+static constexpr const char* cdKeySaveProblem="The local CD-key file could not be saved or read. Check ~/Library/Application Support/OpenBF42/cdkeys.txt and try again.";
+static constexpr const char* cdKeyReadProblem="The saved CD-key file could not be read. Check cdkeys.txt in Library/Application Support/OpenBF42, then try Join again.";
 #endif
 @implementation TerrainView
 #include "client_key_bindings.inc"

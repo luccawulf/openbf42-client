@@ -89,4 +89,30 @@ inline ImportPlan planImport(const std::filesystem::path& picked){
     plan.problem="No Battlefield 1942 or mod was found there. Pick the folder with BF1942.exe and Mods, or a mod folder with init.con.";
     return plan;
 }
+struct InstalledMod {std::string name;uint64_t bytes=0;};
+// Mods the player can remove: everything with an init.con except the game and its expansions.
+inline std::vector<InstalledMod> removableMods(const std::filesystem::path& data){
+    std::vector<InstalledMod> mods;std::error_code error;
+    const auto folder=childNamed(data,"Mods");if(folder.empty())return mods;
+    for(std::filesystem::directory_iterator it(folder,error),end;!error&&it!=end;it.increment(error)){
+        InstalledMod mod;mod.name=it->path().filename().string();const auto name=lowered(mod.name);
+        if(name=="bf1942"||name=="xpack1"||name=="xpack2"||childNamed(it->path(),"init.con").empty())continue;
+        std::error_code unread;
+        for(std::filesystem::recursive_directory_iterator file(it->path(),unread),last;!unread&&file!=last;file.increment(unread)){
+            std::error_code ignored;
+            if(file->is_regular_file(ignored))if(const auto size=file->file_size(ignored);!ignored)mod.bytes+=size;
+        }
+        mods.push_back(mod);
+    }
+    std::sort(mods.begin(),mods.end(),[](const auto& a,const auto& b){return lowered(a.name)<lowered(b.name);});
+    return mods;
+}
+// Only a name from that list is accepted, so nothing outside Mods can be reached.
+inline bool removeMod(const std::filesystem::path& data,const std::string& name,std::string& problem){
+    const auto mods=removableMods(data);
+    if(std::none_of(mods.begin(),mods.end(),[&](const auto& mod){return mod.name==name;})){problem="That mod is not installed.";return false;}
+    std::error_code error;std::filesystem::remove_all(childNamed(data,"Mods")/name,error);
+    if(error)problem=error.message();
+    return !error;
+}
 }

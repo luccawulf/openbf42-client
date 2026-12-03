@@ -28,7 +28,7 @@ core: $(OUT)/libopenbf42core.a
 adapters: $(ADAPTERS)
 link: $(OUT)/link-check
 ipa: $(OUT)/OpenBF42Test.ipa
-shell: $(OUT)/app.o $(OUT)/desktop_input_reader.o $(OUT)/appkit_shim.o $(OUT)/game_importer.o
+shell: $(OUT)/app.o $(OUT)/desktop_input_reader.o $(OUT)/appkit_shim.o $(OUT)/game_importer.o $(OUT)/setup_view.o
 
 $(OUT):
 	mkdir -p $@
@@ -44,10 +44,10 @@ $(MOVIE): ios/build_movie.sh tools/front_movie_codec.c src/front_movie_codec.h |
 $(OUT)/minilzo.o: vendor/minilzo/minilzo.c | $(OUT)
 	$(CC) $(CPPFLAGS) $(TARGET) -O2 -c $< -o $@
 # app.mm includes src/viewer.mm, so it is compiled as one large unit.
-SHELL_OBJECTS = $(OUT)/app.o $(OUT)/desktop_input_reader.o $(OUT)/appkit_shim.o $(OUT)/game_importer.o
+SHELL_OBJECTS = $(OUT)/app.o $(OUT)/desktop_input_reader.o $(OUT)/appkit_shim.o $(OUT)/game_importer.o $(OUT)/setup_view.o
 $(OUT)/app.o: ios/app.mm src/viewer.mm $(wildcard ios/*.h ios/*.hpp src/*.inc) | $(OUT)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -fobjc-arc -Wno-unused-function -MMD -MP -c $< -o $@
-$(OUT)/desktop_input_reader.o $(OUT)/appkit_shim.o $(OUT)/game_importer.o: $(OUT)/%.o: ios/%.mm $(wildcard ios/*.h ios/*.hpp) | $(OUT)
+$(OUT)/desktop_input_reader.o $(OUT)/appkit_shim.o $(OUT)/game_importer.o $(OUT)/setup_view.o: $(OUT)/%.o: ios/%.mm $(wildcard ios/*.h ios/*.hpp) | $(OUT)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -fobjc-arc -MMD -MP -c $< -o $@
 $(OUT)/libopenbf42core.a: $(CORE)
 	rm -f $@

@@ -78,6 +78,31 @@ static void reusesTheSpellingAlreadyOnTheDevice(){
     CHECK(resolveTarget(root/"Empty","Mods/BF1942/init.con")==root/"Empty"/"Mods"/"BF1942"/"init.con");
 }
 
+static std::set<std::string> names(const std::vector<InstalledMod>& mods){
+    std::set<std::string> result;for(const auto& mod:mods)result.insert(mod.name);return result;
+}
+static void listsModsButNotTheGameItself(){
+    for(const auto* base:{"bf1942","XPack1","xpack2"})put(fs::path("List/Mods")/base/"init.con");
+    put("List/mods.txt");put("List/Mods/notes/readme.txt");
+    put("List/Mods/Zombies/INIT.CON");put("List/Mods/DesertCombat/init.con",10);put("List/Mods/DesertCombat/Archives/objects.rfa",500);
+    const auto mods=removableMods(root/"List");
+    CHECK(names(mods)==(std::set<std::string>{"DesertCombat","Zombies"}));
+    CHECK(mods.front().name=="DesertCombat");CHECK(mods.front().bytes==510);
+    CHECK(removableMods(root/"nothing-here").empty());
+}
+static void removesOnlyTheChosenMod(){
+    put("Gone/Mods/bf1942/init.con");put("Gone/Mods/Keep/init.con");put("Gone/Mods/Drop/init.con");put("Gone/Mods/Drop/Archives/a.rfa");
+    std::string problem;CHECK(removeMod(root/"Gone","Drop",problem));CHECK(problem.empty());
+    CHECK(!fs::exists(root/"Gone/Mods/Drop"));CHECK(fs::exists(root/"Gone/Mods/Keep/init.con"));CHECK(fs::exists(root/"Gone/Mods/bf1942/init.con"));
+}
+static void neverRemovesTheGameOrAnythingElse(){
+    put("Safe/BF1942.exe");put("Safe/Mods/bf1942/init.con");put("Safe/Mods/XPack1/init.con");put("Safe/Mods/notes/readme.txt");put("outside/init.con");
+    for(const auto* name:{"bf1942","BF1942","XPack1","notes","",".","..","../../outside","missing"}){
+        std::string problem;CHECK(!removeMod(root/"Safe",name,problem));CHECK(!problem.empty());
+    }
+    for(const auto* file:{"Safe/BF1942.exe","Safe/Mods/bf1942/init.con","Safe/Mods/XPack1/init.con","Safe/Mods/notes/readme.txt","outside/init.con"})CHECK(fs::exists(root/file));
+}
+
 int main(){
     root=fs::temp_directory_path()/("openbf42-import-"+std::to_string(std::rand())+"-"+std::to_string(size_t(&root)));
     fs::remove_all(root);fs::create_directories(root);
@@ -91,6 +116,9 @@ int main(){
     RUN(refusesUnrelatedFolders);
     RUN(theBaseGameFolderAloneIsNotAMod);
     RUN(reusesTheSpellingAlreadyOnTheDevice);
+    RUN(listsModsButNotTheGameItself);
+    RUN(removesOnlyTheChosenMod);
+    RUN(neverRemovesTheGameOrAnythingElse);
     fs::remove_all(root);
-    std::cout<<"9 import tests passed\n";
+    std::cout<<"12 import tests passed\n";
 }

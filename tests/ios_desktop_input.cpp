@@ -145,6 +145,35 @@ static void smallLookStepsAddUpOnline(){
     CHECK(x==3||x==2);CHECK(y==-2);
 }
 
+static void thePointerStaysInsideTheView(){ // a point on the far edge counts as outside, which hid the pointer
+    auto p=insideView({-5,900},800,600);CHECK(p.x==0);CHECK(p.y<600&&p.y>=599);
+    p=insideView({5000,-3},800,600);CHECK(p.x<800&&p.x>=799);CHECK(p.y>=0&&p.y<=1);
+    p=insideView({400,300},800,600);CHECK(p.x==400&&p.y==300);
+}
+static void controllerLookFollowsSpeedAndInversion(){
+    auto p=padLook(1,1,.1,1,false);CHECK(std::fabs(p.x-90)<1e-3);CHECK(std::fabs(p.y+70)<1e-3); // stick up looks up
+    p=padLook(.5f,-.5f,.1,1,false);CHECK(std::fabs(p.x-22.5)<1e-3);CHECK(std::fabs(p.y-17.5)<1e-3); // gentle near the centre
+    p=padLook(1,1,.1,2,true);CHECK(std::fabs(p.x-180)<1e-3);CHECK(std::fabs(p.y-140)<1e-3);
+}
+static void aHeldEditingKeyRepeatsAfterAPause(){
+    KeyRepeat keys;keys.press(0x2A,10);
+    CHECK(!keys.due(10.3));CHECK(keys.due(10.5)==0x2A);CHECK(!keys.due(10.51));CHECK(keys.due(10.6)==0x2A);
+    keys.release(0x2A);CHECK(!keys.due(20));
+}
+static void onlyEditingKeysRepeat(){
+    KeyRepeat keys;keys.press(0x04,10);CHECK(!keys.due(20)); // A
+    for(const long usage:{0x2A,0x4C,0x4F,0x50}){keys.press(usage,10);CHECK(keys.due(20)==usage);keys.clear();CHECK(!keys.due(30));}
+}
+static void theLatestHeldKeyRepeats(){
+    KeyRepeat keys;keys.press(0x2A,10);keys.press(0x50,11);keys.release(0x2A);CHECK(keys.due(12)==0x50);
+    keys.press(0x04,12);CHECK(!keys.due(20)); // typing a letter stops the repeat
+}
+
+static void thePictureLiftsOnlyWhenTheKeyboardCoversTheBox(){ // 400 high, the keyboard hides the lowest 200
+    CHECK(liftForKeyboard(50,400,200)==0);CHECK(liftForKeyboard(300,400,0)==0);
+    CHECK(liftForKeyboard(190,400,200)==50);CHECK(liftForKeyboard(395,400,200)==200); // never past the bottom edge
+}
+
 int main(){
 #define RUN(test) current=#test;test()
     RUN(clearReleasesButtonsAndDropsPendingMovement);
@@ -168,5 +197,11 @@ int main(){
     RUN(addsUpSmallMouseMovement);
     RUN(turnsWheelFractionsIntoWholeNotches);
     RUN(doesNotMissAQuickClick);
-    std::cout<<"21 input tests passed"<<std::endl;
+    RUN(thePointerStaysInsideTheView);
+    RUN(controllerLookFollowsSpeedAndInversion);
+    RUN(aHeldEditingKeyRepeatsAfterAPause);
+    RUN(onlyEditingKeysRepeat);
+    RUN(theLatestHeldKeyRepeats);
+    RUN(thePictureLiftsOnlyWhenTheKeyboardCoversTheBox);
+    std::cout<<"27 input tests passed"<<std::endl;
 }
