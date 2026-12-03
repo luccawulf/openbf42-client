@@ -4526,7 +4526,20 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
             if(jeepWorld->firstPersonVehicleCamera()){ // the view can turn against the hull: it has its own smoothing
                 const auto shown=viewMatrix4(seatView.apply(viewPose(camera),jeepWorld->stepPart()));
                 handsToView=bf::originalMatrixMultiply(bf::originalRigidInverse(camera),shown);camera=shown;seatSmoothed=true;
-            }else camera=bf::originalMatrixMultiply(camera,vehicleToView); // a chase view follows the vehicle
+            }else if(jeepWorld->vehicleCameraMode()==bf::VehicleCameraMode::Flyby){
+                // The flyby camera stands in the world and only aims at the vehicle: it keeps its place and aims at the vehicle as shown.
+                const float3 from=camera.columns[3].xyz,target=jeepWorld->cameraObjectWorld().columns[3].xyz;
+                const float3 shown=(vehicleToView*float4{target.x,target.y,target.z,1}).xyz;
+                if(simd_length(target-from)>.1f&&simd_length(shown-from)>.1f){
+                    const float3 a=simd_normalize(target-from),b=simd_normalize(shown-from);
+                    const auto turn=bf::turnBetween({a.x,a.y,a.z},{b.x,b.y,b.z});
+                    for(int c=0;c<3;++c){
+                        const float3 column=camera.columns[c].xyz;
+                        camera.columns[c].xyz=float3{turn[0],turn[1],turn[2]}*column.x+float3{turn[3],turn[4],turn[5]}*column.y+float3{turn[6],turn[7],turn[8]}*column.z;
+                    }
+                }
+            }else if(jeepWorld->vehicleCameraMode()!=bf::VehicleCameraMode::Target)
+                camera=bf::originalMatrixMultiply(camera,vehicleToView); // chase, front and trace views ride with the vehicle
         }
 #endif
         camera.columns[3].xyz+=float3{-extent/2,0,-extent/2};
