@@ -119,12 +119,12 @@ inline float4 waterShade(float3 hue,float3 shallowTint,float3 deepTint,float col
     float3 body=waterBodyColour(hue,shallowTint,deepTint,colorDepth,wet)*(.9f+.2f*patches);
     // The original water ignores the map's light, so only the change across the waves is applied.
     float3 daylight=ambient+light*waterSaturate(sun.y);
-    float level=waterMax(daylight.x*.3f+daylight.y*.59f+daylight.z*.11f,.05f);
-    float3 lit=body*((ambient+light*waterSaturate(dot(normal,sun)))/level);
+    float brightness=waterMax(daylight.x*.3f+daylight.y*.59f+daylight.z*.11f,.05f);
+    float3 lit=body*((ambient+light*waterSaturate(dot(normal,sun)))/brightness);
     // Light that shines through a wave: a lighter, greener glow on the side facing the viewer when the sun is behind it.
     float behind=waterSaturate(-(view.x*sun.x+view.z*sun.z)/waterMax(sqrt(view.x*view.x+view.z*view.z),.001f));
     float crest=waterSaturate(.5f+waterSurfaceHeight(xz,time,wind,footprint,strength)*1.2f);
-    lit=lit+hue*shallowTint*(light/level)*(pow(behind,3.f)*crest*.35f*(1.f-calm));
+    lit=lit+hue*shallowTint*(light/brightness)*(pow(behind,3.f)*crest*.35f*(1.f-calm));
     // The sun's highlight: a sharp core and a softer edge, wider far away.
     float3 halfway=normalize(view+sun); // "half" is a type in Metal
     float nh=waterSaturate(dot(normal,halfway));
@@ -137,7 +137,7 @@ inline float4 waterShade(float3 hue,float3 shallowTint,float3 deepTint,float col
     float caps=waterSaturate((slopeSize-.32f)*6.f)*waterSaturate((pattern-.62f)*5.f)*waterSaturate((wet-3.f)/6.f)*strength*(1.f-calm);
     float foam=waterMax(waterFoam(shore,depth,pattern,time),caps);
     float3 colour=lit+(sky-lit)*fresnel+glint*(highlight<1.4f?highlight:1.4f)*(1.f-foam);
-    colour=colour+((daylight/level)*waterVec3(.84f,.88f,.86f)-colour)*foam;
+    colour=colour+((daylight/brightness)*waterVec3(.84f,.88f,.86f)-colour)*foam;
     // Even clear water shows its colour once it is a little deep; the map's own value takes over beyond.
     float alpha=waterMax(waterMax(waterAlpha(depth,alphaDepth,shallowAlpha),.38f*waterSaturate(wet/.8f)),fresnel*.9f);
     return waterVec4(colour,alpha+(1.f-alpha)*foam*.8f);
