@@ -60,6 +60,24 @@ static void aStandingCameraTurnsToTheShownVehicle(){ // flyby: the camera stays,
     const auto same=turnBetween(from,from);CHECK(near(same[0],1)&&near(same[4],1)&&near(same[8],1)&&near(same[1],0));
     for(int c=0;c<3;++c){float length=0;for(int r=0;r<3;++r)length+=m[c*3+r]*m[c*3+r];CHECK(near(length,1));}
 }
+static ViewPose lookingAt(std::array<float,3> eye,std::array<float,3> target){ // level, no roll
+    float f[3]={target[0]-eye[0],target[1]-eye[1],target[2]-eye[2]};const float l=std::sqrt(f[0]*f[0]+f[1]*f[1]+f[2]*f[2]);for(float& v:f)v/=l;
+    float r[3]={f[2],0,-f[0]};const float rl=std::sqrt(r[0]*r[0]+r[2]*r[2]);r[0]/=rl;r[2]/=rl;
+    const float u[3]={f[1]*r[2]-f[2]*r[1],f[2]*r[0]-f[0]*r[2],f[0]*r[1]-f[1]*r[0]};
+    ViewPose p;p.rotation={r[0],r[1],r[2],u[0],u[1],u[2],f[0],f[1],f[2]};p.position=eye;return p;
+}
+static void aChaseCameraTravelsWithoutTurning(){ // the vehicle is drawn 1 m to the side: the camera follows, still level
+    const auto camera=lookingAt({0,2,-10},{0,0,0});const auto moved=aimAtShown(camera,{0,0,0},{1,0,0},true);
+    CHECK(near(moved.position[0],1));CHECK(near(moved.position[1],2));CHECK(near(moved.position[2],-10));
+    for(int i=0;i<9;++i)CHECK(near(moved.rotation[i],camera.rotation[i]));
+}
+static void aStandingCameraOnlyAims(){
+    const auto camera=lookingAt({0,2,-10},{0,0,0});const auto aimed=aimAtShown(camera,{0,0,0},{1,0,0},false);
+    CHECK(near(aimed.position[0],0));CHECK(near(aimed.position[2],-10));
+    const float fx=aimed.rotation[6],fy=aimed.rotation[7],fz=aimed.rotation[8],l=std::sqrt(1+4+100.f);
+    CHECK(near(fx,1/l));CHECK(near(fy,-2/l));CHECK(near(fz,10/l));
+    CHECK(std::fabs(aimed.rotation[1])<.02f); // its right side stays almost level: no roll from the vehicle
+}
 int main(){
 #define RUN(test) current=#test;test()
     RUN(withoutAStepThePoseIsUnchanged);
@@ -72,5 +90,7 @@ int main(){
     RUN(theResultStaysARotation);
     RUN(aFastPlaneIsStillSmoothed);
     RUN(aStandingCameraTurnsToTheShownVehicle);
-    std::cout<<"10 view tests passed"<<std::endl;
+    RUN(aChaseCameraTravelsWithoutTurning);
+    RUN(aStandingCameraOnlyAims);
+    std::cout<<"12 view tests passed"<<std::endl;
 }

@@ -8,10 +8,11 @@
 #include <iostream>
 
 namespace water {
-using simd::float2;using simd::float3;using simd::normalize;
-using std::sin;using std::cos;using std::sqrt;
+using simd::float2;using simd::float3;using simd::float4;using simd::normalize;using simd::dot;
+using std::sin;using std::cos;using std::sqrt;using std::floor;using std::pow;
 inline float2 waterVec2(float x,float y){float2 v;v.x=x;v.y=y;return v;}
 inline float3 waterVec3(float x,float y,float z){float3 v;v.x=x;v.y=y;v.z=z;return v;}
+inline float4 waterVec4(float3 c,float w){float4 v;v.x=c.x;v.y=c.y;v.z=c.z;v.w=w;return v;}
 #define OPENBF42_ENHANCED_WATER(...) __VA_ARGS__
 #include "enhanced_water.inc"
 #undef OPENBF42_ENHANCED_WATER
@@ -21,6 +22,7 @@ static const char* current="";
 #define CHECK(x) do{if(!(x)){std::cerr<<"FAILED "<<current<<": " #x " (line "<<__LINE__<<")\n";std::exit(1);}}while(0)
 static bool near(float a,float b,float by=1e-3f){return std::fabs(a-b)<by;}
 static const float2 wind=waterVec2(.6f,.8f);
+static float luma(float3 c){return c.x*.3f+c.y*.59f+c.z*.11f;}
 
 static void theNormalIsAUnitVectorPointingUp(){
     for(int i=0;i<50;++i){
@@ -61,9 +63,53 @@ static void theSkyIsItsPicturesAverageColour(){ // what the water reflects overh
     const auto c=bf::averageColour(sky);CHECK(near(c.x,.5f,.01f));CHECK(near(c.y,0));CHECK(near(c.z,.5f,.01f));
     CHECK(bf::averageColour(bf::Image{}).x==0);
 }
+static void theHueIsTheTexturesColourMadeRicher(){ // same brightness, stronger colour
+    const auto grey=waterVec3(.55f,.58f,.58f),teal=waterVec3(.52f,.59f,.58f);
+    const auto hue=bf::waterHue(grey,teal);const auto plain=grey*teal;
+    CHECK(near(luma(hue),luma(plain),.01f));CHECK(hue.y-hue.x>plain.y-plain.x);CHECK(hue.x>=0&&hue.y>=0&&hue.z>=0);
+    const auto flat=bf::waterHue(waterVec3(.5f,.5f,.5f),waterVec3(.5f,.5f,.5f));CHECK(near(flat.x,.25f)&&near(flat.y,.25f)); // grey stays grey
+}
 static void theWavesRunWithTheMapsWater(){
     const auto w=bf::waterWind(waterVec2(3,4));CHECK(near(w.x,.6f));CHECK(near(w.y,.8f));
     const auto still=bf::waterWind(waterVec2(0,0));CHECK(near(still.x*still.x+still.y*still.y,1)); // no direction: a fixed one
+}
+static void noiseIsSmoothAndItsSlopeIsRight(){ // the ripples and patches that replace the map's texture
+    for(int i=0;i<200;++i){
+        const auto p=waterVec2(i*.37f-20,i*.91f+5);const auto n=waterNoise(p);CHECK(n.x>=0&&n.x<=1);
+        CHECK(std::fabs(waterNoise(waterVec2(p.x+1e-3f,p.y)).x-n.x)<5e-3f); // no jumps
+        const float e=1e-3f;
+        CHECK(near(n.y,(waterNoise(waterVec2(p.x+e,p.y)).x-waterNoise(waterVec2(p.x-e,p.y)).x)/(2*e),2e-2f));
+        CHECK(near(n.z,(waterNoise(waterVec2(p.x,p.y+e)).x-waterNoise(waterVec2(p.x,p.y-e)).x)/(2*e),2e-2f));
+    }
+    float low=1,high=0;for(int i=0;i<400;++i){const float h=waterHash(float(i%20),float(i/20));low=std::min(low,h);high=std::max(high,h);CHECK(h>=0&&h<1);}
+    CHECK(low<.1f&&high>.9f); // spread over the range
+}
+static void eachMapKeepsItsPalette(){ // hue from its textures, tint from its shallow and deep colours
+    const auto hue=waterVec3(.29f,.34f,.32f),shallow=waterVec3(.95f,1,.85f),deep=waterVec3(.5f,.5f,.5f);
+    const auto top=waterBodyColour(hue,shallow,deep,6,0);CHECK(near(top.x/top.z,(.29f*.95f)/(.32f*.85f))); // same colour,
+    CHECK(luma(top)>1.4f*luma(hue*shallow)); // but brighter: sunlight scattered back up from shallow water
+    const auto mid=waterBodyColour(hue,shallow,deep,6,6);CHECK(near(mid.y,.34f*.5f));
+    const auto bottom=waterBodyColour(hue,shallow,deep,6,60);CHECK(luma(bottom)<luma(mid));CHECK(bottom.x>=0&&bottom.y>=0&&bottom.z>=0);
+}
+static void seeThroughAsTheMapSays(){ // the original's depth alpha, per pixel
+    CHECK(waterAlpha(-1,3,.1f)==.1f);CHECK(waterAlpha(1.5f,3,.1f)==.5f);CHECK(waterAlpha(9,3,.1f)==1);
+    CHECK(waterAlpha(.2f,0,.5f)==1);CHECK(waterAlpha(0,0,.5f)==0);
+}
+static void shadingStaysInRange(){
+    const auto hue=waterVec3(.29f,.34f,.32f),tint=waterVec3(.9f,.9f,.9f),sun=normalize(waterVec3(.3f,.7f,.5f));
+    for(int i=0;i<300;++i){
+        const auto view=normalize(waterVec3(std::sin(i*.1f),.05f+(i%10)*.1f,std::cos(i*.1f)));
+        const auto c=waterShade(hue,tint,tint,5,1.5f,.2f,(i%40)*.5f-2,(i%33)*1.f,waterVec2(i*3.1f,i*1.7f),view,.002f+(i%7)*.3f,i*.2f,
+            waterVec2(.6f,.8f),1,sun,waterVec3(1,1,.9f),waterVec3(.8f,.8f,.75f),waterVec3(.4f,.4f,.45f),waterVec3(.7f,.75f,.8f),waterVec3(.4f,.55f,.75f));
+        CHECK(std::isfinite(c.x)&&std::isfinite(c.y)&&std::isfinite(c.z)&&std::isfinite(c.w));
+        CHECK(c.x>=0&&c.y>=0&&c.z>=0&&c.w>=0&&c.w<=1);
+    }
+    const auto down=waterShade(hue,tint,tint,5,1.5f,.2f,.1f,20,waterVec2(3,4),waterVec3(0,1,0),.01f,0,waterVec2(.6f,.8f),1,sun,
+        waterVec3(1,1,1),waterVec3(.8f,.8f,.8f),waterVec3(.4f,.4f,.4f),waterVec3(.7f,.7f,.7f),waterVec3(.5f,.6f,.8f));
+    CHECK(down.w<.5f); // looking down into shallow water away from the surf, the sand shows through
+    const auto clear=waterShade(hue,tint,tint,5,3,.2f,1,20,waterVec2(3,4),waterVec3(0,1,0),.01f,0,waterVec2(.6f,.8f),1,sun,
+        waterVec3(1,1,1),waterVec3(.8f,.8f,.8f),waterVec3(.4f,.4f,.4f),waterVec3(.7f,.7f,.7f),waterVec3(.5f,.6f,.8f));
+    CHECK(clear.w>.3f); // a metre deep, even on a map whose water stays clear to 3 m, the water's colour shows
 }
 int main(){
 #define RUN(test) current=#test;test()
@@ -75,5 +121,10 @@ int main(){
     RUN(foamOnlyAtTheShore);
     RUN(theSkyIsItsPicturesAverageColour);
     RUN(theWavesRunWithTheMapsWater);
-    std::cout<<"8 water tests passed"<<std::endl;
+    RUN(theHueIsTheTexturesColourMadeRicher);
+    RUN(noiseIsSmoothAndItsSlopeIsRight);
+    RUN(eachMapKeepsItsPalette);
+    RUN(seeThroughAsTheMapSays);
+    RUN(shadingStaysInRange);
+    std::cout<<"13 water tests passed"<<std::endl;
 }
