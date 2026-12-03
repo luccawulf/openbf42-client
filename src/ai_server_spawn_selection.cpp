@@ -698,7 +698,8 @@ std::function<void()> AiServerPlacedSpawnWorld::prepareLivingExit(PlayerConstruc
     auto& actor=*owner->soldier();
     auto& previousPCO=graph.nodes.at(station.position.owner)->object;
     demand(old.previous==&actor.state().object,"Vehicle exit requires the original soldier as previous PCO");
-    return [&,owner,station,pose,fake]{
+    const auto imported=vehicle.physical?vehicle.physical->eagleExitPose(station.position.owner):std::nullopt;
+    return [&,owner,station,pose=imported.value_or(pose),fake]{
         graph.assignControlledPhysics(station.position.owner,false);
         demand(impl_->setControlled(vehicle,player,*old.previous,0,controls),"Failed to restore controlled soldier on exit");
         actor.detachVehicleSeat(pose,actor.state().physics.velocity);

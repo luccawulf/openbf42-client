@@ -37,11 +37,29 @@ struct AiPlaneFlightFrame {
     bool airEquipment=true; // Current Information type bit 4, checked by the bot airborne event.
     float turnRadius=0; // Authored Mobile +0xc; used by the bombing escape plan.
 };
+// Optional local-mod input to the hosted pilot. This belongs to the AI plan,
+// before the same pilot controls and rotor simulation used by human players.
+struct AiPilotRoute {
+    const AiPlaneFlightFrame& frame;
+    V3 destination; // World waypoint for travel, relative firing vector for aim.
+    float heightAboveSurface;
+    bool airborne;
+    const AiPilotGround& terrain;
+    bool aiming=false;
+};
+struct AiPilotRouteInput {
+    float throttle=0,pitch=0,roll=0,yaw=0;
+    bool airborne=false;
+    std::optional<V3> waypoint;
+};
+using AiPilotRouteHandler=std::function<std::optional<AiPilotRouteInput>(const AiPilotRoute&)>;
 struct AiPlaneMotionServices {
     std::function<std::optional<AiPlaneFlightFrame>()> current;
     AiPilotGround terrain;
     bool* airborne=nullptr;
     std::function<double()> timeIncrease={};
+    AiPilotRouteHandler route;
+    bool applyRoute(const AiPlaneFlightFrame&,V3& destination,AiPlayerInput&,bool aiming=false)const;
 };
 uint64_t originalAiPlaneFlightControls(const AiPlaneFlightFrame&);
 uint64_t originalAiPlaneAimControls(const AiPlaneFlightFrame&);

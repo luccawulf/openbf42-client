@@ -63,9 +63,12 @@ bool AiPlaneObjectPlan::executeEntry(AiPlanContext& c,AiPlanFlow& flow){
     }
     if(mobile_){demand(t->mobile.has_value(),"Aircraft approach target lost its construction-time Mobile");point_=read(t->mobile->positionEstimate);}
     else point_=position(*t);
-    const auto goal=originalAiPilotWaypoint(own->pose,own->velocity,own->speed,own->maxSpeed,point_,clearance,
-        *motion_.airborne,motion_.terrain,own->airEquipment);
-    originalAiPlaneWaypointControls(goal,own->pose,own->angularVelocity,own->base,own->flight,c.input,throttle);
+    V3 destination=point_;
+    if(!motion_.applyRoute(*own,destination,c.input)){
+        const auto goal=originalAiPilotWaypoint(own->pose,own->velocity,own->speed,own->maxSpeed,destination,clearance,
+            *motion_.airborne,motion_.terrain,own->airEquipment);
+        originalAiPlaneWaypointControls(goal,own->pose,own->angularVelocity,own->base,own->flight,c.input,throttle);
+    }
     previousPose=own->pose;flow.proceed=true;return true;
 }
 AiPlaneAimPlan::AiPlaneAimPlan(AiAimServices services,AiPlaneMotionServices motion,uint32_t h,V3 off,
@@ -118,6 +121,7 @@ bool AiPlaneAimPlan::executeEntry(AiPlanContext& c,AiPlanFlow& flow){
     if(!air)definition.exitVelocity+=own->speed;
     bool steeringValid=sample(direction,weapon->transformation,weapon->firearm.aiProjectileOrigin(),
         air?own->velocity:V3{},definition,air?.5f:.75f,air&&definition.indirect);
+    V3 helicopterAim=direction;
     if(steeringValid){
         ballistic=direction;
         if(!air&&definition.indirect){direction.y=0;const float n=length(direction);if(n>=.001f)direction*=1.f/n;else steeringValid=false;}
@@ -126,12 +130,16 @@ bool AiPlaneAimPlan::executeEntry(AiPlanContext& c,AiPlanFlow& flow){
         t=read(services_.resolve,target);if(!t){flow={false,true};return true;}
         direction=position(*t)-own->pose.columns[3].xyz;
         if(!air)direction.y=0;
+        helicopterAim=direction;
         const float n=length(direction);if(n>1){direction*=1.f/n;steeringValid=true;}
     }
     if(!steeringValid)direction=unit(V3{own->pose.columns[2].x,0,own->pose.columns[2].z});
-    const auto goal=originalAiPilotAim(own->pose,own->velocity,own->speed,own->maxSpeed,direction,clearance,
+    if(steeringValid&&!air&&definition.indirect)helicopterAim.y=0;
+    if(!steeringValid||!motion_.applyRoute(*own,helicopterAim,c.input,true)){
+        const auto goal=originalAiPilotAim(own->pose,own->velocity,own->speed,own->maxSpeed,direction,clearance,
         *motion_.airborne,motion_.terrain,own->airEquipment);
-    originalAiPlaneWaypointControls(goal,own->pose,own->angularVelocity,own->base,own->flight,c.input,throttle,true);
+        originalAiPlaneWaypointControls(goal,own->pose,own->angularVelocity,own->base,own->flight,c.input,throttle,true);
+    }
     if(!valid_)errors={pi,pi};
     else {
         errors.pitch=float(std::acos(double(std::clamp(dot(weapon->transformation.columns[1].xyz,ballistic),-1.f,1.f))))-halfPi;

@@ -139,6 +139,10 @@ void WillyGroundPhysics::collidePlayerOwner(size_t owner){
     for(auto index:graph.playerCollisionOrder(owner)){gather(index);solve(index);}
 }
 void WillyGroundPhysics::finishFrame(){body.linear.position=graph.nodes.front()->object.worldPosition();++frames;}
+bool WillyGroundPhysics::braking() const{
+    for(const auto& entry:carEngines)if(entry.second.braking)return true;
+    return false;
+}
 VehicleEngineState WillyGroundPhysics::engineState(size_t node) const {
     if(auto i=carEngines.find(node);i!=carEngines.end())return {i->second.running,i->second.rpm};
     if(auto i=waterEngines.find(node);i!=waterEngines.end())return {i->second.state.running,i->second.state.rpm};

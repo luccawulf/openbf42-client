@@ -238,7 +238,8 @@ public:
         for(int slot:{armament.activeWeapon(self.handle()),selected}){
             if(slot<0)continue;
             auto weapon=armament.weapon(self.handle(),slot);
-            if(weapon&&!weapon->definition().indirect)return "MedicAssist requires distant target virtual-hit simulation";
+            if(weapon&&!weapon->definition().indirect&&(!s.supportsVirtualWeapon||!s.supportsVirtualWeapon(*weapon)))
+                return "MedicAssist requires distant target virtual-hit simulation";
         }
         return nullptr;
     }

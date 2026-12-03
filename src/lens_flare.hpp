@@ -41,6 +41,7 @@ struct LensFlareScene {
 };
 AiStartupCommandResult applyLensFlareProperty(LensFlareDefinition&,const AiStartupCommand&,
     const std::function<std::string(const std::string&)>& loadTexture);
+using SkyCommandObserver=std::function<void(const AiStartupCommand&,const LensFlareDefinition*)>;
 LensFlareScene readLensFlareScene(const AiStartupConsole::Reader&,const std::string& entry,
-    const std::function<std::string(const std::string&)>& loadTexture);
+    const std::function<std::string(const std::string&)>& loadTexture,const SkyCommandObserver& observe={});
 }

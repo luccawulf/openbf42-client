@@ -39,7 +39,7 @@ AiServerSoldiers::AiServerSoldiers(Vfs& assets,const Terrain& terrain,const Sold
             SoldierPlayerOwners& players,ObjectIdentityRegistry& ids,AiKitRegistry& aiKits,
             AiLiveInformationWorld& live,const AiPathfindingSetup& path,ParticleRandom& random,
             const std::function<uint32_t()>& word,AiServerSoldierWorldSources services,const VehicleModels* placedModels)
-        :assets_(assets),players_(players),scene_(Scene::load(assets,terrain.prefix)),
+        :assets_(assets),players_(players),scene_(Scene::load(assets,terrain.prefix,&terrain)),
         contacts_(loadContactMaterials(assets,"bf1942/game/materialmanagerdefine.con")),damage_(DamageMaterials::load(assets)),
         inventory_(SoldierInventoryCatalog::load(assets,spawnKitNames(spawns))),
         weapons_(serverWeapons(assets,inventory_,placedModels,scene_.aiHierarchy)),
@@ -251,12 +251,19 @@ void AiServerSoldiers::bindProjectileEvents(std::vector<AiRegisteredBot*> roster
     };
     // handleProjectileFire's forecast runs even for a null Projectile. Only
     // event_firing and the projectile slot registration require an instance.
-    auto forecast=[this](AiBotMainOwner& bot){
+    auto targetStrength=[this](uint32_t h,const AiLiveInformation* real,ObjectNode& object,AiServerVehiclePositions* station){
+        if(real)return station?station->physical(object).strengthType(h):soldiers.primary().physical(object).strengthType(h);
+        return station?station->knownStrengthType(h):soldiers.knowledge().physical(h).strengthType();
+    };
+    auto forecast=[this,targetStrength](AiBotMainOwner& bot){
         const auto* own=soldiers.information().lookup(bot.currentEquipment);
         if(!own||!(own->flags&16u))return;
         auto* seen=bot.vision.find(bot.firing.target);
         const auto* known=soldiers.knowledge().world().lookup(bot.firing.target);
-        if(!seen||!known||!(known->flags()&1u))return;
+        const auto* real=soldiers.information().lookup(bot.firing.target);
+        if(!seen||(!known&&!real))return;
+        if(!((real?real->flags:known->flags())&1u))return;
+        auto& target=real?*real->object:known->object();
         int index=-1;
         std::shared_ptr<AiFireWeapon> weapon;
         if(auto* station=vehicle(*own->object)){
@@ -269,8 +276,9 @@ void AiServerSoldiers::bindProjectileEvents(std::vector<AiRegisteredBot*> roster
             if(index>=0)weapon=armament.weapon(own->handle,index);
         }
         if(weapon){
-            auto* observed=vehicle(known->object());
-            const int strength=observed?observed->knownStrengthType(bot.firing.target):soldiers.knowledge().physical(bot.firing.target).strengthType();
+            auto* observed=vehicle(target);
+            if(!observed&&!soldiers.primary().identity(target))return;
+            const int strength=targetStrength(bot.firing.target,real,target,observed);
             originalAiForecastProjectile(*seen,unsigned(index),weapon->definition().battleStrength,strength);
         }
     };
@@ -284,34 +292,50 @@ void AiServerSoldiers::bindProjectileEvents(std::vector<AiRegisteredBot*> roster
         }
         observe(AiFireObservation::Shot,shot);
     };
-    soldiers.virtualInfantryShot=[this,roster,&main,uniform=std::move(uniform),notify,forecast](
+    soldiers.virtualInfantryShot=[this,roster,&main,uniform=std::move(uniform),notify,forecast,targetStrength](
             AiBotMainOwner& bot,const AiLiveInformation& own,uint32_t h,AiBotRuntimeEntry& targetBot,unsigned slot,const AiFireWeapon& gun){
         auto* station=vehicle(*own.object);
         auto* known=soldiers.knowledge().world().lookup(h);
-        if(!known||known->observerSide()!=bot.side||known->side()==bot.side||!soldiers.primary().identity(known->object())||
-                known->object().parent||gun.definition().healing)return false;
-        if(station?!station->supportsOrdinaryMountedFire(*own.object):!originalAiHostedPrimaryWeaponSupported(gun.firearm().definition()))return false;
+        const auto* real=soldiers.information().lookup(h);
+        if(!real&&(!known||known->observerSide()!=bot.side))return false;
+        auto& object=real?*real->object:known->object();
+        const auto flags=real?real->flags:known->flags();
+        if(!(flags&1u))return false;
+        auto* targetVehicle=vehicle(object);
+        auto& primary=soldiers.primary();
+        if(!targetVehicle&&(!primary.identity(object)||object.parent))return false;
+        if(station){
+            if(!station->supportsOrdinaryMountedFire(*own.object))return false;
+        }else if(!originalAiHostedVirtualHandWeaponSupported(gun))return false;
         // The map is keyed by the target AIObject. Its slot and original BotMain
         // must agree even if the retained plan's target changed equipment.
         const auto i=std::find_if(roster.begin(),roster.end(),[&](auto* record){return &record->lifecycle().schedule()==&targetBot;});
         demand(i!=roster.end(),"Virtual shot target lost its registered BotMain");
         auto& victim=(*i)->bot();
-        auto& physical=soldiers.knowledge().physical(h);
-        auto& primary=soldiers.primary();
         auto* seen=bot.vision.find(h);
-        AiVirtualShotTarget target{known->flags()&8u?&soldiers.knowledge().unit(h).state():nullptr,
-            physical.strengthType(),known->types(),victim.id(),[&]{return physical.maximumHealth();}};
+        const AiInformationUnitState* defence=nullptr;
+        if(flags&8u){
+            if(real)defence=targetVehicle?&targetVehicle->unit(object).information(h):&primary.unit(object).information(h);
+            else defence=targetVehicle?&targetVehicle->knownUnit(h):&soldiers.knowledge().unit(h).state();
+        }
+        const int strength=targetStrength(h,real,object,targetVehicle);
+        AiVirtualShotTarget target{defence,strength,real?real->types:known->types(),victim.id(),[&]{
+            if(real)return targetVehicle?targetVehicle->physical(object).maximumHealth(h):primary.physical(object).maximumHealth(h);
+            return targetVehicle?targetVehicle->knownMaximumHealth(h):soldiers.knowledge().physical(h).maximumHealth();
+        }};
         auto& runtime=main.bots().runtime();
         const int ownStrength=station?station->physical(*own.object).strengthType(own.handle):primary.physical(*own.object).strengthType(own.handle);
         const bool hit=originalAiRegisterVirtualShot(runtime,bot.id(),ownStrength,
             gun.definition(),slot,target,seen,uniform,[&main]{return main.turnSettings().botSkill;});
-        const auto& targetPoint=known->position();const V3 end={targetPoint[0],targetPoint[1],targetPoint[2]};
+        const auto targetPoint=real?real->position():known->position();const V3 end={targetPoint[0],targetPoint[1],targetPoint[2]};
         if(hit){
             const auto pos=own.position();const V3 start={pos[0],pos[1],pos[2]};
             const auto& battle=station?station->unit(*own.object).information(own.handle).battle:primary.unit(*own.object).information(own.handle).battle;
             victim.incomingFire.eventProjectile(originalAiProjectileFireObject(AiFireObservation::DirectHit,start,end,battle,float(time_())),own.handle);
-            const auto point=originalAiVirtualHitPoint(start,end,physical.radius());
-            const auto material=actors.definition(primary.actor(known->object())).material;
+            const float radius=real?(targetVehicle?targetVehicle->physical(object).radius(h):primary.physical(object).radius(h)):
+                (targetVehicle?targetVehicle->knownRadius(h):soldiers.knowledge().physical(h).radius());
+            const auto point=originalAiVirtualHitPoint(start,end,radius);
+            const auto material=targetVehicle?targetVehicle->physicalMaterial(object):actors.definition(primary.actor(object)).material;
             main.effects().enqueue({point.x,point.y,point.z},gun.definition().material,material);
         }else{
             // Retail rotates the XZ direction and chooses the miss radius using
@@ -364,10 +388,10 @@ void AiServerSoldiers::giveVirtualDamage(const AiServerDamageHit& hit,AiServerPl
     // A soldier who entered a PCO after the shot now has that PCO's armor.
     if(auto* v=vehicle(*hit.target)){
         const auto& graph=v->graph();
-        if(auto* body=placed.dynamics(graph))if(auto* armor=body->armorFor(graph.index(*hit.target));armor&&!armor->destroyed){
-            armor->lastHitPlace=place-hit.target->root().worldPosition();
-            armor->damage(hit.amount);
-        }
+        auto& damageWorld=placed.localWorld()?*placed.localWorld():kits_;
+        if(auto* body=placed.dynamics(graph))
+            damageWorld.damageVehicle(*body,graph.index(*hit.target),hit.amount,place,
+                {hit.attackerPlayer,hit.thirdInteger>=0,hit.lastFlag});
     }
 }
 

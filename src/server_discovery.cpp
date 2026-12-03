@@ -7,6 +7,7 @@
 #include <condition_variable>
 #include <cstring>
 #include <fcntl.h>
+#include <future>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -185,6 +186,33 @@ public:
 };
 } // namespace
 
+Endpoint parseMasterAddress(std::string_view address) {
+    const auto colon = address.find(':');
+    auto host = address.substr(0, colon);
+    if (!host.empty() && host.back() == '.') host.remove_suffix(1);
+    bool valid = !host.empty() && host.size() <= 253;
+    size_t label = 0;
+    for (size_t i = 0; valid && i < host.size(); ++i) {
+        const char c = host[i];
+        if (c == '.') {
+            valid = label > 0 && host[i-1] != '-';
+            label = 0;
+        } else {
+            valid = ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                     (c >= '0' && c <= '9') || (c == '-' && label > 0)) && ++label <= 63;
+        }
+    }
+    if (!valid || !label || host.back() == '-') fail("enter an IPv4 address or hostname");
+    std::string normalized(host);
+    for (char& c : normalized) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+    in_addr ip{};
+    if (normalized.find_first_not_of("0123456789.") == std::string::npos &&
+        inet_pton(AF_INET, normalized.c_str(), &ip) != 1) fail("invalid IPv4 address");
+    const uint32_t port = colon == address.npos ? masterServerPort : number(address.substr(colon+1),65535,"master port");
+    if (!port) fail("master port must be between 1 and 65535");
+    return {std::move(normalized),uint16_t(port)};
+}
+
 std::string masterValidation(std::string_view challenge, std::string_view key, unsigned enctype) {
     if (challenge.empty() || challenge.size() > 65 || key.empty() || key.size() > 256 || (enctype != 0 && enctype != 2))
         fail("invalid master challenge parameters");
@@ -272,9 +300,12 @@ std::vector<Endpoint> discoverServers(const Endpoint& master, const DiscoveryOpt
         // GameSpy v1 emits exactly six challenge characters without a delimiter.
         if (greeting.size() >= at + 6) challenge = greeting.substr(at, 6);
     }
-    std::string request = "\\gamename\\" + std::string(gameName) + "\\gamever\\1.61\\enctype\\2\\validate\\" +
-        masterValidation(challenge, gameKey, 2) + "\\final\\\\list\\cmp\\gamename\\" + std::string(gameName) + "\\final\\";
-    sendAll(connection.fd, request, deadline);
+    // The SDK's directory handshake uses GameSpy protocol revision 2.
+    // The subsequent list request is a separate message on the same TCP stream.
+    const auto hello=std::string(R"(\gamename\)")+std::string(gameName)+R"(\gamever\2\location\0\validate\)"+
+        masterValidation(challenge,gameKey,2)+R"(\enctype\2\final\\queryid\1.1\)";
+    sendAll(connection.fd,hello,deadline);
+    sendAll(connection.fd,std::string(R"(\list\cmp\gamename\)")+std::string(gameName)+R"(\final\)",deadline);
     std::string headerBytes, decoded;
     std::unique_ptr<ListCipher> cipher;
     size_t receivedBytes = 0;
@@ -304,6 +335,37 @@ std::vector<Endpoint> discoverServers(const Endpoint& master, const DiscoveryOpt
     }
     if (!cipher) fail("master closed before encrypted list header");
     return parseMasterList(decoded, options.maxServers);
+}
+MasterDirectoryResult discoverCommunityServers(const Endpoint& primary, const Endpoint& openSpy,
+                                              const DiscoveryOptions& options) {
+    const std::array<Endpoint,2> directories{primary,openSpy};
+    const size_t count = primary == openSpy ? 1 : 2;
+    std::array<std::future<std::vector<Endpoint>>,2> requests;
+    for (size_t i=0;i<count;++i)
+        requests[i] = std::async(std::launch::async, discoverServers, directories[i], options);
+    MasterDirectoryResult result;
+    std::array<std::vector<Endpoint>,2> lists;
+    size_t successes=0;
+    for (size_t i=0;i<count;++i) {
+        try {
+            lists[i]=requests[i].get();
+            ++successes;
+        } catch (const std::exception& error) {
+            if (!result.warning.empty()) result.warning += ". ";
+            result.warning += directories[i].host + ":" + std::to_string(directories[i].port) + " — " + error.what();
+        }
+    }
+    if (!successes) fail(result.warning);
+    std::set<std::pair<std::string,uint16_t>> seen;
+    // Alternate directories so an unresponsive tail in either list cannot
+    // consume the whole status-query budget before the other has a turn.
+    for (size_t row=0;row<std::max(lists[0].size(),lists[1].size());++row) {
+        for (const auto& list:lists) {
+            if (row<list.size() && seen.emplace(list[row].host,list[row].port).second)
+                result.servers.push_back(list[row]);
+        }
+    }
+    return result;
 }
 ServerInfo queryServer(const Endpoint& query, const DiscoveryOptions& options) {
     Deadline deadline(options);

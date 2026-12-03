@@ -174,10 +174,7 @@ bool RemoteAircraftPrediction175::advance(RemoteActorWorld143& actors,ObjectNode
     if(s.parts!=stateParts){s.history.clear();s.deferred.reset();s.parts=std::move(stateParts);}
     if(s.history.empty())s.history.push_back(s.capture(actors,root,sequence-1));
     s.collisionOrder=std::move(collisionOrder);
-    if(s.deferred==sequence||s.history.back().sequence==sequence){
-        if(normalFrame)s.deferred=sequence;
-        return true;
-    }
+    if(s.deferred==sequence||s.history.back().sequence==sequence)return true;
     const auto start=root.worldPosition();
     auto selected=controller->pco()->selectedCamera();
     auto* selectedOwner=selected?actors.owner(*selected):nullptr;

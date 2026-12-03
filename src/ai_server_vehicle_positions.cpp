@@ -463,6 +463,11 @@ void AiServerVehiclePositions::initialize(Vfs& assets,AiVehicleTemplateCaches& c
     impl_->initialize(assets,caches,path,sources,declarations,catalog,projectile);
 }
 AiServerVehiclePositions::~AiServerVehiclePositions()=default;
+AiPilotRouteHandler AiServerVehiclePositions::botPilotRoute()const{
+    auto* world=impl_->placed.localWorld();
+    if(!world||!world->botPilotRouteFactory)return {};
+    return world->botPilotRouteFactory(impl_->graph.model.nodes.front().name);
+}
 const VehicleCollisionGraph& AiServerVehiclePositions::graph()const{return impl_->graph;}
 bool AiServerVehiclePositions::owns(ObjectNode& o)const{return impl_->plugins.count(&o);}
 AiRealPositions::Position& AiServerVehiclePositions::position(ObjectNode& o)const{
@@ -501,6 +506,14 @@ std::optional<AiMountedAimWeapon> AiServerVehiclePositions::activeFirearm(uint32
     const auto& [node,gun]=impl_->registeredWeapon(p.slots[slot]);
     return AiMountedAimWeapon{gun->gun,*gun->declaration,
         impl_->firePose(gun->gun.definition(),impl_->graph.nodes[node]->object),unsigned(slot)};
+}
+V3 AiServerVehiclePositions::fireWeaponPosition(uint32_t h,int slot) const{
+    auto* info=impl_->live.lookup(h);
+    demand(info,"Mounted weapon position needs live station information");
+    const auto& p=impl_->plugins.at(info->object);
+    demand(p.armedRecords.at(h)==info,"Mounted weapon position belongs to another Armament");
+    const auto& [index,gun]=impl_->registeredWeapon(p.slots.at(slot));
+    return impl_->firePose(gun->gun.definition(),impl_->graph.nodes[index]->object).columns[3].xyz;
 }
 std::shared_ptr<AiFireWeapon> AiServerVehiclePositions::fireWeapon(uint32_t h,int slot) const {
     auto* info=impl_->live.lookup(h);demand(info,"Mounted weapon requires a live Armament");
@@ -623,6 +636,16 @@ bool AiServerVehiclePositions::isAntiAircraft(uint32_t h)const{
     return station.armament->values.isAntiAircraft;
 }
 float AiServerVehiclePositions::knownHealth(uint32_t h)const{return impl_->observation(h).health;}
+float AiServerVehiclePositions::knownMaximumHealth(uint32_t h)const{
+    (void)impl_->observation(h);
+    return impl_->rootPhysical().objectMaximumHealth();
+}
+int AiServerVehiclePositions::physicalMaterial(ObjectNode& object){
+    const auto& graph=impl_->graph;
+    const auto& properties=graph.model.nodes.at(graph.index(physical(object).owner())).properties;
+    const auto material=properties.find("material");
+    return material==properties.end()?-1:std::stoi(material->second);
+}
 int AiServerVehiclePositions::knownStrengthType(uint32_t h)const{(void)impl_->observation(h);return impl_->rootPhysical().objectStrengthType();}
 float AiServerVehiclePositions::knownRadius(uint32_t h)const{(void)impl_->observation(h);return impl_->rootPhysical().objectRadius();}
 float AiServerVehiclePositions::knownMass(uint32_t h)const{(void)impl_->observation(h);return impl_->rootPhysical().objectMass();}

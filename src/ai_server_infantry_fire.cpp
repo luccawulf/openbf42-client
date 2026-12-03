@@ -181,24 +181,34 @@ void bindFirePlan(AiInfantryFireDecisionServices& row,AiChangeObjects targets,Ai
         return originalAiSelectOccupiedFireTarget(*target,(flags&8u)?&target->unitProperty():nullptr,bot.side,
             [targets](uint32_t id){return targets(id)!=nullptr;},[&bot](uint32_t id){return bot.vision.find(id)!=nullptr;});
     };
-    row.unavailableTargetPlan=[&world,&main,&bot,armament,station,targets,&sight,selectedTarget,vehicles](uint32_t h,int preferred)->const char*{
+    // BBPFireInfantery 695a80..695b10 checks the information's Physical
+    // component and this bot's spotted entry. Both Real and Known implement
+    // the same interface. Keep the exact generation chosen by the engine.
+    auto physicalTarget=[targets,&bot](uint32_t h)->const AiChangeInformation*{
+        const auto* target=targets(h);
+        if(!target)return nullptr;
+        const auto flags=target->real?target->real->flags:target->known->flags();
+        if(!(flags&1u))return nullptr;
+        demand(!target->known||target->known->observerSide()==bot.side,"Hosted Fire target belongs to another side");
+        return target;
+    };
+    row.unavailableTargetPlan=[&world,&main,&bot,armament,station,&sight,selectedTarget,physicalTarget,vehicles](uint32_t h,int preferred)->const char*{
         h=selectedTarget(h);
-        const auto* known=world.knowledge().world().lookup(h);
-        if(!known)return world.information().lookup(h)?"Hosted infantry Fire requires Real target plan selection":nullptr;
-        if(!(known->flags()&1u)||!bot.vision.find(h))return nullptr;
-        const auto identity=sight.objectIdentity(known->object());
-        // BBPFireInfantery 695a80..695b10 requires Physical and Spotted.
+        const auto* target=physicalTarget(h);
+        if(!target||!bot.vision.find(h))return nullptr;
+        auto& object=target->real?*target->real->object:target->known->object();
+        const auto identity=sight.objectIdentity(object);
         // An exposed soldier attached to a station keeps its own AI identity;
         // the shared target adapter already resolves the occupied PCO.
-        if(!identity||(!world.primary().identity(known->object())&&!vehicles(known->object())))
+        if(!identity||(!world.primary().identity(object)&&!vehicles(object)))
             return "Hosted Fire needs the target's mounted equipment selection";
         auto* own=world.information().lookup(bot.currentEquipment);
         demand(own,"Hosted Fire admission lost its owning soldier");
-        const auto a=own->position(),b=known->position();
-        const float x=a[0]-b[0],y=a[1]-b[1],z=a[2]-b[2];
+        const auto a=own->position();const V3 b=observedPosition(*target);
+        const float x=a[0]-b.x,y=a[1]-b.y,z=a[2]-b.z;
         const float square=std::fma(z,z,std::fma(x,x,float(y*y)));
         const auto weapons=station?originalAiFireSelectionWeapons(*station,own->handle):originalAiFireSelectionWeapons(*armament,own->handle);
-        const float distance=float(std::sqrt(double(square)));const int type=targets(h)->strengthType();
+        const float distance=float(std::sqrt(double(square)));const int type=target->strengthType();
         int slot=originalAiChooseFireWeapon(weapons,preferred,distance,type,true,false);
         if(slot<0)slot=originalAiChooseThrownWeapon(weapons,distance,type);
         if(slot<0)return nullptr;
@@ -212,22 +222,25 @@ void bindFirePlan(AiInfantryFireDecisionServices& row,AiChangeObjects targets,Ai
             if(!selected||!station->supportsOrdinaryMountedFire(*own->object))return "Mounted Fire needs a special firing mode";
         }else{
             const auto& firearm=armament->weapon(own->handle,slot)->item().firearms().definition();
-            if(d->fireInput!=8||d->useAimerOnly||(!d->isThrown&&d->indirect)||!originalAiHostedPrimaryWeaponSupported(firearm)||
-                    (!d->isThrown&&(firearm.heatPerFire!=0||firearm.coolingPerSecond!=0)))return "Hosted infantry Fire requires a special weapon plan";
+            const bool alternateThrow=d->fireInput==23&&d->isThrown&&firearm.velocityDependentOnHeat;
+            if(d->fireInput!=8&&!alternateThrow)return "Infantry Fire needs its authored trigger plan";
+            if(d->useAimerOnly)return "Infantry Fire needs its aim-only weapon plan";
+            if(!d->isThrown&&d->indirect)return "Infantry Fire needs its indirect weapon plan";
+            // The shared Fire plan reads the selected IWeapon's heat and
+            // supplies BAPConWeaponHeat with the original upper/lower limits.
+            if(!originalAiHostedPrimaryWeaponSupported(firearm))return "Infantry Fire needs its weapon's magazine and projectile path";
         }
         return nullptr;
     };
-    row.bindTarget=[bindings,targets,&bot,&world,&root,&main,&sight,station,selectedTarget](uint32_t requested){
+    row.bindTarget=[bindings,targets,&bot,&world,&root,&main,&sight,station,selectedTarget,physicalTarget](uint32_t requested){
         const auto h=selectedTarget(requested);
         auto& s=bindings->selection;s.own=world.information().lookup(bot.currentEquipment);
         demand(s.own&&s.own->object==&root,"Hosted Fire generator lost its owning soldier generation");
-        const auto* observed=world.knowledge().world().lookup(h);
-        if(!observed){demand(!world.information().lookup(h),"Hosted Fire requires primary Real target selection");return false;}
-        if(!(observed->flags()&1u)||!(s.spotted=bot.vision.find(h)))return false;
-        demand(observed->observerSide()==bot.side,"Hosted Fire target belongs to another side");
-        auto* target=targets(h);
+        const auto* target=physicalTarget(h);
+        if(!target||!(s.spotted=bot.vision.find(h)))return false;
         s.target=target;s.replacedTarget=h==requested?nullptr:targets(requested);
-        s.targetLod=[&main,identity=sight.objectIdentity(observed->object())]()->std::optional<int>{
+        auto& object=target->real?*target->real->object:target->known->object();
+        s.targetLod=[&main,identity=sight.objectIdentity(object)]()->std::optional<int>{
             auto* entry=main.bots().objectMap().find(identity,main.bots().runtime());
             if(!entry)return {};return entry->lod();};
         if(!station){

@@ -41,6 +41,9 @@ public:
     bool retains(const ObjectNode& root)const{
         return ground_.retainedRoot()==&root||sea_.retainedRoot()==&root||air_.retainedRoot()==&root;
     }
+    bool contactsPendingFor(const ObjectNode& root)const{
+        return ground_.pendingRoot()==&root||sea_.pendingRoot()==&root||air_.pendingRoot()==&root;
+    }
     void finishContacts(RemoteActorWorld143& actors,const Terrain& terrain){
         if(ground_.pendingRoot())ground_.finish(actors,terrain);
         if(sea_.pendingRoot())sea_.finish(actors,terrain);

@@ -586,6 +586,30 @@ VehicleWeaponCatalog VehicleWeaponCatalog::load(Vfs& assets,const VehicleModels&
             catch(const std::exception& e){out.issues.push_back(target+": "+e.what());}
         }
     }
+    const auto mountFile=assets.levelPrefix()+"/openbf42/ceweaponmounts.con";
+    if(assets.contains(mountFile)){
+        out.eagleRocketSmoke=assets.contains(assets.levelPrefix()+"/openbf42/cetrail_smoke.dds");
+        out.eagleBlastPresentation=assets.contains(assets.levelPrefix()+"/openbf42/ceblast_smoke.dds")&&
+            assets.contains(assets.levelPrefix()+"/openbf42/ceblast_flash.dds");
+        const std::map<std::string,EagleMountKind> kinds{{"cargun",EagleMountKind::CarGun},{"stationaryaa",EagleMountKind::StationaryAA},{"scoutgun",EagleMountKind::ScoutGun},
+            {"scoutbomb",EagleMountKind::ScoutBomb},{"bombergun",EagleMountKind::BomberGun},{"bomberbomb",EagleMountKind::BomberBomb},{"planegun",EagleMountKind::RearGun},{"helirocket",EagleMountKind::HeliRocket}};
+        std::istringstream lines(assets.text(mountFile));
+        for(std::string row;std::getline(lines,row);){
+            std::istringstream fields(row);std::string root,mount,type,extra;EagleWeaponMount profile{};
+            if(!(fields>>root))continue;
+            require(bool(fields>>mount>>type>>profile.speed>>profile.interval>>profile.damage)&&!(fields>>extra)&&
+                    kinds.count(type)&&std::isfinite(profile.speed)&&profile.speed>0&&profile.interval>0&&profile.damage>=0,
+                    "Invalid imported mounted weapon in "+mountFile);
+            auto found=out.weapons.find(canonical(mount));
+            if(found==out.weapons.end())continue; // This catalog can be the soldier-only projection.
+            require(!found->second.eagleMount,"Duplicate imported mounted weapon");
+            profile.kind=kinds.at(type);
+            found->second.eagleMount=profile;
+            const auto flash=canonical(mount)+"flash";
+            if(objects.count(flash))found->second.visibleDummyModel=model(flash,false);
+            out.projectiles.at(found->second.projectile).eagleWeapon=profile;
+        }
+    }
     return out;
 }
 std::deque<int> originalFirearmMagazines(const VehicleWeaponDefinition& d,int weaponLink){
@@ -639,6 +663,10 @@ void VehicleWeaponState::setAiDeviation(float value,const std::function<void()>&
 int VehicleWeaponState::totalAmmo() const {
     if(definition_.magazines==-1||ammo()==-1)return -1;
     int total=0;for(int rounds:magazines_)total+=rounds;return total;
+}
+bool VehicleWeaponState::spendLooseRound(){
+    if(magazines_.empty()||magazines_.front()<=0)return false;
+    --magazines_.front();return true;
 }
 bool VehicleWeaponState::giveLooseRounds(unsigned amount,unsigned maximum){
     if(!amount||magazines_.size()!=1||definition_.magazines!=1||ammo()<0)return false;

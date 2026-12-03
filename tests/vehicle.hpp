@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "vehicle_seat.hpp"
+#include "ce_drive_axes.hpp"
+#include "ce_blast_sprites.hpp"
+#include "ce_truck_controls.hpp"
 #pragma once
 #include "vehicle_physics.hpp"
 #include "collision_transform.hpp"
@@ -13,6 +16,37 @@ static void vehicleTests(const std::function<void(const char*,const std::functio
     using namespace bf;using simd::float3x3;
     const CarEngineSettings settings{{-5000,5000,5000,55000},10.5f,7,.95f,.4f,1,5};
     auto close=[](float a,float b){return std::fabs(a-b)<.00001f;};
+    test("CE blast smoke follows the three original delays and atlas rows", [&]{
+        const ce::BlastSprites blast{100,V3{0,0,10},V3{0,0,6}};
+        std::vector<ParticleSprite> sprites;
+        blast.append(sprites,matrix_identity_float4x4,108);
+        if(sprites.size()!=3||sprites[0].texture!="ceblast_flash"||
+           !close(sprites[1].uv[0].y,.1875f)||!close(sprites[2].center.y,1))
+            throw std::runtime_error("Wrong blast flash, atlas frame or delayed puff");
+        sprites.clear();
+        blast.append(sprites,matrix_identity_float4x4,145);
+        if(sprites.size()!=1||!close(sprites.front().center.y,2))
+            throw std::runtime_error("Wrong final smoke puff");
+        sprites.clear();
+        blast.append(sprites,matrix_identity_float4x4,146);
+        if(!sprites.empty())throw std::runtime_error("Blast outlived the source smoke callbacks");
+    });
+    test("CE driver builds and reverses steering on the vehicle clock",[&]{
+        ce::DriveAxes axes;
+        axes.sample(true,1,1,.025f);
+        check(close(axes.yaw,.05f)&&close(axes.throttle,.05f));
+        for(int i=1;i<20;++i)axes.sample(true,1,1,.025f);
+        check(close(axes.yaw,1));
+        for(int i=0;i<20;++i)axes.sample(true,0,-1,.025f);
+        check(close(axes.yaw,0)&&close(axes.throttle,0));
+        axes.sample(false,1,-1,.025f);
+        check(axes.yaw==0&&axes.throttle==0);
+        ce::TruckControls car,truck;
+        ce::TruckControls::Input unpowered{.5f,1,0,0,0,false,false,false};
+        car.update(unpowered,.1f,true);
+        truck.update(unpowered,.05f,false);
+        check(car.steering==.5f&&car.drive==0&&truck.steering==0&&truck.drive==0);
+    });
     test("vehicle model index retains nested owners and noncontiguous subtrees",[]{
         VehicleModel m;m.nodes.resize(6);m.nodes[0].type="bundle";
         m.nodes[1].parent=0;m.nodes[1].type="playercontrolobject";m.nodes[1].seatedMesh="cockpit";

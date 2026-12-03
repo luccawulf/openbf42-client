@@ -43,6 +43,10 @@ jobs:
           for test in online_join view_smoothing object_lightmaps sun_shadow; do
             clang++ -std=c++17 -Wall -Wextra -Isrc tests/$test.cpp -o build/$test && ./build/$test || exit 1
           done
+          # The same test with the Mac's expat and with the stand-in for iOS.
+          clang -O2 -Ivendor/minilzo -c vendor/minilzo/minilzo.c -o build/test_minilzo.o
+          clang++ -std=c++17 -Isrc -Ivendor/minilzo tests/growth_xml.cpp src/rfa.cpp build/test_minilzo.o -lexpat -o build/growth_expat && ./build/growth_expat || exit 1
+          clang++ -std=c++17 -Iios -Isrc -Ivendor/minilzo -I"$(xcrun --show-sdk-path)/usr/include/libxml2" tests/growth_xml.cpp src/rfa.cpp build/test_minilzo.o -lxml2 -o build/growth_xml2 && ./build/growth_xml2 || exit 1
       - name: Name the engine cache
         run: echo "ENGINE_KEY=ios-engine-${{ matrix.runner }}-${{ hashFiles('src/**/*.cpp', 'src/**/*.hpp', 'src/**/*.h', 'src/**/*.inc', 'src/native_credentials.mm', 'vendor/**', 'ios/Makefile', 'ios/build_movie.sh', 'tools/front_movie_codec.c') }}" >> "$GITHUB_ENV"
       - uses: actions/cache/restore@v4
@@ -61,12 +65,10 @@ jobs:
       # The app compiles its shaders when it starts, so a mistake would not show in the build.
       - name: Compile the shaders
         run: |
-          clang++ -std=c++17 -fobjc-arc -framework Foundation -framework Metal tests/compile_shaders.mm -o build/compile_shaders
-          status=0; ./build/compile_shaders src/viewer.mm || status=$?
+          sed -n '/^static const char\* shader=/,/^;/p' src/viewer.mm > build/shader_text.inc
+          clang++ -std=c++17 -fobjc-arc -Isrc -Ibuild -framework Foundation -framework Metal tests/compile_shaders.mm -o build/compile_shaders
+          status=0; ./build/compile_shaders build/shaders.metal || status=$?
           if [ $status = 2 ]; then
-            python3 - <<'PY'
-          text=open('src/viewer.mm',encoding='utf8').read();i=text.index('R"METAL(')+8;open('build/shaders.metal','w').write(text[i:text.index(')METAL"',i)])
-          PY
             if xcrun --sdk iphoneos metal -v >/dev/null 2>&1; then xcrun --sdk iphoneos metal -std=ios-metal2.4 -c build/shaders.metal -o build/shaders.air && echo "shaders compiled with the metal tool"
             else echo "::warning::No Metal device or metal tool, so the shaders were not checked"; fi
           elif [ $status != 0 ]; then exit $status; fi

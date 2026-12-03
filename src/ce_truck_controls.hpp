@@ -29,15 +29,21 @@ public:
         bool ignoreEmptyFuel;    // world override or controller +0x46 bit 6
     };
 
-    void update(const Input& input) {
+    void update(const Input& input,float steeringNumerator=.05f,bool independentSteering=false) {
         // Damage processing precedes this routine's early return in CE.
         if (input.disabled) return;
-        if (input.acceptsInput && input.damageFraction < .8 &&
-            (fuel > .0001 || input.ignoreEmptyFuel)) {
+        const bool powered=input.acceptsInput && input.damageFraction < .8 &&
+            (fuel > .0001 || input.ignoreEmptyFuel);
+        // The armoured car writes steering before testing its engine, fuel and health.
+        if (independentSteering || powered) {
             steering = input.turn;
             steeringScale = input.speed > 0
-                ? static_cast<float>(std::min(.02, .05 / (input.speed * std::sqrt(double(input.speed)))))
+                ? static_cast<float>(std::min(.02, double(steeringNumerator) / (input.speed * std::sqrt(double(input.speed)))))
                 : .02f;
+        } else {
+            steering = 0;
+        }
+        if (powered) {
             if (input.throttle > 0 || (input.throttle < 0 && input.forwardSpeed <= 0)) {
                 drive = static_cast<float>(drive + input.throttle * driveStep);
             } else if (input.throttle == 0 && input.forwardSpeed >= 0) {
@@ -49,7 +55,7 @@ public:
             }
             drive = std::clamp(drive, -1.f, 1.f);
         } else {
-            drive = steering = 0;
+            drive = 0;
         }
 
         // 0x44e8d0 debits the pre-shift drive demand even with the override.
