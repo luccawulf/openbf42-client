@@ -94,10 +94,16 @@ static void aBaseThatIsNotAMultipleOfFourIsDecodedInstead(){
     CHECK(compressedDDS(dds(4096,2048,13,DXT1),1024)->height==512);
 }
 static void aChainThatStopsAboveTheLimitIsDecodedInstead(){CHECK(!compressedDDS(dds(4096,4096,2,DXT1),1024));}
-static void aTruncatedFileIsRefused(){
-    auto file=dds(256,256,9,DXT1);file.resize(file.size()-1);bool refused=false;
-    try{compressedDDS(file,0);}catch(const std::exception&){refused=true;}
-    CHECK(refused);
+// A file whose mip chain is cut short still loads, as it did before the limit: its first level,
+// decoded and halved. Only the GPU-compressed path gives up on it. (Review finding 3.)
+static void aTruncatedChainIsDecodedInstead(){
+    auto file=dds(256,256,9,DXT1);file.resize(file.size()-1);CHECK(!compressedDDS(file,0));
+}
+static void aBrokenMipChainStillGivesTheFirstLevel(){
+    auto file=dds(2048,2048,12,DXT1);file.resize(128+size_t(512*512*8)); // level 0 only
+    const auto image=decodeDDS(file,1024);CHECK(image.width==1024);CHECK(solid(image,redOf(0)));
+    auto counted=dds(64,64,7,DXT1);counted[28]=40; // a mip count past what the format allows
+    CHECK(decodeDDS(counted,32).width==32);CHECK(!compressedDDS(counted,0));
 }
 int main(){
 #define RUN(test) current=#test;test()
@@ -115,6 +121,7 @@ int main(){
     RUN(filesWithoutMipmapsAreDecodedInstead);
     RUN(aBaseThatIsNotAMultipleOfFourIsDecodedInstead);
     RUN(aChainThatStopsAboveTheLimitIsDecodedInstead);
-    RUN(aTruncatedFileIsRefused);
+    RUN(aTruncatedChainIsDecodedInstead);
+    RUN(aBrokenMipChainStillGivesTheFirstLevel);
     std::cout<<"dds limit tests passed\n";
 }

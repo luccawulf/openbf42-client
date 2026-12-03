@@ -26,8 +26,10 @@ static bool copyCoordinated(NSFileCoordinator* coordinator,const fs::path& from,
     return copied;
 }
 // Reads the headers of the archive's three largest textures; the HD Remaster's go up to 4096 px.
+// An archive that can't be read stops the import: guessing "original" would copy an HD archive
+// over the player's original one.
 bool openbf42LooksLikeHdArchive(const fs::path& file){
-    __block bool hd=false;NSError* error=nil;
+    __block bool hd=false,read=false;__block std::string problem;NSError* error=nil;
     NSURL* source=[NSURL fileURLWithFileSystemRepresentation:file.c_str() isDirectory:NO relativeToURL:nil];
     [[[NSFileCoordinator alloc] initWithFilePresenter:nil] coordinateReadingItemAtURL:source options:NSFileCoordinatorReadingWithoutChanges error:&error byAccessor:^(NSURL* ready){
         try{
@@ -43,8 +45,11 @@ bool openbf42LooksLikeHdArchive(const fs::path& file){
                 auto u32=[&](size_t at){return uint32_t(bytes[at])|uint32_t(bytes[at+1])<<8|uint32_t(bytes[at+2])<<16|uint32_t(bytes[at+3])<<24;};
                 hd=std::max(u32(12),u32(16))>1024;
             }
-        }catch(const std::exception& failure){std::cout<<"[import] could not look inside "<<file.filename().string()<<": "<<failure.what()<<std::endl;}
+            read=true;
+        }catch(const std::exception& failure){problem=failure.what();}
     }];
+    if(!read)throw std::runtime_error("Could not look inside "+file.filename().string()+" to see whether it holds HD textures: "+
+        (problem.empty()&&error?std::string(error.localizedDescription.UTF8String):problem));
     std::cout<<"[import] "<<file.filename().string()<<(hd?" holds HD textures":" holds original-size textures")<<std::endl;
     return hd;
 }
