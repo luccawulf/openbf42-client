@@ -51,7 +51,11 @@ Play Battlefield 1942 on iPhone and iPad, built on the native Mac client in this
 4. **Multiplayer.** Server browser, joining, and players entering their own CD keys on the device.
 5. **Game-folder picker.** Choose a BF1942 folder in the Files app, copy what is needed, and say plainly what is missing.
 
-Step 1 passed on both devices with version 0.3. Steps 2 to 5 were built together as version 0.4, which compiles and passes its input and import tests but has not been run on a device yet.
+Step 1 passed on both devices with version 0.3. Steps 2 to 5 were built together as version 0.4, which has run on both devices: menus, singleplayer with 63 bots, the server list, and the keyboard, mouse and CD keys on the iPhone.
+
+Version 0.5 reuses animated vertex buffers and indexes the bots' information lookup, after a processor report showed both as the main cost with 63 bots. It adds a new first screen, on-screen typing in menus and log sharing.
+
+Version 0.6 corrects sound panning, opens the original Sound, Video and Credits pages, keeps the server details working, adds 60 or 120 frames a second and an app icon, and shows one of the player's own loading pictures on the first screen. Versions 0.5 and 0.6 compile and pass their tests; they have not been confirmed on a device yet.
 
 ## Step 1: keyboard and mouse test
 
