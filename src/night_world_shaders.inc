@@ -3,6 +3,9 @@ R"METAL(
 struct NightLight {float4 positionRadius,colorCone,directionGlow;float4 roomAxes[3];};
 struct NightFrame {float4 screen,ambientCount;uint4 tiles;};
 float4 nightShade(float4 base,float4 pixel,float depth,device const NightFrame& frame){
+#ifdef OPENBF42_DAY
+    return base;
+#else
     if(frame.screen.x==0)return base;
     float3 p=float3(pixel.xy*frame.screen.xy+frame.screen.zw,1)*depth;
     float3 normal=cross(dfdx(p),dfdy(p));
@@ -36,5 +39,6 @@ float4 nightShade(float4 base,float4 pixel,float depth,device const NightFrame& 
     }
     light+=exterior/(1.f+.88f*max(exterior.x,max(exterior.y,exterior.z)));
     base.rgb*=light;return base;
+#endif
 }
 )METAL"

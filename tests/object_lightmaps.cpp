@@ -42,6 +42,7 @@ static void aLayerAndItsCoordinateShareOneNumber(){
         for(const float edge:{-.4f,.4f})CHECK(int(std::floor((packed+edge)*.5f))-1==layer); // edges drawn with antialiasing reach a little further
     }
     CHECK(packLightmap(3,7)<=9.5f&&packLightmap(3,-7)>=8.5f);CHECK(packLightmap(-1,.5f)==0);
+    CHECK(lightmapRow(3,.25f)==.25f);CHECK(lightmapRow(-1,.25f)==0); // other shaders read both numbers as terrain detail
 }
 
 int main(){

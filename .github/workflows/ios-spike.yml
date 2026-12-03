@@ -48,7 +48,7 @@ jobs:
           clang++ -std=c++17 -Isrc -Ivendor/minilzo tests/growth_xml.cpp src/rfa.cpp build/test_minilzo.o -lexpat -o build/growth_expat && ./build/growth_expat || exit 1
           clang++ -std=c++17 -Iios -Isrc -Ivendor/minilzo -I"$(xcrun --show-sdk-path)/usr/include/libxml2" tests/growth_xml.cpp src/rfa.cpp build/test_minilzo.o -lxml2 -o build/growth_xml2 && ./build/growth_xml2 || exit 1
       - name: Name the engine cache
-        run: echo "ENGINE_KEY=ios-engine-${{ matrix.runner }}-${{ hashFiles('src/**/*.cpp', 'src/**/*.hpp', 'src/**/*.h', 'src/**/*.inc', 'src/native_credentials.mm', 'vendor/**', 'ios/Makefile', 'ios/build_movie.sh', 'tools/front_movie_codec.c') }}" >> "$GITHUB_ENV"
+        run: echo "ENGINE_KEY=ios-engine-${{ matrix.runner }}-${{ hashFiles('src/**/*.cpp', 'src/**/*.hpp', 'src/**/*.h', 'src/**/*.inc', 'src/native_credentials.mm', 'vendor/**', 'ios/Makefile', 'ios/expat.h', 'ios/build_movie.sh', 'tools/front_movie_codec.c') }}" >> "$GITHUB_ENV"
       - uses: actions/cache/restore@v4
         with:
           path: build/ios
