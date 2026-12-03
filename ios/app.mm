@@ -8,6 +8,7 @@
 #import "setup_view.h"
 #include "frame_share.hpp"
 #include "game_import.hpp"
+#include "texture_archives.hpp"
 #include "held_sources.hpp"
 #include "play_input.hpp"
 #import <AVFoundation/AVFoundation.h>
@@ -105,16 +106,27 @@ static bf::ios::TextureSize chosenTextureSize(){
 uint32_t openbf42TextureLimit(){return bf::ios::textureLimit(chosenTextureSize());}
 bool openbf42CompressedTextures(){return currentDeviceFacts().bcTextures;}
 uint64_t openbf42MemoryLeft(){return os_proc_available_memory();}
+int openbf42LargestTextureSize(){return int(bf::ios::largestAllowedTextures(currentDeviceFacts()));}
+void openbf42TextureSets(bool* original,bool* hd){
+    *original=bf::ios::holdsTextureArchives(gameDataPath());*hd=bf::ios::holdsTextureArchives(hdTexturesPath());
+}
+// The Original/HD switch, read whenever the game mounts a mod's archives.
+void openbf42ApplyTextureSet(){
+    const bool hd=savedChoice(@"iosTextureSet",0,2)==1;bf::setTextureArchiveChoice({hdTexturesPath(),hd});
+    std::cout<<"[textures] "<<(hd?"HD":"original")<<" texture archives chosen"<<std::endl;
+}
 static void applyAutomaticGraphics(){
     const auto facts=currentDeviceFacts();const auto choices=bf::ios::automaticGraphics(facts);
     NSUserDefaults* defaults=NSUserDefaults.standardUserDefaults;
     [defaults setInteger:choices.quality forKey:@"iosGraphicsQuality"];[defaults setInteger:choices.resolution forKey:@"iosResolution"];
     [defaults setInteger:choices.frameRate forKey:@"iosFrameRate"];[defaults setInteger:choices.shadows forKey:@"iosShadows"];
     [defaults setInteger:choices.lightmaps forKey:@"iosLightmaps"];[defaults setInteger:choices.enhancedWater forKey:@"iosWater"];
+    [defaults setInteger:NSInteger(choices.largestTextures) forKey:@"iosTextureSize"];
     loadLightChoices();
     const char* names[]={"older","middle","strong"};
     std::cout<<"[graphics] automatic: "<<names[int(bf::ios::deviceClass(facts))]<<" "<<int(double(facts.memoryBytes)/double(1ull<<30)*10+.5)/10.
-        <<" GB, GPU family "<<facts.appleGpuFamily<<std::endl;
+        <<" GB, GPU family "<<facts.appleGpuFamily<<", BC textures "<<(facts.bcTextures?"yes":"no")
+        <<", textures up to "<<bf::ios::textureLimit(choices.largestTextures)<<" px"<<std::endl;
 }
 void openbf42UseAutomaticGraphics(bool automatic){
     if(automatic){[NSUserDefaults.standardUserDefaults setInteger:0 forKey:@"iosSettingsMode"];applyAutomaticGraphics();}
@@ -313,6 +325,7 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
     [super viewDidLoad];
     self.view.backgroundColor=UIColor.blackColor;gameController=self;
     openbf42CleanImports(gameDataPath());
+    openbf42ApplyTextureSet(); // before anything mounts the game's archives
     __weak GameViewController* weakSelf=self;
     if(openbf42AutomaticGraphics())applyAutomaticGraphics(); // before the first screen shows the settings
     setupView=[[SetupView alloc] initWithFrame:self.view.bounds];
@@ -438,14 +451,19 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
     [self presentViewController:alert animated:YES completion:nil];
 }
 - (void)showMods {
-    const auto mods=bf::ios::removableMods(gameDataPath());
-    UIAlertController* list=[UIAlertController alertControllerWithTitle:@"Installed mods" message:mods.empty()?
+    const auto mods=bf::ios::removableMods(gameDataPath());const uint64_t hdBytes=bf::ios::hdTextureBytes(hdTexturesPath());
+    UIAlertController* list=[UIAlertController alertControllerWithTitle:@"Installed mods" message:mods.empty()&&!hdBytes?
         @"No mods yet. Add one with Add game files or a mod…":@"Choose a mod to remove it from this device." preferredStyle:UIAlertControllerStyleAlert];
     for(const auto& mod:mods){
         NSString* name=[NSString stringWithUTF8String:mod.name.c_str()];if(!name)continue;
         NSString* size=[NSByteCountFormatter stringFromByteCount:(long long)mod.bytes countStyle:NSByteCountFormatterCountStyleFile];
         [list addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"%@ (%@)",name,size] style:UIAlertActionStyleDefault
             handler:^(UIAlertAction*){[self confirmRemoving:name size:size];}]];
+    }
+    if(hdBytes){
+        NSString* size=[NSByteCountFormatter stringFromByteCount:(long long)hdBytes countStyle:NSByteCountFormatterCountStyleFile];
+        [list addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"HD textures (%@)",size] style:UIAlertActionStyleDefault
+            handler:^(UIAlertAction*){[self confirmRemovingHdTextures:size];}]];
     }
     [list addAction:[UIAlertAction actionWithTitle:@"Close" style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:list animated:YES completion:nil];
@@ -460,6 +478,25 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
             std::string problem;const bool removed=bf::ios::removeMod(data,chosen,problem);
             NSString* result=removed?[NSString stringWithFormat:@"Removed %@.",name]:[NSString stringWithFormat:@"%@ could not be removed: %s",name,problem.c_str()];
             dispatch_async(dispatch_get_main_queue(),^{
+                self->setupView.busy=NO;[self refreshStatus];self->setupView.status=result;std::cout<<"[mods] "<<result.UTF8String<<std::endl;
+            });
+        });
+    }]];
+    [question addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:question animated:YES completion:nil];
+}
+- (void)confirmRemovingHdTextures:(NSString*)size {
+    UIAlertController* question=[UIAlertController alertControllerWithTitle:@"Remove the HD textures?"
+        message:[NSString stringWithFormat:@"This deletes the app's copy and frees %@. The original textures stay. To use HD again you have to add it again.",size]
+        preferredStyle:UIAlertControllerStyleAlert];
+    [question addAction:[UIAlertAction actionWithTitle:@"Remove" style:UIAlertActionStyleDestructive handler:^(UIAlertAction*){
+        self->setupView.busy=YES;self->setupView.status=@"Removing the HD textures…";const auto folder=hdTexturesPath();
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+            std::string problem;const bool removed=bf::ios::removeHdTextures(folder,problem);
+            NSString* result=removed?@"Removed the HD textures.":[NSString stringWithFormat:@"The HD textures could not be removed: %s",problem.c_str()];
+            dispatch_async(dispatch_get_main_queue(),^{
+                if(removed){[NSUserDefaults.standardUserDefaults setInteger:0 forKey:@"iosTextureSet"];openbf42ApplyTextureSet();}
+                [self->setupView refreshTextureChoices];
                 self->setupView.busy=NO;[self refreshStatus];self->setupView.status=result;std::cout<<"[mods] "<<result.UTF8String<<std::endl;
             });
         });
@@ -487,6 +524,8 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
     (void)picker;NSURL* folder=urls.firstObject;if(!folder||setupView.busy)return;
     setupView.busy=YES;UIApplication.sharedApplication.idleTimerDisabled=YES;
     openbf42ImportFolder(folder,gameDataPath(),hdTexturesPath(),^(NSString* line){self->setupView.status=line;},^(BOOL ok,BOOL hdAdded,NSString* message){
+        if(hdAdded){[NSUserDefaults.standardUserDefaults setInteger:1 forKey:@"iosTextureSet"];openbf42ApplyTextureSet();} // just added, so shown
+        [self->setupView refreshTextureChoices];
         self->setupView.busy=NO;UIApplication.sharedApplication.idleTimerDisabled=NO;[self refreshStatus];
         if(!ok||self->setupView.canPlay)self->setupView.status=message;
     });

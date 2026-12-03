@@ -14,4 +14,5 @@ typedef NS_ENUM(NSInteger,SetupAction) {SetupActionPlay,SetupActionAdd,SetupActi
 @property(nonatomic,strong) UIImage* picture;            // shown darkened behind everything
 @property(nonatomic,readonly) BOOL showStats,invertLook;
 @property(nonatomic,readonly) float lookSpeed;
+- (void)refreshTextureChoices; // after HD textures are added or removed
 @end
