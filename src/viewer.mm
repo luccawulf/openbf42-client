@@ -820,9 +820,10 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     std::map<std::pair<size_t,size_t>,TrackDraw> vehicleTracks;
     std::map<int,AnimatedBundleDraw> canopyModels;
     std::map<int,SoldierModelDraw> soldierModels;
-    bf::ViewSmoother footView,vehicleView; // vehicleView: the player's own vehicle (iOS)
+    bf::ViewSmoother footView,vehicleView,seatView; // the player's own vehicle, and the view from its seat (iOS)
     int64_t vehicleViewSeat;
     bool gamePaused; // P in a local round, as in the original (c_GITogglePause)
+    std::chrono::steady_clock::time_point pauseStarted;
     bf::RemoteInfantryView remoteInfantryView;
     float remoteFrameSeconds,remoteSubmarineFrameSeconds;
     bf::HudView remoteHud;
@@ -1097,6 +1098,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     double snapshotGpuSeconds,snapshotEncodeSeconds;
 }
 - (void)initializeGraphicsWithForest:(BOOL)hasForest undergrowth:(BOOL)hasUndergrowth;
+- (void)togglePause;
 - (instancetype)initForMenu:(bf::Vfs&)assets level:(const std::filesystem::path&)path game:(const bf::GameModActivation&)game;
 - (instancetype)initWithTerrain:(const bf::Terrain&)terrain assets:(bf::Vfs&)assets rosterMode:(BOOL)hosted singleplayer:(BOOL)singleplayer levelScript:(const std::string&)levelScript remoteJoin:(BOOL)remote activeGame:(const bf::GameModActivation&)mod;
 - (void)configureWakeRoster;
@@ -1488,7 +1490,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     selectedLevelScript=levelScript;
     self=[super init]; if (!self) return nil;
     soldierVariantOrdinal=bf::originalInitialBundleVariantOrdinal;
-    vehicleView=bf::ViewSmoother(bf::ViewSmoother::vehicleReach);
+    vehicleView=seatView=bf::ViewSmoother(bf::ViewSmoother::vehicleReach);vehicleViewSeat=-1;
     modelAssets=&assets;rosterMode=hosted;remoteWorld=remote;wakeBotCount=defaultWakeBotCount;
     const auto lightProfile=t.prefix+"/openbf42/night.lights";
     if(assets.contains(lightProfile))night=bf::NightLighting::load(assets.text(lightProfile));
@@ -4061,8 +4063,9 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     [self updateVehicleMusicOwner];
     auto now=std::chrono::steady_clock::now();double dt=std::chrono::duration<double>(now-previous).count();previous=now;
     cameraFrameSeconds=0;
+    if(gamePaused&&pendingRoundAction!=bf::ConquestRoundAction::None)[self togglePause]; // the round is over
     if(gamePaused&&jeepWorld&&!remoteWorld){ // the round, its bots and its effects stand still
-        pendingControls={};pendingSeat=0;pendingItemScroll=0;jumpRequested=false;
+        pendingControls={};pendingSeat=0;pendingItemScroll=0;jumpRequested=false;pendingReload=false;devicePresses.clear();
         if(vehicleAudio)try{vehicleAudio->enable(false);}catch(const std::exception& e){audioProblem=e.what();vehicleAudio.reset();}
         return;
     }
@@ -4116,13 +4119,16 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
             // What the last frame's view would show now, before the next simulation step.
             const bool onFoot=[self smoothsFootView];const auto steps=physicsPreview->frames();bf::ViewPose shown;
             if(onFoot)shown=viewPose([self steppedFootCamera]);else footView.reset();
-            const bool inVehicle=[self smoothsVehicleView];const auto ticks=jeepWorld?jeepWorld->frames():0;bf::ViewPose shownVehicle;
-            if(inVehicle){shownVehicle=viewPose([self steppedVehicleView]);vehicleViewSeat=[self vehicleSeat];}else vehicleView.reset();
+            const bool inVehicle=[self smoothsVehicleView];const auto ticks=jeepWorld?jeepWorld->frames():0;bf::ViewPose shownVehicle,shownSeat;
+            if(inVehicle){
+                const auto seat=[self vehicleSeat];if(seat!=vehicleViewSeat){vehicleView.reset();seatView.reset();vehicleViewSeat=seat;} // also between steps
+                shownVehicle=viewPose([self steppedVehicleRoot]);shownSeat=viewPose(jeepWorld->playerCamera(*physicsPreview));
+            }else{vehicleView.reset();seatView.reset();vehicleViewSeat=-1;}
 #endif
             if(jeepWorld)jeepWorld->update(dt,*physicsPreview,[&](bool driving){
 #if TARGET_OS_IPHONE
                 if(onFoot&&[self smoothsFootView])shown=viewPose([self steppedFootCamera]); // a slow frame can run several steps
-                if(inVehicle&&[self smoothsVehicleView])shownVehicle=viewPose([self steppedVehicleView]);
+                if(inVehicle&&[self smoothsVehicleView]){shownVehicle=viewPose([self steppedVehicleRoot]);shownSeat=viewPose(jeepWorld->playerCamera(*physicsPreview));}
 #endif
                 if(!focused)return bf::JeepLiveInput{};
                 if(!ingameChat.active())[self sampleRadioInput];
@@ -4182,8 +4188,10 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
                 else footView.reset();
             }
             if(inVehicle&&jeepWorld->frames()!=ticks){ // a new seat or view starts unsmoothed
-                if([self smoothsVehicleView]&&[self vehicleSeat]==vehicleViewSeat)vehicleView.step(shownVehicle,viewPose([self steppedVehicleView]));
-                else vehicleView.reset();
+                if([self smoothsVehicleView]&&[self vehicleSeat]==vehicleViewSeat){
+                    vehicleView.step(shownVehicle,viewPose([self steppedVehicleRoot]));
+                    if(jeepWorld->firstPersonVehicleCamera())seatView.step(shownSeat,viewPose(jeepWorld->playerCamera(*physicsPreview)));else seatView.reset();
+                }else{vehicleView.reset();seatView.reset();}
             }
 #endif
         }
@@ -4434,9 +4442,8 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
 - (int64_t)vehicleSeat {
     return int64_t(*jeepWorld->drivenModel())*4096+int64_t(*jeepWorld->occupiedControlNode())*2+(jeepWorld->firstPersonVehicleCamera()?1:0);
 }
-// What the smoothing follows: the view from inside, or the vehicle itself under a chase view, which smooths itself.
-- (bf::M4)steppedVehicleView {
-    if(jeepWorld->firstPersonVehicleCamera())return jeepWorld->playerCamera(*physicsPreview);
+// The vehicle as the last simulation step left it, without scale.
+- (bf::M4)steppedVehicleRoot {
     auto root=jeepWorld->modelWorld(*jeepWorld->drivenModel(),0);
     for(int c=0;c<3;++c)root.columns[c].xyz=simd_normalize(root.columns[c].xyz);
     return root;
@@ -4457,6 +4464,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     float3 eye=target+float3{std::sin(yaw)*std::cos(pitch),std::sin(pitch),std::cos(yaw)*std::cos(pitch)}*distance;
     if(walking) {eye=player.feet+float3{-extent/2,player.eyeHeight(),-extent/2};target=eye+float3{sinf(yaw)*cosf(pitch),sinf(pitch),cosf(yaw)*cosf(pitch)};}
     float4x4 view=bf::viewMatrix(eye,target),handsToView=matrix_identity_float4x4,vehicleToView=matrix_identity_float4x4;
+    bool seatSmoothed=false; // the seat view and the cockpit around it have their own correction
     if(physicsPreview) {
         auto camera=jeepWorld?jeepWorld->playerCamera(*physicsPreview):physicsPreview->cameraWorld();
 #if TARGET_OS_IPHONE
@@ -4465,10 +4473,12 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
             handsToView=bf::originalMatrixMultiply(bf::originalRigidInverse(stepped),camera); // the hands and weapon follow the view
         }
         if([self smoothsVehicleView]&&!snapshotCamera){
-            const auto stepped=[self steppedVehicleView];
-            const auto shown=viewMatrix4(vehicleView.apply(viewPose(stepped),jeepWorld->stepPart()));
-            vehicleToView=bf::originalMatrixMultiply(bf::originalRigidInverse(stepped),shown);
-            if(jeepWorld->firstPersonVehicleCamera()){camera=shown;handsToView=vehicleToView;}
+            const auto root=[self steppedVehicleRoot];
+            vehicleToView=bf::originalMatrixMultiply(bf::originalRigidInverse(root),viewMatrix4(vehicleView.apply(viewPose(root),jeepWorld->stepPart())));
+            if(jeepWorld->firstPersonVehicleCamera()){ // the view can turn against the hull: it has its own smoothing
+                const auto shown=viewMatrix4(seatView.apply(viewPose(camera),jeepWorld->stepPart()));
+                handsToView=bf::originalMatrixMultiply(bf::originalRigidInverse(camera),shown);camera=shown;seatSmoothed=true;
+            }else camera=bf::originalMatrixMultiply(camera,vehicleToView); // a chase view follows the vehicle
         }
 #endif
         camera.columns[3].xyz+=float3{-extent/2,0,-extent/2};
@@ -4838,7 +4848,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     auto drawVehicle=[&](const std::string& mesh,float3 scale,float4x4 world,uint8_t alpha,const std::vector<DrawBatch>* instanceBatches=nullptr,float fov=-1,bool cockpit=false,bool cabinShell=false) {
         if(mesh.empty()||alpha==0)return;
         if(!instanceBatches&&!vehicleBatches.count(mesh))throw std::runtime_error("Missing native mesh batches: "+mesh);
-        if(moveWith)world=bf::originalMatrixMultiply(world,*moveWith);
+        if(moveWith)world=bf::originalMatrixMultiply(world,cockpit&&seatSmoothed?handsToView:*moveWith);
         world.columns[3].xyz+=float3{-extent/2,0,-extent/2};
         for(unsigned axis=0;axis<3;++axis)world.columns[axis].xyz*=scale[axis];
         const auto selectedProjection=fov!=-1?bf::metalReversedProjectionMatrix(width/height,fov,.05f,gameplay?fog.viewDistance:30000.f):projection;
@@ -5186,11 +5196,19 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     if(jeepWorld)for(const auto& visual:jeepWorld->projectileVisuals())drawProjectile(visual);
     if(wakeRoster)for(const auto& visual:wakeRoster->projectileVisuals())drawProjectile(visual);
     if(infantryEncounter)for(const auto& visual:infantryEncounter->projectileVisuals())drawProjectile(visual);
+    float3 rideCentre=0;float rideRadius=-1; // bombs, rockets and flashes at the player's vehicle move with it
+    if(jeepWorld&&jeepWorld->driving()&&!simd_equal(vehicleToView,matrix_identity_float4x4)){
+        auto& graph=jeepWorld->dynamics(*jeepWorld->drivenModel()).graph;auto& root=graph.nodes.front()->object;
+        rideCentre=root.worldPosition();rideRadius=root.boundingRadius(graph.context)+2;
+    }
+    auto riding=[&](const float4x4& world){return rideRadius>0&&simd_distance(world.columns[3].xyz,rideCentre)<rideRadius?&vehicleToView:nullptr;};
     if(jeepWorld)for(const auto& visual:jeepWorld->weaponDummyVisuals()) {
         bf::demand(visual.model,"Missing weapon dummy model");
+        moveWith=riding(visual.world);
         for(const auto& node:visual.model->nodes)
             drawVehicle(node.mesh,node.meshScale,bf::originalMatrixMultiply(node.model,visual.world),255);
     }
+    moveWith=nullptr;
     // Emitter::addChild creates a composite child. Its absolute transform is
     // resolved after the current skeleton/vehicle visual pose, not cached at
     // the previous normal update. Detached smoke keeps its simulated position.
@@ -5201,14 +5219,9 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     }
     if(infantryEncounter)infantryEncounter->refreshWeaponVisualPoses();
     firstPersonParticleMeshes=0;
-    float3 rideCentre=0;float rideRadius=-1; // flashes at the player's vehicle's guns move with it
-    if(moveWith==nullptr&&jeepWorld&&jeepWorld->driving()&&!simd_equal(vehicleToView,matrix_identity_float4x4)){
-        auto& graph=jeepWorld->dynamics(*jeepWorld->drivenModel()).graph;auto& root=graph.nodes.front()->object;
-        rideCentre=root.worldPosition();rideRadius=root.boundingRadius(graph.context)+2;
-    }
     if(particles)for(const auto& visual:particles->meshes()) {
         if(!particleMeshBatches.count(visual.mesh))throw std::runtime_error("Missing native particle mesh batches: "+visual.mesh);
-        moveWith=visual.firstPersonFov<=0&&rideRadius>0&&simd_distance(visual.world.columns[3].xyz,rideCentre)<rideRadius?&vehicleToView:nullptr;
+        moveWith=visual.firstPersonFov<=0?riding(visual.world):nullptr;
         // The flash at the muzzle follows the view like the weapon it belongs to.
         drawVehicle(visual.mesh,visual.scale,visual.firstPersonFov>0?bf::originalMatrixMultiply(visual.world,handsToView):visual.world,
             visual.alpha,&particleMeshBatches.at(visual.mesh),visual.firstPersonFov);
@@ -5419,12 +5432,18 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     [self encodeMenu:enc width:width height:height forward:bf::V3{view.columns[0].z,view.columns[1].z,view.columns[2].z}];
     }catch(const std::out_of_range& e){throw std::runtime_error(std::string("Missing renderer resource in ")+renderStage+": "+e.what());}
 }
+- (void)togglePause {
+    const auto now=std::chrono::steady_clock::now();
+    if(gamePaused)environmentStart+=now-pauseStarted; // the weapons' clock skips the pause, so tracers carry on where they were
+    else pauseStarted=now;
+    gamePaused=!gamePaused;
+}
 - (void)prepareWorldFrame {
     nameTagElapsed+=remoteWorld?remoteFrameSeconds:float(cameraFrameSeconds);
     if(cameraFrameSeconds>0){[self updateSoldierModels];[self updateRetainedSoldiers:cameraFrameSeconds];[self updateConquestFlags:cameraFrameSeconds];}
     if(wakeRoster)wakeRoster->updateDisplayFrame(cameraFrameSeconds);
     if(infantryEncounter&&infantryEncounter->objectiveGame()&&encounterFrameSeconds>0)[self updateConquestFlags:encounterFrameSeconds];
-    [self updateVehicleTracks];
+    if(!gamePaused)[self updateVehicleTracks]; // tracks move once per call
     [self updateCanopyModels];
     [self updateArtilleryPresentation];
 }
@@ -6367,7 +6386,7 @@ static NSURL* onlineMovementDirectory(){
         auto token=bf::frontMacKey(e.keyCode);
         for(const auto& slot:playKeys.pressed("Common",token)){
             if(slot.action=="c_giingamemenu"){[self.renderer menuEnter];return;}
-            if(slot.action=="c_gitogglepause"){self.renderer->gamePaused=!self.renderer->gamePaused;return;} // P; local rounds only
+            if(slot.action=="c_gitogglepause"){[self.renderer togglePause];return;} // P; local rounds only
         }
         if(e.keyCode==38&&!self.renderer->rosterMode&&playKeys.pressed([self playingKeyContext],token).empty()){
             [self.renderer visitJeep];[self requestMouseCapture];return;
