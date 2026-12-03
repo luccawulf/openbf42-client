@@ -58,6 +58,18 @@ jobs:
           set -o pipefail
           rm -f build/ios/app.o build/ios/desktop_input_reader.o build/ios/appkit_shim.o build/ios/game_importer.o build/ios/setup_view.o
           make -f ios/Makefile -k shell 2>&1 | tee app.log
+      # The app compiles its shaders when it starts, so a mistake would not show in the build.
+      - name: Compile the shaders
+        run: |
+          clang++ -std=c++17 -fobjc-arc -framework Foundation -framework Metal tests/compile_shaders.mm -o build/compile_shaders
+          status=0; ./build/compile_shaders src/viewer.mm || status=$?
+          if [ $status = 2 ]; then
+            python3 - <<'PY'
+          text=open('src/viewer.mm',encoding='utf8').read();i=text.index('R"METAL(')+8;open('build/shaders.metal','w').write(text[i:text.index(')METAL"',i)])
+          PY
+            if xcrun --sdk iphoneos metal -v >/dev/null 2>&1; then xcrun --sdk iphoneos metal -std=ios-metal2.4 -c build/shaders.metal -o build/shaders.air && echo "shaders compiled with the metal tool"
+            else echo "::warning::No Metal device or metal tool, so the shaders were not checked"; fi
+          elif [ $status != 0 ]; then exit $status; fi
       - name: Check that the Mac client still compiles
         run: |
           set -o pipefail

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "retail_front_menu.hpp"
 #include "front_credits.hpp"
+#include "menu_font.hpp"
 #include "meme_records.hpp"
+#include <algorithm>
 #include <set>
 namespace bf {
 std::string RetailMenuPictureRequest::handle(const std::string& mod)const{
@@ -81,7 +83,10 @@ struct Page {
         Reader input{m.b,p+8,p+r.size};
         if(type=="IndexDataData"){auto item=indexedItem(m,r);return item?string(m,*item,local):std::string{};}
         if(type=="BfLocaleStringData"){auto q=m.afterNext(r);local=true;return string(m,q+m.record(q).size,local);}
-        if(type=="StringData"){auto s=input.string();while(!s.empty()&&s.back()==0)s.pop_back();return s;}
+        if(type=="StringData"){ // one byte per letter, as in the credits' names; the rest of the menu uses UTF-8
+            auto s=input.string();while(!s.empty()&&s.back()==0)s.pop_back();
+            return std::any_of(s.begin(),s.end(),[](unsigned char c){return c>=0x80;})?menuByteStringUTF8(s):s;
+        }
         if(type=="WstringData"){std::string result;const auto n=input.count(1u<<16);
             for(uint32_t j=0;j<n;++j){
                 const auto code=input.u16();if(!code)continue;
@@ -153,6 +158,7 @@ struct Page {
         SpawnMenuDraw d;d.rectangle=state.rect;d.rgba=state.color;d.texture=std::move(picture);d.sourceOffset=p;
         out.draws.push_back(std::move(d));
     }
+    static constexpr unsigned deepest=1024; // some mods chain hundreds of credit lines
     std::pair<size_t,size_t> creditDraws{};
     void visitAsset(std::string name,Paint state,unsigned depth){
         auto override=paths.find(name);if(override!=paths.end())name=override->second;
@@ -165,7 +171,7 @@ struct Page {
         visitNode(m,m.record(p),p+8,state,depth);
     }
     void visitNode(const MemeRecords& m,const Record& r,size_t next,Paint state,unsigned depth){
-        demand(depth<256&&++visits<12000,"Retail front page exceeded graph traversal limit");
+        demand(depth<deepest&&++visits<60000,"Retail front page exceeded graph traversal limit");
         const auto p=r.at;const auto type=m.type(r);
         if(type.empty()){const auto name=m.binding(r);if(!name.empty())visitAsset(name,state,depth);return;}
         const size_t end=p+r.size;

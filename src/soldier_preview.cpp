@@ -1097,7 +1097,7 @@ simd::float4x4 SoldierPreview::cameraWorld() const {
     return originalMatrixMultiply(impl->shakeTransform,camera);
 }
 simd::float4x4 SoldierPreview::cameraWorldAfterMouse(float mouseX,float mouseY) const {
-    auto camera=cameraWorld();const auto& i=*impl;
+    auto camera=cameraWorld();auto& i=*impl;
     if((mouseX==0&&mouseY==0)||!i.lookLimits||!i.lower||i.dead)return camera;
     // Copies of the look and the body, run through the original step arithmetic.
     const auto after=[&](float x,float y){
