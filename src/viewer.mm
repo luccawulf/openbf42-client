@@ -2001,6 +2001,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         draw.indices=[device newBufferWithBytes:part.indices.data() length:part.indices.size()*sizeof(uint32_t) options:MTLResourceStorageModeShared];
         draw.count=part.indices.size();draw.texture=retailTexture(part.texture);skyBatches.push_back(draw);
     }
+    skyZenith=fog.color; // a map without a sky mesh reflects its fog overhead too
     if(enhancedWater&&!skyAppearance.mesh.parts.empty())try{ // the smallest mipmap is already an average
         const auto& path=skyAppearance.mesh.parts.front().texture;
         skyZenith=path.size()>=4&&bf::canonical(path).substr(path.size()-4)==".tga"?bf::averageColour(bf::decodeMenuTGA(assets.read(path))):
@@ -4526,7 +4527,20 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
             if(jeepWorld->firstPersonVehicleCamera()){ // the view can turn against the hull: it has its own smoothing
                 const auto shown=viewMatrix4(seatView.apply(viewPose(camera),jeepWorld->stepPart()));
                 handsToView=bf::originalMatrixMultiply(bf::originalRigidInverse(camera),shown);camera=shown;seatSmoothed=true;
-            }else camera=bf::originalMatrixMultiply(camera,vehicleToView); // a chase view follows the vehicle
+            }else if(jeepWorld->vehicleCameraMode()==bf::VehicleCameraMode::Flyby){
+                // The flyby camera stands in the world and only aims at the vehicle: it keeps its place and aims at the vehicle as shown.
+                const float3 from=camera.columns[3].xyz,target=jeepWorld->cameraObjectWorld().columns[3].xyz;
+                const float3 shown=(vehicleToView*float4{target.x,target.y,target.z,1}).xyz;
+                if(simd_length(target-from)>.1f&&simd_length(shown-from)>.1f){
+                    const float3 a=simd_normalize(target-from),b=simd_normalize(shown-from);
+                    const auto turn=bf::turnBetween({a.x,a.y,a.z},{b.x,b.y,b.z});
+                    for(int c=0;c<3;++c){
+                        const float3 column=camera.columns[c].xyz;
+                        camera.columns[c].xyz=float3{turn[0],turn[1],turn[2]}*column.x+float3{turn[3],turn[4],turn[5]}*column.y+float3{turn[6],turn[7],turn[8]}*column.z;
+                    }
+                }
+            }else if(jeepWorld->vehicleCameraMode()!=bf::VehicleCameraMode::Target)
+                camera=bf::originalMatrixMultiply(camera,vehicleToView); // chase, front and trace views ride with the vehicle
         }
 #endif
         camera.columns[3].xyz+=float3{-extent/2,0,-extent/2};
@@ -5286,7 +5300,11 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     auto waterProjection=gameplay?bf::metalReversedProjectionMatrix(width/height,fieldOfView,.05f,TARGET_OS_IPHONE?fog.viewDistance:std::max(fog.viewDistance,200.f)):projection;
     // PatchShaderBuilder::beginDrawMesh halves and byte-packs fog RGB for
     // its two water passes; endDrawMesh restores the surrounding world state.
-    auto waterFog= fog.waterColor(waterAppearance.specularEnabled);
+    // Enhanced water by day and from above; night and the view from below keep the original water.
+    const bool enhanced=enhancedWater&&enhancedWaterPipeline&&!night&&immersion<=0&&eye.y>=terrain.waterLevel;
+    // The original fogs water to half the colour and its highlight pass adds the other half.
+    // Enhanced water has no highlight pass, so it fogs to the whole colour.
+    auto waterFog= fog.waterColor(waterAppearance.specularEnabled&&!enhanced);
     waterFog=simd_mix(waterFog,fogColor.xyz,immersion);
     float4 waterFogColor={waterFog.x,waterFog.y,waterFog.z,fogColor.w};
     [enc setFragmentBytes:&waterFogColor length:sizeof(waterFogColor) atIndex:4];
@@ -5318,8 +5336,6 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
             [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:n*n*6 indexType:MTLIndexTypeUInt32 indexBuffer:(n==16?waterIndices:shoreIndices) indexBufferOffset:0];
         }
     };
-    // By day and above the surface; night and underwater keep their own water.
-    const bool enhanced=enhancedWater&&enhancedWaterPipeline&&!night&&immersion<=0;
     [enc setRenderPipelineState:enhanced?enhancedWaterPipeline:waterPipeline];[enc setDepthStencilState:transparentDepthState];
     if(enhanced){
         const auto light=standardMeshLighting.sunDirection; // a map may give none
