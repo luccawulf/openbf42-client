@@ -34,6 +34,14 @@ public:
     template<class Visit> void saved(Visit visit)const{for(const auto& [name,entry]:values_)if(entry.adjustable)visit(name,entry.value);}
     float effectsGain()const{return at("Options/Sound/DisableSound")!=0?0:at("Options/Sound/MasterVolume")/100;}
     float musicGain()const{return at("Options/Sound/MusicOnOff")==0?0:effectsGain()*at("Options/Sound/MusicVolume")/100;}
+    // World sounds are already mixed at the original default of 75 percent.
+    static constexpr float mixed=.75f;
+    float worldGain()const{return effectsGain()/mixed;}
+    // Until the player changes something, the sliders show what is heard now.
+    void startFrom(float music){
+        set("Options/Sound/MasterVolume",100*mixed);set("Options/Sound/MusicOnOff",music>0);
+        set("Options/Sound/MusicVolume",music>0?100*music/mixed:100);
+    }
     int graphicsQuality()const{return int(at("Options/Video/GraphicsQuality"));}
 };
 }

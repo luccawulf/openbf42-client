@@ -5,6 +5,7 @@
 #import "desktop_input_reader.h"
 #import "game_importer.h"
 #import "setup_view.h"
+#include "frame_share.hpp"
 #include "game_import.hpp"
 #include "held_sources.hpp"
 #include "play_input.hpp"
@@ -745,7 +746,7 @@ static NSUInteger modifierFor(unsigned short code){
     (void)sender;if(inTick)return; // the loading screen lets the run loop turn inside a frame
     inTick=true;
     const CFTimeInterval now=CACurrentMediaTime();
-    windowWorst=std::max(windowWorst,now-lastTick);lastTick=now;
+    windowWorst=std::max(windowWorst,now-lastTick);bf::setDisplayFrame(now-lastTick);lastTick=now;
     try{
         [self pollDevices];[self drainInput];
         if(link)[gameView draw];
