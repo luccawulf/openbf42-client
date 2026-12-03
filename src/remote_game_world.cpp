@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "remote_game_world.hpp"
+#include "network_baseline_layout.hpp"
 #include "online_movement_log.hpp"
 #include "camera_vehicle_fov.hpp"
 #include "network_read_error.hpp"
@@ -719,19 +720,21 @@ struct RemoteGameWorld::Impl {
             }
             throw std::runtime_error("Remote control component needs its original baseline layout");
         };
+        std::vector<size_t> groupOffsets; // the same places getBaseLine saves to, below
         if(control){
             demand(control->baselineIndex<controlBaselines.size(),"Invalid remote correction baseline index");
             slot=&controlBaselines[control->baselineIndex];
-            size_t halfwords=0;
+            std::vector<size_t> sizes;
             for(const auto& group:groups){
                 demand(!group.empty(),"Empty original descriptor property group");
                 for(const auto& reference:group)snapshotHalfwords(reference);
-                halfwords+=snapshotHalfwords(group.front());
+                sizes.push_back(snapshotHalfwords(group.front()));
             }
-            demand(halfwords<=512,"Remote control descriptor exceeds the original baseline capacity");
+            groupOffsets=net::controlBaselineOffsets(sizes);
+            demand(sizes.empty()||groupOffsets.back()+sizes.back()<=512,"Remote control descriptor exceeds the original baseline capacity");
         }
-        size_t cursor=0;
-        const auto baseline=[&](auto type,size_t halfwords){
+        size_t cursor=0; // the current group's baseline place
+        const auto baseline=[&](auto type,size_t){
             using T=decltype(type);
             std::optional<T> result;
             if(control&&control->delta){
@@ -740,7 +743,6 @@ struct RemoteGameWorld::Impl {
                 demand(entry!=slot->entries.end(),"Remote correction references an unavailable baseline at its original offset");
                 const auto* saved=std::get_if<T>(&entry->second);
                 demand(saved,"Remote correction component differs from the saved baseline class");result=*saved;
-                cursor+=halfwords;
             }
             return result;
         };
@@ -748,6 +750,7 @@ struct RemoteGameWorld::Impl {
         auto validation=payload.reader();
         for(const auto& group:groups){
             demand(!group.empty(),"Empty original descriptor property group");
+            if(control)cursor=groupOffsets[size_t(&group-groups.data())];
             auto groupStart=validation;
             for(const auto& reference:group)try{
                 auto* rootVelocity=receivedVelocity && &reference==&groups.front().front()?receivedVelocity:nullptr;
@@ -781,9 +784,9 @@ struct RemoteGameWorld::Impl {
         }
         demand(validation.remainingBits()==0,"Original ghost component length differs from descriptor consumption");
         if(beforeApply)beforeApply();
-        cursor=0;
         auto bits=payload.reader();
         for(const auto& group:groups){
+            if(control)cursor=groupOffsets[size_t(&group-groups.data())];
             auto groupStart=bits;
             for(const auto& reference:group){
                 if(auto* player=reference.player()){
@@ -816,12 +819,10 @@ struct RemoteGameWorld::Impl {
             // getBaseLine takes only the first member of each property group.
             ControlBaseline saved;
             saved.networkId=id;
-            size_t offset=0;
             for(const auto& group:groups){
-                const auto& first=group.front();
+                const auto& first=group.front();const auto offset=groupOffsets[size_t(&group-groups.data())];
                 if(auto* simple=first.simpleObject())saved.entries.emplace(offset,simple->controlBaseline());
                 if(auto* soldier=first.soldier())saved.entries.emplace(offset,soldier->controlBaseline());
-                offset+=snapshotHalfwords(first);
             }
             *slot=std::move(saved);
         }
