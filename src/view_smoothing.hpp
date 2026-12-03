@@ -11,6 +11,18 @@ struct ViewPose {
     std::array<float,9> rotation{1,0,0,0,1,0,0,0,1}; // columns: right, up, ahead
     std::array<float,3> position{};
 };
+// The shortest turn that takes one unit direction to another, as columns.
+inline std::array<float,9> turnBetween(const std::array<float,3>& from,const std::array<float,3>& to){
+    const float k[3]={from[1]*to[2]-from[2]*to[1],from[2]*to[0]-from[0]*to[2],from[0]*to[1]-from[1]*to[0]};
+    const float c=from[0]*to[0]+from[1]*to[1]+from[2]*to[2];
+    std::array<float,9> m{1,0,0,0,1,0,0,0,1};
+    if(c<=-.999f)return m; // opposite: no single shortest turn, and never one frame's correction
+    const float f=1/(1+c); // Rodrigues with the axis left unnormalised
+    const float r[3][3]={{c+k[0]*k[0]*f,k[0]*k[1]*f-k[2],k[0]*k[2]*f+k[1]},
+        {k[1]*k[0]*f+k[2],c+k[1]*k[1]*f,k[1]*k[2]*f-k[0]},{k[2]*k[0]*f-k[1],k[2]*k[1]*f+k[0],c+k[2]*k[2]*f}};
+    for(int column=0;column<3;++column)for(int row=0;row<3;++row)m[column*3+row]=r[row][column];
+    return m;
+}
 class ViewSmoother {
     std::array<float,3> offset_{},axis_{0,1,0};
     float angle_=0,farthest_;

@@ -53,6 +53,13 @@ static void aFastPlaneIsStillSmoothed(){ // 250 km/h is about 2.3 m a step; fast
     ViewSmoother foot;foot.step(at(0),at(9));CHECK(near(foot.apply(at(9),.5f).position[0],9)); // on foot 9 m is a respawn
     vehicle.step(at(0),at(40));CHECK(near(vehicle.apply(at(40),.5f).position[0],40));
 }
+static void aStandingCameraTurnsToTheShownVehicle(){ // flyby: the camera stays, its aim follows
+    const std::array<float,3> from{0,0,1},to{.6f,0,.8f};const auto m=turnBetween(from,to);
+    float out[3]={};for(int r=0;r<3;++r)for(int i=0;i<3;++i)out[r]+=m[i*3+r]*from[i];
+    CHECK(near(out[0],.6f));CHECK(near(out[1],0));CHECK(near(out[2],.8f));
+    const auto same=turnBetween(from,from);CHECK(near(same[0],1)&&near(same[4],1)&&near(same[8],1)&&near(same[1],0));
+    for(int c=0;c<3;++c){float length=0;for(int r=0;r<3;++r)length+=m[c*3+r]*m[c*3+r];CHECK(near(length,1));}
+}
 int main(){
 #define RUN(test) current=#test;test()
     RUN(withoutAStepThePoseIsUnchanged);
@@ -64,5 +71,6 @@ int main(){
     RUN(resetForgetsTheFade);
     RUN(theResultStaysARotation);
     RUN(aFastPlaneIsStillSmoothed);
-    std::cout<<"9 view tests passed"<<std::endl;
+    RUN(aStandingCameraTurnsToTheShownVehicle);
+    std::cout<<"10 view tests passed"<<std::endl;
 }

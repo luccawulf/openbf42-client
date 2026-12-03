@@ -1,7 +1,7 @@
 name: iOS compile test
 on:
   push:
-    branches: [ios-spike, ios-port]
+    branches: [ios-spike, ios-port, ios-073]
   workflow_dispatch:
 permissions:
   contents: read
