@@ -1,0 +1,75 @@
+# OpenBF42 on iPhone and iPad: design
+
+Status: draft, waiting for approval. Work in progress; any progress is a fine first release.
+
+## Intent
+
+Play Battlefield 1942 on iPhone and iPad, built on the native Mac client in this repository. The BF1942 community installs it by sideloading an IPA from GitHub and supplies its own game files. The throwaway test app showed that the engine and renderer run well on an iPhone 15 Pro Max and a 10.5-inch iPad Pro (A10X, 2017).
+
+## Goals
+
+- Singleplayer, multiplayer and custom mods working with a Bluetooth keyboard and mouse.
+- The original BF1942 menus.
+- Keep the Xbox controller that already works.
+
+## Not in version 1
+
+- Touch controls for playing. Touch in menus is fine.
+- Battlefield Vietnam. Keep the iOS files separate so some of them could be reused later, and build nothing for it now.
+- Game modes the engine does not have yet. Upstream supports Conquest and Co-op.
+- Every mod. Start with ones upstream reports as working, such as Desert Combat.
+
+## Things to avoid
+
+- Shipping or linking game files, CD keys, or anyone's signing certificate.
+- Large rewrites of upstream files that make their updates hard to merge.
+
+## Constraints
+
+- iOS/iPadOS 17.0 and later, arm64. Built on GitHub's Intel Mac runner.
+- GPL-3.0-or-later. Each release points to the exact source it was built from.
+- Unofficial; our own name and icon.
+
+## Approaches considered
+
+1. **Reuse the Mac view, menu and online code (chosen).** Compile `TerrainView` and its menu, server, join and key-binding files for iOS, with iOS versions of the Mac-only parts: input events, pop-ups, window titles and the cursor. More fiddly at first, but menus, mods and multiplayer come along with it.
+2. **New iOS menus on the test app.** Faster to start, but joining servers, profiles and options would have to be rebuilt, and it would not feel like BF1942.
+3. **Run the Mac app as it is.** Not possible on iPhone or iPad.
+
+## How it fits together
+
+- Shared engine and renderer: unchanged, with small iOS guards as now.
+- `ios/`: app start-up, input from keyboard, mouse, controller and touch, pop-ups, and later the game-folder picker.
+- Game files: `Documents/Data`, as in the test app, until the picker exists.
+- Audit and test-only code in the menu files stays Mac-only.
+
+## Order
+
+1. **Keyboard and mouse** (details below).
+2. **Original menus and singleplayer.** First release is possible any time after this.
+3. **Mods.** Custom Game list, starting with Desert Combat.
+4. **Multiplayer.** Server browser, joining, and players entering their own CD keys on the device.
+5. **Game-folder picker.** Choose a BF1942 folder in the Files app, copy what is needed, and say plainly what is missing.
+
+Each step gets a short check-in before it starts.
+
+## Step 1: keyboard and mouse test
+
+Add input to the current test app, since it is the quickest way to learn what each device allows.
+
+- Keyboard: `GCKeyboard`, translated to the Mac key codes the engine already expects.
+- Mouse: `GCMouse` movement, buttons and wheel, plus a request to lock the pointer while playing. Show on screen whether the lock was granted and whether raw movement arrives.
+- Play with them: WASD, jump, crouch, prone, reload, use, weapon keys, mouse-look, fire and alternate fire. The pointer works in the spawn menu.
+- The controller keeps working.
+
+Done when the iPad can be played with keyboard and mouse, and we know whether the iPhone can. If the iPhone does not give games raw mouse movement, the iPhone stays controller-first and the iPad is the keyboard-and-mouse device.
+
+## Left to whoever builds it
+
+How Mac-style input events are represented on iOS, the exact key table, mouse sensitivity defaults, and how pop-ups are presented.
+
+## Known open points
+
+- Mouse on iPhone: unconfirmed, answered by step 1.
+- Slow memory creep of about 4 MB a minute in the iPad test. Look into it during step 2.
+- Frame rate with 63 bots on the iPad, and on larger maps.
