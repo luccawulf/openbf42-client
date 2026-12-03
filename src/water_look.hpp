@@ -4,6 +4,7 @@
 #pragma once
 #include "dds.hpp"
 #include <simd/simd.h>
+#include <algorithm>
 #include <cmath>
 
 namespace bf {
@@ -17,6 +18,15 @@ inline simd::float3 averageColour(const Image& image){
     const double scale=1./(255.*double(pixels));
     sum.x=float(red*scale);sum.y=float(green*scale);sum.z=float(blue*scale);
     return sum;
+}
+// The water's own colour for a map: what its two water textures multiply to on average, as the
+// original draws them, made 1.8 times as colourful at the same brightness. Grey stays grey.
+inline simd::float3 waterHue(simd::float3 layer1,simd::float3 layer2){
+    const simd::float3 plain=layer1*layer2;
+    const float luma=plain.x*.3f+plain.y*.59f+plain.z*.11f;
+    simd::float3 hue;
+    for(int i=0;i<3;++i)hue[i]=std::max(0.f,luma+(plain[i]-luma)*1.8f);
+    return hue;
 }
 // The waves run the way the map's water texture scrolls. A map without a direction gets a fixed one.
 inline simd::float2 waterWind(simd::float2 scroll){
