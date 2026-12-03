@@ -1,5 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Menu cursor ownership is separate from first-person relative mouse capture.
+#if TARGET_OS_IPHONE
+- (BOOL)menuCursorSurfaceActive { return self.renderer&&self.renderer->focused&&!self.window.attachedSheet; }
+- (void)updateCursorPresentation {
+    if(!self.renderer)return;
+    const bool menu=frontMenu||self.renderer->spawnMenu.visible;
+    const bool loading=frontMenu&&frontPage==bf::RetailFrontPage::Loading&&![self frontBriefingReady];
+    const bool inside=CGRectContainsPoint(self.bounds,openbf42PointerLocation);
+    self.renderer->menuPointerVisible=[self menuCursorSurfaceActive]&&inside&&menu&&!self.renderer->mouseCaptured&&!loading;
+    if(self.renderer->menuPointerVisible)self.renderer->menuMouse=[self menuPoint:openbf42PointerLocation];
+}
+#else
 - (NSCursor*)blankMenuCursor {
     static NSCursor* blank;
     if(!blank)blank=[[NSCursor alloc] initWithImage:[[NSImage alloc] initWithSize:NSMakeSize(20,20)] hotSpot:NSZeroPoint];
@@ -42,3 +53,4 @@
 }
 - (void)mouseEntered:(NSEvent*)event {(void)event;[self updateCursorPresentation];}
 - (void)mouseExited:(NSEvent*)event {(void)event;[self updateCursorPresentation];}
+#endif

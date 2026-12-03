@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Collects keyboard and mouse events and hands them over once per frame.
+// USB key positions, and mouse events handed over once per frame.
 // Plain C++ so it can be tested on any machine; desktop_input_reader.mm feeds it.
 #pragma once
 #include <cmath>
 #include <map>
 #include <optional>
-#include <set>
-#include <vector>
 
 namespace bf::ios {
 // USB HID keyboard usage (the value of GCKeyCode) to the Mac virtual key code
@@ -36,12 +34,10 @@ inline std::optional<unsigned short> macKeyFromHid(long usage){
 }
 
 struct DesktopFrame {
-    std::set<unsigned short> held;       // Mac key codes down now
-    std::vector<unsigned short> pressed; // went down since the last frame
     float mouseX=0,mouseY=0;             // movement since the last frame, down is positive
     int wheel=0;                         // whole notches, up is positive
     bool left=false,right=false;         // down now
-    bool leftPressed=false;              // went down since the last frame
+    bool leftPressed=false,rightPressed=false; // went down since the last frame
     unsigned moves=0;                    // raw movement reports since the last frame
 };
 
@@ -49,15 +45,10 @@ class DesktopInput {
     DesktopFrame frame_;
     float wheelRemainder_=0;
 public:
-    void key(long usage,bool down){
-        const auto code=macKeyFromHid(usage);if(!code)return;
-        if(!down)frame_.held.erase(*code);
-        else if(frame_.held.insert(*code).second)frame_.pressed.push_back(*code);
-    }
     void mouseMoved(float dx,float dyUp){frame_.mouseX+=dx;frame_.mouseY-=dyUp;++frame_.moves;}
     void mouseButton(int index,bool down){
         if(index==0){frame_.left=down;frame_.leftPressed|=down;}
-        else if(index==1)frame_.right=down;
+        else if(index==1){frame_.right=down;frame_.rightPressed|=down;}
     }
     void scrolled(float amountUp){wheelRemainder_+=amountUp;}
     // GCMouse reports vertical movement on the first axis, negative when the wheel moves up.
@@ -68,7 +59,7 @@ public:
         const float whole=std::trunc(wheelRemainder_);
         frame_.wheel=int(whole);wheelRemainder_-=whole;
         DesktopFrame result=frame_;
-        frame_.pressed.clear();frame_.mouseX=frame_.mouseY=0;frame_.leftPressed=false;frame_.moves=0;
+        frame_.mouseX=frame_.mouseY=0;frame_.leftPressed=frame_.rightPressed=false;frame_.moves=0;
         return result;
     }
 };

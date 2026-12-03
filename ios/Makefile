@@ -9,22 +9,23 @@ CXX = xcrun --sdk iphoneos clang++
 CC = xcrun --sdk iphoneos clang
 TARGET = -target arm64-apple-ios$(IOS_MIN) -isysroot $(SDK)
 CPPFLAGS = -Isrc -Iios -Ivendor/minilzo
-CXXFLAGS = $(TARGET) -std=c++17 -O2 -ferror-limit=40
+CXXFLAGS = $(TARGET) -std=c++17 -O2 -ferror-limit=200
 
 # Same split as the macOS Makefile: the engine, then the Apple-framework adapters.
 CORE_SRC = $(filter-out src/main.cpp src/front_feedback.cpp src/front_movie.cpp src/front_music.cpp src/mod_extension.cpp src/native_vehicle_audio.cpp,$(wildcard src/*.cpp))
 CORE = $(patsubst src/%.cpp,$(OUT)/%.o,$(CORE_SRC)) $(OUT)/minilzo.o
 ADAPTERS = $(OUT)/front_feedback.o $(OUT)/front_music.o $(OUT)/front_movie.o $(OUT)/mod_extension.o $(OUT)/native_vehicle_audio.o $(OUT)/native_credentials.o $(OUT)/movie_stub.o
 FRAMEWORKS = -framework Foundation -framework UIKit -framework QuartzCore -framework CoreGraphics -framework Metal -framework MetalKit \
-	-framework GameController -framework AVFoundation -framework JavaScriptCore -framework AudioToolbox -framework Accelerate
+	-framework GameController -framework UniformTypeIdentifiers -framework AVFoundation -framework JavaScriptCore -framework AudioToolbox -framework Accelerate
 APP = $(OUT)/Payload/OpenBF42Test.app
 
-.PHONY: all core adapters link ipa
+.PHONY: all core adapters link ipa shell
 all: core adapters link
 core: $(OUT)/libopenbf42core.a
 adapters: $(ADAPTERS)
 link: $(OUT)/link-check
 ipa: $(OUT)/OpenBF42Test.ipa
+shell: $(OUT)/app.o $(OUT)/desktop_input_reader.o $(OUT)/appkit_shim.o $(OUT)/game_importer.o
 
 $(OUT):
 	mkdir -p $@
@@ -40,9 +41,10 @@ $(OUT)/movie_stub.o: ios/movie_stub.c | $(OUT)
 $(OUT)/minilzo.o: vendor/minilzo/minilzo.c | $(OUT)
 	$(CC) $(CPPFLAGS) $(TARGET) -O2 -c $< -o $@
 # app.mm includes src/viewer.mm, so it is compiled as one large unit.
-$(OUT)/app.o: ios/app.mm src/viewer.mm ios/platform.h ios/desktop_input_reader.h ios/desktop_input.hpp ios/play_input.hpp | $(OUT)
+SHELL_OBJECTS = $(OUT)/app.o $(OUT)/desktop_input_reader.o $(OUT)/appkit_shim.o $(OUT)/game_importer.o
+$(OUT)/app.o: ios/app.mm src/viewer.mm $(wildcard ios/*.h ios/*.hpp src/*.inc) | $(OUT)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -fobjc-arc -Wno-unused-function -MMD -MP -c $< -o $@
-$(OUT)/desktop_input_reader.o: ios/desktop_input_reader.mm ios/desktop_input_reader.h ios/desktop_input.hpp | $(OUT)
+$(OUT)/desktop_input_reader.o $(OUT)/appkit_shim.o $(OUT)/game_importer.o: $(OUT)/%.o: ios/%.mm $(wildcard ios/*.h ios/*.hpp) | $(OUT)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -fobjc-arc -MMD -MP -c $< -o $@
 $(OUT)/libopenbf42core.a: $(CORE)
 	rm -f $@
@@ -51,8 +53,8 @@ $(OUT)/libopenbf42core.a: $(CORE)
 $(OUT)/link-check: $(OUT)/link_check.o $(ADAPTERS) $(OUT)/libopenbf42core.a
 	$(CXX) $(TARGET) $(OUT)/link_check.o $(ADAPTERS) -Wl,-all_load $(OUT)/libopenbf42core.a $(FRAMEWORKS) -o $@
 # The engine was written against the Mac's 8 MB main-thread stack; iOS defaults to 1 MB.
-$(OUT)/OpenBF42Test: $(OUT)/app.o $(OUT)/desktop_input_reader.o $(ADAPTERS) $(OUT)/libopenbf42core.a
-	$(CXX) $(TARGET) $(OUT)/app.o $(OUT)/desktop_input_reader.o $(ADAPTERS) $(OUT)/libopenbf42core.a $(FRAMEWORKS) -Wl,-dead_strip -Wl,-stack_size,0x800000 -o $@
+$(OUT)/OpenBF42Test: $(SHELL_OBJECTS) $(ADAPTERS) $(OUT)/libopenbf42core.a
+	$(CXX) $(TARGET) $(SHELL_OBJECTS) $(ADAPTERS) $(OUT)/libopenbf42core.a $(FRAMEWORKS) -Wl,-dead_strip -Wl,-stack_size,0x800000 -o $@
 # Ad-hoc signed only. Sideloadly re-signs the app for the person installing it.
 $(OUT)/OpenBF42Test.ipa: $(OUT)/OpenBF42Test ios/Info.plist LICENSE
 	rm -rf $(OUT)/Payload $@
