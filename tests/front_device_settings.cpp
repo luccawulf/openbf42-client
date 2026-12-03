@@ -2,6 +2,7 @@
 // Runs on any machine: g++ -std=c++17 -Isrc tests/front_device_settings.cpp
 #include "front_credits.hpp"
 #include "front_device_settings.hpp"
+#include "front_list_click.hpp"
 #include <array>
 #include <cmath>
 #include <cstdlib>
@@ -50,6 +51,22 @@ static void creditsEndWithTheLastLineAndStartAgain(){
     draws=page();scrollCredits(draws,1,3,creditsLength(page(),1,3)+100);CHECK(draws[1].rectangle[1]==415);
 }
 
+static void theSlidersStartAtWhatIsHeardNow(){ // the game mixes world sounds at 75 percent
+    FrontDeviceSettings settings;settings.startFrom(.3f);CHECK(near(settings.musicGain(),.3f));CHECK(near(settings.effectsGain(),.75f));CHECK(near(settings.worldGain(),1));
+    settings.startFrom(0);CHECK(settings.musicGain()==0);settings.set("Options/Sound/MusicOnOff",1);CHECK(near(settings.musicGain(),.75f));
+    settings.set("Options/Sound/MasterVolume",100);CHECK(near(settings.worldGain(),4/3.f));settings.set("Options/Sound/DisableSound",1);CHECK(settings.worldGain()==0);
+}
+static bool click(FrontListClick& clicks,const char* list,size_t row,bool quick){clicks.begin();return clicks.second(list,row,quick);}
+static void onlyTwoQuickClicksOnOneRowActivateIt(){
+    FrontListClick clicks;CHECK(!click(clicks,"maps",3,false));CHECK(click(clicks,"maps",3,true));
+    CHECK(!click(clicks,"maps",3,true));CHECK(click(clicks,"maps",3,true)); // clicks 3 and 4 are a second double-click
+    CHECK(!click(clicks,"maps",4,false));CHECK(!click(clicks,"maps",5,true));CHECK(!click(clicks,"chosen",5,true));
+    CHECK(!click(clicks,"chosen",5,false)); // too slow
+}
+static void aClickElsewhereStartsOver(){
+    FrontListClick clicks;CHECK(!click(clicks,"maps",3,false));clicks.begin();CHECK(!click(clicks,"maps",3,true));
+}
+
 int main(){
 #define RUN(test) current=#test;test()
     RUN(everySliderOnThePagesHasAValue);
@@ -58,5 +75,8 @@ int main(){
     RUN(volumesCombineLikeTheOriginal);
     RUN(creditsStartAtTheBottomAndMoveUp);
     RUN(creditsEndWithTheLastLineAndStartAgain);
-    std::cout<<"6 menu page tests passed"<<std::endl;
+    RUN(theSlidersStartAtWhatIsHeardNow);
+    RUN(onlyTwoQuickClicksOnOneRowActivateIt);
+    RUN(aClickElsewhereStartsOver);
+    std::cout<<"9 menu page tests passed"<<std::endl;
 }

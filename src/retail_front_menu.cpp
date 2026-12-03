@@ -424,7 +424,8 @@ RetailFrontFrame RetailFrontMenu::frame(RetailFrontPage page,const SpawnMenuView
     const bool multi=page==RetailFrontPage::Multiplayer||page==RetailFrontPage::Internet||page==RetailFrontPage::Local||page==RetailFrontPage::CreateGame;
     const bool custom=page==RetailFrontPage::CustomGame;
     const bool intro=page==RetailFrontPage::Intro,credits=page==RetailFrontPage::Credits;
-    const bool third=page==RetailFrontPage::Controls||page==RetailFrontPage::InstantBattle||page==RetailFrontPage::GeneralOptions||page==RetailFrontPage::Internet||page==RetailFrontPage::Local||page==RetailFrontPage::CreateGame||custom;
+    const bool third=page==RetailFrontPage::Controls||page==RetailFrontPage::InstantBattle||page==RetailFrontPage::GeneralOptions||page==RetailFrontPage::Internet||page==RetailFrontPage::Local||page==RetailFrontPage::CreateGame||
+        page==RetailFrontPage::Sound||page==RetailFrontPage::Video||custom;
     state.values={{"IsMainMenu",1},{"FocusEffect/Init/ShowBackground",1},{"Profile/ShowMainProfile",page==RetailFrontPage::Profile},
         {"FocusEffect/Init/AlphaRight",1},{"FocusEffect/Init/XPosRight",0},{"Profile/ShowProfile",0},{"Join/Internet/ShowLegend",0},{"FocusEffect/BGAlpha",0},{"Navigation/Level1/MouseClickedIndex",single?2.f:multi?1.f:options?3.f:custom?6.f:intro?5.f:0.f},
         {"Navigation/Level2/MouseClickedIndex2",page==RetailFrontPage::InstantBattle?3.f:page==RetailFrontPage::GeneralOptions?6.f:page==RetailFrontPage::Controls?1.f:page==RetailFrontPage::Internet?1.f:page==RetailFrontPage::Local?2.f:page==RetailFrontPage::CreateGame?3.f:0.f},

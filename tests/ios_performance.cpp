@@ -2,6 +2,8 @@
 // Runs on any machine: g++ -std=c++17 -Isrc tests/ios_performance.cpp
 #include "ai_real_handles.hpp"
 #include "frame_buffers.hpp"
+#include "frame_share.hpp"
+#include <cmath>
 #include <cstdlib>
 #include <iostream>
 #include <type_traits>
@@ -74,6 +76,22 @@ static void aHandleAlreadyInUseKeepsItsObject(){ // std::map::emplace did the sa
     CHECK(handles.find(5)==&a);CHECK(!handles.handleOf(&b,handle));CHECK(handles.handleOf(&a,handle)&&handle==5);
 }
 
+static void aSixtiethOfASecondIsExactlyOneFrame(){ // the original values, bit for bit
+    displayFrameShare()=1;CHECK(frameBlend(.25f)==.25f);CHECK(frameStep(.3f)==.3f);
+}
+static void easingTakesTheSameTimeAtAnyFrameRate(){
+    for(const float rate:{30.f,60.f,120.f}){
+        displayFrameShare()=60/rate;float value=0,moved=0;
+        for(int i=0;i<int(rate);++i){value+=(1-value)*frameBlend(.05f);moved+=frameStep(.01f);}
+        CHECK(std::fabs(value-.954f)<.002f);CHECK(std::fabs(moved-.6f)<.001f);
+    }
+    displayFrameShare()=1;
+}
+static void aLongPauseDoesNotFlingAnythingAway(){
+    setDisplayFrame(5);CHECK(displayFrameShare()==4);CHECK(frameBlend(.25f)<1);setDisplayFrame(0);CHECK(displayFrameShare()>0);
+    setDisplayFrame(1/120.);CHECK(std::fabs(displayFrameShare()-.5f)<1e-5f);displayFrameShare()=1;
+}
+
 int main(){
 #define RUN(test) current=#test;test()
     RUN(aFrameCountsAsFinishedOnlyWhenEveryEarlierOneHas);
@@ -86,5 +104,8 @@ int main(){
     RUN(findsAHandleByObjectAndForgetsItWhenErased);
     RUN(anObjectWithTwoHandlesGivesTheLowest);
     RUN(aHandleAlreadyInUseKeepsItsObject);
-    std::cout<<"10 performance tests passed"<<std::endl;
+    RUN(aSixtiethOfASecondIsExactlyOneFrame);
+    RUN(easingTakesTheSameTimeAtAnyFrameRate);
+    RUN(aLongPauseDoesNotFlingAnythingAway);
+    std::cout<<"13 performance tests passed"<<std::endl;
 }

@@ -60,9 +60,8 @@ static void gameplayAudioTests(const std::function<void(const char*,const std::f
             EngineSoundInput input;input.running=true;
             engine.update(.1f,{input},matrix_identity_float4x4);gameplay.update(.1f,matrix_identity_float4x4);
             std::array<float,2> epcm{},gpcm{};engine.render(epcm.data(),1,44100);gameplay.mix(gpcm.data(),1,44100);
-            // Original integer attenuation and 8-bit channel gain: Default
-            // .75*.75 -> -498 -> 161/256; Menu 1*.75 -> -249 -> 203/256.
-            float expected=.5f*(std::string(name)=="Menu"?203.f:161.f)/256.f;
+            // Whole decibels as in the original: Default .75*.75, Menu 1*.75.
+            float expected=.5f*soundGain(std::string(name)=="Menu"?.75f:.5625f,1,1);
             check(epcm==gpcm&&epcm[0]==expected&&epcm[1]==expected);
         }
     });

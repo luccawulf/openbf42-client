@@ -157,16 +157,14 @@
     for(NSString* name in saved)if([saved[name] isKindOfClass:NSNumber.class])frontDevice.set(name.UTF8String,[saved[name] floatValue]);
     frontDevice.set("Options/Video/GraphicsQuality",openbf42GraphicsQuality());
     if(saved){
-        frontMusic->setLevels(frontDevice.musicGain(),frontDevice.effectsGain());bf::NativeVehicleAudio::setOutputLevel(frontDevice.effectsGain());
-    }else{ // untouched so far: show what the game profile asks for
-        const float effects=frontMusic->effectsVolume(),music=frontMusic->configuredMusicVolume();
-        frontDevice.set("Options/Sound/MasterVolume",100*effects);frontDevice.set("Options/Sound/MusicVolume",effects>0?100*music/effects:100);
-    }
+        frontMusic->setLevels(frontDevice.musicGain(),frontDevice.effectsGain());bf::NativeVehicleAudio::setOutputLevel(frontDevice.worldGain());
+    }else frontDevice.startFrom(frontMusic->configuredMusicVolume());
 }
 - (void)applyDeviceSettings {
     [self musicPlayer].setLevels(frontDevice.musicGain(),frontDevice.effectsGain());
-    bf::NativeVehicleAudio::setOutputLevel(frontDevice.effectsGain());
+    bf::NativeVehicleAudio::setOutputLevel(frontDevice.worldGain());
     if(openbf42GraphicsQuality()!=frontDevice.graphicsQuality())openbf42SetGraphicsQuality(frontDevice.graphicsQuality());
+    if(frontDevice.musicGain()>0&&!frontMusic->playing())[self playFrontMusic:bf::FrontMusicTrack::Menu]; // the profile had music off
     NSMutableDictionary* values=[NSMutableDictionary dictionary];
     frontDevice.saved([&](const std::string& name,float value){values[[NSString stringWithUTF8String:name.c_str()]]=@(value);});
     [clientPreferences setObject:values forKey:@"OpenBF42DeviceSettings"];
@@ -1055,7 +1053,7 @@
         }
     }
 }
-- (BOOL)frontDoubleClick { return NSApp.currentEvent.type==NSEventTypeLeftMouseDown&&NSApp.currentEvent.clickCount>=2; }
+- (BOOL)frontQuickClick { return NSApp.currentEvent.type==NSEventTypeLeftMouseDown&&NSApp.currentEvent.clickCount>=2; }
 - (void)clickFront:(bf::V2)point {
     if(frontIntroEnd){[self finishFrontIntro];return;}
     if(frontLoadActive){
@@ -1063,7 +1061,7 @@
         return;
     }
     [self frontSound:bf::RetailFrontFrame::AudioEvent::Kind::Press point:point];
-    [self finishFrontEdit];frontSlider.reset();frontListDrag.reset();
+    frontListClick.begin();[self finishFrontEdit];frontSlider.reset();frontListDrag.reset();
     auto hit=[&](const std::array<float,4>& box){return point.x>=box[0]&&point.y>=box[1]&&point.x<box[0]+box[2]&&point.y<box[1]+box[3];};
     for(const auto& w:frontLayout.widgets)if(w.enabled&&(!frontNumbers["Join/AddServer/ShowAddServer"]||w.binding.rfind("Join/AddServer/",0)==0)&&!frontNumbers["Exit/ShowExit"]&&!frontNumbers["Profile/ShowDeleteProfile"]&&!frontNumbers["Profile/ShowProfileError"]&&hit(w.rectangle)){
         if(w.kind==bf::RetailFrontWidget::Kind::List&&w.paintedRows&&hit(w.scrollHit)){
@@ -1077,7 +1075,7 @@
             auto index=frontFirstRow+size_t((point.y-w.firstRowY)/w.rowHeight);
             if(w.binding=="Host/Create/LevelsList")index=index<frontAvailable.size()?frontAvailable[index]:SIZE_MAX;
             if(index<frontLevels.size()){frontSelection=index;frontPreviewSelection=index;if(frontPage==bf::RetailFrontPage::InstantBattle&&!frontLevels[index].available[frontTeam])frontTeam=3-frontTeam;}
-            const auto activate=index<frontLevels.size()&&[self frontDoubleClick]?w.doubleClickAction:std::string{};
+            const auto activate=index<frontLevels.size()&&frontListClick.second(w.binding,index,[self frontQuickClick])?w.doubleClickAction:std::string{};
             [self refreshFront];if(!activate.empty())[self frontAction:activate];
             return;
         }
@@ -1095,16 +1093,16 @@
             if(w.binding=="Host/Create/SelectedLevelsList"){
                 const bool chosen=frontRotationFirst+row<frontRotation.size();
                 if(chosen){frontRotationSelection=frontRotationFirst+row;frontPreviewSelection=frontRotation[frontRotationSelection];}
-                const auto activate=chosen&&[self frontDoubleClick]?w.doubleClickAction:std::string{};
+                const auto activate=chosen&&frontListClick.second(w.binding,frontRotation[frontRotationSelection],[self frontQuickClick])?w.doubleClickAction:std::string{};
                 [self refreshFront];if(!activate.empty())[self frontAction:activate];
                 return;
             }
             if(w.binding=="Join/Internet/InternetServerList"){
                 if(frontServerFirst+row<frontServerRows.size())frontServerSelection=frontServerRows[frontServerFirst+row];
                 frontServerPlayerFirst=frontServerRuleFirst=0;
-                const auto activate=w.doubleClickAction;
+                const auto activate=frontListClick.second(w.binding,frontServerSelection,[self frontQuickClick])?w.doubleClickAction:std::string{};
                 [self refreshFront];
-                if([self frontDoubleClick]&&!activate.empty())
+                if(!activate.empty())
                     [self frontServerAction:activate];
                 return;
             }

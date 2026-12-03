@@ -17,6 +17,7 @@ static bf::SystemExactTime clientSystemClock(bf::nativeAiPerformanceCounter());
 #include "client_data.hpp"
 #include "frame_buffers.hpp"
 #include "front_device_settings.hpp"
+#include "front_list_click.hpp"
 #include "setup_bridge.inc"
 #include "retail_ai_curves.hpp"
 #include "ai_infantry_encounter.hpp"
@@ -4989,6 +4990,7 @@ struct FrontRemoteLoadResult {
     std::optional<bf::RetailFrontMenu> frontGraph;
     std::unique_ptr<bf::FrontMusic> frontMusic;
     bf::FrontDeviceSettings frontDevice;
+    bf::FrontListClick frontListClick;
     NSTimer* frontCreditsTimer;
     std::chrono::steady_clock::time_point frontCreditsStart;
     NSTimer* frontIntroEnd;

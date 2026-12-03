@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "vehicle_seat.hpp"
+#include "frame_share.hpp"
 #include "vehicle_turret.hpp"
 #include <sstream>
 #pragma STDC FP_CONTRACT OFF
@@ -202,11 +203,11 @@ M4 VehicleCameraFrameHistory::transformation(VehicleCameraMode mode,float dt,M4 
             const V3 eye=cameraWorld.columns[3].xyz,forward=parentWorld.columns[2].xyz;
             targetLook+=eye-lastTraceEye;
             if(tracedPosition&&simd_length(*tracedPosition-eye)>2.f)
-                targetLook+=(*tracedPosition-targetLook)*.2f;
+                targetLook+=(*tracedPosition-targetLook)*frameBlend(.2f);
             else{
                 const V3 target=eye+forward*20.f;
                 if(double(std::fabs(cameraDot(forward,cameraUnit(targetLook-eye))))>.9)targetLook=target;
-                else targetLook+=(target-targetLook)*.1f;
+                else targetLook+=(target-targetLook)*frameBlend(.1f);
             }
             result=cameraLookAt(eye,targetLook,false,parentWorld.columns[1].xyz);
             lastTraceEye=result.columns[3].xyz;
@@ -215,7 +216,7 @@ M4 VehicleCameraFrameHistory::transformation(VehicleCameraMode mode,float dt,M4 
             V3 target;
             if(tracedPosition)target=*tracedPosition;
             else for(unsigned a=0;a<3;++a)target[a]=externCamera.columns[3][a]+float(externCamera.columns[2][a]*20.f);
-            for(unsigned a=0;a<3;++a)targetLook[a]=targetLook[a]+float(float(target[a]-targetLook[a])*.1f);
+            for(unsigned a=0;a<3;++a)targetLook[a]=targetLook[a]+float(float(target[a]-targetLook[a])*frameBlend(.1f));
             result=cameraLookAt(externCamera.columns[3].xyz,targetLook,false,externCamera.columns[1].xyz);
         }else if(mode==VehicleCameraMode::Chase||mode==VehicleCameraMode::Front){
             demand(bool(terrainHeight),"External vehicle camera needs original terrain height");

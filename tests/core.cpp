@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "sound_panning.hpp"
 #include "rfa.hpp"
 #include "terrain.hpp"
 #include "mesh_landscape.hpp"
