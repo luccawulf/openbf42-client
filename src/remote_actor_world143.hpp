@@ -22,6 +22,8 @@ class RemoteActorWorld143 {
     CollisionTraversalContext& traversal_;
     std::function<simd::float3()> managerCameraPosition_;
     std::function<std::function<float()>()> renderView_;
+    ContactMaterial vehicleContactMaterial(uint32_t id)const;
+    void gatherSleepingDriverContacts(ObjectNode& peer,const ObjectSimpleOwner136&,ObjectNode& driver);
     ObjectResponseRegistry* responses_;
     ObjectWorldRegistry* world_;
     ObjectPcoRegistry143* pcos_;
@@ -111,11 +113,11 @@ public:
     void bindPlacedCollisionOwner(std::function<ObjectSimpleOwner136*(ObjectNode&)> owner){placedCollisionOwner_=std::move(owner);}
     ObjectSimpleOwner136* groundCollisionOwner(ObjectNode&)const;
     bool gatherGroundScenery(ObjectNode&,const ObjectSimpleOwner136&,VehicleResponse&,const VehicleRootPhysics&,
-        const std::function<ContactMaterial(uint32_t)>&,CandidateReuse* candidates=nullptr,std::optional<int>* springMaterial=nullptr,bool observing=false);
+        const std::function<ContactMaterial(uint32_t)>&,CandidateReuse* candidates=nullptr,std::optional<int>* springMaterial=nullptr,bool observing=false,ObjectNode* controlledRecipient=nullptr);
     void updateVehicleSprings(float,ObjectNode* separatelySimulated=nullptr);
     void updateVehicleSpring(ObjectNode&,const ObjectSimpleOwner136&,float,VehicleRootPhysics*);
     bool solveControlledVehicleContacts(ObjectNode& root,const std::vector<ObjectNode*>&,const Terrain&,bool replay);
-    void solveVehicleWheels(const Terrain*,ObjectNode* separatelySimulated=nullptr);
+    void solveVehicleWheels(const Terrain*,ObjectNode* separatelySimulated=nullptr,bool driverContactTick=false);
     bool solveGroundVehicleContact(ObjectNode&,const ObjectSimpleOwner136&,const Terrain*,VehicleRootPhysics*,CandidateReuse* candidates=nullptr,std::optional<int>* springMaterial=nullptr);
     void sampleStationMotion(ObjectNode&,const AiPlayerInput&,bool replay,float seconds);
     void sampleStationCamera(PlayerConstruction&,const AiPlayerInput&,float,const net::ServerGameRulesEvent*);

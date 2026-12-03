@@ -75,9 +75,11 @@ bool AiPlaneDirectionPlan::executeDefault(AiPlanContext&,AiPlanFlow& flow){
 bool AiPlaneDirectionPlan::executeEntry(AiPlanContext& c,AiPlanFlow& flow){
     flow.done=stop_(c);const auto own=motion_.current();if(!own){flow={false,true};return true;}
     initializeHeading(*own);
+    V3 destination=point;
+    if(!flow.done&&motion_.applyRoute(*own,destination,c.input)){previousPose=own->pose;flow.proceed=true;return true;}
     const auto p=own->pose.columns[3].xyz,right=own->pose.columns[0].xyz,up=own->pose.columns[1].xyz,forward=own->pose.columns[2].xyz;
     const float deficit=clearance-originalAiPilotAltitudeAhead(p,own->velocity*10.f,motion_.terrain);
-    V3 destination=point;destination.y=std::max(float(destination.y),float(deficit+p.y));
+    destination.y=std::max(float(destination.y),float(deficit+p.y));
     const V2 normal=unit(V2{forward.z,-forward.x}),targetNormal=unit(V2{direction.z,-direction.x});
     const V2 center=V2{destination.x,destination.z}+targetNormal*80.f;
     const V2 difference=center-(V2{p.x,p.z}+normal*80.f);

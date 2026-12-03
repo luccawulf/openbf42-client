@@ -8,6 +8,7 @@
 #include "simulation_timing.hpp"
 #include "soldier_lifecycle.hpp"
 #include "ai_server_spawn_transaction.hpp"
+#include "ai_plane_control.hpp"
 #include "spawn_menu_state.hpp"
 #include "soldier_vehicle_contacts.hpp"
 #include "combat_area.hpp"
@@ -28,6 +29,7 @@
 #include "player_action.hpp"
 #include "vehicle_projectile_world.hpp"
 #include "object_identity_registry.hpp"
+#include <algorithm>
 #include <set>
 namespace bf {
 class AiServerPlacedSpawnWorld;
@@ -187,9 +189,10 @@ public:
     // Definitions outlive this world, like the borrowed weapon catalog.
     void configureCameraShakes(const CameraShakeDefinitions& value){cameraShakes=&value;}
     void finishCameraFrame(float renderSeconds);
-    std::vector<VehicleProjectileVisual> projectileVisuals() const;
+    std::vector<VehicleProjectileVisual> projectileVisuals(bool inFlightOnly=false) const;
     std::vector<VehicleProjectileEngineSound> projectileEngineSounds() const;
     std::vector<VehicleWeaponDummyVisual> weaponDummyVisuals() const;
+    void appendImportedBlastSprites(std::vector<ParticleSprite>& sprites,const M4& camera) const;
     std::vector<ScoutCamera> scoutCameras() const;
     bool artilleryCamerasAvailable() const;
     bool artilleryScopeActive() const;
@@ -222,10 +225,15 @@ public:
     std::function<std::optional<ModItemPlacement>(const std::string& item,const std::string& projectile)> itemDeploy;
     std::function<void(const GameplaySoundEvent&)> weaponSound;
     std::optional<M4> sonarSoundPose(uint64_t owner)const;
+    // How much of the current 1/30 second simulation step has passed, for drawing.
+    float stepPart() const {return float(std::clamp((elapsed-cadence.last())*30,0.,1.));}
+    // Standing on something that moves, such as a ship's deck.
+    bool onMovingVehicle(const SoldierPreview&) const;
     bool driving() const{return driver.has_value()||pilot.has_value()||mounted.has_value();}
     // Called once on the local authority's copy of pilot input before equipment consumes it.
     // Low mask bits correspond to yaw, pitch, roll and throttle in original PlayerInput order.
     std::function<void(const VehicleDynamics&,VehicleTurretInput&,uint8_t,float)> aircraftControlExtension;
+    std::function<AiPilotRouteHandler(const std::string&)> botPilotRouteFactory;
     void setPropellerFactory(PassiveVehiclePhysics::PropellerFactory);
     bool piloting() const{return pilot.has_value();}
     void togglePilotLandingGear();
@@ -333,6 +341,7 @@ public:
     void bindSoldierDamageFeedback(SoldierPreview&);
     float localHitIndicationTime=0;
     void damageSoldier(SoldierPreview&,float amount,V3 point,DamageAttribution,bool fromCollision=false);
+    void damageVehicle(VehicleDynamics&,size_t hitNode,float amount,V3 worldPoint,DamageAttribution,bool fromCollision=false);
     void configureCombatArea(CombatAreaSettings value){combatSettings=std::move(value);}
     const CombatAreaState& combatAreaState() const{return combatArea;}
     const CombatAreaSettings& combatAreaSettings() const{return combatSettings;}
@@ -633,6 +642,5 @@ private:
     const SoldierPlayerOwner* resolveDamagePlayer(ArmorState&,DamageAttribution&)const;
     const SoldierPlayerOwner* damageVictim(const SoldierPreview&)const;
     void creditKill(SoldierPreview&,const RespawnPlayer&,const RespawnPlayer&,const DamageAttribution&);
-    void damageVehicle(VehicleDynamics&,size_t hitNode,float amount,V3 worldPoint,DamageAttribution,bool fromCollision=false);
 };
 }

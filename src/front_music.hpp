@@ -37,6 +37,7 @@ public:
     void stop();
     void setVolume(float);
     void setMenuMuted(bool);
+    void setLevels(float music,float effects); // replaces the volumes read from the game profile
     float playbackVolume() const;
     float configuredMusicVolume() const;
     float effectsVolume() const;

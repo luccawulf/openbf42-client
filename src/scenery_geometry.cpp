@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "scenery_geometry.hpp"
+#include "tree_sway_commands.hpp"
 #include "console_reused_float.hpp"
 #include "binary.hpp"
 #include "geometry_reference.hpp"
@@ -63,14 +64,7 @@ AiStartupCommandResult SceneryGeometryRegistry::dispatch(const AiStartupCommand&
                 value->patchTerrain=std::make_shared<SceneryPatchTerrainTemplate>();
             }else if(kind=="treemesh"){
                 value->geometryClass=SceneryGeometryClass::TreeMesh;
-                constexpr float turn=6.283185482025146484375f;
-                const float angle=turn*treeRandom();
-                auto& dir=value->treeSwayDirection;
-                dir={float(std::cos(double(angle))),float(std::sin(double(angle)))};
-                const float lengthSquared=std::fma(dir.x,dir.x,dir.y*dir.y);
-                if(std::fabs(lengthSquared-1.f)>=0x1p-23f)dir*=1.f/float(std::sqrt(double(lengthSquared)));
-                // SwayerTemplate's ctor has no store from its fifth FP argument.
-                (void)treeRandom();
+                value->treeSway.direction=originalTreeSwayDirection(treeRandom);
             }
             templates_.emplace(key(args[1]),value);active_=std::move(value);return {AiStartupCommandStatus::Applied,{}};
         }
@@ -106,7 +100,7 @@ AiStartupCommandResult SceneryGeometryRegistry::dispatch(const AiStartupCommand&
             active_->propertySources[property]=command.source;
             return {AiStartupCommandStatus::Applied,{}};
         }
-        const bool treeProperty=property=="billboard"||property=="billboarddistance"||property=="swayenable"||property=="swayrangedegrees"||property=="color";
+        const bool treeProperty=property=="billboard"||property=="billboarddistance"||isTreeSwayProperty(property)||property=="color";
         if(property!="file"&&property!="scale"&&property!="setskin"&&property!="setloddistance"&&property!="texturefademaxdist"&&!(treeProperty&&treeRandom))
             return {AiStartupCommandStatus::Unsupported,"Unsupported GeometryTemplate command: "+command.name};
         demand(!unadmittedSelection_&&bool(active_),"GeometryTemplate setter needs an admitted active template");
@@ -119,8 +113,7 @@ AiStartupCommandResult SceneryGeometryRegistry::dispatch(const AiStartupCommand&
                 const auto rgb=originalConsoleReusedFloatComponents<3>(args[0],"GeometryTemplate.color");
                 active_->treeColor={rgb[0],rgb[1],rgb[2]};
             }else if(property=="billboarddistance")active_->billboardDistance=number(args[0]);
-            else if(property=="swayenable")active_->treeSwayEnabled=treeSwayArgument_.extract(args[0]);
-            else if(property=="swayrangedegrees")active_->treeSwayRangeDegrees=number(args[0]);
+            else if(isTreeSwayProperty(property))setTreeSwayProperty(active_->treeSway,property,args[0],treeSwayArgument_,treeRandom);
             else{
                 active_->billboard=treeBillboardArgument_.extract(args[0]);
                 if(changedTreeBillboard)changedTreeBillboard(active_);

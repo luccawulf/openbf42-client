@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "ai_bot_construction.hpp"
 template<class Step> static void auditHostedTank(Renderer* r,const Step& step){
     auto& world=*r->jeepWorld;auto& roster=*r->wakeRoster;
     size_t slot=0;while(slot<roster.botCount()&&roster.bot(slot).player.team!=2)++slot;
@@ -24,6 +25,57 @@ template<class Step> static void auditHostedTank(Renderer* r,const Step& step){
     }
     bf::demand(player.controlledObject()==&root&&actor->state().object.parent==&root&&(actor->state().object.flags&1u),
         "Protected soldier was not disabled under the actual driver PCO");
+    if(std::getenv("OPENBF42_AUDIT_GROUND_COVER")){
+        auto& brain=roster.auditBotController(slot);std::shared_ptr<bf::AiDecisionBehavior> row;
+        for(const auto& entry:brain.decisions().behaviors())if(entry&&*entry&&(*entry)->definition.urgencyGenerator=="BBTakeCover")row=*entry;
+        bf::demand(bool(row),"Wake driver lacks original TakeCover behavior");
+        size_t tested=0,shortPlans=0;
+        for(const auto& item:r->scene.objects){
+            const auto decl=r->scene.aiHierarchy.find(item.name);
+            if(item.parent>=0||decl==r->scene.aiHierarchy.end()||decl->second.aiTemplate.empty())continue;
+            const auto center=item.world.columns[3].xyz;
+            for(auto dir:{bf::V3{1,0,0},bf::V3{0,0,1},bf::V3{-1,0,0},bf::V3{0,0,-1}}){
+                auto origin=center+dir*33.f;origin.y=r->terrain.facetedCollisionSurfaceAt(origin.x,origin.z).height+.75f;
+                if(origin.y<r->terrain.waterLevel+1.5f)continue;
+                auto pose=root.worldTransform();pose.columns[3].xyz=origin;root.setRootAbsoluteTransformation(pose);
+                body.body.linear.position=origin;body.body.linear.velocity={};body.body.angular.velocity={};
+                const auto attack=center-dir*45.f;
+                // Supply the threat location and strength only. The driver's registered
+                // cover search, geometry sampler, movement plan and controls all run.
+                bf::AiFireObject threat;threat.amplified=true;threat.time=float(roster.ticks())/30.f;
+                threat.decay=1.f;threat.strength.fill(1.f);threat.first={attack.x,attack.y,attack.z};
+                brain.incomingFire.clearIncoming();brain.incomingFire.eventProjectile(threat,UINT32_MAX);
+                ++tested;row->calculate(true,1);
+                if(!(row->urgency>0)||row->missingUrgencyProvider()||row->missingPlanProvider())continue;
+                bf::AiBotPlanState fresh;auto plan=row->generatePlan(fresh);
+                if(!plan||plan->infoType()!=6)continue;
+                auto observer=origin+bf::V3{6,0,6};
+                observer.y=r->terrain.facetedCollisionSurfaceAt(observer.x,observer.z).height+1.f;
+                r->physicsPreview->state().object.setPhysicsPosition(observer);
+                bf::V3 measureFrom=origin;float travel=0;unsigned inputs=0,steps=0;
+                brain.plan.plan=plan;brain.plan.invalid=false;brain.plan.locked=true;brain.lod=0;
+                for(unsigned n=0;n<120&&player.controlledObject()==&root&&brain.plan.plan==plan;++n){
+                    step();++steps;
+                    const auto now=root.worldPosition();
+                    if(n<15){measureFrom=now;continue;}
+                    if(player.aiInput.get(0)!=0||player.aiInput.get(3)!=0)++inputs;
+                    const auto delta=now-measureFrom;
+                    travel=std::max(travel,std::hypot(float(delta.x),float(delta.z)));
+                    if(inputs>=6&&travel>1.f)break;
+                }
+                std::cout<<"Wake Sherman shelter scenario "<<tested<<", input updates "<<inputs
+                    <<", distance after settling "<<travel<<" m, "<<steps<<" steps, LOD "<<brain.lod
+                    <<", plan retained "<<(brain.plan.plan==plan)<<std::endl;
+                if(inputs<6||travel<=1.f){
+                    brain.plan.locked=false;
+                    bf::demand(++shortPlans<24&&player.controlledObject()==&root,"Cover scenario exhausted viable driver placements");
+                    continue;
+                }
+                std::cout<<"PASS Sherman drove under its original ground-vehicle cover plan"<<std::endl;return;
+            }
+        }
+        throw std::runtime_error("No Wake shoreline or village cover admitted the driver, checked "+std::to_string(tested)+" placements");
+    }
     const auto from=root.worldPosition();float mediumTravel=0;bool throttle=false,moved=false;
     for(unsigned n=0;n<2400&&player.controlledObject()==&root&&player.player.alive;++n){
         const auto previous=root.worldPosition();const bool sleeping=body.body.sleeping();step();

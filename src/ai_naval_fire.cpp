@@ -1,9 +1,27 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "ai_naval_fire.hpp"
+#include "ai_server_vehicle_positions.hpp"
+#include "ai_infantry_fire_target.hpp"
 #include <cmath>
 #include <limits>
 #pragma STDC FP_CONTRACT OFF
 namespace bf {
+int originalAiLargeBoreWeapon(AiServerVehiclePositions& station,uint32_t handle,int targetClass,
+        float distance,const AiSpottedObject* sighting){
+    float highest=0;int selected=-1;
+    for(int slot=0;slot<8;++slot){
+        const auto weapon=station.fireWeapon(handle,slot);
+        if(!weapon)continue;
+        const auto& definition=weapon->definition();
+        const int strength=definition.battleStrength.at(targetClass);
+        const float spent=sighting?sighting->estimates[slot]-sighting->previousEstimates[slot]:0.f;
+        const float score=originalAiFireWeaponStrength(strength,weapon->ammunition(),spent);
+        // Only the personal sighting loop tests minimum range at this point.
+        if(sighting&&distance<definition.minimumRange)continue;
+        if(score>highest){highest=score;selected=slot;}
+    }
+    return selected;
+}
 bool AiIndirectFireSight::clear(const AiWeaponTemplate& weapon,float worldGravity,V3 start,V3 target,
     const std::function<double()>& time,const std::function<V3()>& weaponPosition,const std::function<bool(V3,V3)>& blocked){
     demand(weapon.initialized&&time&&weaponPosition&&blocked,"Indirect fire sight requires the actual weapon, clock and collision world");

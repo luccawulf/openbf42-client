@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "gameplay_map.hpp"
+#include "frame_share.hpp"
 #include "spawn_menu.hpp"
 #include <algorithm>
 #include <cmath>
@@ -131,7 +132,7 @@ GameplayMapRadarFrame GameplayMapRadarState::prepare(const GameplayMapProfile& p
     GameplayMapRadarFrame out;if(!input.enabled)return out;
     demand(profile.sonarRotationSpeed.has_value(),"Original sonar rotation speed unresolved");
     demand(bool(input.registeredPosition),"Radar requires its live ObjectManager position resolver");
-    const float speed=*profile.sonarRotationSpeed,decay=speed/3.1415927410125732f;
+    const float speed=frameStep(*profile.sonarRotationSpeed),decay=speed/3.1415927410125732f;
     angle_=std::abs(angle_)<6.2831854820251465f?angle_-speed:0.f;
     out.enabled=true;out.position=input.controlledPosition;out.angle=angle_;
     for(const auto& target:input.sensed) {

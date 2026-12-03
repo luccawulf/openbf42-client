@@ -15,6 +15,41 @@ static bool auditHostedMap(Renderer* r,NSString* paratrooperSnapshot=nil){
         unsigned(std::ceil(std::max(0.f,world.playerState().remaining)*30.f))+90u;
     std::array<std::set<int>,3> deployed;std::map<int,bf::V3> firstPositions;bool moved=false;
     bool capturedParatrooper=false,localDeployed=world.playerState().alive;
+    const char* requestedKit=std::getenv("OPENBF42_AUDIT_BOT_FIRE_KIT");
+    std::optional<size_t> encounterBot;
+    std::map<std::string,uint16_t> initialShots;
+    if(requestedKit){
+        for(size_t j=0;j<bots.botCount()&&!encounterBot;++j){
+            auto& b=bots.bot(j);
+            if(!b.soldier()||!b.player.alive||b.player.team==world.playerState().team||
+               !b.hand.inventory||!b.hand.inventory->kit()||bf::canonical(b.hand.inventory->kit()->name)!=bf::canonical(requestedKit))continue;
+            if(b.soldier()->seated()&&!bots.auditBotVehicleExit(j))continue;
+            auto forward=b.soldier()->cameraWorld().columns[2].xyz;forward.y=0;
+            if(simd_length(forward)<.01f)continue;
+            forward=simd_normalize(forward);
+            const auto start=soldier.state().object.worldPosition();
+            float best=std::numeric_limits<float>::infinity();bf::V3 chosenTarget{},chosenGunner{};
+            for(float x=12;x<r->terrain.worldSize;x+=24)for(float z=12;z<r->terrain.worldSize;z+=24){
+                bf::V3 target{x,0,z};auto gunner=target-forward*15.f;
+                target.y=r->terrain.facetedCollisionSurfaceAt(target.x,target.z).height+.1f;
+                gunner.y=r->terrain.facetedCollisionSurfaceAt(gunner.x,gunner.z).height+.1f;
+                const float distance=simd_length_squared(target-start);
+                if(std::min(target.y,gunner.y)<r->terrain.waterLevel+2||std::abs(target.y-gunner.y)>1||distance>=best)continue;
+                chosenGunner=gunner;chosenTarget=target;best=distance;
+            }
+            if(!std::isfinite(best))continue;
+            b.soldier()->state().object.setPhysicsPosition(chosenGunner);b.soldier()->inheritVehicleExitVelocity({0,0,0});
+            soldier.state().object.setPhysicsPosition(chosenTarget);soldier.inheritVehicleExitVelocity({0,0,0});
+            for(const auto& [slot,item]:b.hand.inventory->items()){
+                const auto& gun=item->firearms().definition();
+                if(!gun.velocityDependentOnHeat&&(gun.heatPerFire!=0||gun.coolingPerSecond!=0))initialShots[gun.name]=b.shotsFired(gun);
+            }
+            encounterBot=j;
+        }
+        bf::demand(encounterBot&&!initialShots.empty(),"Could not place an opposing bot with a heated weapon from the selected kit");
+    }
+    std::map<std::string,unsigned> fired;
+
     for(unsigned i=0;i<ticks&&world.conquestState()->playing();++i){
         world.step(soldier,{});bots.updateDisplayFrame(1.f/30);bots.finishDisplayFrame(1.f/30);
         world.finishCameraFrame(1.f/30);soldier.finishAnimationFrame();world.finishSoldierWeaponFrame(1.f/30);
@@ -22,6 +57,14 @@ static bool auditHostedMap(Renderer* r,NSString* paratrooperSnapshot=nil){
         for(size_t j=0;j<bots.botCount();++j){
             auto& b=bots.bot(j);if(!b.soldier()||!b.player.alive)continue;
             deployed.at(b.player.team).insert(b.player.id);
+            if(encounterBot==j&&b.hand.inventory)for(const auto& [slot,item]:b.hand.inventory->items()){
+                const auto& gun=item->firearms().definition();
+                if(const auto entry=initialShots.find(gun.name);entry!=initialShots.end()){
+                    const auto count=b.shotsFired(gun);
+                    fired[gun.name]+=uint16_t(count-entry->second);
+                    entry->second=count;
+                }
+            }
             const auto p=b.soldier()->state().object.worldPosition();
             auto [it,created]=firstPositions.emplace(b.player.id,p);
             if(paratrooperSnapshot&&created&&p.y-r->terrain.facetedCollisionSurfaceAt(p.x,p.z).height>20)
@@ -42,6 +85,11 @@ static bool auditHostedMap(Renderer* r,NSString* paratrooperSnapshot=nil){
         }
     }
     std::cout<<"Hosted "<<r->terrain.name<<": "<<bots.ticks()<<" updates, Axis deployed "<<deployed[1].size()<<", Allied deployed "<<deployed[2].size()<<", observed travel "<<moved<<std::endl;
+    if(requestedKit){
+        unsigned total=0;
+        for(const auto& [name,count]:fired)if(count){std::cout<<"Bot hand weapon "<<name<<": "<<count<<" shots\n";total+=count;}
+        bf::demand(total>0,"No bot fired a handheld weapon with authored heating or cooling");
+    }
     if(ticks>=300)bf::demand(!deployed[1].empty()&&!deployed[2].empty()&&moved,"Expected both teams to deploy and move");
     if(paratrooperSnapshot){
         bf::demand(capturedParatrooper,"Paratrooper screenshot requires an actually deployed airborne bot");

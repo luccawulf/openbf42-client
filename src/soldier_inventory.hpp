@@ -46,12 +46,14 @@ struct SoldierInventoryCatalog {
     std::shared_ptr<const SoldierKitGeometryCatalog> geometryDeclarations;
     static SoldierInventoryCatalog load(Vfs&,const std::vector<std::string>& kitNames);
     VehicleModels weaponProjection() const;
+    unsigned startingShells=0;
 };
 class SoldierInventory {
     const SoldierInventoryCatalog& definitions_;
     const VehicleWeaponCatalog& weapons_;
     const SoldierKitDefinition* kit_=nullptr;
     std::map<int,std::unique_ptr<HandWeaponState>> items_;
+    unsigned shells_=0;
     int selected_=-1;
     std::vector<std::string> wornPartNames_;
     struct ActiveWearable {const SoldierKitPartDefinition* definition;ActiveKitState state;};
@@ -88,6 +90,8 @@ public:
     void pickupRetained(double worldTime,uint32_t lowerFlags=0,
         const std::function<uint32_t()>& resetAnimationDefaults={},
         const std::function<void()>& beforeEnable={});
+    bool spendShells(unsigned count){if(count>shells_)return false;shells_-=count;return true;}
+    unsigned shells() const{return shells_;}
     bool select(int index,uint32_t lowerFlags,double worldTime,unsigned recoilRemaining=0);
     // BFSoldier numbered messages 10..17. Message 13 also tries the
     // detonator when enabling slot 4 did not leave the explosive pack active.

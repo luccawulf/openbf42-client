@@ -20,7 +20,7 @@ namespace bf {
 namespace {
 namespace fs=std::filesystem;
 constexpr size_t maxModules=8,maxCommands=256,maxFields=48;
-const std::set<std::string> hooks={"waterSurface","aircraftWash","aircraftAction","hudDraw","weaponLockCues","aircraftHud","vehicleForces","vehicleStep","itemDeploy","projectileSpawn","projectileImpact","equipmentTemplates","weaponLock"};
+const std::set<std::string> hooks={"botAircraftRoute","skyEffects","waterSurface","aircraftWash","aircraftAction","hudDraw","weaponLockCues","aircraftHud","vehicleForces","vehicleStep","itemDeploy","projectileSpawn","projectileImpact","equipmentTemplates","weaponLock"};
 
 struct JsString {
     JSStringRef value;

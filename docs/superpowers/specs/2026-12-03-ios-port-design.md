@@ -40,7 +40,7 @@ Play Battlefield 1942 on iPhone and iPad, built on the native Mac client in this
 
 - Shared engine and renderer: unchanged, with small iOS guards as now.
 - `ios/`: app start-up, input from keyboard, mouse, controller and touch, pop-ups, and later the game-folder picker.
-- Game files: `Documents/Data`, as in the test app, until the picker exists.
+- Game files: `Documents/Data`, filled by the in-app folder picker or by hand. Music and Movies are needed too: joining a server reads the movie sizes.
 - Audit and test-only code in the menu files stays Mac-only.
 
 ## Order
@@ -51,7 +51,15 @@ Play Battlefield 1942 on iPhone and iPad, built on the native Mac client in this
 4. **Multiplayer.** Server browser, joining, and players entering their own CD keys on the device.
 5. **Game-folder picker.** Choose a BF1942 folder in the Files app, copy what is needed, and say plainly what is missing.
 
-Each step gets a short check-in before it starts.
+Step 1 passed on both devices with version 0.3. Steps 2 to 5 were built together as version 0.4, which has run on both devices: menus, singleplayer with 63 bots, the server list, and the keyboard, mouse and CD keys on the iPhone.
+
+Version 0.5 reuses animated vertex buffers and indexes the bots' information lookup, after a processor report showed both as the main cost with 63 bots. It adds a new first screen, on-screen typing in menus and log sharing.
+
+Version 0.6 corrects sound panning, opens the original Sound, Video and Credits pages, keeps the server details working, adds 60 or 120 frames a second and an app icon, and shows one of the player's own loading pictures on the first screen. Version 0.6 has been played on the iPad: 63 bots on El Alamein ran at about 60 frames a second, against 32 in 0.4, and every server join stopped after the map had loaded.
+
+Version 0.7 fixes the two checks that stopped those joins, spreads the on-foot view over the drawn frames, draws the baked light of buildings and the shadows of soldiers and vehicles (both switchable), and fixes the credits' text, the map name in the co-op title and water showing through the ground on maps with a short view. It compiles and passes its tests, including a compile of the shaders; it has not been run on a device yet.
+
+Asked for next: optional enhanced graphics, such as better water, particles and shadows, with the original look kept when they are off.
 
 ## Step 1: keyboard and mouse test
 
@@ -70,6 +78,7 @@ How Mac-style input events are represented on iOS, the exact key table, mouse se
 
 ## Known open points
 
-- Mouse on iPhone: unconfirmed, answered by step 1.
-- Slow memory creep of about 4 MB a minute in the iPad test. Look into it during step 2.
+- Keyboard and mouse on iPad: playable with version 0.3 (10.5-inch iPad Pro, iPadOS 17.7). iPadOS locked the pointer and delivered raw movement.
+- Keyboard and mouse on iPhone: works with version 0.3 (iPhone 15 Pro Max, iOS 27.0.1), reported by the tester; no log yet, and whether AssistiveTouch was needed is not recorded.
+- Slow memory creep of about 4 MB a minute in the iPad test. Not looked into yet.
 - Frame rate with 63 bots on the iPad, and on larger maps.

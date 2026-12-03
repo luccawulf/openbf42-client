@@ -156,10 +156,8 @@ bool RemoteGroundVehiclePrediction175::advance(RemoteActorWorld143& actors,Objec
     auto& physics=*part->dynamicPhysics();
     const auto bounds=remoteVehiclePhysicsBounds175(root,actors.traversal_);
     if(!bounds||!s.prepare(actors,root)){clear();return false;}
-    if((s.pending&&*s.pending==sequence)||(!s.history.empty()&&s.history.back().sequence==sequence)){
-        if(deferCollision)s.pending=sequence;
-        return true;
-    }
+    if(s.pending==sequence||(!s.history.empty()&&s.history.back().sequence==sequence))return true;
+    if(s.history.empty())s.history.push_back(s.capture(actors,sequence-1));
     const auto frames=actors.framesBeforeSleep_();
     auto body=readRemoteVehicleBody175(root,physics);
     // Normal input updated these engines before player physics. During
@@ -230,7 +228,7 @@ bool RemoteActorWorld143::solveControlledVehicleContacts(ObjectNode& root,const 
     return true;
 }
 bool RemoteActorWorld143::gatherGroundScenery(ObjectNode& node,const ObjectSimpleOwner136& part,VehicleResponse& wheel,
-        const VehicleRootPhysics& body,const std::function<ContactMaterial(uint32_t)>& material,CandidateReuse* shared,std::optional<int>* springMaterial,bool observing){
+        const VehicleRootPhysics& body,const std::function<ContactMaterial(uint32_t)>& material,CandidateReuse* shared,std::optional<int>* springMaterial,bool observing,ObjectNode* controlledRecipient){
     auto* response=part.dynamicResponse();
     response->collisionChecked=responses_->collisionCheckedCounter(); // checkObjectVsObjects 3f364..3f380
     auto& root=node.root();const float dt=1.f/simulationFps_;
@@ -242,6 +240,11 @@ bool RemoteActorWorld143::gatherGroundScenery(ObjectNode& node,const ObjectSimpl
     candidates.prepare(&node,false,[&](GridResults& results){
         const auto request=collisionCandidateRequest(node.worldPosition(),radius,body.linear.velocity,dt,false);
         queryCollisionSphereGrid(world_->collisionBinary().root(),world_->collisionQuad(),*request,results);
+        if(controlledRecipient){
+            results.erase(std::remove_if(results.begin(),results.end(),[&](const auto* entry){
+                return entry->owner!=controlledRecipient;
+            }),results.end());
+        }
     });
     const CollisionObjectState source{reinterpret_cast<uintptr_t>(&node),
         {reinterpret_cast<uintptr_t>(&root),rootRadius,false,true,true,body.sleeping(),body.linear.velocity},
@@ -347,11 +350,20 @@ bool RemoteActorWorld143::gatherGroundScenery(ObjectNode& node,const ObjectSimpl
                 wheel.accumulate(c.relativePoint,c.velocity,c.normal,material(c.firstMaterial),material(c.secondMaterial),c.penetration);
                 if(&node!=&root)if(auto* sourceRoot=owner(root)->dynamicResponse())wheel.secondaryCorrection=sourceRoot->contacts.penetrationCorrection;
             };
-            // Only this driver's frame is predicted and restored. The remote
-            // vehicle receives its reciprocal motion and damage from the server.
-            static const auto remoteImpulse=[](const ObjectContact&){};
-            if(ours){calls.firstImpulse=accumulate;calls.secondImpulse=remoteImpulse;}
-            else{calls.firstImpulse=remoteImpulse;calls.secondImpulse=accumulate;}
+            const auto reciprocal=[&](const ObjectContact& c){
+                // During the ordinary manager pass an awake peer can hit even
+                // a sleeping driver. Only the local, separately updated nodes
+                // receive this side of the impulse (0x3c914..0x3cab8).
+                if(&targetRoot!=controlledRecipient||!dynamic||!other->dynamicPhysics()||
+                    !other->dynamicPhysics()->separateUpdate)return;
+                auto& contacts=dynamic->contacts;
+                contacts.accumulate(c.relativePoint,c.velocity,c.normal,material(c.firstMaterial),material(c.secondMaterial),c.penetration);
+                contacts.flags=uint8_t((contacts.flags&0x80)|dynamic->permanentGrip());
+                if(&object!=&targetRoot)if(auto* primary=targetOwner->dynamicResponse())
+                    dynamic->positionalAdjusts=primary->contacts.penetrationCorrection;
+            };
+            if(ours){calls.firstImpulse=accumulate;calls.secondImpulse=reciprocal;}
+            else{calls.firstImpulse=reciprocal;calls.secondImpulse=accumulate;}
             if(skeletonPoints)visitSoldierObjectContacts(soldierGeometry->points,sweep,calls);
             else if(sourceSoldier)visitSoldierObjectContacts(*points,sweep,calls);
             else visitVehicleObjectContacts(*points,sweep,calls,bool((ours?part:*other).projectile()));

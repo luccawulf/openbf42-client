@@ -13,7 +13,7 @@ struct WeaponEffectParent {
 // Native presentation messages emitted by the recovered weapon/projectile
 // lifecycle. World owns event timing; the viewer only presents the result.
 struct VehicleWeaponEvent {
-    enum class Kind {Muzzle,MuzzleMove,MuzzlePose,WeaponSoundMove,ProjectileStart,ProjectileMove,ProjectileStop,Impact,EndEffect,MuzzleStop};
+    enum class Kind {Muzzle,MuzzleMove,MuzzlePose,WeaponSoundMove,ProjectileStart,ProjectileMove,ProjectileStop,Impact,EndEffect,MuzzleStop,Blast};
     Kind kind=Kind::Muzzle;
     uint64_t owner=0;
     std::string effect;
@@ -26,6 +26,7 @@ struct VehicleWeaponEvent {
     // while angle retains the actual absolute collision cosine.
     float effectSelectionAngle=0;
     WeaponEffectParent emitterParent;
+    float blastRadius=0;
     bool pooledChild=false; // Initialized once with the projectile slot, retained on reuse.
 };
 inline uint64_t projectileChildEffectOwner(uint64_t projectile,size_t child){

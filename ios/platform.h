@@ -2,8 +2,11 @@
 // Stand-ins for the few AppKit names the shared renderer uses.
 #pragma once
 #import <UIKit/UIKit.h>
+#import "appkit_shim.h"
 #include <array>
 #include <cstdint>
+#include <string>
+#include <vector>
 
 // Landscape pixel size of the screen, filled in on the main thread at launch.
 extern std::array<uint32_t,2> openbf42DisplayPixels;
@@ -11,10 +14,15 @@ extern std::array<uint32_t,2> openbf42DisplayPixels;
 // Called on a Metal thread with the GPU time of each finished frame, in seconds.
 void openbf42GpuFrame(double seconds);
 
-// The Mac window subtitle carries round status. The test app shows it as text.
-@interface UIWindow (OpenBF42)
-@property(nonatomic,copy) NSString* subtitle;
-@end
+// The original menu's Video page. A display mode is a resolution and a frame rate.
+std::vector<std::string> openbf42DisplayModes();
+size_t openbf42DisplayMode();
+void openbf42SetDisplayMode(size_t mode);
+int openbf42GraphicsQuality();               // 1 to 3
+void openbf42SetGraphicsQuality(int quality); // from the next launch on
+bool openbf42ObjectLightmaps();              // read when a map loads
+bool openbf42Shadows();                      // read every frame
+void openbf42SetLight(bool lightmaps,bool shadows);
 
 // Vehicle radio playback, backed by AVAudioPlayer.
 @interface OpenBF42Sound : NSObject

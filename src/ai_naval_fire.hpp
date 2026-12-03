@@ -2,6 +2,10 @@
 #pragma once
 #include "ai_aimer.hpp"
 namespace bf {
+class AiServerVehiclePositions;
+struct AiSpottedObject;
+int originalAiLargeBoreWeapon(AiServerVehiclePositions&,uint32_t handle,int targetClass,
+    float distance,const AiSpottedObject* personalSighting);
 // BFEnvironment retains one Aimer for indirect visibility checks across requests.
 class AiIndirectFireSight {
     AiAimer aimer_;

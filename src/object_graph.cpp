@@ -114,7 +114,7 @@ void flagCall(const std::function<void(ObjectNode&)>& call,ObjectNode& node,cons
 }
 }
 void ObjectNode::initFromTemplate() {
-    destroyed=false;
+    destroyed=false;vehicleLamps.reset();shoulderTorch=nightGoggles=false;
     if(!objectTemplate)return;
     auto read=[&] {
         demand(objectTemplate&&bool(objectTemplate->read),"Missing original template flag read");

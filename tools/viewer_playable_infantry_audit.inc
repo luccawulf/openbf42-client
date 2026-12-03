@@ -92,12 +92,8 @@ static void auditWakeObjective(Renderer* r,NSString* prefix){
     auto window=[[NSWindow alloc] initWithContentRect:view.bounds styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
     window.contentView=view;
     [view bindDeploymentControls];[r startDeployment];
-    NSMenu* gameMenu=[view gameMenu];
-    auto objective=[gameMenu itemWithTitle:@"Play Wake Flag Objective"];
-    bf::demand(objective&&[view validateMenuItem:objective]&&window.titlebarAccessoryViewControllers.count==0,
-        "Flag objective is unavailable in the Game menu");
-    [gameMenu performActionForItemAtIndex:[gameMenu indexOfItem:objective]];
-    bf::demand(r->infantryEncounter!=nullptr,"Game menu did not enter the encounter");
+    [view playObjective:nil];
+    bf::demand(r->infantryEncounter!=nullptr,"Flag objective fixture failed to start");
     auto& encounter=*r->infantryEncounter;
     const auto* game=encounter.objectiveGame();
     bf::demand(r->objectiveMapProfile&&game&&encounter.humanControlled()&&r->encounterPaused,"Failed to stage flag objective");

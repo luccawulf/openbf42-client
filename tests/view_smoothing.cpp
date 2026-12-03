@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Runs on any machine: g++ -std=c++17 -Isrc tests/view_smoothing.cpp
+#include "view_smoothing.hpp"
+#include <cstdlib>
+#include <iostream>
+
+using namespace bf;
+static const char* current="";
+#define CHECK(x) do{if(!(x)){std::cerr<<"FAILED "<<current<<": " #x " (line "<<__LINE__<<")\n";std::exit(1);}}while(0)
+static bool near(float a,float b,float by=1e-3f){return std::fabs(a-b)<by;}
+static ViewPose at(float x,float yaw=0){ // columns: right, up, ahead
+    ViewPose p;p.position={x,0,0};p.rotation={std::cos(yaw),0,-std::sin(yaw),0,1,0,std::sin(yaw),0,std::cos(yaw)};return p;
+}
+static float yawOf(const ViewPose& p){return std::atan2(p.rotation[6],p.rotation[8]);}
+
+static void withoutAStepThePoseIsUnchanged(){
+    ViewSmoother view;const auto p=view.apply(at(5,.3f),.5f);CHECK(near(p.position[0],5));CHECK(near(yawOf(p),.3f));
+}
+static void walkingBecomesContinuous(){ // 4 drawn frames per step, 0.2 m each step
+    ViewSmoother view;float last=0;
+    for(int step=1;step<20;++step){
+        view.step(view.apply(at(.2f*(step-1)),1),at(.2f*step));
+        for(int frame=0;frame<4;++frame){
+            const float x=view.apply(at(.2f*step),frame/4.f).position[0];
+            if(step>1||frame)CHECK(near(x-last,.05f,2e-3f));
+            last=x;
+        }
+    }
+}
+static void aTurnFadesInOverOneStep(){
+    ViewSmoother view;view.step(at(0,0),at(0,.4f));
+    CHECK(near(yawOf(view.apply(at(0,.4f),0)),0));CHECK(near(yawOf(view.apply(at(0,.4f),.5f)),.2f));CHECK(near(yawOf(view.apply(at(0,.4f),1)),.4f));
+}
+static void aCorrectPredictionLeavesNothingToFade(){ // the mouse was already shown
+    ViewSmoother view;view.step(at(0,.4f),at(0,.4f));CHECK(near(yawOf(view.apply(at(0,.4f),0)),.4f));
+}
+static void respawnsAndTeleportsAreNotSwept(){
+    ViewSmoother view;view.step(at(0),at(50,2));auto p=view.apply(at(50,2),0);CHECK(near(p.position[0],50));CHECK(near(yawOf(p),2));
+}
+static void onAMovingDeckOnlyTheTurnFades(){
+    ViewSmoother view;view.step(at(0,0),at(1,.2f),false);const auto p=view.apply(at(1,.2f),0);CHECK(near(p.position[0],1));CHECK(near(yawOf(p),0));
+}
+static void resetForgetsTheFade(){
+    ViewSmoother view;view.step(at(0),at(1));view.reset();CHECK(near(view.apply(at(1),0).position[0],1));
+}
+static void theResultStaysARotation(){
+    ViewSmoother view;view.step(at(0,-1),at(0,.5f));const auto p=view.apply(at(0,.5f),.37f);
+    for(int c=0;c<3;++c){float n=0;for(int r=0;r<3;++r)n+=p.rotation[c*3+r]*p.rotation[c*3+r];CHECK(near(n,1));}
+}
+
+int main(){
+#define RUN(test) current=#test;test()
+    RUN(withoutAStepThePoseIsUnchanged);
+    RUN(walkingBecomesContinuous);
+    RUN(aTurnFadesInOverOneStep);
+    RUN(aCorrectPredictionLeavesNothingToFade);
+    RUN(respawnsAndTeleportsAreNotSwept);
+    RUN(onAMovingDeckOnlyTheTurnFades);
+    RUN(resetForgetsTheFade);
+    RUN(theResultStaysARotation);
+    std::cout<<"8 view tests passed"<<std::endl;
+}

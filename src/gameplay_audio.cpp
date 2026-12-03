@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "armor_effect_selection.hpp"
 #include "gameplay_audio.hpp"
+#include "sound_panning.hpp"
 #include "object_sound_language.hpp"
 #include "sound_script_path.hpp"
 #include "effect_child_placement.hpp"
@@ -375,8 +376,9 @@ void GameplaySoundScene::update(float dt,M4 listener,const BoundSoundLookup& sou
                     voice.pitch=sound.pitch(controls)+voice.randomPitch;
                 }
                 voice.pitchClock+=dt;if(voice.pitchClock>1.f/15){voice.pitch=sound.pitch(controls)+voice.randomPitch;voice.pitchClock=0;}
-                auto spatial=(sound.spatial&&!p.attachToListener)?retailMacSoundSpatial(layerDelta,originalTransformPoint(inverse,position),sound.minDistance):std::array<float,3>{1,1,1};
-                voice.left=retailMacSoundGain(volume*volumes.global,spatial[2],spatial[0]);voice.right=retailMacSoundGain(volume*volumes.global,spatial[2],spatial[1]);
+                const auto local=originalTransformPoint(inverse,position);
+                auto spatial=(sound.spatial&&!p.attachToListener)?soundSpatial(local.x,local.y,local.z,sound.minDistance):std::array<float,3>{1,1,1};
+                voice.left=soundGain(volume*volumes.global,spatial[2],spatial[0]);voice.right=soundGain(volume*volumes.global,spatial[2],spatial[1]);
             }else if(volume<=0){
                 if(l.finishSample&&voice.active)voice.finishAfterSample=true;
                 else voice.active=false;

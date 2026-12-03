@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "soldier_model.hpp"
+#include "frame_share.hpp"
 #include "soldier_kit_geometry.hpp"
 #include "geometry_scale.hpp"
 #include "binary.hpp"
@@ -240,12 +241,13 @@ std::optional<bool> soldierFirstPersonRenderEnabled(bool firstPerson,bool hasIte
     return (flags&2)==0;
 }
 V3 soldierHandOffsetStep(V3 current,V3 target) {
-    for(unsigned i=0;i<3;++i){float delta=target[i]-current[i];float increment=delta*.25f;current[i]=current[i]+increment;}return current;
+    for(unsigned i=0;i<3;++i){float delta=target[i]-current[i];float increment=delta*frameBlend(.25f);current[i]=current[i]+increment;}return current;
 }
 float soldierFovModifierStep(float current,float target) {
     demand(std::isfinite(current)&&std::isfinite(target),"Nonfinite soldier FOV modifier");
     if(current==target)return current;
     if(std::abs(current-target)<=.001f)return target;
+    if(const float blend=frameBlend(.3f);blend!=.3f)return current+(target-current)*blend;
     float weightedTarget=.3f*target;
     return std::fma(.7f,current,weightedTarget); // 0xd4488 fmuls, 0xd448c fmadds.
 }

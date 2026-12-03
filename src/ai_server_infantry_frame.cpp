@@ -1,10 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "ai_server_infantry_frame.hpp"
+#include "ai_soldier_armament_runtime.hpp"
 #include "ai_server_passenger_frame.hpp"
 #include "ai_server_spawn_selection.hpp"
 #include "jeep_live.hpp"
 #include "server_numbered_seat.hpp"
 namespace bf {
+bool originalAiHostedVirtualHandWeaponSupported(const AiFireWeapon& weapon){
+    const auto& gun=weapon.firearm().definition();
+    return originalAiHostedPrimaryWeaponSupported(gun)||(weapon.definition().healing&&gun.magazineType==1);
+}
+
 AiServerInfantryFrame::AiServerInfantryFrame(JeepLiveWorld& kits,AiServerPlacedSpawnWorld& placed,PlayerManager& manager)
     :world_(kits),placed_(placed),players_(manager){
     try{
@@ -88,7 +94,6 @@ bool AiServerInfantryFrame::inputAndNormal(PlayerConstruction& player,float dt,d
                     ", delay "+std::to_string(gun.fireDelay)+", hide "+std::to_string(gun.hideDuringFireTime)+")");
             }
         }
-        if((world_.hostedCollisionWorld?*world_.hostedCollisionWorld:world_).itemDeploy)check.payload.buttons&=~(uint64_t(1)<<(25-8));
         world_.validateMovementAction(check,true);
         // For another controlled PCO these bits request vehicle seats at
         // 0x3f6d34. Only the default Soldier's numbered messages are bound.

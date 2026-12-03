@@ -18,15 +18,16 @@ float cotangent(float fov){
     return c/s;
 }
 }
+float originalRenderViewFovModifier(float fieldOfView,float startFieldOfView){
+    return cotangent(fieldOfView)/cotangent(startFieldOfView);
+}
 const std::array<float,4>& PlayerRenderView::viewport()const{
     demand(viewport_.has_value(),"Original RenderView viewport has not been initialized");return *viewport_;
 }
 void PlayerRenderView::setFieldOfView(float value){
     if(shared_.firstFieldOfView_){shared_.startFieldOfView_=value;shared_.firstFieldOfView_=false;}
     if(fieldOfView_!=value){
-        const float current=cotangent(value);
-        const float baseline=cotangent(shared_.startFieldOfView_);
-        modifier_=current/baseline;
+        modifier_=originalRenderViewFovModifier(value,shared_.startFieldOfView_);
         inverseModifier_=modifier_==0.f?0.f:1.f/modifier_;
     }
     fieldOfView_=value;invalidateProjection();
