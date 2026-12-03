@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "vehicle_audio.hpp"
 #include "gameplay_audio.hpp"
+#include "sound_panning.hpp"
 #include "binary.hpp"
 #include <algorithm>
 #include <cmath>
@@ -258,8 +259,9 @@ void VehicleSoundScene::updateAudio(float seconds,const std::vector<EngineSoundI
             if(!waiting)voice.played=true;
             if(voice.active&&volume>0) {
                 voice.pitchTime+=dt;if(voice.pitchTime>1.f/15){voice.pitch=layer.pitch(controls)+voice.randomPitch;voice.pitchTime=0;}
-                auto spatial=(p.attachToListener||!layer.spatial)?std::array<float,3>{1,1,1}:retailMacSoundSpatial(layerDelta,originalTransformPoint(inverse,position),layer.minDistance);
-                voice.left=retailMacSoundGain(volume*volumes.global,spatial[2],spatial[0]);voice.right=retailMacSoundGain(volume*volumes.global,spatial[2],spatial[1]);
+                const auto local=originalTransformPoint(inverse,position);
+                auto spatial=(p.attachToListener||!layer.spatial)?std::array<float,3>{1,1,1}:soundSpatial(local.x,local.y,local.z,layer.minDistance);
+                voice.left=soundGain(volume*volumes.global,spatial[2],spatial[0]);voice.right=soundGain(volume*volumes.global,spatial[2],spatial[1]);
             }
         }
     }

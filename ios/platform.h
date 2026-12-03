@@ -5,12 +5,21 @@
 #import "appkit_shim.h"
 #include <array>
 #include <cstdint>
+#include <string>
+#include <vector>
 
 // Landscape pixel size of the screen, filled in on the main thread at launch.
 extern std::array<uint32_t,2> openbf42DisplayPixels;
 
 // Called on a Metal thread with the GPU time of each finished frame, in seconds.
 void openbf42GpuFrame(double seconds);
+
+// The original menu's Video page. A display mode is a resolution and a frame rate.
+std::vector<std::string> openbf42DisplayModes();
+size_t openbf42DisplayMode();
+void openbf42SetDisplayMode(size_t mode);
+int openbf42GraphicsQuality();               // 1 to 3
+void openbf42SetGraphicsQuality(int quality); // from the next launch on
 
 // Vehicle radio playback, backed by AVAudioPlayer.
 @interface OpenBF42Sound : NSObject

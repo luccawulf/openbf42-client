@@ -492,6 +492,9 @@
         const auto transition=frontLayout.transitionWrites.find(action);
         if(transition==frontLayout.transitionWrites.end()){[self showFrontServerNotice:"This menu has no server-information transition."];return;}
         for(const auto& [key,value]:transition->second)frontNumbers[key]=value;
+        // The move is already finished here. A flag left set hides the player
+        // and rule lists the next time the panel opens.
+        frontNumbers["ServerInfo/TransitionShowServerInfo"]=frontNumbers["ServerInfo/TransitionHideServerInfo"]=0;
         [self refreshFront];
         if(action=="ServerInfo/ShowServerInfo"){
             const auto selected=std::find(frontServerRows.begin(),frontServerRows.end(),frontServerSelection);
