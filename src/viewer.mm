@@ -5369,9 +5369,9 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         // The map's highlight colour; a map without highlights gets a softer glint.
         const float3 glint=waterAppearance.specularEnabled?simd_clamp(waterAppearance.specular,float3(0),float3(1)):float3(.5f);
         const auto wind=bf::waterWind(waterAppearance.direction1);
-        const auto light=standardMeshLighting.diffuse,ambient=standardMeshLighting.globalAmbient+standardMeshLighting.ambient;
+        const auto sunlight=standardMeshLighting.diffuse,ambient=standardMeshLighting.globalAmbient+standardMeshLighting.ambient;
         const auto shallow=waterAppearance.shallow,deep=waterAppearance.deep;
-        const WaterLook look{{sun.x,sun.y,sun.z,0},{glint.x,glint.y,glint.z,1},{light.x,light.y,light.z,1},{ambient.x,ambient.y,ambient.z,1},
+        const WaterLook look{{sun.x,sun.y,sun.z,0},{glint.x,glint.y,glint.z,1},{sunlight.x,sunlight.y,sunlight.z,1},{ambient.x,ambient.y,ambient.z,1},
             {fog.color.x,fog.color.y,fog.color.z,1},{skyZenith.x,skyZenith.y,skyZenith.z,1},{waterHue.x,waterHue.y,waterHue.z,1},
             {shallow.x,shallow.y,shallow.z,1},{deep.x,deep.y,deep.z,1},
             {waterAppearance.colorDepth,waterAppearance.alphaDepth,waterAppearance.shallowAlpha,0},{wind.x,wind.y,1,0}};
