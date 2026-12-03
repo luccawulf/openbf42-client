@@ -230,6 +230,11 @@ static bf::M4 viewMatrix4(const bf::ViewPose& pose){
     m.columns[3]={pose.position[0],pose.position[1],pose.position[2],1};return m;
 }
 #endif
+// "El_Alamein" as "El Alamein".
+static NSString* mapTitle(const std::string& name){
+    NSString* text=[NSString stringWithUTF8String:name.c_str()]?:@"";
+    return [text stringByReplacingOccurrencesOfString:@"_" withString:@" "];
+}
 // Every frame this client sends to the GPU, whichever Renderer draws it.
 // Never destroyed: the GPU can report a frame while the app is closing.
 static bf::FrameClock& gpuFrameClock=*new bf::FrameClock;
@@ -376,7 +381,7 @@ float3 bakedLight(Out in,texture2d_array<float> lightmaps,texture2d<float> palet
     constexpr sampler bakedSampler(filter::linear,address::clamp_to_edge);
     if(in.uv.z<2)return in.color.rgb;
     const float layer=floor(in.uv.z*.5f);
-    const float shade=lightmaps.sample(bakedSampler,float2(in.uv.z-layer*2,in.uv.w),uint(layer)-1).r;
+    const float shade=lightmaps.sample(bakedSampler,float2(in.uv.z-layer*2-.5f,in.uv.w),uint(layer)-1).r;
     return palette.sample(bakedSampler,float2((shade*255+.5f)/256,.5f)).rgb;
 }
 // screen: one over the size in pixels, then what is left of the light in a shadow.
@@ -3862,6 +3867,9 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
             if(onFoot)shown=viewPose([self steppedFootCamera]);else footView.reset();
 #endif
             if(jeepWorld)jeepWorld->update(dt,*physicsPreview,[&](bool driving){
+#if TARGET_OS_IPHONE
+                if(onFoot&&[self smoothsFootView])shown=viewPose([self steppedFootCamera]); // a slow frame can run several steps
+#endif
                 if(!focused)return bf::JeepLiveInput{};
                 if(!ingameChat.active())[self sampleRadioInput];
                 bf::JeepLiveInput sample;
@@ -4755,7 +4763,9 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     firstPersonParticleMeshes=0;
     if(particles)for(const auto& visual:particles->meshes()) {
         if(!particleMeshBatches.count(visual.mesh))throw std::runtime_error("Missing native particle mesh batches: "+visual.mesh);
-        drawVehicle(visual.mesh,visual.scale,visual.world,visual.alpha,&particleMeshBatches.at(visual.mesh),visual.firstPersonFov);
+        // The flash at the muzzle follows the view like the weapon it belongs to.
+        drawVehicle(visual.mesh,visual.scale,visual.firstPersonFov>0?bf::originalMatrixMultiply(visual.world,handsToView):visual.world,
+            visual.alpha,&particleMeshBatches.at(visual.mesh),visual.firstPersonFov);
         if(visual.firstPersonFov>0)++firstPersonParticleMeshes;
     }
     [enc setCullMode:MTLCullModeNone];
@@ -4763,7 +4773,9 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     const auto waterInstances=terrain.finiteWater?std::vector<bf::WaterSurfaceInstance>{}:
         waterSurface.instances(eye+float3{extent/2,0,extent/2},fieldOfView,width/height,gameplay?fog.viewDistance:extent*1.5f);
     // PatchTerrain::drawWater temporarily raises a shorter far plane to200.
-    auto waterProjection=gameplay?bf::metalReversedProjectionMatrix(width/height,fieldOfView,.05f,std::max(fog.viewDistance,200.f)):projection;
+    // That gives water another depth scale than the ground. On maps with a short view,
+    // such as Berlin (100 m), water several metres below the streets then shows from above.
+    auto waterProjection=gameplay?bf::metalReversedProjectionMatrix(width/height,fieldOfView,.05f,TARGET_OS_IPHONE?fog.viewDistance:std::max(fog.viewDistance,200.f)):projection;
     // PatchShaderBuilder::beginDrawMesh halves and byte-packs fog RGB for
     // its two water passes; endDrawMesh restores the surrounding world state.
     auto waterFog= fog.waterColor(waterAppearance.specularEnabled);
@@ -4984,11 +4996,11 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     if(wakeRoster&&!frontFrame){
         NSString* title;
         if(!previewProblem.empty())title=[NSString stringWithFormat:@"Round stopped at update %llu · %s",static_cast<unsigned long long>(wakeRoster->ticks()),previewProblem.c_str()];
-        else if(!jeepWorld->conquestState()->playing())title=@"Wake co-op · Round finished";
+        else if(!jeepWorld->conquestState()->playing())title=[NSString stringWithFormat:@"%@ co-op · Round finished",mapTitle(terrain.name)];
         else if(spawnMenu.visible)title=@"Choose a team, kit and spawn point, then click Done.";
         else{
             size_t deployed=0;for(size_t i=0;i<wakeRoster->botCount();++i)if(wakeRoster->bot(i).player.alive)++deployed;
-            title=[NSString stringWithFormat:@"Wake co-op · %zu of %zu bots deployed",deployed,wakeRoster->botCount()];
+            title=[NSString stringWithFormat:@"%@ co-op · %zu of %zu bots deployed",mapTitle(terrain.name),deployed,wakeRoster->botCount()];
         }
         if(![view.window.subtitle isEqualToString:title])view.window.subtitle=title;
     }

@@ -38,9 +38,10 @@ static void palettesOfBothKindsAndNone(){
 static void aLayerAndItsCoordinateShareOneNumber(){
     for(const int layer:{0,1,243})for(const float u:{0.f,.0098f,.5f,.9902f,1.f}){
         const float packed=packLightmap(layer,u);const float found=std::floor(packed*.5f);
-        CHECK(int(found)-1==layer);CHECK(std::fabs(packed-found*2-u)<1e-3f);
+        CHECK(int(found)-1==layer);CHECK(std::fabs(packed-found*2-.5f-u)<1e-3f);
+        for(const float edge:{-.4f,.4f})CHECK(int(std::floor((packed+edge)*.5f))-1==layer); // edges drawn with antialiasing reach a little further
     }
-    CHECK(packLightmap(3,7)<=10&&packLightmap(3,-7)>=8);CHECK(packLightmap(-1,.5f)==0);
+    CHECK(packLightmap(3,7)<=9.5f&&packLightmap(3,-7)>=8.5f);CHECK(packLightmap(-1,.5f)==0);
 }
 
 int main(){

@@ -38,6 +38,7 @@ inline std::vector<uint8_t> decodeLightmapPalette(const std::vector<uint8_t>& b,
     return colors;
 }
 // A building's layer and its horizontal coordinate travel to the shader as one
-// number: twice the layer plus one, plus the coordinate. No layer is 0.
-inline float packLightmap(int layer,float u){return layer<0?0:2*float(layer+1)+(std::isfinite(u)?std::clamp(u,0.f,1.f):0.f);}
+// number: twice the layer plus one, plus a half, plus the coordinate. The half keeps
+// edge pixels, which can fall just outside the triangle, in the same layer. No layer is 0.
+inline float packLightmap(int layer,float u){return layer<0?0:2*float(layer+1)+.5f+(std::isfinite(u)?std::clamp(u,0.f,1.f):0.f);}
 }
