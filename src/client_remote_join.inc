@@ -76,7 +76,7 @@
 - (void)requestFrontServerKey:(const bf::net::Endpoint&)endpoint {
     const auto target=endpoint;
     auto alert=[NSAlert new];alert.messageText=@"Multiplayer CD keys";
-    alert.informativeText=@"Keys are saved in ~/Library/Application Support/OpenBF42/cdkeys.txt and used automatically. Hyphens and spaces are accepted. Leave a field blank to keep its saved key.";
+    alert.informativeText=[NSString stringWithFormat:@"%s Hyphens and spaces are accepted. Leave a field blank to keep its saved key.",cdKeyPlace];
     [alert addButtonWithTitle:target.port?@"Save and Connect":@"Save Keys"];[alert addButtonWithTitle:@"Cancel"];
     auto fields=[[NSView alloc] initWithFrame:NSMakeRect(0,0,360,105)];
     NSMutableArray<NSSecureTextField*>* inputs=[NSMutableArray array];
@@ -107,7 +107,7 @@
             }
             for(NSSecureTextField* field in inputs)field.stringValue=@"";
             if(valid){frontCredentialLoadStatus=0;frontServerCredentials=std::move(credentials);if(target.port)[self beginFrontServerConnection:target];}
-            else [self showFrontServerNotice:status?"The local CD-key file could not be saved or read. Check ~/Library/Application Support/OpenBF42/cdkeys.txt and try again.":"Enter a Battlefield 1942 key using letters and numbers, with optional spaces or hyphens."];
+            else [self showFrontServerNotice:status?cdKeySaveProblem:"Enter a Battlefield 1942 key using letters and numbers, with optional spaces or hyphens."];
         }else for(NSSecureTextField* field in inputs)field.stringValue=@"";
     }];
     [alert.window makeFirstResponder:inputs[0]];

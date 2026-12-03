@@ -4,6 +4,8 @@
 #include "../src/viewer.mm"
 #import "desktop_input_reader.h"
 #import "game_importer.h"
+#import "setup_view.h"
+#include "game_import.hpp"
 #include "held_sources.hpp"
 #include "play_input.hpp"
 #import <AVFoundation/AVFoundation.h>
@@ -111,7 +113,7 @@ static std::filesystem::path gameDataPath(){
 }
 - (void)placePointer:(CGPoint)point dragging:(BOOL)dragging {
     const CGSize size=self.bounds.size;
-    openbf42PointerLocation=CGPointMake(std::clamp(point.x,CGFloat(0),size.width-1),std::clamp(point.y,CGFloat(1),size.height));
+    const auto inside=bf::ios::insideView({point.x,point.y},size.width,size.height);openbf42PointerLocation=CGPointMake(inside.x,inside.y);
     OpenBF42Event* event=[self pointerEvent:NSEventTypeMouseMoved];
     [self deliver:event with:^{if(dragging)[self mouseDragged:event];else [self mouseMoved:event];}];
     [self updateCursorPresentation];
@@ -158,20 +160,47 @@ static std::filesystem::path gameDataPath(){
 }
 @end
 
+// Brings up the on-screen keyboard for a menu text box when no real keyboard is connected.
+@interface TypingField : UIView<UIKeyInput>
+@property(nonatomic,copy) void (^typed)(NSString* text); // nil means Backspace
+@property(nonatomic,copy) void (^dismissed)(void);       // closed by the player, not by close
+@property(nonatomic) UITextAutocorrectionType autocorrectionType;
+@property(nonatomic) UITextAutocapitalizationType autocapitalizationType;
+@property(nonatomic) UITextSpellCheckingType spellCheckingType;
+@property(nonatomic) UITextSmartQuotesType smartQuotesType;
+@property(nonatomic) UITextSmartDashesType smartDashesType;
+@property(nonatomic) UIKeyboardAppearance keyboardAppearance;
+@property(nonatomic) UIReturnKeyType returnKeyType;
+- (void)close;
+@end
+@implementation TypingField { BOOL closing; }
+- (instancetype)initWithFrame:(CGRect)frame {
+    self=[super initWithFrame:frame];if(!self)return nil;
+    self.autocorrectionType=UITextAutocorrectionTypeNo;self.spellCheckingType=UITextSpellCheckingTypeNo;
+    self.autocapitalizationType=UITextAutocapitalizationTypeNone;self.smartQuotesType=UITextSmartQuotesTypeNo;self.smartDashesType=UITextSmartDashesTypeNo;
+    self.keyboardAppearance=UIKeyboardAppearanceDark;self.returnKeyType=UIReturnKeyDone;return self;
+}
+- (BOOL)canBecomeFirstResponder { return YES; }
+- (BOOL)hasText { return YES; }
+- (void)insertText:(NSString*)text { if(self.typed&&text.length)self.typed(text); }
+- (void)deleteBackward { if(self.typed)self.typed(nil); }
+- (void)close { closing=YES;[self resignFirstResponder];closing=NO; }
+- (BOOL)resignFirstResponder {
+    const BOOL was=self.isFirstResponder,left=[super resignFirstResponder];
+    if(was&&left&&!closing&&self.dismissed)self.dismissed();
+    return left;
+}
+@end
+
 @interface GameViewController : UIViewController<UIDocumentPickerDelegate>
 - (void)setActiveState:(BOOL)active;
 @end
 
 @implementation GameViewController {
     GameView* gameView;
-    UIView* setupView;
-    UILabel* status;
+    SetupView* setupView;
     UILabel* stats;
-    UIButton* playButton;
-    UIButton* addButton;
-    UISegmentedControl* graphicsChoice;
-    UISegmentedControl* resolutionChoice;
-    UISegmentedControl* statsChoice;
+    TypingField* typing;
     CADisplayLink* link;
     DesktopInputReader* input;
     bf::ios::HeldSources held;      // 0 keyboard and mouse, 1 controller; mouse buttons are 1000 and 1001
@@ -179,15 +208,15 @@ static std::filesystem::path gameDataPath(){
     std::vector<std::function<void()>> pending;
     std::set<std::string> padHeld;
     std::set<unsigned short> padDown;
-    bool mouseLeft,mouseRight,padFire,padAltFire,inTick,importing,touchDown;
+    bool mouseLeft,mouseRight,padFire,padAltFire,inTick,touchDown;
     bf::ios::TapKeeper taps;
     bf::ios::TapOrHold menuButton;
+    bf::ios::KeyRepeat repeats;
     bool modal;
     NSUInteger modifiers;
     CFTimeInterval lastTick,lastPoll,windowStart;
     unsigned windowFrames,windowMoves;
     double windowWorst,windowBusy;
-    float resolution;
     NSString* shownDetail;
 }
 - (BOOL)prefersStatusBarHidden { return YES; }
@@ -207,45 +236,37 @@ static std::filesystem::path gameDataPath(){
     UILabel* label=[UILabel new];label.text=text;label.textColor=UIColor.whiteColor;label.numberOfLines=0;
     label.font=[UIFont systemFontOfSize:size];return label;
 }
-- (UISegmentedControl*)choice:(NSArray<NSString*>*)items key:(NSString*)key fallback:(NSInteger)fallback {
-    UISegmentedControl* control=[[UISegmentedControl alloc] initWithItems:items];
-    NSNumber* saved=[NSUserDefaults.standardUserDefaults objectForKey:key];
-    control.selectedSegmentIndex=saved&&saved.integerValue<NSInteger(items.count)?saved.integerValue:fallback;
-    control.overrideUserInterfaceStyle=UIUserInterfaceStyleDark;return control;
-}
-- (UIButton*)buttonWithTitle:(NSString*)title size:(CGFloat)size action:(SEL)action {
-    UIButton* button=[UIButton buttonWithType:UIButtonTypeSystem];[button setTitle:title forState:UIControlStateNormal];
-    button.titleLabel.font=[UIFont boldSystemFontOfSize:size];
-    [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];return button;
-}
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.view.backgroundColor=UIColor.blackColor;
     openbf42CleanImports(gameDataPath());
-    graphicsChoice=[self choice:@[@"Low graphics",@"High graphics"] key:@"iosGraphics" fallback:1];
-    resolutionChoice=[self choice:@[@"50% resolution",@"75%",@"100%"] key:@"iosResolution" fallback:2];
-    statsChoice=[self choice:@[@"Hide stats",@"Show stats"] key:@"iosStats" fallback:0];
-    status=[self labelWithText:@"" size:15];
-    playButton=[self buttonWithTitle:@"Play" size:26 action:@selector(play)];
-    addButton=[self buttonWithTitle:@"Add game files or a mod…" size:17 action:@selector(pickFolder)];
-    UIButton* keysButton=[self buttonWithTitle:@"Multiplayer CD keys…" size:17 action:@selector(editKeys)];
-    UIStackView* stack=[[UIStackView alloc] initWithArrangedSubviews:@[[self labelWithText:@"OpenBF42" size:28],status,playButton,addButton,keysButton,
-        graphicsChoice,resolutionChoice,statsChoice,
-        [self labelWithText:@"Works with a keyboard and mouse or a game controller. Unofficial fan project, not affiliated with EA. Uses your own game files." size:12]]];
-    stack.axis=UILayoutConstraintAxisVertical;stack.spacing=12;stack.translatesAutoresizingMaskIntoConstraints=NO;
-    setupView=[[UIView alloc] initWithFrame:self.view.bounds];
+    __weak GameViewController* weakSelf=self;
+    setupView=[[SetupView alloc] initWithFrame:self.view.bounds];
     setupView.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
-    [setupView addSubview:stack];[self.view addSubview:setupView];
+    setupView.chosen=^(SetupAction action,UIView* button){
+        switch(action){
+            case SetupActionPlay:[weakSelf play];break;
+            case SetupActionAdd:[weakSelf pickFolder];break;
+            case SetupActionMods:[weakSelf showMods];break;
+            case SetupActionKeys:[weakSelf editKeys];break;
+            case SetupActionLogs:[weakSelf shareLogsFrom:button];break;
+        }
+    };
+    [self.view addSubview:setupView];
     stats=[self labelWithText:@"" size:12];stats.font=[UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightMedium];
     stats.textColor=UIColor.yellowColor;stats.backgroundColor=[UIColor colorWithWhite:0 alpha:.55];
     stats.userInteractionEnabled=NO;stats.translatesAutoresizingMaskIntoConstraints=NO;[self.view addSubview:stats];
     UILayoutGuide* safe=self.view.safeAreaLayoutGuide;
-    NSLayoutConstraint* wide=[stack.widthAnchor constraintEqualToConstant:600];wide.priority=UILayoutPriorityDefaultHigh;
-    [NSLayoutConstraint activateConstraints:@[wide,
-        [stack.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],[stack.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor],
-        [stack.widthAnchor constraintLessThanOrEqualToAnchor:safe.widthAnchor multiplier:.9],
+    [NSLayoutConstraint activateConstraints:@[
         [stats.topAnchor constraintEqualToAnchor:safe.topAnchor constant:4],[stats.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:8]]];
-    __weak GameViewController* weakSelf=self;
+    typing=[[TypingField alloc] initWithFrame:CGRectZero];[self.view addSubview:typing];
+    typing.typed=^(NSString* text){[weakSelf screenTyped:text];};
+    typing.dismissed=^{[weakSelf screenKeyboardDismissed];};
+    NSNotificationCenter* center=NSNotificationCenter.defaultCenter;
+    [center addObserver:self selector:@selector(screenKeyboardMoved:) name:UIKeyboardWillChangeFrameNotification object:nil];
+    for(NSNotificationName name in @[GCKeyboardDidConnectNotification,GCKeyboardDidDisconnectNotification,GCMouseDidConnectNotification,
+        GCMouseDidDisconnectNotification,GCControllerDidConnectNotification,GCControllerDidDisconnectNotification])
+        [center addObserver:self selector:@selector(showDevices) name:name object:nil];
     input=[DesktopInputReader new];
     input.keyChanged=^(long usage,BOOL down){[weakSelf keyboard:usage down:down];};
     input.keyboardLeft=^{[weakSelf releaseHeld];};
@@ -253,7 +274,20 @@ static std::filesystem::path gameDataPath(){
     [input start];
     openbf42PointerCaptureChanged=^{[weakSelf setNeedsUpdateOfPrefersPointerLocked];};
     NSApp.pump=^{GameViewController* current=weakSelf;@autoreleasepool {[current pollDevices];[current drainInput];}};
-    [self refreshStatus];
+    [self refreshStatus];[self showDevices];
+}
+- (void)viewDidAppear:(BOOL)animated { [super viewDidAppear:animated];if(!typing.isFirstResponder)[self becomeFirstResponder]; }
+- (BOOL)controllerConnected {
+    for(GCController* controller in GCController.controllers)if(controller.extendedGamepad)return YES;
+    return NO;
+}
+- (void)showDevices {
+    NSMutableArray<NSString*>* found=[NSMutableArray new];
+    if(input.keyboardConnected)[found addObject:@"keyboard"];
+    if(input.mouseConnected)[found addObject:@"mouse"];
+    if([self controllerConnected])[found addObject:@"controller"];
+    setupView.devices=found.count?[@"Connected: " stringByAppendingString:[found componentsJoinedByString:@", "]]:
+        @"Connect a Bluetooth keyboard and mouse or a game controller to play.";
 }
 - (std::filesystem::path)startupLevel { return bf::gameModFile(gameDataPath(),"Mods/BF1942/Archives/bf1942/levels/Wake.rfa"); }
 - (void)refreshStatus {
@@ -266,7 +300,7 @@ static std::filesystem::path gameDataPath(){
             message=[NSString stringWithFormat:@"Ready. %zu %@ installed.",mods,mods==1?@"game or mod":@"games and mods"];
         }
     }catch(const std::exception& e){message=[NSString stringWithFormat:@"The game files could not be read: %s",e.what()];}
-    status.text=message;playButton.enabled=ready&&!importing;addButton.enabled=!importing;
+    setupView.status=message;setupView.canPlay=ready;
     std::cout<<message.UTF8String<<std::endl;
 }
 // The same three fields as the Mac client's prompt. A blank field keeps its saved key.
@@ -288,19 +322,62 @@ static std::filesystem::path gameDataPath(){
         }
         if(any&&valid)valid=bf::saveGameKeys({keys[0],keys[1],keys[2]},problem);
         for(auto& key:keys)bf::eraseCredentialText(key);
-        self->status.text=!any?@"No CD keys were changed.":valid?@"CD keys saved.":problem?@"The CD keys could not be saved.":@"A CD key has characters that are not letters or numbers.";
+        NSString* result=!any?@"No CD keys were changed.":valid?@"CD keys saved.":problem?@"The CD keys could not be saved.":@"A CD key has characters that are not letters or numbers.";
+        self->setupView.status=result;std::cout<<"[keys] "<<result.UTF8String<<std::endl;
     }];
+}
+- (void)showMods {
+    const auto mods=bf::ios::removableMods(gameDataPath());
+    UIAlertController* list=[UIAlertController alertControllerWithTitle:@"Installed mods" message:mods.empty()?
+        @"No mods yet. Add one with Add game files or a mod…":@"Choose a mod to remove it from this device." preferredStyle:UIAlertControllerStyleAlert];
+    for(const auto& mod:mods){
+        NSString* name=[NSString stringWithUTF8String:mod.name.c_str()];if(!name)continue;
+        NSString* size=[NSByteCountFormatter stringFromByteCount:(long long)mod.bytes countStyle:NSByteCountFormatterCountStyleFile];
+        [list addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"%@ (%@)",name,size] style:UIAlertActionStyleDefault
+            handler:^(UIAlertAction*){[self confirmRemoving:name size:size];}]];
+    }
+    [list addAction:[UIAlertAction actionWithTitle:@"Close" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:list animated:YES completion:nil];
+}
+- (void)confirmRemoving:(NSString*)name size:(NSString*)size {
+    UIAlertController* question=[UIAlertController alertControllerWithTitle:[NSString stringWithFormat:@"Remove %@?",name]
+        message:[NSString stringWithFormat:@"This deletes the app's copy and frees %@. To play it again you have to add it again.",size] preferredStyle:UIAlertControllerStyleAlert];
+    [question addAction:[UIAlertAction actionWithTitle:@"Remove" style:UIAlertActionStyleDestructive handler:^(UIAlertAction*){
+        self->setupView.busy=YES;self->setupView.status=[NSString stringWithFormat:@"Removing %@…",name];
+        const std::string chosen=name.UTF8String;const auto data=gameDataPath();
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+            std::string problem;const bool removed=bf::ios::removeMod(data,chosen,problem);
+            NSString* result=removed?[NSString stringWithFormat:@"Removed %@.",name]:[NSString stringWithFormat:@"%@ could not be removed: %s",name,problem.c_str()];
+            dispatch_async(dispatch_get_main_queue(),^{
+                self->setupView.busy=NO;[self refreshStatus];self->setupView.status=result;std::cout<<"[mods] "<<result.UTF8String<<std::endl;
+            });
+        });
+    }]];
+    [question addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:question animated:YES completion:nil];
+}
+// The app's two logs and the record of server connections. None of them holds CD keys.
+- (void)shareLogsFrom:(UIView*)button {
+    std::cout.flush();std::fflush(stdout);
+    NSURL* library=[NSFileManager.defaultManager URLsForDirectory:NSLibraryDirectory inDomains:NSUserDomainMask].firstObject;
+    NSMutableArray<NSURL*>* files=[NSMutableArray new];
+    for(NSURL* file in @[[documentsURL() URLByAppendingPathComponent:@"openbf42-log.txt"],[documentsURL() URLByAppendingPathComponent:@"openbf42-log-previous.txt"],
+        [library URLByAppendingPathComponent:@"Logs/OpenBF42/connection-attempts.log"]])
+        if([NSFileManager.defaultManager fileExistsAtPath:file.path])[files addObject:file];
+    UIActivityViewController* share=[[UIActivityViewController alloc] initWithActivityItems:files applicationActivities:nil];
+    share.popoverPresentationController.sourceView=button;share.popoverPresentationController.sourceRect=button.bounds;
+    [self presentViewController:share animated:YES completion:nil];
 }
 - (void)pickFolder {
     UIDocumentPickerViewController* picker=[[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeFolder]];
     picker.delegate=self;picker.allowsMultipleSelection=NO;[self presentViewController:picker animated:YES completion:nil];
 }
 - (void)documentPicker:(UIDocumentPickerViewController*)picker didPickDocumentsAtURLs:(NSArray<NSURL*>*)urls {
-    (void)picker;NSURL* folder=urls.firstObject;if(!folder||importing)return;
-    importing=true;playButton.enabled=addButton.enabled=NO;UIApplication.sharedApplication.idleTimerDisabled=YES;
-    openbf42ImportFolder(folder,gameDataPath(),^(NSString* line){self->status.text=line;},^(BOOL ok,NSString* message){
-        self->importing=false;UIApplication.sharedApplication.idleTimerDisabled=NO;[self refreshStatus];
-        if(!ok||self->playButton.enabled)self->status.text=message;
+    (void)picker;NSURL* folder=urls.firstObject;if(!folder||setupView.busy)return;
+    setupView.busy=YES;UIApplication.sharedApplication.idleTimerDisabled=YES;
+    openbf42ImportFolder(folder,gameDataPath(),^(NSString* line){self->setupView.status=line;},^(BOOL ok,NSString* message){
+        self->setupView.busy=NO;UIApplication.sharedApplication.idleTimerDisabled=NO;[self refreshStatus];
+        if(!ok||self->setupView.canPlay)self->setupView.status=message;
     });
 }
 
@@ -308,14 +385,10 @@ static std::filesystem::path gameDataPath(){
 
 // Same order as the Mac client's main().
 - (void)play {
-    NSUserDefaults* defaults=NSUserDefaults.standardUserDefaults;
-    const bool high=graphicsChoice.selectedSegmentIndex==1;
-    [defaults setInteger:graphicsChoice.selectedSegmentIndex forKey:@"iosGraphics"];
-    [defaults setInteger:resolutionChoice.selectedSegmentIndex forKey:@"iosResolution"];
-    [defaults setInteger:statsChoice.selectedSegmentIndex forKey:@"iosStats"];
+    if(!setupView.canPlay||setupView.busy||link)return;
+    NSUserDefaults* defaults=NSUserDefaults.standardUserDefaults;const bool high=setupView.highGraphics;
     [defaults setInteger:high?4:1 forKey:@"OpenBF42Samples"];[defaults setInteger:high?16:4 forKey:@"OpenBF42Anisotropy"];
-    const float choices[]={.5f,.75f,1.f};resolution=choices[resolutionChoice.selectedSegmentIndex];
-    status.text=@"Starting…";playButton.enabled=NO;
+    setupView.status=@"Starting…";setupView.busy=YES;
     dispatch_async(dispatch_get_main_queue(),^{[self startGame];});
 }
 - (void)startGame {
@@ -333,7 +406,7 @@ static std::filesystem::path gameDataPath(){
         gameView.colorPixelFormat=clientColorFormat;gameView.depthStencilPixelFormat=MTLPixelFormatDepth32Float;
         gameView.clearColor=MTLClearColorMake(.55,.70,.78,1);gameView.paused=YES;gameView.enableSetNeedsDisplay=NO;gameView.autoResizeDrawable=NO;
         gameView.renderer=home;gameView.delegate=home;
-        [self.view insertSubview:gameView belowSubview:stats];setupView.hidden=YES;
+        [self.view insertSubview:gameView belowSubview:stats];setupView.hidden=YES;setupView.busy=NO;
         [gameView addGestureRecognizer:[[UIHoverGestureRecognizer alloc] initWithTarget:self action:@selector(hover:)]];
         [self sizeDrawable];
         openbf42PointerLocation=CGPointMake(gameView.bounds.size.width/2,gameView.bounds.size.height/2);
@@ -345,14 +418,14 @@ static std::filesystem::path gameDataPath(){
         UIApplication.sharedApplication.idleTimerDisabled=YES;
         [input clearMouse];[self becomeFirstResponder];[self setNeedsUpdateOfPrefersPointerLocked];logMemory("menu ready");
     }catch(const std::exception& e){
-        [gameView removeFromSuperview];gameView=nil;setupView.hidden=NO;[self refreshStatus];
-        status.text=[NSString stringWithFormat:@"The game could not start: %s",e.what()];std::cerr<<"Start failed: "<<e.what()<<std::endl;
+        [gameView removeFromSuperview];gameView=nil;setupView.hidden=NO;setupView.busy=NO;[self refreshStatus];
+        setupView.status=[NSString stringWithFormat:@"The game could not start: %s",e.what()];std::cerr<<"Start failed: "<<e.what()<<std::endl;
     }
 }
 - (void)sizeDrawable {
     if(!gameView)return;
     UIScreen* screen=self.view.window.windowScene.screen;const CGFloat scale=screen?screen.nativeScale:2;
-    gameView.drawableSize=CGSizeMake(std::floor(gameView.bounds.size.width*scale*resolution),std::floor(gameView.bounds.size.height*scale*resolution));
+    gameView.drawableSize=CGSizeMake(std::floor(gameView.bounds.size.width*scale*setupView.resolution),std::floor(gameView.bounds.size.height*scale*setupView.resolution));
 }
 - (void)viewDidLayoutSubviews { [super viewDidLayoutSubviews];[self sizeDrawable]; }
 
@@ -388,12 +461,20 @@ static NSUInteger modifierFor(unsigned short code){
 }
 - (void)typed:(long)usage text:(NSString*)text plain:(NSString*)plain modifiers:(NSUInteger)flags {
     const auto code=bf::ios::macKeyFromHid(usage);
-    if(router.textDown(usage,[gameView wantsText])&&code)[gameView sendKey:*code down:YES text:text plain:plain modifiers:flags];
+    if(!router.textDown(usage,[gameView wantsText])||!code)return;
+    [gameView sendKey:*code down:YES text:text plain:plain modifiers:flags];repeats.press(usage,CACurrentMediaTime());
+}
+- (void)repeatHeldKey {
+    if(![gameView wantsText]){repeats.clear();return;}
+    if(const auto usage=repeats.due(CACurrentMediaTime()))
+        if(const auto code=bf::ios::macKeyFromHid(*usage))[gameView sendKey:*code down:YES text:@"" plain:@"" modifiers:0];
 }
 - (void)pressesBegan:(NSSet<UIPress*>*)presses withEvent:(UIPressesEvent*)event {
     BOOL unhandled=NO;
     for(UIPress* press in presses){
-        UIKey* key=press.key;if(!key||!link||modal){unhandled=YES;continue;}
+        UIKey* key=press.key;
+        if(key&&!link&&(key.keyCode==UIKeyboardHIDUsageKeyboardReturnOrEnter||key.keyCode==UIKeyboardHIDUsageKeypadEnter)&&!self.presentedViewController){[self play];continue;}
+        if(!key||!link||modal){unhandled=YES;continue;}
         const long usage=long(key.keyCode);NSUInteger flags=0;
         if(key.modifierFlags&UIKeyModifierCommand)flags|=NSEventModifierFlagCommand;
         if(key.modifierFlags&UIKeyModifierShift)flags|=NSEventModifierFlagShift;
@@ -406,13 +487,58 @@ static NSUInteger modifierFor(unsigned short code){
     }
     if(unhandled)[super pressesBegan:presses withEvent:event];
 }
+- (void)stopRepeating:(NSSet<UIPress*>*)presses {
+    for(UIPress* press in presses)if(press.key&&link){
+        const long usage=long(press.key.keyCode);__weak GameViewController* weakSelf=self;
+        pending.push_back([weakSelf,usage]{if(GameViewController* current=weakSelf)current->repeats.release(usage);});
+    }
+}
+- (void)pressesEnded:(NSSet<UIPress*>*)presses withEvent:(UIPressesEvent*)event { [self stopRepeating:presses];[super pressesEnded:presses withEvent:event]; }
+- (void)pressesCancelled:(NSSet<UIPress*>*)presses withEvent:(UIPressesEvent*)event { [self stopRepeating:presses];[super pressesCancelled:presses withEvent:event]; }
+
+#pragma mark On-screen keyboard
+
+- (void)screenTyped:(NSString*)text {
+    __weak GameViewController* weakSelf=self;
+    pending.push_back([weakSelf,text]{
+        GameViewController* current=weakSelf;if(!current||![current->gameView wantsText])return;
+        if(!text)[current->gameView sendKey:51 down:YES text:@"" plain:@"" modifiers:0];
+        else if([text isEqualToString:@"\n"])[current->gameView sendKey:36 down:YES text:@"\r" plain:@"\r" modifiers:0];
+        else [current->gameView sendKey:0 down:YES text:text plain:text modifiers:0];
+    });
+}
+// Closing the keyboard finishes the text box, or it would come straight back.
+- (void)screenKeyboardDismissed {
+    __weak GameViewController* weakSelf=self;
+    pending.push_back([weakSelf]{
+        GameViewController* current=weakSelf;
+        if(current&&[current->gameView wantsText])[current->gameView sendKey:53 down:YES text:@"" plain:@"" modifiers:0];
+    });
+}
+- (void)updateScreenKeyboard {
+    const BOOL wanted=[gameView wantsText]&&!input.keyboardConnected;
+    if(wanted==typing.isFirstResponder)return;
+    if(wanted)[typing becomeFirstResponder];else{[typing close];[self becomeFirstResponder];}
+}
+- (void)screenKeyboardMoved:(NSNotification*)note {
+    if(!gameView)return;
+    const CGRect end=[note.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue];
+    const CGRect keyboard=[self.view convertRect:end fromCoordinateSpace:self.view.window.windowScene.screen.coordinateSpace];
+    const CGFloat height=self.view.bounds.size.height,hidden=typing.isFirstResponder?std::max(CGFloat(0),height-CGRectGetMinY(keyboard)):0;
+    const CGFloat lift=bf::ios::liftForKeyboard(height-openbf42PointerLocation.y,height,hidden);
+    [UIView animateWithDuration:.25 animations:^{self->gameView.transform=CGAffineTransformMakeTranslation(0,-lift);}];
+}
 
 #pragma mark Mouse, controller and touch
 
 - (void)hover:(UIHoverGestureRecognizer*)gesture {
     if([self rawPointer]||![gameView wantsPointer])return;
-    const CGPoint p=[gesture locationInView:gameView];
-    [gameView placePointer:CGPointMake(p.x,gameView.bounds.size.height-p.y) dragging:NO];
+    const CGPoint p=[gesture locationInView:gameView],point=CGPointMake(p.x,gameView.bounds.size.height-p.y);
+    __weak GameViewController* weakSelf=self;
+    pending.push_back([weakSelf,point]{
+        GameViewController* current=weakSelf;
+        if(current&&[current->gameView wantsPointer])[current->gameView placePointer:point dragging:NO];
+    });
 }
 // A finger, or an unlocked iPad pointer, works like the mouse in menus.
 - (void)touch:(UITouch*)touch phase:(UITouchPhase)phase {
@@ -485,7 +611,8 @@ static NSUInteger modifierFor(unsigned short code){
         frame.crouch=pad.buttonB.pressed;frame.use=pad.buttonY.pressed;frame.jump=pad.buttonA.pressed;frame.reload=pad.buttonX.pressed;
         frame.kit=pad.dpad.left.pressed;frame.map=pad.dpad.right.pressed;frame.parachute=pad.dpad.up.pressed;frame.prone=pad.dpad.down.pressed;
         frame.camera=pad.rightThumbstickButton.pressed;
-        [self look:CGVectorMake(curve(pad.rightThumbstick.xAxis.value)*dt*900,-curve(pad.rightThumbstick.yAxis.value)*dt*700)];
+        const auto turn=bf::ios::padLook(pad.rightThumbstick.xAxis.value,pad.rightThumbstick.yAxis.value,dt,setupView.lookSpeed,setupView.invertLook);
+        [self look:CGVectorMake(turn.x,turn.y)];
         if([self pressed:"rb" button:pad.rightShoulder])[gameView sendWheel:1];
         if([self pressed:"lb" button:pad.leftShoulder])[gameView sendWheel:-1];
         const bool fire=pad.rightTrigger.value>.3f,alternate=pad.leftTrigger.value>.3f;
@@ -508,7 +635,7 @@ static NSUInteger modifierFor(unsigned short code){
     for(const auto code:held.releaseAll(0))[self send:code down:NO];
     for(const auto code:held.releaseAll(2))[self send:code down:NO];
     for(const auto code:taps.due(INFINITY))[self send:code down:NO];
-    mouseLeft=mouseRight=touchDown=false;modifiers=0;router.clear();[input clearMouse];
+    mouseLeft=mouseRight=touchDown=false;modifiers=0;router.clear();repeats.clear();[input clearMouse];
 }
 - (void)finishTaps { for(const auto code:taps.due(CACurrentMediaTime()))[self send:code down:NO]; }
 // While a prompt is up, its text fields get the keyboard and the pointer, not the game.
@@ -524,7 +651,7 @@ static NSUInteger modifierFor(unsigned short code){
     if(!link||[self updateModal])return;
     const CFTimeInterval now=CACurrentMediaTime();const double dt=std::min(.1,now-lastPoll);lastPoll=now;
     __weak GameViewController* weakSelf=self;
-    pending.push_back([weakSelf,dt]{[weakSelf finishTaps];[weakSelf pollMouse];[weakSelf pollController:dt];});
+    pending.push_back([weakSelf,dt]{[weakSelf finishTaps];[weakSelf repeatHeldKey];[weakSelf pollMouse];[weakSelf pollController:dt];[weakSelf updateScreenKeyboard];});
 }
 // Handlers can start a map load, whose progress callback drains input again.
 - (void)drainInput {
@@ -548,7 +675,7 @@ static NSUInteger modifierFor(unsigned short code){
     if(active){
         world->previous=gameView.renderer->previous=std::chrono::steady_clock::now();lastTick=lastPoll=CACurrentMediaTime();
         [gameView resumeSound];[gameView setGameFocused:YES];if([gameView isFirstPerson])[gameView requestMouseCapture];
-        [self setNeedsUpdateOfPrefersPointerLocked];if(!self.presentedViewController)[self becomeFirstResponder];
+        [self setNeedsUpdateOfPrefersPointerLocked];if(!self.presentedViewController&&!typing.isFirstResponder)[self becomeFirstResponder];
     }else{
         pending.clear();[self releaseHeld];[self releaseController];touchDown=false;
         // iOS suspends the app soon after this, so a local round pauses instead of running on a timer.
@@ -578,13 +705,13 @@ static NSUInteger modifierFor(unsigned short code){
     NSString* line=[NSString stringWithFormat:@"%.0f fps  game %.1f ms  gpu %.1f ms  wait %.1f ms  worst %.0f ms  memory %.0f MB  (%.0f MB left)  %.0fx%.0f",
         windowFrames/elapsed,1000*(windowBusy-wait)/windowFrames,finished?gpuTime/1000./finished:0.,1000*wait/windowFrames,
         1000*windowWorst,megabytes(footprintBytes()),megabytes(os_proc_available_memory()),gameView.drawableSize.width,gameView.drawableSize.height];
-    NSString* devices=[NSString stringWithFormat:@"keyboard %@  mouse %@  pointer %@  mouse %.0f moves/s",input.keyboardConnected?@"yes":@"no",
-        input.mouseConnected?@"yes":@"no",[self pointerLocked]?@"locked":@"free",windowMoves/elapsed];
+    NSString* devices=[NSString stringWithFormat:@"keyboard %@  mouse %@  controller %@  pointer %@  mouse %.0f moves/s",input.keyboardConnected?@"yes":@"no",
+        input.mouseConnected?@"yes":@"no",[self controllerConnected]?@"yes":@"no",[self pointerLocked]?@"locked":@"free",windowMoves/elapsed];
     const std::string problem=gameView.renderer->previewProblem;
     NSString* detail=problem.empty()?(self.view.window.subtitle?:@""):[NSString stringWithUTF8String:problem.c_str()];
     // Problems and menu status always show; the numbers only when asked for.
     NSString* message=detail.length&&(!problem.empty()||[gameView wantsPointer])?detail:@"";
-    stats.text=statsChoice.selectedSegmentIndex==1?[NSString stringWithFormat:@" %@ \n %@%@%@",line,devices,detail.length?@"\n ":@"",detail]:message;
+    stats.text=setupView.showStats?[NSString stringWithFormat:@" %@ \n %@%@%@",line,devices,detail.length?@"\n ":@"",detail]:message;
     if(detail.length&&![detail isEqualToString:shownDetail?:@""]){shownDetail=detail;std::cout<<"[status] "<<detail.UTF8String<<std::endl;}
     std::cout<<"[frame] "<<line.UTF8String<<std::endl<<"[input] "<<devices.UTF8String<<std::endl;
     windowMoves=0;windowFrames=0;windowBusy=windowWorst=0;windowStart=now;

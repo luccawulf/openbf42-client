@@ -2,8 +2,10 @@
 // Controller keys, and who gets each keyboard press: the game or text entry.
 // Plain C++ so it can be tested on any machine.
 #pragma once
+#include <algorithm>
 #include <cmath>
 #include <map>
+#include <optional>
 #include <set>
 #include <utility>
 #include <vector>
@@ -92,6 +94,37 @@ public:
         return Result::None;
     }
 };
+struct Point {double x=0,y=0;};
+// The far edges count as outside a view, where the game would hide its pointer.
+inline Point insideView(Point p,double width,double height){
+    return {std::max(0.,std::min(p.x,width-1)),std::max(1.,std::min(p.y,height-1))};
+}
+// How far the right stick turns the view in dt seconds: gentle near the centre, down is positive.
+inline Point padLook(float x,float y,double dt,double speed,bool inverted){
+    const auto curve=[](double v){return v*std::fabs(v);};
+    return {curve(x)*dt*900*speed,curve(y)*dt*700*speed*(inverted?1:-1)};
+}
+// UIKit reports a held key once, so the editing keys are repeated here.
+class KeyRepeat {
+    long usage_=0;double next_=0;
+public:
+    void press(long usage,double now){
+        const bool repeats=usage==0x2A||usage==0x4C||usage==0x4F||usage==0x50; // Backspace, Delete, Right, Left
+        usage_=repeats?usage:0;next_=now+.45;
+    }
+    void release(long usage){if(usage==usage_)usage_=0;}
+    void clear(){usage_=0;}
+    // The key to press again now, if any.
+    std::optional<long> due(double now){
+        if(!usage_||now<next_)return std::nullopt;
+        next_=now+.05;return usage_;
+    }
+};
+// How far to move the picture up so the text box at y (from the top) clears the
+// on-screen keyboard, which hides the lowest part of the view.
+inline double liftForKeyboard(double y,double height,double hidden){
+    return std::max(0.,std::min(y+60-(height-hidden),hidden));
+}
 // Online play keeps only whole mouse steps, so fractions wait for the next frame.
 class WholeSteps {
     float x_=0,y_=0;

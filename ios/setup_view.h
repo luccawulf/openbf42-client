@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The first screen: play, add game files, and the settings the original menus do not have.
+#pragma once
+#import <UIKit/UIKit.h>
+
+typedef NS_ENUM(NSInteger,SetupAction) {SetupActionPlay,SetupActionAdd,SetupActionMods,SetupActionKeys,SetupActionLogs};
+
+@interface SetupView : UIView
+@property(nonatomic,copy) void (^chosen)(SetupAction action,UIView* button);
+@property(nonatomic,copy) NSString* status;
+@property(nonatomic,copy) NSString* devices;             // the connected keyboard, mouse and controller
+@property(nonatomic) BOOL canPlay;                       // the game files are complete
+@property(nonatomic) BOOL busy;                          // copying, removing or starting
+@property(nonatomic,readonly) BOOL highGraphics,showStats,invertLook;
+@property(nonatomic,readonly) float resolution,lookSpeed;
+@end

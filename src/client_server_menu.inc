@@ -54,6 +54,9 @@
 }
 - (void)showFrontServerNotice:(const std::string&)message {
     [self setFrontServerStatus:message];
+#if TARGET_OS_IPHONE
+    std::cout<<"[notice] "<<frontServerStatus<<std::endl;
+#endif
     if(frontNumbers["InfoErrorMessage/ShowInfoText"]!=0)return; // Keep the notice being read stable.
     frontServerNotice=frontServerStatus;
     if(frontMenu&&frontPage==bf::RetailFrontPage::Internet){frontNumbers["InfoErrorMessage/ShowInfoText"]=1;[self refreshFront];}
@@ -230,7 +233,7 @@
     const bool diagnosticAudit=frontAuditMuted&&!std::getenv("OPENBF42_AUDIT_FRONT_JOIN131");
     if(!diagnosticAudit&&!frontServerCredentials)[self loadRememberedNetworkKeys];
     if(!diagnosticAudit&&!frontServerCredentials&&frontCredentialLoadStatus){
-        [self showFrontServerNotice:"The saved CD-key file could not be read. Check cdkeys.txt in Library/Application Support/OpenBF42, then try Join again."];return;
+        [self showFrontServerNotice:cdKeyReadProblem];return;
     }
     if(!diagnosticAudit&&!frontServerCredentials){[self requestFrontServerKey:target];return;}
     // startJoinGame constructs the GameClient before it opens the connection.

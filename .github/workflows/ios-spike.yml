@@ -34,6 +34,8 @@ jobs:
           ./build/ios_desktop_input
           clang++ -std=c++17 -Wall -Wextra -Iios tests/ios_game_import.cpp -o build/ios_game_import
           ./build/ios_game_import
+          clang++ -std=c++17 -Wall -Wextra -Isrc tests/ios_performance.cpp -o build/ios_performance
+          ./build/ios_performance
       - name: Name the engine cache
         run: echo "ENGINE_KEY=ios-engine-${{ matrix.runner }}-${{ hashFiles('src/**/*.cpp', 'src/**/*.hpp', 'src/**/*.h', 'src/**/*.inc', 'src/native_credentials.mm', 'vendor/**', 'ios/Makefile', 'ios/build_movie.sh', 'tools/front_movie_codec.c') }}" >> "$GITHUB_ENV"
       - uses: actions/cache/restore@v4
@@ -47,7 +49,7 @@ jobs:
       - name: Compile the iOS app shell
         run: |
           set -o pipefail
-          rm -f build/ios/app.o build/ios/desktop_input_reader.o build/ios/appkit_shim.o build/ios/game_importer.o
+          rm -f build/ios/app.o build/ios/desktop_input_reader.o build/ios/appkit_shim.o build/ios/game_importer.o build/ios/setup_view.o
           make -f ios/Makefile -k shell 2>&1 | tee app.log
       - name: Check that the Mac client still compiles
         run: |
