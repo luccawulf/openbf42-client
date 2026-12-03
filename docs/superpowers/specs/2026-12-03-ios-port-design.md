@@ -1,6 +1,6 @@
 # OpenBF42 on iPhone and iPad: design
 
-Status: draft, waiting for approval. Work in progress; any progress is a fine first release.
+Status: approved 2026-12-03. Work in progress; any progress is a fine first release.
 
 ## Intent
 
