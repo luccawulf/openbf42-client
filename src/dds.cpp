@@ -3,6 +3,7 @@
 #include "binary.hpp"
 #include <array>
 #include <algorithm>
+#include <tuple>
 namespace bf {
 Image decodeDDS(const Bytes& bytes) {
     Reader r{bytes};demand(r.u32()==0x20534444 && r.u32()==124,"Not a DDS texture");
@@ -123,5 +124,24 @@ Image decodeDDS(const Bytes& bytes,uint32_t largestSide) {
     if(!largestSide)return decodeDDS(bytes);
     const auto layout=layoutOf(bytes);
     return fitted(decodeLevel(bytes,layout,firstWithin(layout,largestSide)),largestSide);
+}
+std::optional<CompressedImage> compressedDDS(const Bytes& bytes,uint32_t largestSide) {
+    const auto layout=layoutOf(bytes);
+    if(!layout.compressed||layout.sizes.size()<2)return std::nullopt;
+    CompressedImage image;
+    if(layout.code==0x31545844)image.format=BlockFormat::BC1;
+    else if(layout.code==0x33545844)image.format=BlockFormat::BC2;
+    else if(layout.code==0x35545844)image.format=BlockFormat::BC3;
+    else return std::nullopt;
+    const size_t first=firstWithin(layout,largestSide);
+    std::tie(image.width,image.height)=layout.sizes[first];
+    if(image.width%4||image.height%4)return std::nullopt;
+    if(largestSide&&std::max(image.width,image.height)>largestSide)return std::nullopt; // a short chain: decoded and halved instead
+    for(size_t level=first;level<layout.sizes.size();++level){
+        const size_t offset=layout.offsets[level],length=layout.lengths[level];
+        demand(offset<=bytes.size()&&length<=bytes.size()-offset,"Truncated DDS mip level");
+        image.levels.emplace_back(bytes.begin()+offset,bytes.begin()+offset+length);
+    }
+    return image;
 }
 }
