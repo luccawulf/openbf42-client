@@ -41,8 +41,8 @@
     buttons.rightButton.pressedChangedHandler=^(GCControllerButtonInput*,float,BOOL down){
         if(DesktopInputReader* reader=weakSelf)reader->input.mouseButton(1,down);
     };
-    buttons.scroll.valueChangedHandler=^(GCControllerDirectionPad*,float,float y){
-        if(DesktopInputReader* reader=weakSelf)reader->input.scrolled(y);
+    buttons.scroll.valueChangedHandler=^(GCControllerDirectionPad*,float x,float y){
+        if(DesktopInputReader* reader=weakSelf)reader->input.scrollAxes(x,y);
     };
 }
 @end
