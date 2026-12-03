@@ -30,12 +30,21 @@ inline std::filesystem::path childNamed(const std::filesystem::path& folder,cons
         if(lowered(it->path().filename().string())==lowered(name))return it->path();
     return {};
 }
-// Files the app cannot use: programs, logs, and movies, which have no decoder on iOS yet.
+// Where a file goes inside Data, keeping the spelling of folders already there.
+inline std::filesystem::path resolveTarget(const std::filesystem::path& data,const std::filesystem::path& relative){
+    auto path=data;bool exists=true;
+    for(const auto& part:relative){
+        const auto found=exists?childNamed(path,part.string()):std::filesystem::path{};
+        exists=!found.empty();path=exists?found:path/part;
+    }
+    return path;
+}
+// Files the app cannot use: programs and logs.
 inline bool skippedImport(const std::filesystem::path& relative){
     const auto extension=lowered(relative.extension().string());
     for(const auto* unused:{".dll",".exe",".log",".pdb",".dmp"})if(extension==unused)return true;
     for(const auto& part:relative.parent_path()){
-        const auto name=lowered(part.string());if(name=="movies"||name=="logs"||name=="cache")return true;
+        const auto name=lowered(part.string());if(name=="logs"||name=="cache")return true;
     }
     return false;
 }

@@ -35,7 +35,7 @@ jobs:
           clang++ -std=c++17 -Wall -Wextra -Iios tests/ios_game_import.cpp -o build/ios_game_import
           ./build/ios_game_import
       - name: Name the engine cache
-        run: echo "ENGINE_KEY=ios-engine-${{ matrix.runner }}-${{ hashFiles('src/**/*.cpp', 'src/**/*.hpp', 'src/**/*.h', 'src/**/*.inc', 'src/native_credentials.mm', 'vendor/**', 'ios/Makefile', 'ios/movie_stub.c') }}" >> "$GITHUB_ENV"
+        run: echo "ENGINE_KEY=ios-engine-${{ matrix.runner }}-${{ hashFiles('src/**/*.cpp', 'src/**/*.hpp', 'src/**/*.h', 'src/**/*.inc', 'src/native_credentials.mm', 'vendor/**', 'ios/Makefile', 'ios/build_movie.sh', 'tools/front_movie_codec.c') }}" >> "$GITHUB_ENV"
       - uses: actions/cache/restore@v4
         with:
           path: build/ios
@@ -59,7 +59,7 @@ jobs:
           set -o pipefail
           ( while sleep 60; do echo "[tick] $(date +%T) objects=$(ls build/ios/*.o | wc -l | tr -d ' ') swap=$(sysctl -n vm.swapusage)"; done ) &
           TICK=$!; trap 'kill $TICK' EXIT
-          make -f ios/Makefile -j3 build/ios/libopenbf42core.a adapters 2>&1 | tee engine.log
+          make -f ios/Makefile -j3 build/ios/libopenbf42core.a adapters movie 2>&1 | tee engine.log
       - uses: actions/cache/save@v4
         if: always()
         with:

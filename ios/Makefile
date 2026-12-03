@@ -14,13 +14,16 @@ CXXFLAGS = $(TARGET) -std=c++17 -O2 -ferror-limit=200
 # Same split as the macOS Makefile: the engine, then the Apple-framework adapters.
 CORE_SRC = $(filter-out src/main.cpp src/front_feedback.cpp src/front_movie.cpp src/front_music.cpp src/mod_extension.cpp src/native_vehicle_audio.cpp,$(wildcard src/*.cpp))
 CORE = $(patsubst src/%.cpp,$(OUT)/%.o,$(CORE_SRC)) $(OUT)/minilzo.o
-ADAPTERS = $(OUT)/front_feedback.o $(OUT)/front_music.o $(OUT)/front_movie.o $(OUT)/mod_extension.o $(OUT)/native_vehicle_audio.o $(OUT)/native_credentials.o $(OUT)/movie_stub.o
+ADAPTERS = $(OUT)/front_feedback.o $(OUT)/front_music.o $(OUT)/front_movie.o $(OUT)/mod_extension.o $(OUT)/native_vehicle_audio.o $(OUT)/native_credentials.o
+MOVIE = $(OUT)/libopenbf42movie.a
 FRAMEWORKS = -framework Foundation -framework UIKit -framework QuartzCore -framework CoreGraphics -framework Metal -framework MetalKit \
-	-framework GameController -framework UniformTypeIdentifiers -framework AVFoundation -framework JavaScriptCore -framework AudioToolbox -framework Accelerate
+	-framework GameController -framework UniformTypeIdentifiers -framework AVFoundation -framework JavaScriptCore -framework AudioToolbox -framework Accelerate \
+	-framework CoreFoundation -framework CoreVideo -framework CoreMedia
 APP = $(OUT)/Payload/OpenBF42Test.app
 
-.PHONY: all core adapters link ipa shell
+.PHONY: all core adapters link ipa shell movie
 all: core adapters link
+movie: $(MOVIE)
 core: $(OUT)/libopenbf42core.a
 adapters: $(ADAPTERS)
 link: $(OUT)/link-check
@@ -36,8 +39,8 @@ $(OUT)/%.o: src/%.mm | $(OUT)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -fobjc-arc -MMD -MP -c $< -o $@
 $(OUT)/link_check.o: ios/link_check.cpp | $(OUT)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -c $< -o $@
-$(OUT)/movie_stub.o: ios/movie_stub.c | $(OUT)
-	$(CC) $(CPPFLAGS) $(TARGET) -O2 -c $< -o $@
+$(MOVIE): ios/build_movie.sh tools/front_movie_codec.c src/front_movie_codec.h | $(OUT)
+	sh ios/build_movie.sh $(OUT) $(IOS_MIN)
 $(OUT)/minilzo.o: vendor/minilzo/minilzo.c | $(OUT)
 	$(CC) $(CPPFLAGS) $(TARGET) -O2 -c $< -o $@
 # app.mm includes src/viewer.mm, so it is compiled as one large unit.
@@ -50,18 +53,18 @@ $(OUT)/libopenbf42core.a: $(CORE)
 	rm -f $@
 	xcrun --sdk iphoneos libtool -static -o $@ $^
 # -all_load pulls in every object, so a symbol missing from iOS fails here.
-$(OUT)/link-check: $(OUT)/link_check.o $(ADAPTERS) $(OUT)/libopenbf42core.a
-	$(CXX) $(TARGET) $(OUT)/link_check.o $(ADAPTERS) -Wl,-all_load $(OUT)/libopenbf42core.a $(FRAMEWORKS) -o $@
+$(OUT)/link-check: $(OUT)/link_check.o $(ADAPTERS) $(MOVIE) $(OUT)/libopenbf42core.a
+	$(CXX) $(TARGET) $(OUT)/link_check.o $(ADAPTERS) $(MOVIE) -Wl,-force_load,$(OUT)/libopenbf42core.a $(FRAMEWORKS) -o $@
 # The engine was written against the Mac's 8 MB main-thread stack; iOS defaults to 1 MB.
-$(OUT)/OpenBF42Test: $(SHELL_OBJECTS) $(ADAPTERS) $(OUT)/libopenbf42core.a
-	$(CXX) $(TARGET) $(SHELL_OBJECTS) $(ADAPTERS) $(OUT)/libopenbf42core.a $(FRAMEWORKS) -Wl,-dead_strip -Wl,-stack_size,0x800000 -o $@
+$(OUT)/OpenBF42Test: $(SHELL_OBJECTS) $(ADAPTERS) $(MOVIE) $(OUT)/libopenbf42core.a
+	$(CXX) $(TARGET) $(SHELL_OBJECTS) $(ADAPTERS) $(MOVIE) $(OUT)/libopenbf42core.a $(FRAMEWORKS) -Wl,-dead_strip -Wl,-stack_size,0x800000 -o $@
 # Ad-hoc signed only. Sideloadly re-signs the app for the person installing it.
 $(OUT)/OpenBF42Test.ipa: $(OUT)/OpenBF42Test ios/Info.plist LICENSE
 	rm -rf $(OUT)/Payload $@
 	mkdir -p $(APP)
 	cp $(OUT)/OpenBF42Test $(APP)/
 	cp ios/Info.plist $(APP)/Info.plist
-	cp LICENSE THIRD_PARTY.md $(APP)/
+	cp LICENSE THIRD_PARTY.md vendor/front_movie/COPYING.LGPLv2.1 vendor/front_movie/NOTICE.txt $(APP)/
 	plutil -lint $(APP)/Info.plist
 	plutil -convert binary1 $(APP)/Info.plist
 	codesign --force --sign - --timestamp=none $(APP)

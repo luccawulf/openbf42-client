@@ -59,7 +59,7 @@ void openbf42ImportFolder(NSURL* picked,const fs::path& data,void (^progress)(NS
             }
             // Same disk, so these are quick renames. A newer copy replaces an older file.
             for(const auto& [from,relative]:plan.files){
-                const auto to=target/relative;fs::create_directories(to.parent_path());fs::rename(stage/relative,to);
+                const auto to=bf::ios::resolveTarget(target,relative);fs::create_directories(to.parent_path());fs::rename(stage/relative,to);
             }
             fs::remove_all(stage);
             finish(YES,plan.kind==bf::ios::ImportKind::Mod?

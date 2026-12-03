@@ -39,12 +39,13 @@ static void takesTheExpansionsButLeavesModsForLater(){
     CHECK(targets(plan).count("Mods/XPack1/init.con"));CHECK(targets(plan).count("Mods/XPack2/Archives/objects.rfa"));
     CHECK(!targets(plan).count("Mods/DesertCombat/init.con"));
 }
-static void keepsMusicButSkipsWhatTheAppCannotUse(){
+static void keepsMusicAndMoviesButSkipsWhatTheAppCannotUse(){
     game("skip");for(const auto* name:{"Movies/intro.bik","Music/Menu.bik","Mod.dll","logs/a.log","run.exe","readme.txt"})put(fs::path("skip/Mods/bf1942")/name);
     const auto names=targets(planImport(root/"skip"));
     CHECK(names.count("Mods/BF1942/Music/Menu.bik")); // the engine decodes menu music itself
+    CHECK(names.count("Mods/BF1942/Movies/intro.bik")); // joining a server needs the movie sizes
     CHECK(names.count("Mods/BF1942/readme.txt"));
-    for(const auto* name:{"Movies/intro.bik","Mod.dll","logs/a.log","run.exe"})CHECK(!names.count(std::string("Mods/BF1942/")+name));
+    for(const auto* name:{"Mod.dll","logs/a.log","run.exe"})CHECK(!names.count(std::string("Mods/BF1942/")+name));
 }
 static void saysWhatIsMissing(){
     put("noexe/Mods/bf1942/init.con");put("noexe/Mods/bf1942/Archives/texture.rfa");
@@ -57,7 +58,7 @@ static void recognizesAMod(){
     put("DesertCombat/init.con");put("DesertCombat/Archives/objects.rfa");put("DesertCombat/Movies/x.bik");
     const auto plan=planImport(root/"DesertCombat");
     CHECK(plan.kind==ImportKind::Mod);CHECK(plan.modName=="DesertCombat");
-    CHECK(targets(plan)==(std::set<std::string>{"Mods/DesertCombat/init.con","Mods/DesertCombat/Archives/objects.rfa"}));
+    CHECK(targets(plan)==(std::set<std::string>{"Mods/DesertCombat/init.con","Mods/DesertCombat/Archives/objects.rfa","Mods/DesertCombat/Movies/x.bik"}));
 }
 static void refusesUnrelatedFolders(){
     put("photos/cat.jpg");auto plan=planImport(root/"photos");
@@ -69,6 +70,14 @@ static void theBaseGameFolderAloneIsNotAMod(){
     CHECK(plan.kind==ImportKind::Unknown);CHECK(plan.problem.find("BF1942.exe")!=std::string::npos);
 }
 
+// iOS storage is case-sensitive, so a second spelling would become a second game.
+static void reusesTheSpellingAlreadyOnTheDevice(){
+    put("Data/Mods/bf1942/init.con");put("Data/Mods/bf1942/archives/texture.rfa");
+    CHECK(resolveTarget(root/"Data","Mods/BF1942/Archives/texture.rfa")==root/"Data"/"Mods"/"bf1942"/"archives"/"texture.rfa");
+    CHECK(resolveTarget(root/"Data","Mods/BF1942/Archives/new.rfa")==root/"Data"/"Mods"/"bf1942"/"archives"/"new.rfa");
+    CHECK(resolveTarget(root/"Empty","Mods/BF1942/init.con")==root/"Empty"/"Mods"/"BF1942"/"init.con");
+}
+
 int main(){
     root=fs::temp_directory_path()/("openbf42-import-"+std::to_string(std::rand())+"-"+std::to_string(size_t(&root)));
     fs::remove_all(root);fs::create_directories(root);
@@ -76,11 +85,12 @@ int main(){
     RUN(findsAGameInAnyLetterCase);
     RUN(findsAGameOneFolderDown);
     RUN(takesTheExpansionsButLeavesModsForLater);
-    RUN(keepsMusicButSkipsWhatTheAppCannotUse);
+    RUN(keepsMusicAndMoviesButSkipsWhatTheAppCannotUse);
     RUN(saysWhatIsMissing);
     RUN(recognizesAMod);
     RUN(refusesUnrelatedFolders);
     RUN(theBaseGameFolderAloneIsNotAMod);
+    RUN(reusesTheSpellingAlreadyOnTheDevice);
     fs::remove_all(root);
-    std::cout<<"8 import tests passed\n";
+    std::cout<<"9 import tests passed\n";
 }
