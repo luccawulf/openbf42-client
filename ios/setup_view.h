@@ -11,6 +11,7 @@ typedef NS_ENUM(NSInteger,SetupAction) {SetupActionPlay,SetupActionAdd,SetupActi
 @property(nonatomic,copy) NSString* devices;             // the connected keyboard, mouse and controller
 @property(nonatomic) BOOL canPlay;                       // the game files are complete
 @property(nonatomic) BOOL busy;                          // copying, removing or starting
-@property(nonatomic,readonly) BOOL highGraphics,showStats,invertLook;
-@property(nonatomic,readonly) float resolution,lookSpeed;
+@property(nonatomic,strong) UIImage* picture;            // shown darkened behind everything
+@property(nonatomic,readonly) BOOL showStats,invertLook;
+@property(nonatomic,readonly) float lookSpeed;
 @end

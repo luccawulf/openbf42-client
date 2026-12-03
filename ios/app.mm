@@ -55,6 +55,16 @@ static std::filesystem::path gameDataPath(){
     return std::filesystem::path(documentsURL().fileSystemRepresentation)/"Data";
 }
 
+// Choices made on the first screen or in the game's Video page.
+static NSInteger savedChoice(NSString* key,NSInteger fallback,NSInteger count){
+    NSNumber* saved=[NSUserDefaults.standardUserDefaults objectForKey:key];
+    const NSInteger value=[saved isKindOfClass:NSNumber.class]?saved.integerValue:fallback;
+    return value>=0&&value<count?value:fallback;
+}
+static float savedResolution(){const float choices[]={.5f,.75f,1.f};return choices[savedChoice(@"iosResolution",2,3)];}
+int openbf42GraphicsQuality(){return int(savedChoice(@"iosGraphicsQuality",2,3))+1;}
+void openbf42SetGraphicsQuality(int quality){[NSUserDefaults.standardUserDefaults setInteger:quality-1 forKey:@"iosGraphicsQuality"];}
+
 // AppKit declares these for the Mac; the shared view implements them.
 @interface TerrainView (Events)
 - (void)keyDown:(NSEvent*)event;
@@ -194,7 +204,14 @@ static std::filesystem::path gameDataPath(){
 
 @interface GameViewController : UIViewController<UIDocumentPickerDelegate>
 - (void)setActiveState:(BOOL)active;
+- (std::vector<std::string>)displayModes; // highest resolution first, and 60 before 120 Hz
+- (size_t)displayMode;
+- (void)setDisplayMode:(size_t)mode;
 @end
+static __weak GameViewController* gameController;
+std::vector<std::string> openbf42DisplayModes(){return gameController?[gameController displayModes]:std::vector<std::string>{};}
+size_t openbf42DisplayMode(){return gameController?[gameController displayMode]:0;}
+void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
 
 @implementation GameViewController {
     GameView* gameView;
@@ -238,7 +255,7 @@ static std::filesystem::path gameDataPath(){
 }
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.view.backgroundColor=UIColor.blackColor;
+    self.view.backgroundColor=UIColor.blackColor;gameController=self;
     openbf42CleanImports(gameDataPath());
     __weak GameViewController* weakSelf=self;
     setupView=[[SetupView alloc] initWithFrame:self.view.bounds];
@@ -300,8 +317,22 @@ static std::filesystem::path gameDataPath(){
             message=[NSString stringWithFormat:@"Ready. %zu %@ installed.",mods,mods==1?@"game or mod":@"games and mods"];
         }
     }catch(const std::exception& e){message=[NSString stringWithFormat:@"The game files could not be read: %s",e.what()];}
-    setupView.status=message;setupView.canPlay=ready;
+    setupView.status=message;setupView.canPlay=ready;if(ready&&!setupView.picture)[self showPicture];
     std::cout<<message.UTF8String<<std::endl;
+}
+// One of the original loading pictures, read from the player's own files.
+- (void)showPicture {
+    const std::array<const char*,7> names{"desert","eastern","eastern2","pacific","pacific2","western","western2"};
+    try{
+        const auto archive=bf::gameModFile(gameDataPath(),"Mods/BF1942/Archives/menu.rfa");if(archive.empty())return;
+        bf::Vfs files;files.mount(archive);
+        const auto image=bf::decodeMenuTGA(files.read(std::string("menu/texture/load/")+names[arc4random_uniform(uint32_t(names.size()))]+".tga"));
+        NSData* pixels=[NSData dataWithBytes:image.rgba.data() length:image.rgba.size()];
+        CGDataProviderRef provider=CGDataProviderCreateWithCFData((__bridge CFDataRef)pixels);CGColorSpaceRef colors=CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CGImageRef made=CGImageCreate(image.width,image.height,8,32,image.width*4,colors,kCGImageAlphaNoneSkipLast|kCGBitmapByteOrderDefault,provider,nullptr,true,kCGRenderingIntentDefault);
+        if(made)setupView.picture=[UIImage imageWithCGImage:made];
+        CGImageRelease(made);CGColorSpaceRelease(colors);CGDataProviderRelease(provider);
+    }catch(const std::exception& e){std::cerr<<"First screen picture: "<<e.what()<<std::endl;} // only decoration
 }
 // The same three fields as the Mac client's prompt. A blank field keeps its saved key.
 - (void)editKeys {
@@ -386,8 +417,8 @@ static std::filesystem::path gameDataPath(){
 // Same order as the Mac client's main().
 - (void)play {
     if(!setupView.canPlay||setupView.busy||gameView)return; // a stopped game keeps its view until the app closes
-    NSUserDefaults* defaults=NSUserDefaults.standardUserDefaults;const bool high=setupView.highGraphics;
-    [defaults setInteger:high?4:1 forKey:@"OpenBF42Samples"];[defaults setInteger:high?16:4 forKey:@"OpenBF42Anisotropy"];
+    NSUserDefaults* defaults=NSUserDefaults.standardUserDefaults;const int quality=openbf42GraphicsQuality();
+    [defaults setInteger:quality==3?4:quality forKey:@"OpenBF42Samples"];[defaults setInteger:2<<quality forKey:@"OpenBF42Anisotropy"];
     setupView.status=@"Starting…";setupView.busy=YES;
     dispatch_async(dispatch_get_main_queue(),^{[self startGame];});
 }
@@ -412,7 +443,7 @@ static std::filesystem::path gameDataPath(){
         openbf42PointerLocation=CGPointMake(gameView.bounds.size.width/2,gameView.bounds.size.height/2);
         [gameView bindDeploymentControls];[gameView showStartupMenu];
         link=[CADisplayLink displayLinkWithTarget:self selector:@selector(tick:)];
-        link.preferredFrameRateRange=CAFrameRateRangeMake(30,60,60);
+        [self applyFrameRate];
         lastTick=lastPoll=windowStart=CACurrentMediaTime();
         [link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
         UIApplication.sharedApplication.idleTimerDisabled=YES;
@@ -425,7 +456,27 @@ static std::filesystem::path gameDataPath(){
 - (void)sizeDrawable {
     if(!gameView)return;
     UIScreen* screen=self.view.window.windowScene.screen;const CGFloat scale=screen?screen.nativeScale:2;
-    gameView.drawableSize=CGSizeMake(std::floor(gameView.bounds.size.width*scale*setupView.resolution),std::floor(gameView.bounds.size.height*scale*setupView.resolution));
+    gameView.drawableSize=CGSizeMake(std::floor(gameView.bounds.size.width*scale*savedResolution()),std::floor(gameView.bounds.size.height*scale*savedResolution()));
+}
+- (BOOL)fastScreen { UIScreen* screen=self.view.window.windowScene.screen;return (screen?screen.maximumFramesPerSecond:60)>=120; }
+- (void)applyFrameRate {
+    const bool fast=[self fastScreen]&&savedChoice(@"iosFrameRate",0,2)==1;
+    link.preferredFrameRateRange=fast?CAFrameRateRangeMake(60,120,120):CAFrameRateRangeMake(30,60,60);
+}
+- (std::vector<std::string>)displayModes {
+    std::vector<std::string> modes;UIScreen* screen=self.view.window.windowScene.screen;const CGFloat scale=screen?screen.nativeScale:2;
+    for(const CGFloat part:{1.,.75,.5})for(const int rate:{60,120})if(rate==60||[self fastScreen])
+        modes.push_back([NSString stringWithFormat:@"%.0fx%.0f  %d Hz",std::floor(gameView.bounds.size.width*scale*part),std::floor(gameView.bounds.size.height*scale*part),rate].UTF8String);
+    return modes;
+}
+- (size_t)displayMode {
+    const size_t rates=[self fastScreen]?2:1;
+    return size_t(2-savedChoice(@"iosResolution",2,3))*rates+(rates==2?size_t(savedChoice(@"iosFrameRate",0,2)):0);
+}
+- (void)setDisplayMode:(size_t)mode {
+    const size_t rates=[self fastScreen]?2:1;NSUserDefaults* defaults=NSUserDefaults.standardUserDefaults;if(mode>=3*rates)return;
+    [defaults setInteger:NSInteger(2-mode/rates) forKey:@"iosResolution"];if(rates==2)[defaults setInteger:NSInteger(mode%rates) forKey:@"iosFrameRate"];
+    [self sizeDrawable];[self applyFrameRate];
 }
 - (void)viewDidLayoutSubviews { [super viewDidLayoutSubviews];[self sizeDrawable]; }
 

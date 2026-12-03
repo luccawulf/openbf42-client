@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "audio_test_output.hpp"
 #include "native_vehicle_audio.hpp"
+#include <atomic>
 #include <set>
 #include <sstream>
 #include <iomanip>
 namespace bf {
+static std::atomic<float> outputLevel{1.f};
+void NativeVehicleAudio::setOutputLevel(float level){outputLevel=std::clamp(level,0.f,1.f);}
 NativeVehicleAudio::NativeVehicleAudio(VehicleEngineSounds catalog,const AnimationRandom& random,VehicleRotationSounds rotationCatalog):
     engines(std::move(catalog)),rotations(std::move(rotationCatalog)),scene(engines.definitions(),random),rotationScene(rotations.definitions(),random),soundRandom(random) {
     initialEngines=engines.bindings.size();initialRotations=rotations.bindings.size();
@@ -40,6 +43,7 @@ void NativeVehicleAudio::refill(void* context,AudioQueueRef q,AudioQueueBufferRe
     }
     if(self.gameplay)self.gameplay->mix(static_cast<float*>(buffer->mAudioData),1024,44100);
     if(self.orderedObjects)self.orderedObjects->mix(static_cast<float*>(buffer->mAudioData),1024,44100);
+    if(const float level=outputLevel;level!=1.f)for(size_t i=0;i<2048;++i)static_cast<float*>(buffer->mAudioData)[i]*=level;
     self.rendered+=1024;
     auto error=enqueueOutput(q,buffer);
     if(error!=noErr)self.callbackError=error;

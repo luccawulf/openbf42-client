@@ -2,7 +2,7 @@
 #pragma once
 #include "spawn_menu.hpp"
 namespace bf {
-enum class RetailFrontPage {Home, SinglePlayer, InstantBattle, Profile, Options, GeneralOptions, Controls, CustomGame, Multiplayer, Internet, Local, CreateGame, Loading, Intro};
+enum class RetailFrontPage {Home, SinglePlayer, InstantBattle, Profile, Options, GeneralOptions, Controls, CustomGame, Multiplayer, Internet, Local, CreateGame, Loading, Intro, Sound, Video, Credits};
 struct RetailFrontWidget {
     enum class Kind {List, Edit, Slider};
     Kind kind;

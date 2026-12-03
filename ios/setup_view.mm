@@ -7,6 +7,9 @@
     NSMutableArray<UIButton*>* buttons; // tagged with their SetupAction
     UISegmentedControl* graphics;
     UISegmentedControl* resolutions;
+    UISegmentedControl* rates;          // only on screens that can show 120 frames a second
+    UIImageView* pictureView;
+    UIView* shade;
     UISegmentedControl* speeds;
     UISegmentedControl* inversion;
     UISegmentedControl* stats;
@@ -53,11 +56,18 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
     self=[super initWithFrame:frame];if(!self)return nil;
     self.overrideUserInterfaceStyle=UIUserInterfaceStyleDark;
     self.backgroundColor=[UIColor colorWithRed:.07 green:.08 blue:.06 alpha:1];
+    pictureView=[[UIImageView alloc] initWithFrame:self.bounds];pictureView.contentMode=UIViewContentModeScaleAspectFill;pictureView.clipsToBounds=YES;
+    shade=[[UIView alloc] initWithFrame:self.bounds];shade.backgroundColor=[UIColor colorWithWhite:0 alpha:.62];shade.hidden=YES;
+    for(UIView* view in @[pictureView,shade]){view.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;[self addSubview:view];}
     buttons=[NSMutableArray new];
     statusLabel=[self labelWithText:@"" font:[UIFont systemFontOfSize:15] color:UIColor.whiteColor];
     devicesLabel=[self labelWithText:@"" font:[UIFont systemFontOfSize:13] color:UIColor.lightGrayColor];
-    graphics=[self choice:@[@"Low",@"High"] key:@"iosGraphics" fallback:1];
+    NSUserDefaults* defaults=NSUserDefaults.standardUserDefaults; // before 0.6 there were only low and high
+    if(![defaults objectForKey:@"iosGraphicsQuality"]&&[defaults objectForKey:@"iosGraphics"])
+        [defaults setInteger:[defaults integerForKey:@"iosGraphics"]==0?0:2 forKey:@"iosGraphicsQuality"];
+    graphics=[self choice:@[@"Low",@"Medium",@"High"] key:@"iosGraphicsQuality" fallback:2];
     resolutions=[self choice:@[@"50%",@"75%",@"100%"] key:@"iosResolution" fallback:2];
+    if(UIScreen.mainScreen.maximumFramesPerSecond>=120)rates=[self choice:@[@"60 fps",@"120 fps"] key:@"iosFrameRate" fallback:0];
     speeds=[self choice:@[@"Slow",@"Normal",@"Fast",@"Fastest"] key:@"iosLookSpeed" fallback:1];
     inversion=[self choice:@[@"Normal",@"Inverted"] key:@"iosInvertLook" fallback:0];
     stats=[self choice:@[@"Hide",@"Show"] key:@"iosStats" fallback:0];
@@ -69,12 +79,14 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
         [self buttonWithTitle:@"Installed mods…" action:SetupActionMods],
         [self buttonWithTitle:@"Multiplayer CD keys…" action:SetupActionKeys],
         [self buttonWithTitle:@"Share logs…" action:SetupActionLogs]]];
-    UIStackView* right=[self columnWith:@[
-        [self setting:@"Graphics" control:graphics],[self setting:@"Resolution" control:resolutions],
+    NSMutableArray<UIView*>* settings=[NSMutableArray arrayWithObjects:[self setting:@"Graphics" control:graphics],[self setting:@"Resolution" control:resolutions],nil];
+    if(rates)[settings addObject:[self setting:@"Frame rate" control:rates]];
+    [settings addObjectsFromArray:@[
         [self setting:@"Controller look speed" control:speeds],[self setting:@"Controller look up and down" control:inversion],
         [self setting:@"Performance numbers" control:stats],devicesLabel,
         [self labelWithText:[NSString stringWithFormat:@"Version %@. Unofficial fan project, not affiliated with EA. Uses your own game files.",version]
-            font:[UIFont systemFontOfSize:12] color:UIColor.grayColor]]];
+            font:[UIFont systemFontOfSize:12] color:UIColor.lightGrayColor]]];
+    UIStackView* right=[self columnWith:settings];
     UIStackView* columns=[[UIStackView alloc] initWithArrangedSubviews:@[left,right]];
     columns.distribution=UIStackViewDistributionFillEqually;columns.alignment=UIStackViewAlignmentTop;columns.spacing=32;
     columns.translatesAutoresizingMaskIntoConstraints=NO;
@@ -108,9 +120,9 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
 - (void)setStatus:(NSString*)status { statusLabel.text=status; }
 - (NSString*)devices { return devicesLabel.text; }
 - (void)setDevices:(NSString*)devices { devicesLabel.text=devices; }
-- (BOOL)highGraphics { return graphics.selectedSegmentIndex==1; }
+- (UIImage*)picture { return pictureView.image; }
+- (void)setPicture:(UIImage*)picture { pictureView.image=picture;shade.hidden=picture==nil; }
 - (BOOL)showStats { return stats.selectedSegmentIndex==1; }
 - (BOOL)invertLook { return inversion.selectedSegmentIndex==1; }
-- (float)resolution { const float choices[]={.5f,.75f,1.f};return choices[resolutions.selectedSegmentIndex]; }
 - (float)lookSpeed { const float choices[]={.6f,1.f,1.5f,2.2f};return choices[speeds.selectedSegmentIndex]; }
 @end

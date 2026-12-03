@@ -36,6 +36,10 @@ jobs:
           ./build/ios_game_import
           clang++ -std=c++17 -Wall -Wextra -Isrc tests/ios_performance.cpp -o build/ios_performance
           ./build/ios_performance
+          clang++ -std=c++17 -Wall -Wextra -Isrc tests/sound_panning.cpp -o build/sound_panning
+          ./build/sound_panning
+          clang++ -std=c++17 -Wall -Wextra -Isrc tests/front_device_settings.cpp -o build/front_device_settings
+          ./build/front_device_settings
       - name: Name the engine cache
         run: echo "ENGINE_KEY=ios-engine-${{ matrix.runner }}-${{ hashFiles('src/**/*.cpp', 'src/**/*.hpp', 'src/**/*.h', 'src/**/*.inc', 'src/native_credentials.mm', 'vendor/**', 'ios/Makefile', 'ios/build_movie.sh', 'tools/front_movie_codec.c') }}" >> "$GITHUB_ENV"
       - uses: actions/cache/restore@v4

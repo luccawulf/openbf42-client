@@ -66,6 +66,7 @@ public:
     void moveSounds(uint64_t owner,V3 position);
     void moveSounds(uint64_t owner,M4 pose);
     void enable(bool);
+    static void setOutputLevel(float level); // every instance, at once
     void setMenuMuted(bool);
     float outputGain() const;
     // Optional local diagnostic; writes only source activation/removal changes.

@@ -331,6 +331,9 @@ void FrontMusic::setVolume(float value){
     auto& s=*impl_;s.volume=std::isfinite(value)?std::clamp(value,0.f,1.f):0.f;
     s.applyGain();
 }
+void FrontMusic::setLevels(float music,float effects){
+    impl_->master=std::clamp(effects,0.f,1.f);impl_->enabled=true;setVolume(music); // a silent track keeps its place
+}
 void FrontMusic::setMenuMuted(bool muted){
     impl_->menuMuted=muted;impl_->applyGain();
 }
