@@ -31,7 +31,20 @@ inline ViewPose aimAtShown(ViewPose camera,const std::array<float,3>& target,con
     for(int i=0;i<3;++i){from[i]=target[i]-camera.position[i];to[i]=shownTarget[i]-eye[i];a+=from[i]*from[i];b+=to[i]*to[i];}
     if(a>.01f&&b>.01f){
         a=std::sqrt(a);b=std::sqrt(b);for(int i=0;i<3;++i){from[i]/=a;to[i]/=b;}
-        const auto turn=turnBetween(from,to);const auto old=camera.rotation;
+        const auto old=camera.rotation;
+        if(!travels){ // a standing camera aims level, as it was built: the shortest turn would add roll
+            if(std::fabs(to[1])>.999f)return camera; // straight up or down has no level heading
+            const float sideways=std::sqrt(to[0]*to[0]+to[2]*to[2]);
+            std::array<float,3> right{to[2]/sideways,0,-to[0]/sideways}; // up x ahead
+            if(right[0]*old[0]+right[2]*old[2]<0)for(float& v:right)v=-v;
+            // The same handedness as before: up is ahead x right, or the reverse.
+            const float hand=(old[1]*old[5]-old[2]*old[4])*old[6]+(old[2]*old[3]-old[0]*old[5])*old[7]+(old[0]*old[4]-old[1]*old[3])*old[8];
+            const float s=hand<0?-1.f:1.f;
+            const std::array<float,3> up{s*(to[1]*right[2]-to[2]*right[1]),s*(to[2]*right[0]-to[0]*right[2]),s*(to[0]*right[1]-to[1]*right[0])};
+            camera.rotation={right[0],right[1],right[2],up[0],up[1],up[2],to[0],to[1],to[2]};
+            return camera;
+        }
+        const auto turn=turnBetween(from,to);
         for(int column=0;column<3;++column)for(int row=0;row<3;++row){
             float v=0;for(int k=0;k<3;++k)v+=turn[k*3+row]*old[column*3+k];camera.rotation[column*3+row]=v;
         }
