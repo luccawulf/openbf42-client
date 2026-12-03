@@ -385,7 +385,7 @@ static std::filesystem::path gameDataPath(){
 
 // Same order as the Mac client's main().
 - (void)play {
-    if(!setupView.canPlay||setupView.busy||link)return;
+    if(!setupView.canPlay||setupView.busy||gameView)return; // a stopped game keeps its view until the app closes
     NSUserDefaults* defaults=NSUserDefaults.standardUserDefaults;const bool high=setupView.highGraphics;
     [defaults setInteger:high?4:1 forKey:@"OpenBF42Samples"];[defaults setInteger:high?16:4 forKey:@"OpenBF42Anisotropy"];
     setupView.status=@"Starting…";setupView.busy=YES;
@@ -512,7 +512,9 @@ static NSUInteger modifierFor(unsigned short code){
     __weak GameViewController* weakSelf=self;
     pending.push_back([weakSelf]{
         GameViewController* current=weakSelf;
-        if(current&&[current->gameView wantsText])[current->gameView sendKey:53 down:YES text:@"" plain:@"" modifiers:0];
+        if(!current)return;
+        if([current->gameView wantsText])[current->gameView sendKey:53 down:YES text:@"" plain:@"" modifiers:0];
+        if(!current.presentedViewController)[current becomeFirstResponder]; // a keyboard connected later needs it
     });
 }
 - (void)updateScreenKeyboard {
@@ -524,7 +526,7 @@ static NSUInteger modifierFor(unsigned short code){
     if(!gameView)return;
     const CGRect end=[note.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue];
     const CGRect keyboard=[self.view convertRect:end fromCoordinateSpace:self.view.window.windowScene.screen.coordinateSpace];
-    const CGFloat height=self.view.bounds.size.height,hidden=typing.isFirstResponder?std::max(CGFloat(0),height-CGRectGetMinY(keyboard)):0;
+    const CGFloat height=self.view.bounds.size.height,hidden=typing.isFirstResponder?bf::ios::hiddenByKeyboard(CGRectGetMinY(keyboard),CGRectGetMaxY(keyboard),height):0;
     const CGFloat lift=bf::ios::liftForKeyboard(height-openbf42PointerLocation.y,height,hidden);
     [UIView animateWithDuration:.25 animations:^{self->gameView.transform=CGAffineTransformMakeTranslation(0,-lift);}];
 }
@@ -643,7 +645,7 @@ static NSUInteger modifierFor(unsigned short code){
     const bool now=self.presentedViewController!=nil;
     if(now!=modal){
         modal=now;pending.clear();[self releaseHeld];[self releaseController];[self setNeedsUpdateOfPrefersPointerLocked];
-        if(!now)[self becomeFirstResponder];
+        if(!now&&!typing.isFirstResponder)[self becomeFirstResponder];
     }
     return modal;
 }
