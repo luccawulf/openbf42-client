@@ -55,7 +55,11 @@ Step 1 passed on both devices with version 0.3. Steps 2 to 5 were built together
 
 Version 0.5 reuses animated vertex buffers and indexes the bots' information lookup, after a processor report showed both as the main cost with 63 bots. It adds a new first screen, on-screen typing in menus and log sharing.
 
-Version 0.6 corrects sound panning, opens the original Sound, Video and Credits pages, keeps the server details working, adds 60 or 120 frames a second and an app icon, and shows one of the player's own loading pictures on the first screen. Versions 0.5 and 0.6 compile and pass their tests; they have not been confirmed on a device yet.
+Version 0.6 corrects sound panning, opens the original Sound, Video and Credits pages, keeps the server details working, adds 60 or 120 frames a second and an app icon, and shows one of the player's own loading pictures on the first screen. Version 0.6 has been played on the iPad: 63 bots on El Alamein ran at about 60 frames a second, against 32 in 0.4, and every server join stopped after the map had loaded.
+
+Version 0.7 fixes the two checks that stopped those joins, spreads the on-foot view over the drawn frames, draws the baked light of buildings and the shadows of soldiers and vehicles (both switchable), and fixes the credits' text, the map name in the co-op title and water showing through the ground on maps with a short view. It compiles and passes its tests, including a compile of the shaders; it has not been run on a device yet.
+
+Asked for next: optional enhanced graphics, such as better water, particles and shadows, with the original look kept when they are off.
 
 ## Step 1: keyboard and mouse test
 
