@@ -70,6 +70,7 @@ How Mac-style input events are represented on iOS, the exact key table, mouse se
 
 ## Known open points
 
-- Mouse on iPhone: unconfirmed, answered by step 1.
+- Keyboard and mouse on iPad: playable with version 0.3 (10.5-inch iPad Pro, iPadOS 17.7). iPadOS locked the pointer and delivered raw movement.
+- Mouse on iPhone: still to be tried with version 0.3.
 - Slow memory creep of about 4 MB a minute in the iPad test. Look into it during step 2.
 - Frame rate with 63 bots on the iPad, and on larger maps.
