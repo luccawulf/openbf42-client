@@ -44,7 +44,7 @@ jobs:
           ./build/sound_panning
           clang++ -std=c++17 -Wall -Wextra -Isrc tests/front_device_settings.cpp -o build/front_device_settings
           ./build/front_device_settings
-          for test in online_join view_smoothing object_lightmaps sun_shadow enhanced_water network_baseline_layout; do
+          for test in online_join view_smoothing object_lightmaps sun_shadow enhanced_water network_baseline_layout texture_budget; do
             clang++ -std=c++17 -Wall -Wextra -Isrc tests/$test.cpp -o build/$test && ./build/$test || exit 1
           done
           # The same test with the Mac's expat and with the stand-in for iOS.
