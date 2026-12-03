@@ -155,8 +155,9 @@ using namespace simd;
 static uint32_t hostedSpawnRandomState=uint32_t(std::time(nullptr));
 struct Vertex { float4 position, color, uv, sprite; };
 #include "bfv_undergrowth_render.inc"
-// The sun, sky and wind the Enhanced water reads (iOS). wind: direction, wave strength.
-struct WaterLook { float4 sunDirection,sunColor,horizon,zenith,wind; };
+// What the Enhanced water reads (iOS): the map's sun, light, sky and water colours.
+// depths: colour depth, alpha depth, alpha above dry ground. wind: direction, wave strength.
+struct WaterLook { float4 sunDirection,glint,light,ambient,horizon,zenith,hue,shallowTint,deepTint,depths,wind; };
 struct HudVertex { float4 position,color; };
 static const HudVertex depthClearTriangle[]={
     {{-1,-1,bf::metalDepthClearValue,1},{0,0,0,0}},
@@ -480,6 +481,13 @@ fragment float4 terrainShadowFragment(Out in [[stage_in]], texture2d<float> tex 
     color.rgb*=sunlight(in.position,shadowView,shadows);
     return worldFog(float4(color.rgb,1),in.fogDepth,fogRange,fogColor);
 }
+fragment float4 solidShadowFragment(Out in [[stage_in]], texture2d<float> tex [[texture(0)]],depth2d<float> shadows [[texture(4)]],
+    constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],constant float& alphaReference [[buffer(5)]],
+    constant ShadowView& shadowView [[buffer(15)]], sampler sampleFilter [[sampler(0)]]) {
+    float4 color=tex.sample(sampleFilter,in.uv.xy)*in.color;
+    if(color.a<=alphaReference)discard_fragment();
+    return worldFog(float4(color.rgb*sunlight(in.position,shadowView,shadows),1),in.fogDepth,fogRange,fogColor);
+}
 vertex float4 shadowVertex(uint id [[vertex_id]],const device Vertex* vertices [[buffer(0)]],constant float4x4& mvp [[buffer(1)]]) {
     return mvp*float4(vertices[id].position.xyz,1);
 }
@@ -663,27 +671,16 @@ fragment float4 waterFragment(WaterOut in [[stage_in]], texture2d<float> layer1 
     }
     return worldFog(waterUnderside(c,fogColor,fogRange.w,in.world,eyeTime),in.fogDepth,fogRange,fogColor);
 }
-// Enhanced water: the map's own water as waterFragment draws it, with waves, the sky's
-// reflection, a sun glint and foam at the shore. The original highlight pass is left out.
-struct WaterLook { float4 sunDirection,sunColor,horizon,zenith,wind; };
-fragment float4 enhancedWaterFragment(WaterOut in [[stage_in]], texture2d<float> layer1 [[texture(0)]], texture2d<float> layer2 [[texture(1)]],
-    constant float4& settings [[buffer(0)]], constant float4& offset [[buffer(1)]],
-    constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],constant float4& eyeTime [[buffer(6)]],
-    constant WaterLook& look [[buffer(16)]], sampler waterSampler [[sampler(0)]]) {
-    const float4 second=layer2.sample(waterSampler,in.uv.xy*settings.y+offset.zw);
-    const float4 base=in.color*layer1.sample(waterSampler,in.uv.xy*settings.x+offset.xy)*second;
-    const float3 view=normalize(eyeTime.xyz-in.world);
+// Enhanced water, coloured by waterShade (enhanced_water.inc) from the map's palette instead of
+// its water textures. The original highlight pass is left out.
+struct WaterLook { float4 sunDirection,glint,light,ambient,horizon,zenith,hue,shallowTint,deepTint,depths,wind; };
+fragment float4 enhancedWaterFragment(WaterOut in [[stage_in]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],
+    constant float4& eyeTime [[buffer(6)]],constant WaterLook& look [[buffer(16)]]) {
     const float footprint=max(max(length(dfdx(in.world.xz)),length(dfdy(in.world.xz))),.001f);
-    const float depth=max(in.uv.w,0.f);
-    const float3 normal=waterSurfaceNormal(in.world.xz,eyeTime.w,look.wind.xy,footprint,look.wind.z*(.35f+.65f*waterSaturate(depth/6.f)));
-    float3 mirrored=reflect(-view,normal);mirrored.y=abs(mirrored.y);
-    const float3 sky=mix(look.horizon.rgb,look.zenith.rgb,sqrt(waterSaturate(mirrored.y)));
-    const float fresnel=waterFresnel(dot(normal,view));
-    const float glint=waterSaturate(dot(mirrored,look.sunDirection.xyz));
-    const float foam=waterFoam(in.uv.z,in.uv.w,waterSaturate(dot(second.rgb,float3(.3f,.59f,.11f))),eyeTime.w);
-    float3 color=mix(base.rgb,sky,fresnel)+look.sunColor.rgb*(pow(glint,600.f)*6.f+pow(glint,60.f)*.25f)*(1.f-foam);
-    color=mix(color,float3(.86f,.9f,.88f),foam);
-    return worldFog(float4(color,mix(max(base.a,fresnel*.9f),1.f,foam*.8f)),in.fogDepth,fogRange,fogColor);
+    const float4 colour=waterShade(look.hue.rgb,look.shallowTint.rgb,look.deepTint.rgb,look.depths.x,look.depths.y,look.depths.z,
+        in.uv.w,in.uv.z,in.world.xz,normalize(eyeTime.xyz-in.world),footprint,eyeTime.w,look.wind.xy,look.wind.z,
+        look.sunDirection.xyz,look.glint.rgb,look.light.rgb,look.ambient.rgb,look.horizon.rgb,look.zenith.rgb);
+    return worldFog(colour,in.fogDepth,fogRange,fogColor);
 }
 struct WaterHighlight { float4 position [[position]]; float4 color; float2 uv; float3 lookup; float fogDepth; };
 vertex WaterHighlight waterHighlightVertex(uint id [[vertex_id]], const device Vertex* vertices [[buffer(0)]],
@@ -1108,12 +1105,13 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     id<MTLRenderPipelineState> enhancedWaterPipeline; // iOS, when chosen on the first screen
     bool enhancedWater; // read when the map loaded
     float3 skyZenith;   // the sky texture's average colour, which the water reflects overhead
+    float3 waterHue;    // the map's water textures' average colour, made richer
     id<MTLRenderPipelineState> particlePipeline,particleAdditivePipeline,particleInversePipeline,particleInverseAdditivePipeline;
     id<MTLRenderPipelineState> particleDestAlphaPipeline,particleInverseDestAlphaPipeline;
     id<MTLRenderPipelineState> vehicleTransparentPipeline,solidSceneryPipeline,lightmapPipeline;
     id<MTLTexture> objectLightmaps,lightmapPalette; // nil when the level has none or they are off
 #if TARGET_OS_IPHONE
-    id<MTLRenderPipelineState> lightmapShadowPipeline,terrainShadowPipeline,shadowPipeline,treeLightmapPipeline,treeLightmapShadowPipeline;
+    id<MTLRenderPipelineState> lightmapShadowPipeline,terrainShadowPipeline,shadowPipeline,treeLightmapPipeline,treeLightmapShadowPipeline,vehicleShadowPipeline;
     id<MTLDepthStencilState> shadowDepthState;
     id<MTLTexture> shadowMap,emptyLayers;
     std::vector<ShadowCaster> shadowCasters;
@@ -1340,6 +1338,10 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     if(!lightmapPipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
     descriptor.fragmentFunction=[lib newFunctionWithName:@"lightmapShadowFragment"];
     lightmapShadowPipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
+    descriptor.fragmentFunction=[lib newFunctionWithName:@"solidShadowFragment"];
+    vehicleShadowPipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
+    if(!vehicleShadowPipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
+    descriptor.fragmentFunction=[lib newFunctionWithName:@"lightmapShadowFragment"];
     treeLightmapShadowPipeline=treeVariant();
     descriptor.fragmentFunction=[lib newFunctionWithName:@"terrainShadowFragment"];
     if(lightmapShadowPipeline)terrainShadowPipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
@@ -2002,6 +2004,14 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         draw.count=part.indices.size();draw.texture=retailTexture(part.texture);skyBatches.push_back(draw);
     }
     skyZenith=fog.color; // a map without a sky mesh reflects its fog overhead too
+    waterHue=float3{.26f,.35f,.35f};
+    if(enhancedWater)try{ // the colour of the map's water without its pattern
+        auto average=[&](const std::string& path){
+            return path.size()>=4&&bf::canonical(path).substr(path.size()-4)==".tga"?bf::averageColour(bf::decodeMenuTGA(assets.read(path))):
+                bf::averageColour(bf::decodeDDSMipmaps(assets.read(path)).back());
+        };
+        waterHue=bf::waterHue(average(waterAppearance.layer1),average(waterAppearance.layer2));
+    }catch(const std::exception& e){std::cerr<<"Enhanced water colour: "<<e.what()<<std::endl;}
     if(enhancedWater&&!skyAppearance.mesh.parts.empty())try{ // the smallest mipmap is already an average
         const auto& path=skyAppearance.mesh.parts.front().texture;
         skyZenith=path.size()>=4&&bf::canonical(path).substr(path.size()-4)==".tga"?bf::averageColour(bf::decodeMenuTGA(assets.read(path))):
@@ -4478,6 +4488,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     auto enc=[command renderCommandEncoderWithDescriptor:pass];if(!enc)return;
     shadowMatrix=bf::sunShadowMatrix(standardMeshLighting.sunDirection,shadowEye,45,150,int(size));
     [enc setRenderPipelineState:shadowPipeline];[enc setDepthStencilState:shadowDepthState];[enc setCullMode:MTLCullModeNone];
+    [enc setDepthBias:.0004f slopeScale:2.f clamp:.004f]; // about 6 cm in the 150 m deep map, more on slopes
     for(const auto& caster:casters){
         const float4x4 mvp=shadowMatrix*caster.world;[enc setVertexBytes:&mvp length:sizeof(mvp) atIndex:1];[enc setVertexBuffer:caster.vertices offset:0 atIndex:0];
         [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:caster.count indexType:MTLIndexTypeUInt32 indexBuffer:caster.indices indexBufferOffset:0];
@@ -4527,20 +4538,13 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
             if(jeepWorld->firstPersonVehicleCamera()){ // the view can turn against the hull: it has its own smoothing
                 const auto shown=viewMatrix4(seatView.apply(viewPose(camera),jeepWorld->stepPart()));
                 handsToView=bf::originalMatrixMultiply(bf::originalRigidInverse(camera),shown);camera=shown;seatSmoothed=true;
-            }else if(jeepWorld->vehicleCameraMode()==bf::VehicleCameraMode::Flyby){
-                // The flyby camera stands in the world and only aims at the vehicle: it keeps its place and aims at the vehicle as shown.
-                const float3 from=camera.columns[3].xyz,target=jeepWorld->cameraObjectWorld().columns[3].xyz;
+            }else if(const auto mode=jeepWorld->vehicleCameraMode();mode!=bf::VehicleCameraMode::Target){
+                // Outside views follow the vehicle as drawn but stay level: they don't share its turns, rolls and pitches.
+                // Chase, front and trace views travel with it; the flyby camera stands and only aims.
+                const float3 target=jeepWorld->cameraObjectWorld().columns[3].xyz;
                 const float3 shown=(vehicleToView*float4{target.x,target.y,target.z,1}).xyz;
-                if(simd_length(target-from)>.1f&&simd_length(shown-from)>.1f){
-                    const float3 a=simd_normalize(target-from),b=simd_normalize(shown-from);
-                    const auto turn=bf::turnBetween({a.x,a.y,a.z},{b.x,b.y,b.z});
-                    for(int c=0;c<3;++c){
-                        const float3 column=camera.columns[c].xyz;
-                        camera.columns[c].xyz=float3{turn[0],turn[1],turn[2]}*column.x+float3{turn[3],turn[4],turn[5]}*column.y+float3{turn[6],turn[7],turn[8]}*column.z;
-                    }
-                }
-            }else if(jeepWorld->vehicleCameraMode()!=bf::VehicleCameraMode::Target)
-                camera=bf::originalMatrixMultiply(camera,vehicleToView); // chase, front and trace views ride with the vehicle
+                camera=viewMatrix4(bf::aimAtShown(viewPose(camera),{target.x,target.y,target.z},{shown.x,shown.y,shown.z},mode!=bf::VehicleCameraMode::Flyby));
+            }
         }
 #endif
         camera.columns[3].xyz+=float3{-extent/2,0,-extent/2};
@@ -4840,6 +4844,9 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         if(!cabin)return false;
         const auto key=bf::canonical(name);return key.find("_fus")!=std::string::npos||key.find("_hull")!=std::string::npos||key.find("_body")!=std::string::npos;
     };
+#if TARGET_OS_IPHONE
+    bool vehiclesReceiveShadows=shaded; // not for the first-person pass, which has its own projection
+#endif
     auto drawVehicleBatch=[&](const DrawBatch& batch,const float4x4& vehicleView,const float4x4& vehicleMvp,uint8_t alpha,bool cockpit,bool cabinShell) {
         if(cockpit){if(batch.transparent)++cockpitTransparentBatches;else ++cockpitOpaqueBatches;}
         // StandardMeshShader::beginPass 0x328834 retains the authored cull,
@@ -4854,6 +4861,12 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         // the original forced zero reference in vehicleTransparentFragment.
         [enc setRenderPipelineState:batch.particleMesh?(batch.transparent?(batch.additive?meshParticleAdditivePipeline:meshParticlePipeline):(alpha==255?meshParticleOpaquePipeline:meshParticlePipeline)):batch.transparent?vehicleTransparentPipeline:batch.alphaTest?(alpha==255?meshParticleOpaquePipeline:meshParticlePipeline):(alpha==255?solidSceneryPipeline:vehicleFadePipeline)];
         [enc setFragmentBytes:&batch.alphaTestRef length:sizeof(batch.alphaTestRef) atIndex:5];
+#if TARGET_OS_IPHONE
+        if(vehiclesReceiveShadows&&!batch.particleMesh&&!batch.transparent&&alpha==255&&!cockpit){ // decks and hulls catch shadows too
+            const float reference=batch.alphaTest?batch.alphaTestRef:-1.f;
+            [enc setRenderPipelineState:vehicleShadowPipeline];[enc setFragmentBytes:&reference length:sizeof(reference) atIndex:5];
+        }
+#endif
         const bool reflected=batch.environmentMap&&environmentTexture&&!batch.particleMesh;
         const bool lit=batch.originalTransparentLighting&&!batch.particleMesh;
         const bool directional=batch.directionalLighting&&!batch.particleMesh;
@@ -5343,8 +5356,12 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         // The map's highlight colour; a map without highlights gets a softer glint.
         const float3 glint=waterAppearance.specularEnabled?simd_clamp(waterAppearance.specular,float3(0),float3(1)):float3(.5f);
         const auto wind=bf::waterWind(waterAppearance.direction1);
-        const WaterLook look{{sun.x,sun.y,sun.z,0},{glint.x,glint.y,glint.z,1},{fog.color.x,fog.color.y,fog.color.z,1},
-            {skyZenith.x,skyZenith.y,skyZenith.z,1},{wind.x,wind.y,1,0}};
+        const auto light=standardMeshLighting.diffuse,ambient=standardMeshLighting.globalAmbient+standardMeshLighting.ambient;
+        const auto shallow=waterAppearance.shallow,deep=waterAppearance.deep;
+        const WaterLook look{{sun.x,sun.y,sun.z,0},{glint.x,glint.y,glint.z,1},{light.x,light.y,light.z,1},{ambient.x,ambient.y,ambient.z,1},
+            {fog.color.x,fog.color.y,fog.color.z,1},{skyZenith.x,skyZenith.y,skyZenith.z,1},{waterHue.x,waterHue.y,waterHue.z,1},
+            {shallow.x,shallow.y,shallow.z,1},{deep.x,deep.y,deep.z,1},
+            {waterAppearance.colorDepth,waterAppearance.alphaDepth,waterAppearance.shallowAlpha,0},{wind.x,wind.y,1,0}};
         [enc setFragmentBytes:&look length:sizeof(look) atIndex:16];
     }
     [enc setFragmentTexture:waterTexture1 atIndex:0];[enc setFragmentTexture:waterTexture2 atIndex:1];
@@ -5441,6 +5458,9 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         [enc setFragmentBytes:&fogColor length:sizeof(fogColor) atIndex:4];
         [enc setVertexBytes:&right4 length:sizeof(right4) atIndex:2];
         [enc setVertexBytes:&up4 length:sizeof(up4) atIndex:5];
+#if TARGET_OS_IPHONE
+        vehiclesReceiveShadows=false;
+#endif
         for(const auto& draw:firstPersonMeshes)drawVehicleBatch(draw.batch,draw.modelView,draw.clip,draw.alpha,draw.cockpit,draw.cabinShell);
     }
     if(goggles){[self drawGoggles:enc width:width height:height];
