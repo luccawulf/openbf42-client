@@ -67,6 +67,8 @@ Version 0.8 adds optional Enhanced water, chosen on the first screen and read wh
 
 Version 0.8.2 changes Enhanced water after the user's verdict ("looks ok"; the game's water textures should not be used). `waterShade` in `src/enhanced_water.inc` now makes the whole colour: the textures' average colour made 1.8 times as colourful (`bf::waterHue`, once per map), the map's shallow and deep tints by depth, brighter shallows and richer deep water, the map's alpha depths per pixel, light relative to the map's own, procedural ripples, patches, gusts and foam pattern, light through waves, a GGX-style sun highlight, shore foam and sparse whitecaps. The same function drew PC preview pictures from the real map settings before the build. It is built on 0.8.1 (steady outside cameras, shadows on vehicles). It has not been run on a device yet.
 
+Version 0.8.3 is 0.8.2 plus automatic graphics per device (made in another session on branch ios-081): Settings Automatic or Custom on the first screen, the device's choices applied at launch while Automatic. Automatic turns Enhanced water on only for the strongest class, so existing installs on older devices go back to Original water once. It has not been run on a device yet.
+
 Asked for next: optional enhanced graphics, such as better water, particles and shadows, with the original look kept when they are off.
 
 ## Step 1: keyboard and mouse test
