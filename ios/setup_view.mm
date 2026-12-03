@@ -13,6 +13,7 @@
     UISegmentedControl* speeds;
     UISegmentedControl* inversion;
     UISegmentedControl* stats;
+    UISegmentedControl* shadows;
 }
 static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alpha:1];}
 
@@ -70,6 +71,7 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
     if(UIScreen.mainScreen.maximumFramesPerSecond>=120)rates=[self choice:@[@"60 fps",@"120 fps"] key:@"iosFrameRate" fallback:0];
     speeds=[self choice:@[@"Slow",@"Normal",@"Fast",@"Fastest"] key:@"iosLookSpeed" fallback:1];
     inversion=[self choice:@[@"Normal",@"Inverted"] key:@"iosInvertLook" fallback:0];
+    shadows=[self choice:@[@"Off",@"On"] key:@"iosShadows" fallback:1];
     stats=[self choice:@[@"Hide",@"Show"] key:@"iosStats" fallback:0];
     NSString* version=[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"]?:@"";
     UIStackView* left=[self columnWith:@[
@@ -81,6 +83,7 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
         [self buttonWithTitle:@"Share logs…" action:SetupActionLogs]]];
     NSMutableArray<UIView*>* settings=[NSMutableArray arrayWithObjects:[self setting:@"Graphics" control:graphics],[self setting:@"Resolution" control:resolutions],nil];
     if(rates)[settings addObject:[self setting:@"Frame rate" control:rates]];
+    [settings addObject:[self setting:@"Shadows" control:shadows]];
     [settings addObjectsFromArray:@[
         [self setting:@"Controller look speed" control:speeds],[self setting:@"Controller look up and down" control:inversion],
         [self setting:@"Performance numbers" control:stats],devicesLabel,

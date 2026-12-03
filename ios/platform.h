@@ -20,6 +20,9 @@ size_t openbf42DisplayMode();
 void openbf42SetDisplayMode(size_t mode);
 int openbf42GraphicsQuality();               // 1 to 3
 void openbf42SetGraphicsQuality(int quality); // from the next launch on
+bool openbf42ObjectLightmaps();              // read when a map loads
+bool openbf42Shadows();                      // read every frame
+void openbf42SetLight(bool lightmaps,bool shadows);
 
 // Vehicle radio playback, backed by AVAudioPlayer.
 @interface OpenBF42Sound : NSObject

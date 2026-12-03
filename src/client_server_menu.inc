@@ -238,7 +238,10 @@
     if(!diagnosticAudit&&!frontServerCredentials){[self requestFrontServerKey:target];return;}
     // startJoinGame constructs the GameClient before it opens the connection.
     // A later join therefore uses the restart path even if login failed.
-    const auto menuRoute=frontGameCreated?bf::net::InternetJoinMenu::Restart:bf::net::InternetJoinMenu::Browser;
+    // The browser route replays only the startup multiplayer menus. After any other
+    // page, such as Options, join as the original does from a freshly started game.
+    const bool restart=frontGameCreated||!frontListPictures.unsupportedVisit.empty();
+    const auto menuRoute=restart?bf::net::InternetJoinMenu::Restart:bf::net::InternetJoinMenu::Browser;
     frontGameCreated=true;
     if([self ownsFrontRemoteSession]){
         [self returnToFrontAfterRound];[self goFront:bf::RetailFrontPage::Internet];

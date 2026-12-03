@@ -64,6 +64,15 @@ static NSInteger savedChoice(NSString* key,NSInteger fallback,NSInteger count){
 }
 static float savedResolution(){const float choices[]={.5f,.75f,1.f};return choices[savedChoice(@"iosResolution",2,3)];}
 int openbf42GraphicsQuality(){return int(savedChoice(@"iosGraphicsQuality",2,3))+1;}
+// Read every frame, so kept here instead of asking the defaults each time.
+static bool lightmapsOn=true,shadowsOn=true;
+static void loadLightChoices(){lightmapsOn=savedChoice(@"iosLightmaps",1,2)==1;shadowsOn=savedChoice(@"iosShadows",1,2)==1;}
+bool openbf42ObjectLightmaps(){return lightmapsOn;}
+bool openbf42Shadows(){return shadowsOn;}
+void openbf42SetLight(bool lightmaps,bool shadows){
+    [NSUserDefaults.standardUserDefaults setInteger:lightmaps forKey:@"iosLightmaps"];[NSUserDefaults.standardUserDefaults setInteger:shadows forKey:@"iosShadows"];
+    loadLightChoices();
+}
 void openbf42SetGraphicsQuality(int quality){[NSUserDefaults.standardUserDefaults setInteger:quality-1 forKey:@"iosGraphicsQuality"];}
 
 // AppKit declares these for the Mac; the shared view implements them.
@@ -420,7 +429,7 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
     if(!setupView.canPlay||setupView.busy||gameView)return; // a stopped game keeps its view until the app closes
     NSUserDefaults* defaults=NSUserDefaults.standardUserDefaults;const int quality=openbf42GraphicsQuality();
     [defaults setInteger:quality==3?4:quality forKey:@"OpenBF42Samples"];[defaults setInteger:2<<quality forKey:@"OpenBF42Anisotropy"];
-    setupView.status=@"Starting…";setupView.busy=YES;
+    loadLightChoices();setupView.status=@"Starting…";setupView.busy=YES;
     dispatch_async(dispatch_get_main_queue(),^{[self startGame];});
 }
 - (void)startGame {
