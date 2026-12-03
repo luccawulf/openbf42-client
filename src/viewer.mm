@@ -60,6 +60,7 @@ static bf::SystemExactTime clientSystemClock(bf::nativeAiPerformanceCounter());
 #include "mod_extension.hpp"
 #include "mod_sky_effects.hpp"
 #include "underwater_view.hpp"
+#include "water_look.hpp"
 #include "night_lighting.hpp"
 #include "tree_sway.hpp"
 #include "player_render_view.hpp"
@@ -154,6 +155,8 @@ using namespace simd;
 static uint32_t hostedSpawnRandomState=uint32_t(std::time(nullptr));
 struct Vertex { float4 position, color, uv, sprite; };
 #include "bfv_undergrowth_render.inc"
+// The sun, sky and wind the Enhanced water reads (iOS). wind: direction, wave strength.
+struct WaterLook { float4 sunDirection,sunColor,horizon,zenith,wind; };
 struct HudVertex { float4 position,color; };
 static const HudVertex depthClearTriangle[]={
     {{-1,-1,bf::metalDepthClearValue,1},{0,0,0,0}},
@@ -605,6 +608,13 @@ fragment float4 finiteWaterFragment(WaterOut in [[stage_in]],texture2d<float> ba
 #include "water_waves.inc"
 #undef OPENBF42_WATER_WAVES
 R"METAL(
+inline float2 waterVec2(float x,float y){return float2(x,y);}
+inline float3 waterVec3(float x,float y,float z){return float3(x,y,z);}
+)METAL"
+#define OPENBF42_ENHANCED_WATER(...) #__VA_ARGS__
+#include "enhanced_water.inc"
+#undef OPENBF42_ENHANCED_WATER
+R"METAL(
 float3 surfacePoint(Vertex v,float4x4 world,float4 seaState){
     float3 p=v.position.xyz;
     if(seaState.y>0||seaState.z>0)
@@ -652,6 +662,28 @@ fragment float4 waterFragment(WaterOut in [[stage_in]], texture2d<float> layer1 
         }
     }
     return worldFog(waterUnderside(c,fogColor,fogRange.w,in.world,eyeTime),in.fogDepth,fogRange,fogColor);
+}
+// Enhanced water: the map's own water as waterFragment draws it, with waves, the sky's
+// reflection, a sun glint and foam at the shore. The original highlight pass is left out.
+struct WaterLook { float4 sunDirection,sunColor,horizon,zenith,wind; };
+fragment float4 enhancedWaterFragment(WaterOut in [[stage_in]], texture2d<float> layer1 [[texture(0)]], texture2d<float> layer2 [[texture(1)]],
+    constant float4& settings [[buffer(0)]], constant float4& offset [[buffer(1)]],
+    constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],constant float4& eyeTime [[buffer(6)]],
+    constant WaterLook& look [[buffer(16)]], sampler waterSampler [[sampler(0)]]) {
+    const float4 second=layer2.sample(waterSampler,in.uv.xy*settings.y+offset.zw);
+    const float4 base=in.color*layer1.sample(waterSampler,in.uv.xy*settings.x+offset.xy)*second;
+    const float3 view=normalize(eyeTime.xyz-in.world);
+    const float footprint=max(max(length(dfdx(in.world.xz)),length(dfdy(in.world.xz))),.001f);
+    const float depth=max(in.uv.w,0.f);
+    const float3 normal=waterSurfaceNormal(in.world.xz,eyeTime.w,look.wind.xy,footprint,look.wind.z*(.35f+.65f*waterSaturate(depth/6.f)));
+    float3 mirrored=reflect(-view,normal);mirrored.y=abs(mirrored.y);
+    const float3 sky=mix(look.horizon.rgb,look.zenith.rgb,sqrt(waterSaturate(mirrored.y)));
+    const float fresnel=waterFresnel(dot(normal,view));
+    const float glint=waterSaturate(dot(mirrored,look.sunDirection.xyz));
+    const float foam=waterFoam(in.uv.z,in.uv.w,waterSaturate(dot(second.rgb,float3(.3f,.59f,.11f))),eyeTime.w);
+    float3 color=mix(base.rgb,sky,fresnel)+look.sunColor.rgb*(pow(glint,600.f)*6.f+pow(glint,60.f)*.25f)*(1.f-foam);
+    color=mix(color,float3(.86f,.9f,.88f),foam);
+    return worldFog(float4(color,mix(max(base.a,fresnel*.9f),1.f,foam*.8f)),in.fogDepth,fogRange,fogColor);
 }
 struct WaterHighlight { float4 position [[position]]; float4 color; float2 uv; float3 lookup; float fogDepth; };
 vertex WaterHighlight waterHighlightVertex(uint id [[vertex_id]], const device Vertex* vertices [[buffer(0)]],
@@ -1073,6 +1105,9 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     bool hidePrecipitationForAudit;
     id<MTLSamplerState> worldSampler;
     id<MTLRenderPipelineState> pipeline,vehicleFadePipeline,waterPipeline,skyPipeline,waterHighlightPipeline,crosshairPipeline,menuPipeline,menuChatPipeline,clearDepthPipeline;
+    id<MTLRenderPipelineState> enhancedWaterPipeline; // iOS, when chosen on the first screen
+    bool enhancedWater; // read when the map loaded
+    float3 skyZenith;   // the sky texture's average colour, which the water reflects overhead
     id<MTLRenderPipelineState> particlePipeline,particleAdditivePipeline,particleInversePipeline,particleInverseAdditivePipeline;
     id<MTLRenderPipelineState> particleDestAlphaPipeline,particleInverseDestAlphaPipeline;
     id<MTLRenderPipelineState> vehicleTransparentPipeline,solidSceneryPipeline,lightmapPipeline;
@@ -1380,6 +1415,11 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     descriptor.fragmentFunction=[lib newFunctionWithName:@"waterFragment"];
     descriptor.vertexFunction=[lib newFunctionWithName:@"waterVertex"];
     waterPipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
+#if TARGET_OS_IPHONE
+    descriptor.fragmentFunction=[lib newFunctionWithName:@"enhancedWaterFragment"];
+    enhancedWaterPipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
+    if(!enhancedWaterPipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
+#endif
     descriptor.vertexFunction=[lib newFunctionWithName:@"finiteWaterVertex"];
     descriptor.fragmentFunction=[lib newFunctionWithName:@"finiteWaterFragment"];
     finiteWaterPipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
@@ -1893,6 +1933,9 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
             surfaceState.y=strength("chop");surfaceState.z=strength("surf");
         }
     }
+#if TARGET_OS_IPHONE
+    enhancedWater=visibleWater&&openbf42EnhancedWater();
+#endif
     if(t.finiteWater) {
         if(!t.finiteWater->parts.empty())finiteWaterDetail=retailTexture(t.prefix+"/texture/ce_water/noise.dds");
         for(const auto& part:t.finiteWater->parts) {
@@ -1911,7 +1954,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
             batch.texture=retailTexture(t.prefix+"/"+part.texture);batch.count=surface.size();
             finiteWaterDraws.push_back(batch);
         }
-    } else waterSurface=bf::WaterSurface::load(terrain,waterAppearance,surfaceState.z>0);
+    } else waterSurface=bf::WaterSurface::load(terrain,waterAppearance,surfaceState.z>0||enhancedWater); // the foam needs the distance to land
     fog=bf::WorldFog::load(assets.text(t.prefix+"/init.con"));
     authoredEnvironment=bf::AuthoredEnvironmentMap::load(assets,t.prefix);
     standardMeshLighting=bf::StandardMeshLighting::load(assets,t.prefix);
@@ -1958,6 +2001,11 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         draw.indices=[device newBufferWithBytes:part.indices.data() length:part.indices.size()*sizeof(uint32_t) options:MTLResourceStorageModeShared];
         draw.count=part.indices.size();draw.texture=retailTexture(part.texture);skyBatches.push_back(draw);
     }
+    if(enhancedWater&&!skyAppearance.mesh.parts.empty())try{ // the smallest mipmap is already an average
+        const auto& path=skyAppearance.mesh.parts.front().texture;
+        skyZenith=path.size()>=4&&bf::canonical(path).substr(path.size()-4)==".tga"?bf::averageColour(bf::decodeMenuTGA(assets.read(path))):
+            bf::averageColour(bf::decodeDDSMipmaps(assets.read(path)).back());
+    }catch(const std::exception& e){skyZenith=fog.color;std::cerr<<"Enhanced water sky: "<<e.what()<<std::endl;}
     std::cout<<"Sky: "<<skyAppearance.meshPath<<" ("<<skyBatches.size()<<" textured faces); water: "<<waterAppearance.layer1<<" + "<<waterAppearance.layer2<<"; alpha depth="<<waterAppearance.alphaDepth<<"m\n";
     environmentStart=std::chrono::steady_clock::now();
     if(t.landscape){
@@ -2120,7 +2168,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         }
         return [device newBufferWithBytes:data.data() length:data.size()*sizeof(uint32_t) options:MTLResourceStorageModeShared];
     };
-    waterIndices=indicesForWater(16);if(surfaceState.z>0)shoreIndices=indicesForWater(64);
+    waterIndices=indicesForWater(16);if(surfaceState.z>0||enhancedWater)shoreIndices=indicesForWater(64);
     if (!queue || (!t.landscape && (!vertices || !indices)) || !waterIndices || !depthState) throw std::runtime_error("Metal resource allocation failed");
     size_t triangleCount=indexCount/3;
     for(const auto& part:landscapeBatches)triangleCount+=part.count/3;
@@ -5270,13 +5318,25 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
             [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:n*n*6 indexType:MTLIndexTypeUInt32 indexBuffer:(n==16?waterIndices:shoreIndices) indexBufferOffset:0];
         }
     };
-    [enc setRenderPipelineState:waterPipeline];[enc setDepthStencilState:transparentDepthState];
+    // By day and above the surface; night and underwater keep their own water.
+    const bool enhanced=enhancedWater&&enhancedWaterPipeline&&!night&&immersion<=0;
+    [enc setRenderPipelineState:enhanced?enhancedWaterPipeline:waterPipeline];[enc setDepthStencilState:transparentDepthState];
+    if(enhanced){
+        const auto light=standardMeshLighting.sunDirection; // a map may give none
+        const auto sun=simd_length(light)>1e-4f?simd_normalize(light):float3{0,1,0};
+        // The map's highlight colour; a map without highlights gets a softer glint.
+        const float3 glint=waterAppearance.specularEnabled?simd_clamp(waterAppearance.specular,float3(0),float3(1)):float3(.5f);
+        const auto wind=bf::waterWind(waterAppearance.direction1);
+        const WaterLook look{{sun.x,sun.y,sun.z,0},{glint.x,glint.y,glint.z,1},{fog.color.x,fog.color.y,fog.color.z,1},
+            {skyZenith.x,skyZenith.y,skyZenith.z,1},{wind.x,wind.y,1,0}};
+        [enc setFragmentBytes:&look length:sizeof(look) atIndex:16];
+    }
     [enc setFragmentTexture:waterTexture1 atIndex:0];[enc setFragmentTexture:waterTexture2 atIndex:1];
     float4 settings={waterAppearance.tile1,waterAppearance.tile2,0,0};
     float4 offset=waterScroll.offsets(waterAppearance);
     [enc setFragmentBytes:&settings length:sizeof(settings) atIndex:0];[enc setFragmentBytes:&offset length:sizeof(offset) atIndex:1];
     drawWater();
-    if(waterAppearance.specularEnabled&&immersion<1) {
+    if(!enhanced&&waterAppearance.specularEnabled&&immersion<1) {
         [enc setRenderPipelineState:waterHighlightPipeline];[enc setDepthStencilState:depthState];
         float4 eye4={eye.x,eye.y,eye.z,1};auto rotation=bf::transform(float3{0,0,0},float3{180,0,0});
         [enc setVertexBytes:&eye4 length:sizeof(eye4) atIndex:3];[enc setVertexBytes:&rotation length:sizeof(rotation) atIndex:4];
