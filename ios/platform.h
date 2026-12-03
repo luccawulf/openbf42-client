@@ -23,6 +23,8 @@ void openbf42SetGraphicsQuality(int quality); // from the next launch on
 bool openbf42ObjectLightmaps();              // read when a map loads
 bool openbf42Shadows();                      // read every frame
 void openbf42SetLight(bool lightmaps,bool shadows);
+bool openbf42AutomaticGraphics();               // the device chooses the graphics settings
+void openbf42UseAutomaticGraphics(bool automatic); // true writes the device's settings now; false marks Custom
 bool openbf42EnhancedWater();               // read when a map loads
 
 // Vehicle radio playback, backed by AVAudioPlayer.
