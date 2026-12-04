@@ -156,12 +156,13 @@
     frame[3]={eye.x,eye.y,eye.z,surfaceState.x};
     frame[4]=cloudPrevBasis[0];frame[5]=cloudPrevBasis[1];frame[6]=cloudPrevBasis[2];
     using Look=bf::VolumetricCloudLook;
-    frame[6].w=!cloudHistoryValid?1.f:inside?Look::historyShareInside:Look::historyShare; // all of it after a reset
+    const bool fresh=!cloudHistoryValid||bf::cloudCameraJumped(simd_distance(eye,cloudPrevEye)); // a reset, or a respawn
+    frame[6].w=fresh?1.f:inside?Look::historyShareInside:Look::historyShare; // all of this frame when fresh
     frame[15]={cloudPrevEye.x,cloudPrevEye.y,cloudPrevEye.z,0};cloudPrevEye=eye;
     float ownFarSide=0; // the player's vehicle, from its cockpit or from behind: the clouds stay behind all of it
     if(jeepWorld&&jeepWorld->driving())if(const auto model=jeepWorld->drivenModel()){
         auto& graph=jeepWorld->dynamics(*model).graph;auto& root=graph.nodes.front()->object;
-        ownFarSide=simd_distance(eye,root.worldPosition())+root.boundingRadius(graph.context);
+        ownFarSide=simd_distance(eye,root.worldPosition())+root.boundingRadius(graph.context)+2; // + 2 m, as for the player's ride
     }
     frame[7]={sun.x,sun.y,sun.z,cloudField.extinction};
     frame[8]={sunColour.x,sunColour.y,sunColour.z,float(cloudFrame++%4096)};

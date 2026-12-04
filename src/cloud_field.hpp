@@ -46,6 +46,7 @@ struct VolumetricCloudLook {
     // found where the last camera saw them), and the room around the camera they are never drawn
     // in front of, in metres.
     static constexpr float historyShare=.15f,historyShareInside=.25f,clearAround=40;
+    static constexpr float jump=50; // metres the camera moves in one frame that mean a new view (a respawn), not flight
 };
 // How much cloud, from how much of a map's painted sky is cloud. Wake's 45% is the look the user
 // chose: more cover clears less sky, grows the patches and, past Wake's, fills in between; less
@@ -133,6 +134,8 @@ struct CloudField {
         return clouds::cloudPointDensity(hill,fillNoise,fill,clear,clearShare,shape,detail,h);
     }
 };
+// A respawn or a new view puts the camera somewhere else: the clouds start afresh.
+inline bool cloudCameraJumped(float moved){return moved>VolumetricCloudLook::jump;}
 // The room around the camera the clouds are never drawn in front of: the cockpit and anything
 // close, or the player's own vehicle seen from behind, out to its far side when that is further.
 inline float cloudClearAround(float ownVehicleFarSide){return std::max(VolumetricCloudLook::clearAround,ownVehicleFarSide);}

@@ -134,6 +134,18 @@ static void theJitterCoversTheStepEvenly(){
         CHECK(gap<.15f);
     }
 }
+// Where the last frame saw something else at this point (a near cloud that has moved off the sky or
+// a far cloud, or a cloud now gone), this frame counts for more, so nothing trails behind a cloud.
+// A small difference (the march's own step) keeps the usual share.
+static void whatTheLastFrameSawElsewhereDoesNotTrail(){
+    CHECK(near(cloudHistoryShare(.15f,500,520),.15f));   // the same cloud
+    CHECK(near(cloudHistoryShare(.15f,500,0),.5f));     // a cloud where the sky was: half and half
+    CHECK(near(cloudHistoryShare(.15f,0,500),.5f));     // the sky where a cloud was
+    CHECK(near(cloudHistoryShare(.15f,0,0),.15f));      // sky both times
+    CHECK(near(cloudHistoryShare(.15f,3000,300),1));    // a far cloud out from behind a near one
+    CHECK(near(cloudHistoryShare(.15f,300,3000),1));    // a near cloud moved over a far one
+    CHECK(cloudHistoryShare(.15f,900,300)>.15f&&cloudHistoryShare(.15f,900,300)<1);
+}
 int main(){
 #define RUN(test) current=#test;test()
     RUN(zeroCoverageGivesNoDensity);
@@ -164,5 +176,6 @@ int main(){
     RUN(theCompositeKeepsClearAroundTheCamera);
     RUN(aCloudPointIsFoundWhereTheLastCameraSawIt);
     RUN(theJitterCoversTheStepEvenly);
+    RUN(whatTheLastFrameSawElsewhereDoesNotTrail);
     std::cout<<"volumetric cloud tests passed"<<std::endl;
 }

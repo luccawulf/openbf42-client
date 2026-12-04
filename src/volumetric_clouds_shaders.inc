@@ -74,9 +74,11 @@ fragment CloudMarchOut cloudMarchFragment(CloudScreenOut in [[stage_in]],constan
         const float3 v=out.distance>0?eye+ray*out.distance-f.prevEye.xyz:ray;
         const float2 uv=cloudPreviousScreen(v,f.prevRight.xyz,f.prevUp.xyz,f.prevForward.xyz);
         if(all(uv>=0)&&all(uv<=1)){
-            out.light=mix(history.sample(cloudClamp,uv),out.light,f.prevForward.w);
-            const float before=historyDistance.sample(cloudClamp,uv).r; // no distance on either side: keep the other
-            out.distance=before>0&&out.distance>0?mix(before,out.distance,f.prevForward.w):max(before,out.distance);
+            const float before=historyDistance.sample(cloudClamp,uv).r; // how far the cloud the last frame saw there was
+            const float share=cloudHistoryShare(f.prevForward.w,out.distance>0?length(v):0.0f,before);
+            out.light=mix(history.sample(cloudClamp,uv),out.light,share);
+            if(out.distance>0)out.distance=before>0?mix(before,out.distance,share):out.distance;
+            else out.distance=out.light.a<.999?before:0; // none this frame: the last one's, while it still shows
         }
     }
     return out;
