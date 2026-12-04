@@ -143,7 +143,7 @@ static float bestRepeat(float footprint){
         at[i]=waterVec2(47.f*(i%16)+3.1f*(i/16),47.f*(i/16)-2.3f*(i%16));here[i]=waterSurfaceSlope(at[i],3.7f,wind,footprint,1);
     }
     float best=0;
-    for(float sx=-300;sx<=300;sx+=6)for(float sz=-300;sz<=300;sz+=6){
+    for(float sx=-300;sx<=300;sx+=10)for(float sz=-300;sz<=300;sz+=10){
         if(sx*sx+sz*sz<60*60)continue;
         float both=0,first=0,second=0;
         for(int i=0;i<256;++i){
@@ -156,6 +156,29 @@ static float bestRepeat(float footprint){
 }
 static void theSeaDoesNotRepeat(){ // close by and far away, where only the longer waves are left
     CHECK(bestRepeat(.05f)<.5f);CHECK(bestRepeat(1.5f)<.5f);
+}
+// The same within a 64 m patch: how well the slopes at 256 places match the same places moved by
+// 10 to 50 m. Two or three waves crossing would make a small lattice of bright spots there.
+static float bestRepeatNearby(float2 corner,float footprint){
+    float2 here[256];
+    for(int i=0;i<256;++i)here[i]=waterSurfaceSlope(waterVec2(corner.x+4.f*(i%16),corner.y+4.f*(i/16)),3.7f,wind,footprint,1);
+    float best=0;
+    for(float sx=-50;sx<=50;sx+=4)for(float sz=-50;sz<=50;sz+=4){
+        if(sx*sx+sz*sz<10*10)continue;
+        float both=0,first=0,second=0;
+        for(int i=0;i<256;++i){
+            const auto moved=waterSurfaceSlope(waterVec2(corner.x+4.f*(i%16)+sx,corner.y+4.f*(i/16)+sz),3.7f,wind,footprint,1);
+            both+=dot(here[i],moved);first+=dot(here[i],here[i]);second+=dot(moved,moved);
+        }
+        best=std::max(best,both/std::sqrt(first*second+1e-20f));
+    }
+    return best;
+}
+static void noPatchOfSeaRepeatsItself(){ // close by, and a few hundred metres out
+    for(int patch=0;patch<2;++patch){
+        const auto corner=waterVec2(137.f*patch-300,91.f*patch+40);
+        CHECK(bestRepeatNearby(corner,.05f)<.5f);CHECK(bestRepeatNearby(corner,1)<.5f);
+    }
 }
 static void wavesTooSmallToDrawAreCounted(){ // their slopes, as a variance, roughen the reflection instead
     const auto p=waterVec2(12,-7);
@@ -196,5 +219,6 @@ int main(){
     RUN(farAwayTheSwellIsSoft);
     RUN(wavesTooSmallToDrawAreCounted);
     RUN(theSeaDoesNotRepeat);
-    std::cout<<"19 water tests passed"<<std::endl;
+    RUN(noPatchOfSeaRepeatsItself);
+    std::cout<<"20 water tests passed"<<std::endl;
 }

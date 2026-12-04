@@ -873,12 +873,14 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     bf::ViewSmoother footView,vehicleView,seatView; // the player's own vehicle, and the view from its seat (iOS)
     int64_t vehicleViewSeat;
     // Every part of the player's vehicle (turrets, guns, camera mounts) relative to its body, smoothed
-    // like the body; outside views smooth their swing around it. docs/superpowers/specs/2026-12-04-ios-rumble-gyro-design.md
+    // like the body. docs/superpowers/specs/2026-12-04-ios-rumble-gyro-design.md
     std::vector<bf::ViewSmoother> partViews;std::vector<bf::ViewPose> shownParts;int64_t partModel;bool partsSmoothed;
+    // Every other vehicle's hull in a local game (bots' planes, tanks, ships), and this frame's shift
+    // from where the step left each one to where it is drawn; what rides on them moves with it (iOS).
+    bf::FleetSmoother fleetView;std::vector<float4x4> fleetShift;
     std::vector<std::pair<float3,float>> feedbackBlasts; // where and how big, since rumble last asked (iOS)
     std::array<float,4> spawnHover; // the spawn menu button under the pointer, for its hover tick (iOS)
     float2 padMove; // the controller's left stick as a share of full, in a local game (iOS); 0 otherwise
-    bf::ViewSmoother outsideView;bf::ViewPose shownOutside;
     bool gamePaused; // P in a local round, as in the original (c_GITogglePause)
     std::chrono::steady_clock::time_point pauseStarted;
     bf::RemoteInfantryView remoteInfantryView;
@@ -1606,7 +1608,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     if(textureLimit)textureBudget.emplace(textureLimit);
 #endif
     soldierVariantOrdinal=bf::originalInitialBundleVariantOrdinal;
-    vehicleView=seatView=outsideView=bf::ViewSmoother(bf::ViewSmoother::vehicleReach);vehicleViewSeat=-1;partModel=-1;
+    vehicleView=seatView=bf::ViewSmoother(bf::ViewSmoother::vehicleReach);vehicleViewSeat=-1;partModel=-1;
     modelAssets=&assets;rosterMode=hosted;remoteWorld=remote;wakeBotCount=defaultWakeBotCount;
     const auto lightProfile=t.prefix+"/openbf42/night.lights";
     if(assets.contains(lightProfile))night=bf::NightLighting::load(assets.text(lightProfile));
@@ -4327,11 +4329,13 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
                 const auto seat=[self vehicleSeat];if(seat!=vehicleViewSeat){vehicleView.reset();seatView.reset();[self resetVehicleParts];vehicleViewSeat=seat;} // also between steps
                 [self recordShownVehicle:shownVehicle seat:shownSeat];
             }else{vehicleView.reset();seatView.reset();[self resetVehicleParts];vehicleViewSeat=-1;}
+            const bool fleet=[self smoothsFleet];if(fleet)fleetView.record([self vehicleRoots]);else fleetView.clear();
 #endif
             if(jeepWorld)jeepWorld->update(dt,*physicsPreview,[&](bool driving){
 #if TARGET_OS_IPHONE
                 if(onFoot&&[self smoothsFootView])shown=viewPose([self steppedFootCamera]); // a slow frame can run several steps
                 if(inVehicle&&[self smoothsVehicleView])[self recordShownVehicle:shownVehicle seat:shownSeat];
+                if(fleet)fleetView.record([self vehicleRoots]);
 #endif
                 if(!focused)return bf::JeepLiveInput{};
                 if(!ingameChat.active())[self sampleRadioInput];
@@ -4415,6 +4419,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
                     [self stepVehicleParts:root];
                 }else{vehicleView.reset();seatView.reset();[self resetVehicleParts];}
             }
+            if(fleet&&jeepWorld->frames()!=ticks)fleetView.step([self vehicleRoots]);
 #endif
         }
         catch(const std::exception& e){
@@ -4675,31 +4680,51 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     for(int c=0;c<3;++c)root.columns[c].xyz=simd_normalize(root.columns[c].xyz);
     return root;
 }
+// Bots' vehicles are smoothed in local games; online vehicles arrive from the network on their own path.
+- (BOOL)smoothsFleet { return physicsPreview&&jeepWorld&&!remoteWorld&&!infantryEncounter&&!snapshotCamera; }
+// Every vehicle's hull as the last step left it, without scale; the index is the model. Removed
+// vehicles keep a placeholder.
+- (std::vector<bf::ViewPose>)vehicleRoots {
+    std::vector<bf::ViewPose> roots(jeepWorld->modelCount());
+    for(size_t model=0;model<roots.size();++model){
+        if(jeepWorld->modelRemoved(model))continue;
+        auto root=jeepWorld->modelWorld(model,0);
+        for(int c=0;c<3;++c)root.columns[c].xyz=simd_normalize(root.columns[c].xyz);
+        roots[model]=viewPose(root);
+    }
+    return roots;
+}
+// This frame's shift for each vehicle from where the step left its hull to where it is drawn. The
+// player's own vehicle keeps its identity here: vehicleToView covers it.
+- (void)updateFleetShift {
+    fleetShift.assign(jeepWorld?jeepWorld->modelCount():0,matrix_identity_float4x4);
+    if(![self smoothsFleet])return;
+    const float part=jeepWorld->stepPart();const auto driven=jeepWorld->drivenModel();
+    for(size_t model=0;model<fleetShift.size();++model){
+        if((driven&&*driven==model)||jeepWorld->modelRemoved(model))continue;
+        auto root=jeepWorld->modelWorld(model,0);for(int c=0;c<3;++c)root.columns[c].xyz=simd_normalize(root.columns[c].xyz);
+        fleetShift[model]=bf::originalMatrixMultiply(bf::originalRigidInverse(root),viewMatrix4(fleetView.apply(model,viewPose(root),part)));
+    }
+}
 // Parts keep their scale apart from the blend, which works on rotations alone.
 static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
     for(int c=0;c<3;++c){scale[c]=simd_length(m.columns[c].xyz);if(scale[c]>1e-6f)m.columns[c].xyz/=scale[c];}
     return viewPose(m);
 }
-- (void)resetVehicleParts { partViews.clear();shownParts.clear();partModel=-1;outsideView.reset(); }
-// What each part, the first-person view and an outside view show now, before a step moves them.
+- (void)resetVehicleParts { partViews.clear();shownParts.clear();partModel=-1; }
+// What each part and the first-person view show now, before a step moves them. Outside views are
+// not smoothed here: the game moves them every drawn frame (cameraWorld(dt) in updateSpawnMenu), so
+// a step-to-step correction would fight it and shake the view whenever the vehicle turns (0.10.0).
 - (void)recordShownVehicle:(bf::ViewPose&)vehicle seat:(bf::ViewPose&)seat {
     const auto rootPose=viewPose([self steppedVehicleRoot]);vehicle=rootPose;
     const auto camera=viewPose(jeepWorld->playerCamera(*physicsPreview));
     seat=bf::poseRelativeTo(camera,rootPose);
-    shownOutside=camera;const float3 target=jeepWorld->cameraObjectWorld().columns[3].xyz;
-    for(int i=0;i<3;++i)shownOutside.position[i]-=target[i];
     const auto model=*jeepWorld->drivenModel();const size_t count=jeepWorld->dynamics(model).graph.nodes.size();
     shownParts.resize(count);float3 scale;
     for(size_t node=0;node<count;++node)shownParts[node]=bf::poseRelativeTo(unscaledPose(jeepWorld->modelWorld(model,node),scale),rootPose);
 }
 - (void)stepVehicleParts:(const bf::ViewPose&)root {
     const auto model=*jeepWorld->drivenModel();const size_t count=jeepWorld->dynamics(model).graph.nodes.size();
-    if(jeepWorld->firstPersonVehicleCamera()||jeepWorld->vehicleCameraMode()==bf::VehicleCameraMode::Flyby)outsideView.reset();
-    else{
-        auto camera=viewPose(jeepWorld->playerCamera(*physicsPreview));const float3 target=jeepWorld->cameraObjectWorld().columns[3].xyz;
-        for(int i=0;i<3;++i)camera.position[i]-=target[i];
-        outsideView.step(shownOutside,camera);
-    }
     // A new vehicle, or poses recorded for another one, start unsmoothed.
     if(partModel!=int64_t(model)||partViews.size()!=count||shownParts.size()!=count){
         partViews.assign(count,bf::ViewSmoother(bf::ViewSmoother::vehicleReach));partModel=int64_t(model);
@@ -4775,15 +4800,10 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
             }else if(const auto mode=jeepWorld->vehicleCameraMode();mode!=bf::VehicleCameraMode::Target){
                 // Outside views follow the vehicle as drawn but stay level: they don't share its turns, rolls and pitches.
                 // Chase, front and trace views travel with it; the flyby camera stands and only aims.
+                // The game already moves these cameras every drawn frame, so nothing else smooths them.
                 const float3 target=jeepWorld->cameraObjectWorld().columns[3].xyz;
                 const float3 shown=(vehicleToView*float4{target.x,target.y,target.z,1}).xyz;
-                auto pose=viewPose(camera);
-                if(mode!=bf::VehicleCameraMode::Flyby){ // the swing around the vehicle (looking around) is spread over the step
-                    for(int i=0;i<3;++i)pose.position[i]-=target[i];
-                    pose=outsideView.apply(pose,part);
-                    for(int i=0;i<3;++i)pose.position[i]+=target[i];
-                }
-                camera=viewMatrix4(bf::aimAtShown(pose,{target.x,target.y,target.z},{shown.x,shown.y,shown.z},mode!=bf::VehicleCameraMode::Flyby));
+                camera=viewMatrix4(bf::aimAtShown(viewPose(camera),{target.x,target.y,target.z},{shown.x,shown.y,shown.z},mode!=bf::VehicleCameraMode::Flyby));
                 if(mode==bf::VehicleCameraMode::Chase||mode==bf::VehicleCameraMode::Front) // the original keeps them 1 m above the ground
                     camera.columns[3].y=std::max(camera.columns[3].y,1.f+terrain.facetedCollisionSurfaceAt(camera.columns[3].x,camera.columns[3].z).height);
             }
@@ -5191,6 +5211,21 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         const auto* top=&object;while(top->parent)top=top->parent;
         return top==&jeepWorld->dynamics(*jeepWorld->drivenModel()).graph.nodes.front()->object;
     };
+#if TARGET_OS_IPHONE
+    [self updateFleetShift];
+#endif
+    // A soldier in a seat moves with his vehicle as it is drawn: the player's, or a bot's (iOS).
+    auto seatedShift=[&](const bf::ObjectNode& object)->const float4x4*{
+        if(inPlayersVehicle(object))return &vehicleToView;
+#if TARGET_OS_IPHONE
+        if(jeepWorld&&!fleetShift.empty()){
+            const auto* top=&object;while(top->parent)top=top->parent;
+            for(size_t model=0;model<fleetShift.size();++model)
+                if(!jeepWorld->modelRemoved(model)&&top==&jeepWorld->dynamics(model).graph.nodes.front()->object)return &fleetShift[model];
+        }
+#endif
+        return nullptr;
+    };
     auto drawVehicle=[&](const std::string& mesh,float3 scale,float4x4 world,uint8_t alpha,const std::vector<DrawBatch>* instanceBatches=nullptr,float fov=-1,bool cockpit=false,bool cabinShell=false) {
         if(mesh.empty()||alpha==0)return;
         if(!instanceBatches&&!vehicleBatches.count(mesh))throw std::runtime_error("Missing native mesh batches: "+mesh);
@@ -5312,7 +5347,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         draw.submitted=false;
         const auto* actor=draw.life.actor;
         if(actor->state().object.flags&1)continue;
-        moveWith=actor->seated()&&inPlayersVehicle(actor->state().object)?&vehicleToView:nullptr;
+        moveWith=actor->seated()?seatedShift(actor->state().object):nullptr;
         const auto world=actor->state().object.worldTransform();
         const uint8_t opacity=actor->obstacleArmor()?actor->obstacleArmor()->opacity:255;
         draw.submitted=drawSoldierBody(*draw.life.body,draw.parts,draw.face,*actor,opacity,drawVehicle);
@@ -5396,6 +5431,9 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
     if(!flagGame&&!remoteWorld)for(size_t vi=0;vi<(jeepWorld?jeepWorld->modelCount():vehicleModels.vehicles.size());++vi) {
         if(jeepWorld&&jeepWorld->modelRemoved(vi))continue;
         moveWith=jeepWorld&&!snapshotCamera&&jeepWorld->drivenModel()==vi?&vehicleToView:nullptr;
+#if TARGET_OS_IPHONE
+        if(!moveWith&&vi<fleetShift.size())moveWith=&fleetShift[vi]; // a bot's vehicle, drawn between steps
+#endif
         stillReceiver=jeepWorld&&simd_length(jeepWorld->dynamics(vi).body.linear.velocity)<6; // a parked plane, a ship at anchor
         // Requested clean F9 presentation. Camera offset and mode math are
         // recovered separately; original final self-visibility is unresolved.
@@ -5548,7 +5586,20 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         auto& graph=jeepWorld->dynamics(*jeepWorld->drivenModel()).graph;auto& root=graph.nodes.front()->object;
         rideCentre=root.worldPosition();rideRadius=root.boundingRadius(graph.context)+2;
     }
-    auto riding=[&](const float4x4& world){return rideRadius>0&&simd_distance(world.columns[3].xyz,rideCentre)<rideRadius?&vehicleToView:nullptr;};
+#if TARGET_OS_IPHONE
+    struct FleetRide {float3 centre;float radius;size_t model;};std::vector<FleetRide> fleetRides; // bots' vehicles that are drawn shifted
+    for(size_t model=0;model<fleetShift.size();++model)if(!simd_equal(fleetShift[model],matrix_identity_float4x4)){
+        auto& graph=jeepWorld->dynamics(model).graph;auto& root=graph.nodes.front()->object;
+        fleetRides.push_back({root.worldPosition(),root.boundingRadius(graph.context)+2,model});
+    }
+#endif
+    auto riding=[&](const float4x4& world)->const float4x4*{
+        if(rideRadius>0&&simd_distance(world.columns[3].xyz,rideCentre)<rideRadius)return &vehicleToView;
+#if TARGET_OS_IPHONE
+        for(const auto& ride:fleetRides)if(simd_distance(world.columns[3].xyz,ride.centre)<ride.radius)return &fleetShift[ride.model];
+#endif
+        return nullptr;
+    };
     if(jeepWorld)for(const auto& visual:jeepWorld->weaponDummyVisuals()) {
         bf::demand(visual.model,"Missing weapon dummy model");
         moveWith=riding(visual.world);
