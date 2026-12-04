@@ -22,7 +22,7 @@ inline void shadowAxes(simd::float3 sun,simd::float3& x,simd::float3& y){
 }
 // World position to shadow map clip space. radius is half the square's side; towardSun and
 // awayFromSun how far it reaches from the eye along the sun's direction. 0 is nearest to the sun.
-inline simd::float4x4 sunShadowMatrix(simd::float3 sunVector,simd::float3 eye,float radius,float towardSun,float awayFromSun,int size){
+inline simd::float4x4 sunShadowMatrixReaching(simd::float3 sunVector,simd::float3 eye,float radius,float towardSun,float awayFromSun,int size){
     const simd::float3 sun=shadowSun(sunVector);simd::float3 x,y;shadowAxes(sun,x,y);
     const float texel=2*radius/float(size); // the square moves in whole texels, so edges do not crawl
     const float atX=std::floor(simd::dot(eye,x)/texel)*texel,atY=std::floor(simd::dot(eye,y)/texel)*texel;
@@ -30,9 +30,10 @@ inline simd::float4x4 sunShadowMatrix(simd::float3 sunVector,simd::float3 eye,fl
     return simd::float4x4{simd::float4{x.x/radius,y.x/radius,-sun.x*deep,0},simd::float4{x.y/radius,y.y/radius,-sun.y*deep,0},
         simd::float4{x.z/radius,y.z/radius,-sun.z*deep,0},simd::float4{-atX/radius,-atY/radius,nearest*deep,1}};
 }
-// The same depth both ways from the eye.
+// The same depth both ways from the eye. (A name of its own: Apple's compiler can't pick between
+// overloads for a braced float3.)
 inline simd::float4x4 sunShadowMatrix(simd::float3 sunVector,simd::float3 eye,float radius,float depth,int size){
-    return sunShadowMatrix(sunVector,eye,radius,depth,depth,size);
+    return sunShadowMatrixReaching(sunVector,eye,radius,depth,depth,size);
 }
 // Long shadows: how far the map reaches along the sun from an eye `eyeHeight` up, so that things up
 // to `highest` (planes near the flight ceiling) cast into it and the ground down to `lowest`
