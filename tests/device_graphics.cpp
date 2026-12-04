@@ -12,19 +12,19 @@ constexpr uint64_t GiB=1ull<<30;
 static void theOldIPadKeepsFullResolution(){ // iPad Pro 10.5: A10X, 4 GB, 120 Hz, no BC textures
     const DeviceFacts ipad{4*GiB,3,true,false};CHECK(deviceClass(ipad)==DeviceClass::Older);
     const auto g=automaticGraphics(ipad);
-    CHECK(g.quality==2);CHECK(g.resolution==2);CHECK(g.frameRate==1);CHECK(g.shadows);CHECK(g.lightmaps);CHECK(!g.enhancedWater);
+    CHECK(g.quality==2);CHECK(g.resolution==2);CHECK(g.frameRate==1);CHECK(g.shadows);CHECK(g.lightmaps);CHECK(!g.enhancedWater);CHECK(!g.volumetricClouds); // chosen by hand there
     CHECK(g.largestTextures==TextureSize::K1); // every texture is unpacked there
 }
 static void aRecentIPhoneGetsEverything(){ // iPhone 15 Pro Max: A17 Pro, 8 GB, 120 Hz, BC textures
     const DeviceFacts phone{8*GiB,9,true,true};CHECK(deviceClass(phone)==DeviceClass::Strong);
-    const auto g=automaticGraphics(phone);CHECK(g.enhancedWater);CHECK(g.largestTextures==TextureSize::Full);CHECK(g.frameRate==1);
+    const auto g=automaticGraphics(phone);CHECK(g.enhancedWater);CHECK(g.volumetricClouds);CHECK(g.largestTextures==TextureSize::Full);CHECK(g.frameRate==1);
 }
 static void aSixGigabytePhoneReadingLowIsStillStrong(){
     CHECK(deviceClass({uint64_t(5.6*GiB),8,true,true})==DeviceClass::Strong);
 }
 static void aStrongChipWithLessMemoryIsMiddle(){ // iPhone 12: A14, 4 GB, 60 Hz
     const DeviceFacts phone{4*GiB,7,false,true};CHECK(deviceClass(phone)==DeviceClass::Middle);
-    const auto g=automaticGraphics(phone);CHECK(g.frameRate==0);CHECK(!g.enhancedWater);CHECK(g.largestTextures==TextureSize::K2);
+    const auto g=automaticGraphics(phone);CHECK(g.frameRate==0);CHECK(!g.enhancedWater);CHECK(!g.volumetricClouds);CHECK(g.largestTextures==TextureSize::K2);
     CHECK(automaticGraphics({4*GiB,7,false,false}).largestTextures==TextureSize::K1);
 }
 static void aSixtyHertzScreenStaysAtSixty(){CHECK(automaticGraphics({8*GiB,9,false,true}).frameRate==0);}
