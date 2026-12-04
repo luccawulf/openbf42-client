@@ -107,7 +107,7 @@
             [](int count,const std::function<void(int)>& work){
                 dispatch_apply(size_t(count),dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^(size_t z){work(int(z));});
             });
-        const int size=cloudField.pictureSize,n=cloudField.noiseSize;
+        const int size=cloudField.hillsSize,n=cloudField.noiseSize; // the picture laid out over several, so it doesn't repeat tile after tile
         auto hills=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR16Float width:size height:size mipmapped:NO];
         hills.storageMode=MTLStorageModeShared;hills.usage=MTLTextureUsageShaderRead;
         cloudHillsTexture=[device newTextureWithDescriptor:hills];
@@ -168,7 +168,7 @@
     frame[8]={sunColour.x,sunColour.y,sunColour.z,float(cloudFrame++%4096)};
     frame[9]={ambient.x,ambient.y,ambient.z,0};
     frame[10]={cloudField.bottom(),cloudField.top(),cloudField.fadeStart,cloudField.fadeEnd};
-    frame[11]={cloudField.tile,cloudField.driftX,cloudField.driftZ,cloudField.clearShare};
+    frame[11]={cloudField.hillsPeriod,cloudField.driftX,cloudField.driftZ,cloudField.clearShare};
     frame[12]={cloudField.shapePeriod,cloudField.detailPeriod,cloudField.clearPeriod,cloudField.thickness()};
     frame[13]={cloudField.fill,cloudField.fillPeriod,cloudInside,bf::cloudClearAround(ownFarSide)};
     frame[14]={proj.columns[2].z,proj.columns[2].w,proj.columns[3].z,proj.columns[3].w};

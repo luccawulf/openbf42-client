@@ -7,7 +7,7 @@ R"METAL(
 // right/up: the camera's axes divided by the projection's scale; forward.w the steps; eye.w the
 // time; prevRight/prevUp: last frame's axes times the projection's scale, prevForward.w the weight
 // of this frame's sample (1 after a reset); sun.w extinction; sunColour.w the frame number;
-// slab (bottom, top, fade start, fade end); coverage (tile, drift x, drift z, clear share);
+// slab (bottom, top, fade start, fade end); coverage (the hills' period, drift x, drift z, clear share);
 // noise (puff period, wisp period, clear period, thickness); extra (fill, fill period, how far
 // inside a cloud the camera is from 0 to 1, the room kept clear around the camera);
 // depthTerms: the projection's columns 2 and 3, z and w (c2z, c2w, c3z, c3w); prevEye: where last
