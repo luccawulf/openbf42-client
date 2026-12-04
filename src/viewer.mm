@@ -860,6 +860,10 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     std::map<int,SoldierModelDraw> soldierModels;
     bf::ViewSmoother footView,vehicleView,seatView; // the player's own vehicle, and the view from its seat (iOS)
     int64_t vehicleViewSeat;
+    // Every part of the player's vehicle (turrets, guns, camera mounts) relative to its body, smoothed
+    // like the body; outside views smooth their swing around it. docs/superpowers/specs/2026-12-04-ios-rumble-gyro-design.md
+    std::vector<bf::ViewSmoother> partViews;std::vector<bf::ViewPose> shownParts;int64_t partModel;bool partsSmoothed;
+    bf::ViewSmoother outsideView;bf::ViewPose shownOutside;
     bool gamePaused; // P in a local round, as in the original (c_GITogglePause)
     std::chrono::steady_clock::time_point pauseStarted;
     bf::RemoteInfantryView remoteInfantryView;
@@ -1224,6 +1228,12 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
 - (void)prepareSoldierBody;
 - (void)loadMeshBatches:(const std::map<std::string,bf::Mesh>&)meshes;
 - (id<MTLTexture>)worldTexture:(const bf::Bytes&)bytes fileMipmaps:(BOOL)fileMipmaps;
+#if TARGET_OS_IPHONE
+- (void)resetVehicleParts;
+- (void)recordShownVehicle:(bf::ViewPose&)vehicle seat:(bf::ViewPose&)seat;
+- (void)stepVehicleParts:(const bf::ViewPose&)root;
+#endif
+- (bf::M4)partWorld:(size_t)model node:(size_t)node;
 - (SoldierPartDraw)soldierBuffers:(const bf::Mesh&)mesh name:(const std::string&)name;
 - (void)updateSoldierBuffers:(SoldierPartDraw&)draw mesh:(const bf::Mesh&)mesh;
 - (void)updateSoldierBuffers:(SoldierPartDraw&)draw mesh:(const bf::Mesh&)mesh textureOffsetU:(float)offset;
@@ -1550,7 +1560,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     if(textureLimit)textureBudget.emplace(textureLimit);
 #endif
     soldierVariantOrdinal=bf::originalInitialBundleVariantOrdinal;
-    vehicleView=seatView=bf::ViewSmoother(bf::ViewSmoother::vehicleReach);vehicleViewSeat=-1;
+    vehicleView=seatView=outsideView=bf::ViewSmoother(bf::ViewSmoother::vehicleReach);vehicleViewSeat=-1;partModel=-1;
     modelAssets=&assets;rosterMode=hosted;remoteWorld=remote;wakeBotCount=defaultWakeBotCount;
     const auto lightProfile=t.prefix+"/openbf42/night.lights";
     if(assets.contains(lightProfile))night=bf::NightLighting::load(assets.text(lightProfile));
@@ -4244,14 +4254,14 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
             if(onFoot)shown=viewPose([self steppedFootCamera]);else footView.reset();
             const bool inVehicle=[self smoothsVehicleView];const auto ticks=jeepWorld?jeepWorld->frames():0;bf::ViewPose shownVehicle,shownSeat;
             if(inVehicle){
-                const auto seat=[self vehicleSeat];if(seat!=vehicleViewSeat){vehicleView.reset();seatView.reset();vehicleViewSeat=seat;} // also between steps
-                shownVehicle=viewPose([self steppedVehicleRoot]);shownSeat=viewPose(jeepWorld->playerCamera(*physicsPreview));
-            }else{vehicleView.reset();seatView.reset();vehicleViewSeat=-1;}
+                const auto seat=[self vehicleSeat];if(seat!=vehicleViewSeat){vehicleView.reset();seatView.reset();[self resetVehicleParts];vehicleViewSeat=seat;} // also between steps
+                [self recordShownVehicle:shownVehicle seat:shownSeat];
+            }else{vehicleView.reset();seatView.reset();[self resetVehicleParts];vehicleViewSeat=-1;}
 #endif
             if(jeepWorld)jeepWorld->update(dt,*physicsPreview,[&](bool driving){
 #if TARGET_OS_IPHONE
                 if(onFoot&&[self smoothsFootView])shown=viewPose([self steppedFootCamera]); // a slow frame can run several steps
-                if(inVehicle&&[self smoothsVehicleView]){shownVehicle=viewPose([self steppedVehicleRoot]);shownSeat=viewPose(jeepWorld->playerCamera(*physicsPreview));}
+                if(inVehicle&&[self smoothsVehicleView])[self recordShownVehicle:shownVehicle seat:shownSeat];
 #endif
                 if(!focused)return bf::JeepLiveInput{};
                 if(!ingameChat.active())[self sampleRadioInput];
@@ -4312,9 +4322,10 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
             }
             if(inVehicle&&jeepWorld->frames()!=ticks){ // a new seat or view starts unsmoothed
                 if([self smoothsVehicleView]&&[self vehicleSeat]==vehicleViewSeat){
-                    vehicleView.step(shownVehicle,viewPose([self steppedVehicleRoot]));
-                    if(jeepWorld->firstPersonVehicleCamera())seatView.step(shownSeat,viewPose(jeepWorld->playerCamera(*physicsPreview)));else seatView.reset();
-                }else{vehicleView.reset();seatView.reset();}
+                    const auto root=viewPose([self steppedVehicleRoot]);vehicleView.step(shownVehicle,root);
+                    if(jeepWorld->firstPersonVehicleCamera())seatView.step(shownSeat,bf::poseRelativeTo(viewPose(jeepWorld->playerCamera(*physicsPreview)),root));else seatView.reset();
+                    [self stepVehicleParts:root];
+                }else{vehicleView.reset();seatView.reset();[self resetVehicleParts];}
             }
 #endif
         }
@@ -4572,12 +4583,57 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     for(int c=0;c<3;++c)root.columns[c].xyz=simd_normalize(root.columns[c].xyz);
     return root;
 }
+// Parts keep their scale apart from the blend, which works on rotations alone.
+static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
+    for(int c=0;c<3;++c){scale[c]=simd_length(m.columns[c].xyz);if(scale[c]>1e-6f)m.columns[c].xyz/=scale[c];}
+    return viewPose(m);
+}
+- (void)resetVehicleParts { partViews.clear();shownParts.clear();partModel=-1;outsideView.reset(); }
+// What each part, the first-person view and an outside view show now, before a step moves them.
+- (void)recordShownVehicle:(bf::ViewPose&)vehicle seat:(bf::ViewPose&)seat {
+    const auto rootPose=viewPose([self steppedVehicleRoot]);vehicle=rootPose;
+    const auto camera=viewPose(jeepWorld->playerCamera(*physicsPreview));
+    seat=bf::poseRelativeTo(camera,rootPose);
+    shownOutside=camera;const float3 target=jeepWorld->cameraObjectWorld().columns[3].xyz;
+    for(int i=0;i<3;++i)shownOutside.position[i]-=target[i];
+    const auto model=*jeepWorld->drivenModel();const size_t count=jeepWorld->dynamics(model).graph.nodes.size();
+    shownParts.resize(count);float3 scale;
+    for(size_t node=0;node<count;++node)shownParts[node]=bf::poseRelativeTo(unscaledPose(jeepWorld->modelWorld(model,node),scale),rootPose);
+}
+- (void)stepVehicleParts:(const bf::ViewPose&)root {
+    const auto model=*jeepWorld->drivenModel();const size_t count=jeepWorld->dynamics(model).graph.nodes.size();
+    if(jeepWorld->firstPersonVehicleCamera()||jeepWorld->vehicleCameraMode()==bf::VehicleCameraMode::Flyby)outsideView.reset();
+    else{
+        auto camera=viewPose(jeepWorld->playerCamera(*physicsPreview));const float3 target=jeepWorld->cameraObjectWorld().columns[3].xyz;
+        for(int i=0;i<3;++i)camera.position[i]-=target[i];
+        outsideView.step(shownOutside,camera);
+    }
+    // A new vehicle, or poses recorded for another one, start unsmoothed.
+    if(partModel!=int64_t(model)||partViews.size()!=count||shownParts.size()!=count){
+        partViews.assign(count,bf::ViewSmoother(bf::ViewSmoother::vehicleReach));partModel=int64_t(model);
+        if(shownParts.size()!=count)return;
+    }
+    float3 scale;
+    for(size_t node=0;node<count;++node)
+        partViews[node].step(shownParts[node],bf::poseRelativeTo(unscaledPose(jeepWorld->modelWorld(model,node),scale),root));
+}
+// Where a part of a vehicle is drawn: blended between steps for the player's own vehicle.
+- (bf::M4)partWorld:(size_t)model node:(size_t)node {
+    auto world=jeepWorld->modelWorld(model,node);
+    if(!partsSmoothed||partModel!=int64_t(model)||node>=partViews.size())return world;
+    float3 scale;const auto root=viewPose([self steppedVehicleRoot]);
+    auto shown=viewMatrix4(bf::poseOn(partViews[node].apply(bf::poseRelativeTo(unscaledPose(world,scale),root),jeepWorld->stepPart()),root));
+    for(int c=0;c<3;++c)shown.columns[c].xyz*=scale[c];
+    return shown;
+}
 - (BOOL)smoothsFootView { return physicsPreview&&jeepWorld&&!remoteWorld&&!infantryEncounter&&!jeepWorld->driving()&&jeepWorld->playerState().alive&&!physicsPreview->dead(); }
 // The camera of the last simulation step, plus the mouse movement waiting for the next one.
 - (bf::M4)steppedFootCamera {
     return physicsPreview->cameraWorldAfterMouse(bf::soldierMouseAxis(pendingControls.mouseX,1.f/30,mouseSettings.sensitivity,false),
         bf::soldierMouseAxis(pendingControls.mouseY,1.f/30,mouseSettings.sensitivity,mouseSettings.invert));
 }
+#else
+- (bf::M4)partWorld:(size_t)model node:(size_t)node { return jeepWorld->modelWorld(model,node); } // the Mac draws each step as it is
 #endif
 - (void)encodeWorld:(id<MTLRenderCommandEncoder>)enc width:(float)width height:(float)height hud:(BOOL)hud {
     [enc setFragmentSamplerState:worldSampler atIndex:0];
@@ -4596,18 +4652,27 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
             const auto stepped=physicsPreview->cameraWorld();camera=viewMatrix4(footView.apply(viewPose([self steppedFootCamera]),jeepWorld->stepPart()));
             handsToView=bf::originalMatrixMultiply(bf::originalRigidInverse(stepped),camera); // the hands and weapon follow the view
         }
+        partsSmoothed=false;
         if([self smoothsVehicleView]&&!snapshotCamera){
-            const auto root=[self steppedVehicleRoot];
-            vehicleToView=bf::originalMatrixMultiply(bf::originalRigidInverse(root),viewMatrix4(vehicleView.apply(viewPose(root),jeepWorld->stepPart())));
-            if(jeepWorld->firstPersonVehicleCamera()){ // the view can turn against the hull: it has its own smoothing
-                const auto shown=viewMatrix4(seatView.apply(viewPose(camera),jeepWorld->stepPart()));
+            const auto root=[self steppedVehicleRoot];const auto rootPose=viewPose(root);const float part=jeepWorld->stepPart();
+            const auto shownRoot=vehicleView.apply(rootPose,part);
+            vehicleToView=bf::originalMatrixMultiply(bf::originalRigidInverse(root),viewMatrix4(shownRoot));
+            partsSmoothed=partModel==int64_t(*jeepWorld->drivenModel())&&!partViews.empty();
+            if(jeepWorld->firstPersonVehicleCamera()){ // the view turns on the hull: blended there, then placed on the drawn hull
+                const auto shown=viewMatrix4(bf::poseOn(seatView.apply(bf::poseRelativeTo(viewPose(camera),rootPose),part),shownRoot));
                 handsToView=bf::originalMatrixMultiply(bf::originalRigidInverse(camera),shown);camera=shown;seatSmoothed=true;
             }else if(const auto mode=jeepWorld->vehicleCameraMode();mode!=bf::VehicleCameraMode::Target){
                 // Outside views follow the vehicle as drawn but stay level: they don't share its turns, rolls and pitches.
                 // Chase, front and trace views travel with it; the flyby camera stands and only aims.
                 const float3 target=jeepWorld->cameraObjectWorld().columns[3].xyz;
                 const float3 shown=(vehicleToView*float4{target.x,target.y,target.z,1}).xyz;
-                camera=viewMatrix4(bf::aimAtShown(viewPose(camera),{target.x,target.y,target.z},{shown.x,shown.y,shown.z},mode!=bf::VehicleCameraMode::Flyby));
+                auto pose=viewPose(camera);
+                if(mode!=bf::VehicleCameraMode::Flyby){ // the swing around the vehicle (looking around) is spread over the step
+                    for(int i=0;i<3;++i)pose.position[i]-=target[i];
+                    pose=outsideView.apply(pose,part);
+                    for(int i=0;i<3;++i)pose.position[i]+=target[i];
+                }
+                camera=viewMatrix4(bf::aimAtShown(pose,{target.x,target.y,target.z},{shown.x,shown.y,shown.z},mode!=bf::VehicleCameraMode::Flyby));
                 if(mode==bf::VehicleCameraMode::Chase||mode==bf::VehicleCameraMode::Front) // the original keeps them 1 m above the ground
                     camera.columns[3].y=std::max(camera.columns[3].y,1.f+terrain.facetedCollisionSurfaceAt(camera.columns[3].x,camera.columns[3].z).height);
             }
@@ -4993,7 +5058,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     auto drawVehicle=[&](const std::string& mesh,float3 scale,float4x4 world,uint8_t alpha,const std::vector<DrawBatch>* instanceBatches=nullptr,float fov=-1,bool cockpit=false,bool cabinShell=false) {
         if(mesh.empty()||alpha==0)return;
         if(!instanceBatches&&!vehicleBatches.count(mesh))throw std::runtime_error("Missing native mesh batches: "+mesh);
-        if(moveWith)world=bf::originalMatrixMultiply(world,cockpit&&seatSmoothed?handsToView:*moveWith);
+        if(moveWith)world=bf::originalMatrixMultiply(world,cockpit&&seatSmoothed&&!partsSmoothed?handsToView:*moveWith);
         world.columns[3].xyz+=float3{-extent/2,0,-extent/2};
         for(unsigned axis=0;axis<3;++axis)world.columns[axis].xyz*=scale[axis];
         const auto selectedProjection=fov!=-1?bf::metalReversedProjectionMatrix(width/height,fov,.05f,gameplay?fog.viewDistance:30000.f):projection;
@@ -5227,11 +5292,11 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
             const bool useCockpit=occupied&&(inside||node.seatedUntilExit);
             if(occupied&&modelIndex.hasSeatedAncestor(ni,inside))hidden=true;
             if(hidden)continue;
-            auto world=jeepWorld?jeepWorld->modelWorld(vi,ni):bf::originalMatrixMultiply(node.model,vehicle.world);
+            auto world=jeepWorld?[self partWorld:vi node:ni]:bf::originalMatrixMultiply(node.model,vehicle.world);
             auto mesh=node.mesh;auto scale=node.meshScale;
             if(useCockpit&&(node.seatedAlternative||!node.seatedMesh.empty())) {
                 mesh=node.seatedMesh;scale=node.seatedScale;
-                world=bf::originalMatrixMultiply(node.seatedRelative,jeepWorld->modelWorld(vi,size_t(node.parent)));
+                world=bf::originalMatrixMultiply(node.seatedRelative,[self partWorld:vi node:size_t(node.parent)]);
             }
             if(mesh.empty())continue; // The authored selected child may have no geometry.
             const std::vector<DrawBatch>* instanceBatches=nullptr;
@@ -5267,7 +5332,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
             if(jeepWorld)for(const auto& alternate:vehicle.destroyedRender)if(jeepWorld->modelDestroyed(vi,alternate.armorNode))
                 if(modelIndex.contains(alternate.lodNode,visual.lodNode))hidden=true;
             if(hidden)continue;
-            const auto root=jeepWorld?jeepWorld->modelWorld(vi,visual.lodNode):bf::originalMatrixMultiply(vehicle.nodes[visual.lodNode].model,vehicle.world);
+            const auto root=jeepWorld?[self partWorld:vi node:visual.lodNode]:bf::originalMatrixMultiply(vehicle.nodes[visual.lodNode].model,vehicle.world);
             bf::ObjectNode projected;projected.world=root;projected.flags=bf::ObjectNode::rootFlag|bf::ObjectNode::boundsDirty;
             auto* object=&projected;bf::CollisionTraversalContext projectedContext;
             const bf::CollisionTraversalContext* context=&projectedContext;
@@ -5300,7 +5365,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
             if(hidden)continue;
             const auto* state=jeepWorld?&jeepWorld->dynamics(vi).engineVisuals.engines.at(ei):nullptr;
             auto selected=state?state->selected:0;
-            auto root=jeepWorld?jeepWorld->modelWorld(vi,definition.lodNode):bf::originalMatrixMultiply(vehicle.nodes[definition.lodNode].model,vehicle.world);
+            auto root=jeepWorld?[self partWorld:vi node:definition.lodNode]:bf::originalMatrixMultiply(vehicle.nodes[definition.lodNode].model,vehicle.world);
             auto alpha=jeepWorld?jeepWorld->modelOpacity(vi,definition.engineNode):255;
             std::vector<float4x4> poses;
             for(const auto& node:definition.levels.at(selected)) {
@@ -5317,7 +5382,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         if(jeepWorld)for(const auto& alternate:vehicle.destroyedRender)if(jeepWorld->modelDestroyed(vi,alternate.armorNode)) {
             std::vector<float4x4> poses;
             for(const auto& node:alternate.nodes) {
-                auto parent=node.parent<0?jeepWorld->modelWorld(vi,alternate.lodNode):poses.at(size_t(node.parent));
+                auto parent=node.parent<0?[self partWorld:vi node:alternate.lodNode]:poses.at(size_t(node.parent));
                 poses.push_back(bf::originalMatrixMultiply(node.relative,parent));
                 if(node.initiallyVisible())drawVehicle(node.mesh,node.meshScale,poses.back(),jeepWorld->modelOpacity(vi,alternate.armorNode));
             }
