@@ -28,6 +28,8 @@ void openbf42ApplyTextureSet();
     UISegmentedControl* shadows;
     UISegmentedControl* water;
     UISegmentedControl* clouds;
+    UISegmentedControl* cloudSky;
+    UISegmentedControl* cloudMaps;
     UISegmentedControl* mode;           // Automatic or Custom graphics
     UISegmentedControl* textureSet;     // Original or HD, outside Automatic
     UISegmentedControl* textureSize;    // 1K, 2K or Full, part of Automatic
@@ -74,6 +76,8 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
     [NSUserDefaults.standardUserDefaults setInteger:control.selectedSegmentIndex forKey:control.accessibilityIdentifier];
     if(control==textureSet){openbf42ApplyTextureSet();return;} // content, not speed: Automatic stays
     if(control==gyro){[self refreshGyroChoices];return;}
+    if(control==cloudSky||control==cloudMaps)return; // the look, not speed: Automatic stays
+    if(control==clouds)[self refreshCloudChoices];
     if(control==metalHud){openbf42ApplyMetalHud();return;}
     if(control==graphics||control==resolutions||control==rates||control==shadows||control==water||control==clouds||control==textureSize){
         openbf42UseAutomaticGraphics(false);mode.selectedSegmentIndex=1;
@@ -86,8 +90,10 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
     if(rates)rates.selectedSegmentIndex=[defaults integerForKey:rates.accessibilityIdentifier];
     textureSize.selectedSegmentIndex=[defaults integerForKey:textureSize.accessibilityIdentifier];
     mode.selectedSegmentIndex=openbf42AutomaticGraphics()?0:1;
-    [self refreshTextureChoices];
+    [self refreshTextureChoices];[self refreshCloudChoices];
 }
+// The sky and the maps the volumetric clouds come to only matter with Volumetric.
+- (void)refreshCloudChoices { cloudSky.enabled=cloudMaps.enabled=clouds.selectedSegmentIndex==1; }
 // A sensor nothing connected has is greyed out, and so are speed and timing while gyro is off.
 - (void)refreshGyroChoices {
     BOOL controllerSensor=NO;for(GCController* controller in GCController.controllers)if(controller.motion)controllerSensor=YES;
@@ -136,6 +142,8 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
     shadows=[self choice:@[@"Off",@"On"] key:@"iosShadows" fallback:1];
     water=[self choice:@[@"Original",@"Enhanced"] key:@"iosWater" fallback:0];
     clouds=[self choice:@[@"Original",@"Volumetric"] key:@"iosClouds" fallback:0];
+    cloudSky=[self choice:@[@"Painted",@"Clean"] key:@"iosCloudSky" fallback:0];
+    cloudMaps=[self choice:@[@"Cloud maps",@"Every map"] key:@"iosCloudMaps" fallback:0];
     textureSet=[self choice:@[@"Original",@"HD"] key:@"iosTextureSet" fallback:0];
     textureSize=[self choice:@[@"1K",@"2K",@"Full"] key:@"iosTextureSize" fallback:openbf42LargestTextureSize()];
     stats=[self choice:@[@"Hide",@"Show"] key:@"iosStats" fallback:0];
@@ -160,9 +168,11 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
     [settings addObject:[self setting:@"Shadows" control:shadows]];
     [settings addObject:[self setting:@"Water (from the next map)" control:water]];
     [settings addObject:[self setting:@"Clouds (from the next map)" control:clouds]];
+    [settings addObject:[self setting:@"Volumetric sky" control:cloudSky]];
+    [settings addObject:[self setting:@"Volumetric clouds on" control:cloudMaps]];
     [settings addObject:[self setting:@"Textures (from the next map)" control:textureSet]];
     [settings addObject:[self setting:@"Texture size (from the next map)" control:textureSize]];
-    [self refreshTextureChoices];
+    [self refreshTextureChoices];[self refreshCloudChoices];
     [settings addObjectsFromArray:@[
         [self setting:@"Rumble" control:rumble],
         [self setting:@"Gyro aiming" control:gyro],[self setting:@"Gyro speed" control:gyroSpeed],[self setting:@"Gyro" control:gyroWhen],

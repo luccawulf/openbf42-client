@@ -90,6 +90,8 @@ void openbf42SetLight(bool lightmaps,bool shadows){
 }
 bool openbf42EnhancedWater(){return savedChoice(@"iosWater",0,2)==1;}
 bool openbf42VolumetricClouds(){return savedChoice(@"iosClouds",0,2)==1;}
+bool openbf42CleanCloudSky(){return savedChoice(@"iosCloudSky",0,2)==1;}
+bool openbf42CloudsOnEveryMap(){return savedChoice(@"iosCloudMaps",0,2)==1;}
 void openbf42SetGraphicsQuality(int quality){[NSUserDefaults.standardUserDefaults setInteger:quality-1 forKey:@"iosGraphicsQuality"];markCustomGraphics();}
 
 // Automatic: the device's own settings, written over the saved ones at every launch, so an
