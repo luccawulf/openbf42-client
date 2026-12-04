@@ -86,6 +86,29 @@ static void aCameraRightAboveTheVehicleKeepsItsAim(){ // straight down has no le
     const auto camera=lookingAt({0,2,-10},{0,0,0});const auto aimed=aimAtShown(camera,{0,0,0},{0,-50,-10},false);
     for(int i=0;i<9;++i)CHECK(near(aimed.rotation[i],camera.rotation[i]));
 }
+// The player's vehicle parts: docs/superpowers/specs/2026-12-04-ios-rumble-gyro-design.md
+static ViewPose turnedAt(std::array<float,3> position,float yaw){auto p=at(0,yaw);p.position=position;return p;}
+static void aPoseRelativeToItselfIsIdentity(){
+    const auto root=turnedAt({3,1,-2},.7f);const auto r=poseRelativeTo(root,root);
+    for(int i=0;i<3;++i)CHECK(near(r.position[i],0));
+    const std::array<float,9> identity{1,0,0,0,1,0,0,0,1};for(int i=0;i<9;++i)CHECK(near(r.rotation[i],identity[i]));
+}
+static void relativeThenOnGivesTheSamePose(){
+    const auto root=turnedAt({3,1,-2},.7f);auto part=turnedAt({0,0,0},.7f+.52f); // 30 degrees more than the root
+    for(int i=0;i<3;++i)part.position[i]=root.position[i]+2*root.rotation[6+i]; // 2 m ahead of it
+    const auto relative=poseRelativeTo(part,root);
+    CHECK(near(relative.position[0],0));CHECK(near(relative.position[1],0));CHECK(near(relative.position[2],2));CHECK(near(yawOf(relative),.52f));
+    const auto back=poseOn(relative,root);
+    for(int i=0;i<3;++i)CHECK(near(back.position[i],part.position[i]));
+    for(int i=0;i<9;++i)CHECK(near(back.rotation[i],part.rotation[i]));
+}
+static void aTurretTurningOnAMovingHullBlendsByItsOwnTurn(){ // the hull moves 1 m while the turret turns 20 degrees
+    const auto hull0=turnedAt({0,0,0},0),hull1=turnedAt({1,0,0},0);
+    const auto turret0=turnedAt({0,1,0},0),turret1=turnedAt({1,1,0},.35f);
+    ViewSmoother part(ViewSmoother::vehicleReach);part.step(poseRelativeTo(turret0,hull0),poseRelativeTo(turret1,hull1));
+    const auto half=part.apply(poseRelativeTo(turret1,hull1),.5f);
+    CHECK(near(yawOf(half),.175f));CHECK(near(half.position[0],0));CHECK(near(half.position[1],1));
+}
 int main(){
 #define RUN(test) current=#test;test()
     RUN(withoutAStepThePoseIsUnchanged);
@@ -102,5 +125,8 @@ int main(){
     RUN(aStandingCameraOnlyAims);
     RUN(aStandingCameraStaysLevelWhileTheVehicleClimbs);
     RUN(aCameraRightAboveTheVehicleKeepsItsAim);
-    std::cout<<"14 view tests passed"<<std::endl;
+    RUN(aPoseRelativeToItselfIsIdentity);
+    RUN(relativeThenOnGivesTheSamePose);
+    RUN(aTurretTurningOnAMovingHullBlendsByItsOwnTurn);
+    std::cout<<"17 view tests passed"<<std::endl;
 }
