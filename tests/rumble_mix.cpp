@@ -62,6 +62,10 @@ static void menusAndDeathSilenceEverything(){
     f.playing=false;f.soldierHealth=.2f;++f.shots;const auto m=mix.update(f,frame);CHECK(m.grips==0);CHECK(m.trigger==0);
     f.playing=true;f.engine=0;const auto back=mix.update(f,frame);CHECK(back.grips==0);CHECK(back.trigger==0); // nothing saved up
 }
+static void aFreshMixNeverRumblesForWhatCameBefore(){ // the app starts a fresh mix when it comes back to the game
+    RumbleMix mix;auto f=playing();f.shots=40;f.shotKick=5;f.soldierHealth=.3f;
+    const auto m=mix.update(f,frame);CHECK(m.grips==0);CHECK(m.trigger==0);
+}
 static void motorsNeverExceedOne(){
     RumbleMix mix;auto f=playing();f.vehicleHealth=1;mix.update(f,frame);
     f.engine=1;f.soldierHealth=.1f;f.vehicleHealth=0;f.explosionDistances={1,2};f.explosionRadii={30,30};++f.shots;f.shotKick=40;
@@ -77,6 +81,7 @@ int main(){
     RUN(explosionsFadeWithDistanceAndStopAt60m);
     RUN(engineRumbleFollowsSpeedAndStaysLight);
     RUN(menusAndDeathSilenceEverything);
+    RUN(aFreshMixNeverRumblesForWhatCameBefore);
     RUN(motorsNeverExceedOne);
     std::cout<<"rumble mix tests passed"<<std::endl;
 }

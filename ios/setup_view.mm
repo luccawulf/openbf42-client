@@ -26,6 +26,7 @@ void openbf42ApplyTextureSet();
     UISegmentedControl* mode;           // Automatic or Custom graphics
     UISegmentedControl* textureSet;     // Original or HD, outside Automatic
     UISegmentedControl* textureSize;    // 1K, 2K or Full, part of Automatic
+    UISegmentedControl* rumble;         // Off or On, outside Automatic
 }
 static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alpha:1];}
 
@@ -118,6 +119,7 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
     textureSet=[self choice:@[@"Original",@"HD"] key:@"iosTextureSet" fallback:0];
     textureSize=[self choice:@[@"1K",@"2K",@"Full"] key:@"iosTextureSize" fallback:openbf42LargestTextureSize()];
     stats=[self choice:@[@"Hide",@"Show"] key:@"iosStats" fallback:0];
+    rumble=[self choice:@[@"Off",@"On"] key:@"iosRumble" fallback:1];
     NSString* version=[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"]?:@"";
     NSString* client=[NSBundle.mainBundle objectForInfoDictionaryKey:@"OpenBF42ClientBuild"]?:@"";
     UIStackView* left=[self columnWith:@[
@@ -136,6 +138,7 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
     [settings addObject:[self setting:@"Texture size (from the next map)" control:textureSize]];
     [self refreshTextureChoices];
     [settings addObjectsFromArray:@[
+        [self setting:@"Rumble" control:rumble],
         [self setting:@"Controller look speed" control:speeds],[self setting:@"Controller look up and down" control:inversion],
         [self setting:@"Performance numbers" control:stats],devicesLabel,
         [self labelWithText:[NSString stringWithFormat:@"Version %@, from OpenBF42 Client build %@. Unofficial fan project, not affiliated with EA. Uses your own game files.",version,client]
