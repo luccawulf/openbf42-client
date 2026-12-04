@@ -8,6 +8,8 @@
 #import "setup_view.h"
 #include "frame_share.hpp"
 #include "game_import.hpp"
+#include "rumble_mix.hpp"
+#import "haptics.h"
 #include "texture_archives.hpp"
 #include "held_sources.hpp"
 #include "play_input.hpp"
@@ -297,6 +299,7 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
     bf::ios::TapKeeper taps;
     bf::ios::TapOrHold menuButton;
     bf::ios::KeyRepeat repeats;
+    bf::ios::RumbleMix rumbleMix;OpenBF42Rumble* rumble; // docs/superpowers/specs/2026-12-04-ios-rumble-gyro-design.md
     bool modal;
     NSUInteger modifiers;
     CFTimeInterval lastTick,lastPoll,windowStart;
@@ -797,6 +800,18 @@ static NSUInteger modifierFor(unsigned short code){
     for(const auto code:before)if(!wanted.count(code))[self hold:code source:1 down:NO];
     for(const auto code:wanted)if(!before.count(code))[self hold:code source:1 down:YES];
 }
+// Rumble follows what the player feels in the game: silent in menus, when off, and away from the game.
+- (void)pollRumble:(double)dt {
+    if(!rumble)rumble=[OpenBF42Rumble new];
+    Renderer* world=gameView.renderer;
+    if(!world||savedChoice(@"iosRumble",1,2)==0){ // a fresh mix later: what happened meanwhile never rumbles
+        rumbleMix=bf::ios::RumbleMix{};[rumble setGrips:0 trigger:0];return;
+    }
+    auto feedback=[world playerFeedback];
+    if([gameView wantsPointer]||[gameView wantsText])feedback.playing=false; // a menu or the chat is over the game
+    const auto motors=rumbleMix.update(feedback,dt);
+    [rumble setGrips:motors.grips trigger:motors.trigger];
+}
 - (void)releaseController {
     if(padFire){padFire=false;[self button:0 source:1 down:NO];}
     if(padAltFire){padAltFire=false;[self button:1 source:1 down:NO];}
@@ -824,7 +839,7 @@ static NSUInteger modifierFor(unsigned short code){
     if(!link||[self updateModal])return;
     const CFTimeInterval now=CACurrentMediaTime();const double dt=std::min(.1,now-lastPoll);lastPoll=now;
     __weak GameViewController* weakSelf=self;
-    pending.push_back([weakSelf,dt]{[weakSelf finishTaps];[weakSelf repeatHeldKey];[weakSelf pollMouse];[weakSelf pollController:dt];[weakSelf updateScreenKeyboard];});
+    pending.push_back([weakSelf,dt]{[weakSelf finishTaps];[weakSelf repeatHeldKey];[weakSelf pollMouse];[weakSelf pollController:dt];[weakSelf pollRumble:dt];[weakSelf updateScreenKeyboard];});
 }
 // Handlers can start a map load, whose progress callback drains input again.
 - (void)drainInput {
