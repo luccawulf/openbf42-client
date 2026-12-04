@@ -124,6 +124,20 @@ inline float cloudMultipleScatter(float depth){return exp(-depth*.08f);}
 // The cloud's colour, softly held below white: up to .6 it is left alone, above that it rolls off
 // towards 1, so the sunlit tops keep their shading instead of clipping to flat white.
 inline float cloudShoulder(float x){return x<=.6f?x:.6f+.4f*(1.f-exp(-(x-.6f)/.4f));}
+// The composite's distance for a cloud that starts `along` metres along the ray: never nearer than
+// the room kept clear around the camera (cloudClearAround), and 0 (no depth) where there is no cloud.
+inline float cloudCompositeAlong(float along,float clearAround){return along>0.f?cloudMax(along,clearAround):0.f;}
+// Where in last frame's picture (0 to 1 across, 0 at the top) the last camera saw a point `v` away
+// from it, its axes times the projection's scale; below 0 when the point was behind it.
+inline float2 cloudPreviousScreen(float3 v,float3 right,float3 up,float3 forward){
+    float z=v.x*forward.x+v.y*forward.y+v.z*forward.z;
+    if(z<=1e-3f)return cloudVec2(-1.f,-1.f);
+    float x=(v.x*right.x+v.y*right.y+v.z*right.z)/z,y=(v.x*up.x+v.y*up.y+v.z*up.z)/z;
+    return cloudVec2(x*.5f+.5f,.5f-y*.5f);
+}
+// Where in its first step a pixel's march starts this frame: a fixed random offset for the pixel,
+// moved on by the golden ratio each frame, so a few frames cover the step evenly.
+inline float cloudJitter(float x,float y,float frame){return cloudFract(cloudHash(x,y,0.f,4096.f)+frame*.618034f);}
 // Far clouds fade out towards the horizon instead of ending in a hard line.
 inline float cloudHorizonFade(float distance,float start,float end){return cloudSaturate((end-distance)/cloudMax(end-start,1.f));}
 )

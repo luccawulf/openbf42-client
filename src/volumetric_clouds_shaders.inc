@@ -8,9 +8,11 @@ R"METAL(
 // time; prevRight/prevUp: last frame's axes times the projection's scale, prevForward.w the weight
 // of this frame's sample (1 after a reset); sun.w extinction; sunColour.w the frame number;
 // slab (bottom, top, fade start, fade end); coverage (tile, drift x, drift z, clear share);
-// noise (puff period, wisp period, clear period, thickness); extra (fill, fill period, 0, 0);
-// depthTerms: the projection's columns 2 and 3, z and w (c2z, c2w, c3z, c3w).
-struct CloudMarchFrame {float4 right,up,forward,eye,prevRight,prevUp,prevForward,sun,sunColour,ambient,slab,coverage,noise,extra,depthTerms;};
+// noise (puff period, wisp period, clear period, thickness); extra (fill, fill period, how far
+// inside a cloud the camera is from 0 to 1, the room kept clear around the camera);
+// depthTerms: the projection's columns 2 and 3, z and w (c2z, c2w, c3z, c3w); prevEye: where last
+// frame's camera was.
+struct CloudMarchFrame {float4 right,up,forward,eye,prevRight,prevUp,prevForward,sun,sunColour,ambient,slab,coverage,noise,extra,depthTerms,prevEye;};
 // The march writes the clouds' light and transmittance, and how far along the ray they start.
 struct CloudMarchOut {float4 light [[color(0)]];float distance [[color(1)]];};
 struct CloudScreenOut {float4 position [[position]];float3 ray;float2 uv;};
@@ -41,7 +43,7 @@ fragment CloudMarchOut cloudMarchFragment(CloudScreenOut in [[stage_in]],constan
     float3 light=float3(0);float transmittance=1,firstHit=0,surface=0; // where the cloud starts: its first sample, and where it turns solid
     if(span.y>span.x){
         const int steps=max(int(f.forward.w),1);const float spanLength=span.y-span.x;
-        const float jitter=cloudHash(in.position.x,in.position.y,f.sunColour.w,4096.0);
+        const float jitter=cloudJitter(in.position.x,in.position.y,f.sunColour.w);
         const float phase=cloudPhase(dot(ray,f.sun.xyz)),ext=f.sun.w,lightStep=f.noise.w/10.0;
         for(int i=0;i<steps&&transmittance>.02;++i){
             const float u=(float(i)+jitter)/float(steps); // inside: closer steps by the eye, and the far ones fade
@@ -68,15 +70,13 @@ fragment CloudMarchOut cloudMarchFragment(CloudScreenOut in [[stage_in]],constan
         light*=fade;transmittance=1-(1-transmittance)*fade;
     }
     CloudMarchOut out={float4(light,transmittance),surface>0?surface:firstHit};
-    if(f.prevForward.w<1){ // build on where this ray pointed last frame, while that was on screen
-        const float z=dot(ray,f.prevForward.xyz);
-        if(z>1e-3){
-            const float2 ndc=float2(dot(ray,f.prevRight.xyz),dot(ray,f.prevUp.xyz))/z,uv=float2(ndc.x*.5+.5,.5-ndc.y*.5);
-            if(all(uv>=0)&&all(uv<=1)){
-                out.light=mix(history.sample(cloudClamp,uv),out.light,f.prevForward.w);
-                const float before=historyDistance.sample(cloudClamp,uv).r; // no distance on either side: keep the other
-                out.distance=before>0&&out.distance>0?mix(before,out.distance,f.prevForward.w):max(before,out.distance);
-            }
+    if(f.prevForward.w<1){ // build on where the last camera saw this ray's cloud (a ray with none: as if endlessly far)
+        const float3 v=out.distance>0?eye+ray*out.distance-f.prevEye.xyz:ray;
+        const float2 uv=cloudPreviousScreen(v,f.prevRight.xyz,f.prevUp.xyz,f.prevForward.xyz);
+        if(all(uv>=0)&&all(uv<=1)){
+            out.light=mix(history.sample(cloudClamp,uv),out.light,f.prevForward.w);
+            const float before=historyDistance.sample(cloudClamp,uv).r; // no distance on either side: keep the other
+            out.distance=before>0&&out.distance>0?mix(before,out.distance,f.prevForward.w):max(before,out.distance);
         }
     }
     return out;
@@ -95,13 +95,16 @@ fragment float4 cleanSkyFragment(CloudOut in [[stage_in]],constant CleanSkyFrame
 // rgb is the cloud's light and a how much of what is behind still shows: blended as src + dst x src.a.
 // Drawn after the solid world and the water with the depth test: the cloud gets the depth of where
 // it starts, so the ground, buildings and vehicles in front of a cloud hide it and the ones behind
-// it don't. Clouds past the game's far plane stay just in front of the empty sky.
+// it don't. Clouds past the game's far plane stay just in front of the empty sky. Nothing in the
+// room around the camera is covered (the cockpit, the player's own plane), and inside a cloud its
+// fog covers everything past that room, so the march fades out there.
 struct CloudCompositeOut {float4 colour [[color(0)]];float depth [[depth(any)]];};
 fragment CloudCompositeOut cloudCompositeFragment(CloudScreenOut in [[stage_in]],constant CloudMarchFrame& f [[buffer(20)]],
                                                   texture2d<float> clouds [[texture(20)]],texture2d<float> distances [[texture(21)]]) {
-    const float4 c=clouds.sample(cloudClamp,in.uv);if(c.a>.999)discard_fragment();
-    const float along=distances.sample(cloudClamp,in.uv).r,viewZ=along/max(length(in.ray),1e-4);
+    const float4 c=clouds.sample(cloudClamp,in.uv);const float outside=1-f.extra.z;
+    const float4 seen=float4(c.rgb*outside,1-(1-c.a)*outside);if(seen.a>.999)discard_fragment();
+    const float along=cloudCompositeAlong(distances.sample(cloudClamp,in.uv).r,f.extra.w),viewZ=along/max(length(in.ray),1e-4);
     const float depth=along>0?cloudDepth(viewZ,f.depthTerms.x,f.depthTerms.y,f.depthTerms.z,f.depthTerms.w):0;
-    return {c,clamp(depth,1e-9,1.0)};
+    return {seen,clamp(depth,1e-9,1.0)};
 }
 )METAL"

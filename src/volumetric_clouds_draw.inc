@@ -150,21 +150,26 @@
     simd::float3 sun=standardMeshLighting.sunDirection;sun=simd_length(sun)>1e-4f?simd_normalize(sun):simd::float3{0,1,0};
     if(sun.y<0)sun=-sun; // lit from where the sun is drawn
     const simd::float3 ambient=[self cloudAmbient],sunColour=[self cloudSunColour];
-    simd::float4 frame[15];
+    simd::float4 frame[16];
     frame[0]=camera.columns[0]/proj.columns[0].x;frame[1]=camera.columns[1]/proj.columns[1].y;
     frame[2]=camera.columns[2];frame[2].w=float(size.steps);
     frame[3]={eye.x,eye.y,eye.z,surfaceState.x};
     frame[4]=cloudPrevBasis[0];frame[5]=cloudPrevBasis[1];frame[6]=cloudPrevBasis[2];
-    const float toLayer=inside?0.f:std::min(std::fabs(eye.y-cloudField.top()),std::fabs(eye.y-cloudField.bottom()));
-    frame[6].w=!cloudHistoryValid?1.f:bf::cloudHistoryWeight(inside?.5f:.15f,simd_distance(eye,cloudPrevEye),toLayer); // all of it after a reset; more inside or passing near
-    cloudPrevEye=eye;
+    using Look=bf::VolumetricCloudLook;
+    frame[6].w=!cloudHistoryValid?1.f:inside?Look::historyShareInside:Look::historyShare; // all of it after a reset
+    frame[15]={cloudPrevEye.x,cloudPrevEye.y,cloudPrevEye.z,0};cloudPrevEye=eye;
+    float ownFarSide=0; // the player's vehicle, from its cockpit or from behind: the clouds stay behind all of it
+    if(jeepWorld&&jeepWorld->driving())if(const auto model=jeepWorld->drivenModel()){
+        auto& graph=jeepWorld->dynamics(*model).graph;auto& root=graph.nodes.front()->object;
+        ownFarSide=simd_distance(eye,root.worldPosition())+root.boundingRadius(graph.context);
+    }
     frame[7]={sun.x,sun.y,sun.z,cloudField.extinction};
     frame[8]={sunColour.x,sunColour.y,sunColour.z,float(cloudFrame++%4096)};
     frame[9]={ambient.x,ambient.y,ambient.z,0};
     frame[10]={cloudField.bottom(),cloudField.top(),cloudField.fadeStart,cloudField.fadeEnd};
     frame[11]={cloudField.tile,cloudField.driftX,cloudField.driftZ,cloudField.clearShare};
     frame[12]={cloudField.shapePeriod,cloudField.detailPeriod,cloudField.clearPeriod,cloudField.thickness()};
-    frame[13]={cloudField.fill,cloudField.fillPeriod,0,0};
+    frame[13]={cloudField.fill,cloudField.fillPeriod,cloudInside,bf::cloudClearAround(ownFarSide)};
     frame[14]={proj.columns[2].z,proj.columns[2].w,proj.columns[3].z,proj.columns[3].w};
     cloudPrevBasis[0]=camera.columns[0]*proj.columns[0].x;cloudPrevBasis[1]=camera.columns[1]*proj.columns[1].y;cloudPrevBasis[2]=camera.columns[2];
     const int write=cloudTarget^1; // the other buffer holds last frame's clouds
