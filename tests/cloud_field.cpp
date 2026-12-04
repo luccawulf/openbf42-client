@@ -66,6 +66,13 @@ static void aLargePictureIsShrunkFirst(){ // an HD cloud picture: the hills are 
     CHECK(big.pictureSize==256);CHECK(big.hills.size()==256*256);
     for(int i=0;i<256;++i)CHECK(near(big.hills[size_t(120)*256+i],field.hills[size_t(120)*256+i],.02f)); // the same patch at 256 gives the same hills
 }
+// Flying past clouds a hundred metres away, last frame's picture is out of place: this frame counts for more.
+static void movingNearTheCloudsTrustsThisFrameMore(){
+    CHECK(near(bf::cloudHistoryWeight(.15f,0,100),.15f));       // standing still: the usual share
+    CHECK(bf::cloudHistoryWeight(.15f,1.5f,100)>=.5f);           // a plane passing 100 m from them
+    CHECK(near(bf::cloudHistoryWeight(.15f,1.5f,5000),.15f,.01f)); // far away, the same move hardly shows
+    CHECK(bf::cloudHistoryWeight(.15f,100,1)<=1);
+}
 int main(){
 #define RUN(test) current=#test;test()
     RUN(theLayerSitsUnderTheCeiling);
@@ -81,5 +88,6 @@ int main(){
     RUN(theBufferFollowsTheScreen);
     RUN(fogInsideACloud);
     RUN(aLargePictureIsShrunkFirst);
+    RUN(movingNearTheCloudsTrustsThisFrameMore);
     std::cout<<"cloud field tests passed"<<std::endl;
 }

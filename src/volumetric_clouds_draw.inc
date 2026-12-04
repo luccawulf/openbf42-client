@@ -57,8 +57,14 @@
     try{
         std::vector<bf::SkyTriangle> tris;std::vector<bf::Image> images;
         const auto world=bf::transform(bf::V3{0,skyAppearance.heightOffset,0},bf::V3{skyAppearance.rotationDegrees,0,0});
+        std::map<std::string,int> decoded; // a band reading needs no more than 512 pixels a side, whatever the texture set
         for(const auto& part:skyAppearance.mesh.parts){
-            images.push_back(bf::decodeDDS(assets.read(part.texture)));const int image=int(images.size())-1;
+            auto known=decoded.find(part.texture);
+            if(known==decoded.end()){
+                const auto bytes=assets.read(part.texture);const bool tga=part.texture.size()>=4&&bf::canonical(part.texture).substr(part.texture.size()-4)==".tga";
+                images.push_back(tga?bf::decodeMenuTGA(bytes):bf::decodeDDS(bytes,512));known=decoded.emplace(part.texture,int(images.size())-1).first;
+            }
+            const int image=known->second;
             auto at=[&](uint32_t i){const auto p=part.vertices.at(i).position;const simd::float4 w=world*simd::float4{p.x,p.y,p.z,1};return simd::float3{w.x,w.y,w.z};};
             for(size_t i=0;i+2<part.indices.size();i+=3){
                 const auto ia=part.indices[i],ib=part.indices[i+1],ic=part.indices[i+2];
@@ -121,10 +127,10 @@
              <<std::lround(cloudField.tile)<<" m)"<<std::endl;
     return YES;
 }
-// Volumetric, each frame: march the clouds into the reduced-size buffer on their own command buffer
-// (committed now, so the GPU runs it before this frame's), then lay the result over the sky.
+// Volumetric, each frame, after the solid world and the water: march the clouds into the reduced-size
+// buffers on their own command buffer (committed now, so the GPU runs it before this frame's), then
+// lay the result over the picture with the depth test (cloudCompositeFragment).
 - (void)drawVolumetricClouds:(id<MTLRenderCommandEncoder>)enc camera:(const bf::M4&)camera projection:(const bf::M4&)proj width:(float)w height:(float)h {
-    using Look=bf::VolumetricCloudLook;
     id<MTLCommandQueue> frameQueue=cloudQueue?:queue;cloudQueue=nil; // handed over for this one draw only
     if(!cloudHillsTexture||!cloudNoiseTexture||!cloudMarchPipeline||!cloudCompositePipeline)return;
     const bool strong=[device supportsFamily:MTLGPUFamilyApple7]&&NSProcessInfo.processInfo.physicalMemory>=bf::ios::sixGigabytes; // device_graphics.hpp's strong class
@@ -133,7 +139,9 @@
         auto td=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float width:size.width height:size.height mipmapped:NO];
         td.storageMode=MTLStorageModePrivate;td.usage=MTLTextureUsageShaderRead|MTLTextureUsageRenderTarget;
         cloudTargets[0]=[device newTextureWithDescriptor:td];cloudTargets[1]=[device newTextureWithDescriptor:td];
-        if(!cloudTargets[0]||!cloudTargets[1]){cloudTargets[0]=cloudTargets[1]=nil;return;}
+        td.pixelFormat=MTLPixelFormatR16Float; // how far along each ray the cloud starts
+        cloudDistances[0]=[device newTextureWithDescriptor:td];cloudDistances[1]=[device newTextureWithDescriptor:td];
+        if(!cloudTargets[0]||!cloudTargets[1]||!cloudDistances[0]||!cloudDistances[1]){cloudTargets[0]=cloudTargets[1]=nil;return;}
         cloudTarget=0;cloudHistoryValid=false; // a new size starts afresh, never stretched
         std::cout<<"[clouds] buffer "<<size.width<<"x"<<size.height<<" ("<<(strong?"half":"quarter")<<" size), "<<size.steps<<" steps"<<std::endl;
     }
@@ -142,12 +150,14 @@
     simd::float3 sun=standardMeshLighting.sunDirection;sun=simd_length(sun)>1e-4f?simd_normalize(sun):simd::float3{0,1,0};
     if(sun.y<0)sun=-sun; // lit from where the sun is drawn
     const simd::float3 ambient=[self cloudAmbient],sunColour=[self cloudSunColour];
-    simd::float4 frame[14];
+    simd::float4 frame[15];
     frame[0]=camera.columns[0]/proj.columns[0].x;frame[1]=camera.columns[1]/proj.columns[1].y;
     frame[2]=camera.columns[2];frame[2].w=float(size.steps);
     frame[3]={eye.x,eye.y,eye.z,surfaceState.x};
     frame[4]=cloudPrevBasis[0];frame[5]=cloudPrevBasis[1];frame[6]=cloudPrevBasis[2];
-    frame[6].w=!cloudHistoryValid?1.f:inside?.5f:.15f; // this frame's share: all of it after a reset, more while inside
+    const float toLayer=inside?0.f:std::min(std::fabs(eye.y-cloudField.top()),std::fabs(eye.y-cloudField.bottom()));
+    frame[6].w=!cloudHistoryValid?1.f:bf::cloudHistoryWeight(inside?.5f:.15f,simd_distance(eye,cloudPrevEye),toLayer); // all of it after a reset; more inside or passing near
+    cloudPrevEye=eye;
     frame[7]={sun.x,sun.y,sun.z,cloudField.extinction};
     frame[8]={sunColour.x,sunColour.y,sunColour.z,float(cloudFrame++%4096)};
     frame[9]={ambient.x,ambient.y,ambient.z,0};
@@ -155,22 +165,26 @@
     frame[11]={cloudField.tile,cloudField.driftX,cloudField.driftZ,cloudField.clearShare};
     frame[12]={cloudField.shapePeriod,cloudField.detailPeriod,cloudField.clearPeriod,cloudField.thickness()};
     frame[13]={cloudField.fill,cloudField.fillPeriod,0,0};
+    frame[14]={proj.columns[2].z,proj.columns[2].w,proj.columns[3].z,proj.columns[3].w};
     cloudPrevBasis[0]=camera.columns[0]*proj.columns[0].x;cloudPrevBasis[1]=camera.columns[1]*proj.columns[1].y;cloudPrevBasis[2]=camera.columns[2];
     const int write=cloudTarget^1; // the other buffer holds last frame's clouds
     auto pass=[MTLRenderPassDescriptor renderPassDescriptor];
     pass.colorAttachments[0].texture=cloudTargets[write];pass.colorAttachments[0].loadAction=MTLLoadActionDontCare;
     pass.colorAttachments[0].storeAction=MTLStoreActionStore;
+    pass.colorAttachments[1].texture=cloudDistances[write];pass.colorAttachments[1].loadAction=MTLLoadActionDontCare;
+    pass.colorAttachments[1].storeAction=MTLStoreActionStore;
     auto command=[frameQueue commandBuffer];command.label=@"Volumetric clouds";
     auto march=[command renderCommandEncoderWithDescriptor:pass];
     [march setRenderPipelineState:cloudMarchPipeline];
     [march setVertexBytes:frame length:sizeof(frame) atIndex:0];[march setFragmentBytes:frame length:sizeof(frame) atIndex:0];
     [march setFragmentTexture:cloudHillsTexture atIndex:0];[march setFragmentTexture:cloudNoiseTexture atIndex:1];
-    [march setFragmentTexture:cloudTargets[cloudTarget] atIndex:2];
+    [march setFragmentTexture:cloudTargets[cloudTarget] atIndex:2];[march setFragmentTexture:cloudDistances[cloudTarget] atIndex:3];
     [march drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];[march endEncoding];
     [command addCompletedHandler:^(id<MTLCommandBuffer> done){openbf42CloudGpu(done.GPUEndTime-done.GPUStartTime);}];
     [command commit];
     cloudTarget=write;cloudHistoryValid=true;
-    [enc setRenderPipelineState:cloudCompositePipeline];[enc setDepthStencilState:skyDepthState];
-    [enc setVertexBytes:frame length:sizeof(frame) atIndex:0];[enc setFragmentTexture:cloudTargets[write] atIndex:0];
+    [enc setRenderPipelineState:cloudCompositePipeline];[enc setDepthStencilState:transparentDepthState];[enc setCullMode:MTLCullModeNone];
+    [enc setVertexBytes:frame length:sizeof(frame) atIndex:0];[enc setFragmentBytes:frame length:sizeof(frame) atIndex:20];
+    [enc setFragmentTexture:cloudTargets[write] atIndex:20];[enc setFragmentTexture:cloudDistances[write] atIndex:21]; // slots nothing else uses
     [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
 }
