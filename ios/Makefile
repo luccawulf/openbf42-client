@@ -3,7 +3,7 @@
 # Run from the repository root: `make -f ios/Makefile -k all ipa`.
 # Output goes to build/ios. Game files are never part of the build.
 SDK := $(shell xcrun --sdk iphoneos --show-sdk-path)
-IOS_MIN ?= 16.0
+IOS_MIN ?= 16.4
 OUT = build/ios
 CXX = xcrun --sdk iphoneos clang++
 CC = xcrun --sdk iphoneos clang
