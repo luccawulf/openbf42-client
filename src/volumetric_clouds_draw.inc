@@ -53,26 +53,61 @@
 // Volumetric sky: Clean: reads the painted sky box (its faces decoded here) for the clean sky's
 // colours and how much of it is painted cloud, which sets the cloud amount. A sky it can't read
 // keeps the painted one and the approved amount.
+// The painted sky box as triangles around the eye and their pictures, for reading its colours (Clean
+// sky) and for the Enhanced water's sky picture. A picture needs no more than 512 pixels a side here.
+- (bf::PaintedSky)paintedSky:(bf::Vfs&)assets {
+    std::vector<bf::SkyTriangle> tris;std::vector<bf::Image> images;
+    const auto world=bf::transform(bf::V3{0,skyAppearance.heightOffset,0},bf::V3{skyAppearance.rotationDegrees,0,0});
+    std::map<std::string,int> decoded;
+    for(const auto& part:skyAppearance.mesh.parts){
+        auto known=decoded.find(part.texture);
+        if(known==decoded.end()){
+            const auto bytes=assets.read(part.texture);const bool tga=part.texture.size()>=4&&bf::canonical(part.texture).substr(part.texture.size()-4)==".tga";
+            images.push_back(tga?bf::decodeMenuTGA(bytes):bf::decodeDDS(bytes,512));known=decoded.emplace(part.texture,int(images.size())-1).first;
+        }
+        const int image=known->second;
+        auto at=[&](uint32_t i){const auto p=part.vertices.at(i).position;const simd::float4 w=world*simd::float4{p.x,p.y,p.z,1};return simd::float3{w.x,w.y,w.z};};
+        for(size_t i=0;i+2<part.indices.size();i+=3){
+            const auto ia=part.indices[i],ib=part.indices[i+1],ic=part.indices[i+2];
+            tris.push_back({at(ia),at(ib),at(ic),part.vertices.at(ia).uv,part.vertices.at(ib).uv,part.vertices.at(ic).uv,image});
+        }
+    }
+    return bf::PaintedSky::from(std::move(tris),std::move(images));
+}
+// Enhanced water (0.12.0): the map's sky all round (water_sky.hpp), from the painted sky box or the
+// Clean sky drawn instead of it, which the water reflects. None at night: the water keeps its blend.
+- (void)makeWaterSky:(bf::Vfs&)assets level:(const std::string&)level {
+    waterSkyTexture=nil;
+    if(!enhancedWater||night)return;
+    const auto started=std::chrono::steady_clock::now();
+    try{
+        const bool clean=cleanSky&&mapCloudDrawing==bf::CloudDrawing::Volumetric&&cleanSkyBands.size()==90;
+        if(!clean&&skyAppearance.mesh.parts.empty())return;
+        bf::PaintedSky painted;if(!clean)painted=[self paintedSky:assets];
+        simd::float3 sun=standardMeshLighting.sunDirection;sun=simd_length(sun)>1e-4f?simd_normalize(sun):simd::float3{0,1,0};if(sun.y<0)sun=-sun;
+        const auto bands=cleanSkyBands;const simd::float3 light=[self cloudSunColour],fallback=fog.color;
+        const auto picture=bf::makeWaterSkyPicture(bf::waterSkyWidth,bf::waterSkyHeight,[&](simd::float3 d)->simd::float3{
+            if(!clean){simd::float3 c=fallback;return painted.look(d,c)?c:fallback;}
+            const float x=std::clamp(std::asin(std::clamp(d.y,-1.f,1.f))*57.2957795f-.5f,0.f,89.f);const int i=int(x);
+            const simd::float4 c=bands[size_t(i)]+(bands[size_t(std::min(i+1,89))]-bands[size_t(i)])*(x-float(i));
+            const float s=std::max(0.f,simd::dot(d,sun));return c.xyz+light*(std::pow(s,16.f)*.1f); // the clean sky's own glow round the sun
+        },[](int count,const std::function<void(int)>& work){
+            dispatch_apply(size_t(count),dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^(size_t row){work(int(row));});
+        });
+        auto description=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:bf::waterSkyWidth height:bf::waterSkyHeight mipmapped:YES];
+        description.usage=MTLTextureUsageShaderRead;
+        id<MTLTexture> texture=[device newTextureWithDescriptor:description];if(!texture)throw std::runtime_error("cannot allocate the sky picture");
+        [texture replaceRegion:MTLRegionMake2D(0,0,bf::waterSkyWidth,bf::waterSkyHeight) mipmapLevel:0 withBytes:picture.data() bytesPerRow:bf::waterSkyWidth*4];
+        auto command=[queue commandBuffer];auto blit=[command blitCommandEncoder];[blit generateMipmapsForTexture:texture];[blit endEncoding];[command commit];
+        waterSkyTexture=texture;
+        const double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();
+        std::cout<<"[water] "<<level<<": reflects the "<<(clean?"clean":"painted")<<" sky, picture made in "<<std::lround(ms)<<" ms"<<std::endl;
+    }catch(const std::exception& e){waterSkyTexture=nil;std::cerr<<"[water] "<<level<<": the sky picture can't be made ("<<e.what()<<"), keeping the blend"<<std::endl;}
+}
 - (bf::CloudAmount)readCleanSky:(bf::Vfs&)assets level:(const std::string&)level {
     try{
-        std::vector<bf::SkyTriangle> tris;std::vector<bf::Image> images;
-        const auto world=bf::transform(bf::V3{0,skyAppearance.heightOffset,0},bf::V3{skyAppearance.rotationDegrees,0,0});
-        std::map<std::string,int> decoded; // a band reading needs no more than 512 pixels a side, whatever the texture set
-        for(const auto& part:skyAppearance.mesh.parts){
-            auto known=decoded.find(part.texture);
-            if(known==decoded.end()){
-                const auto bytes=assets.read(part.texture);const bool tga=part.texture.size()>=4&&bf::canonical(part.texture).substr(part.texture.size()-4)==".tga";
-                images.push_back(tga?bf::decodeMenuTGA(bytes):bf::decodeDDS(bytes,512));known=decoded.emplace(part.texture,int(images.size())-1).first;
-            }
-            const int image=known->second;
-            auto at=[&](uint32_t i){const auto p=part.vertices.at(i).position;const simd::float4 w=world*simd::float4{p.x,p.y,p.z,1};return simd::float3{w.x,w.y,w.z};};
-            for(size_t i=0;i+2<part.indices.size();i+=3){
-                const auto ia=part.indices[i],ib=part.indices[i+1],ic=part.indices[i+2];
-                tris.push_back({at(ia),at(ib),at(ic),part.vertices.at(ia).uv,part.vertices.at(ib).uv,part.vertices.at(ic).uv,image});
-            }
-        }
         simd::float3 sun=standardMeshLighting.sunDirection;sun=simd_length(sun)>1e-4f?simd_normalize(sun):simd::float3{0,1,0};if(sun.y<0)sun=-sun;
-        const auto reading=bf::SkyReading::of(bf::PaintedSky::from(std::move(tris),std::move(images)),sun,fog.color);
+        const auto reading=bf::SkyReading::of([self paintedSky:assets],sun,fog.color);
         cleanSkyBands.clear();for(const auto& c:reading.clear)cleanSkyBands.push_back(simd::float4{c.x,c.y,c.z,1});
         if(cleanSkyBands.size()!=90)return {};
         cleanZenith=reading.clear[85];cleanSky=true;

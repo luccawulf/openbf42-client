@@ -4,6 +4,7 @@
 #include "water_look.hpp"
 #include "water_tile.hpp"
 #include "water_tile_sampler.hpp"
+#include "water_sky.hpp"
 #include <simd/simd.h>
 #include <algorithm>
 #include <cmath>
@@ -12,7 +13,7 @@
 
 namespace water {
 using simd::float2;using simd::float3;using simd::float4;using simd::normalize;using simd::dot;
-using std::sin;using std::cos;using std::sqrt;using std::floor;using std::pow;
+using std::sin;using std::cos;using std::sqrt;using std::floor;using std::pow;using std::atan2;using std::asin;
 inline float2 waterVec2(float x,float y){float2 v;v.x=x;v.y=y;return v;}
 inline float3 waterVec3(float x,float y,float z){float3 v;v.x=x;v.y=y;v.z=z;return v;}
 inline float4 waterVec4(float3 c,float w){float4 v;v.x=c.x;v.y=c.y;v.z=c.z;v.w=w;return v;}
@@ -147,7 +148,40 @@ static void seeThroughAsTheMapSays(){ // the original's depth alpha, per pixel
 static float4 shade(float depth,float shore,float4 surface,float2 weather,float pattern,float3 view,float footprint,float alphaDepth=1.5f,float shallowAlpha=.2f){
     const auto hue=waterVec3(.29f,.34f,.32f),tint=waterVec3(.9f,.9f,.9f),sun=normalize(waterVec3(.3f,.7f,.5f));
     return waterShade(hue,tint,tint,5,alphaDepth,shallowAlpha,depth,shore,surface,weather,pattern,view,footprint,3.7f,1,sun,
-        waterVec3(1,1,1),waterVec3(.8f,.8f,.8f),waterVec3(.4f,.4f,.4f),waterVec3(.7f,.7f,.7f),waterVec3(.5f,.6f,.8f));
+        waterVec3(1,1,1),waterVec3(.8f,.8f,.8f),waterVec3(.4f,.4f,.4f),waterVec3(.7f,.7f,.7f),waterVec3(.5f,.6f,.8f),waterVec4(waterVec3(0,0,0),0));
+}
+// The reflected sky's picture, made when the map loads: x round the horizon from +z through +x,
+// y from overhead (0) down to the horizon (1). The shader reads it where the picture was made.
+static void theSkyPictureGoesRoundTheSky(){
+    auto uv=waterSkyPictureUV(waterVec3(0,0,1));CHECK(std::fabs(uv.x-.5f)<1e-4f&&std::fabs(uv.y-1)<1e-4f);
+    uv=waterSkyPictureUV(waterVec3(1,0,0));CHECK(std::fabs(uv.x-.75f)<1e-4f);
+    uv=waterSkyPictureUV(waterVec3(0,1,0));CHECK(uv.y<1e-4f);
+    for(float x:{.1f,.37f,.62f,.9f})for(float y:{.05f,.4f,.8f,.97f}){
+        const auto d=bf::waterSkyPictureDirection(x,y);const auto back=waterSkyPictureUV(waterVec3(d.x,d.y,d.z));
+        CHECK(std::fabs(back.x-x)<1e-4f&&std::fabs(back.y-y)<1e-4f);CHECK(std::fabs(simd::length(d)-1)<1e-4f);
+    }
+}
+static void theSkyPictureHoldsTheSkyItWasMadeFrom(){ // a sky that is red towards +x, green overhead
+    const auto picture=bf::makeWaterSkyPicture(64,16,[](simd::float3 d){return simd::float3{d.x>0?d.x:0.f,d.y,0};});
+    CHECK(picture.size()==64*16*4);
+    auto at=[&](int x,int y,int c){return picture[(size_t(y)*64+x)*4+c];};
+    CHECK(at(48,15,0)>230&&at(48,15,1)<40); // the horizon towards +x: red
+    CHECK(at(10,0,1)>240);CHECK(at(10,0,3)==255); // overhead: green, and solid
+}
+// The water reflects the eye's view mirrored in its surface, never below the horizon.
+static void theWaterMirrorsTheView(){
+    const auto flat=waterNormalAndSea(10,waterVec4(waterVec3(.5f,0,0),0),waterVec2(.5f,.5f),1);
+    const auto mirror=waterReflection(flat,waterVec4(waterVec3(.5f,0,0),0),waterVec3(0,.5f,.8660254f));
+    CHECK(std::fabs(mirror.x)<1e-4f&&std::fabs(mirror.y-.5f)<1e-4f&&std::fabs(mirror.z+.8660254f)<1e-4f);CHECK(mirror.w>0);
+}
+// Given the sky's picture there, the water reflects it instead of the fog-to-sky blend.
+static void theWaterReflectsTheSkyPicture(){
+    const auto hue=waterVec3(.29f,.34f,.32f),tint=waterVec3(.9f,.9f,.9f),sun=normalize(waterVec3(.3f,.7f,.5f));
+    const float3 view=normalize(waterVec3(0,.05f,1));const float4 surface=waterVec4(waterVec3(.5f,0,0),0);
+    auto with=[&](float4 picture){return waterShade(hue,tint,tint,5,1.5f,.2f,20,100,surface,waterVec2(.5f,.5f),.3f,view,3,3.7f,1,sun,
+        waterVec3(0,0,0),waterVec3(.8f,.8f,.8f),waterVec3(.4f,.4f,.4f),waterVec3(.7f,.7f,.7f),waterVec3(.5f,.6f,.8f),picture);};
+    const auto red=with(waterVec4(waterVec3(1,0,0),1)),plain=with(waterVec4(waterVec3(0,0,0),0));
+    CHECK(red.x>plain.x+.15f&&red.y<plain.y-.3f); // mostly sky at a glancing view, a little of the water
 }
 static void shadingStaysInRange(){
     for(int i=0;i<300;++i){
@@ -264,5 +298,9 @@ int main(){
     RUN(farAwayTheSwellIsSoft);
     RUN(theSeaDoesNotRepeat);
     RUN(noPatchOfSeaRepeatsItself);
-    std::cout<<"20 water tests passed"<<std::endl;
+    RUN(theSkyPictureGoesRoundTheSky);
+    RUN(theSkyPictureHoldsTheSkyItWasMadeFrom);
+    RUN(theWaterMirrorsTheView);
+    RUN(theWaterReflectsTheSkyPicture);
+    std::cout<<"24 water tests passed"<<std::endl;
 }
