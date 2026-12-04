@@ -29,14 +29,37 @@ static void aMissingPictureFallsBack(){
     CHECK(bf::cloudPicturePath(l,only({"texture/cloud1.dds"}))=="texture/cloud1.dds");
     CHECK(bf::cloudPicturePath(l,only({})).empty());
 }
+// cloudDrawing(volumetric chosen, every map, map has a layer, picture found, night, mod's own)
 static void whoDrawsTheClouds(){using D=bf::CloudDrawing;
-    CHECK(bf::cloudDrawing(true,true,true,false,false)==D::Volumetric);
-    CHECK(bf::cloudDrawing(false,true,true,false,false)==D::Original);
-    CHECK(bf::cloudDrawing(true,false,true,false,false)==D::None);   // the map has no cloud layer
-    CHECK(bf::cloudDrawing(true,true,false,false,false)==D::None);   // no picture to read
-    CHECK(bf::cloudDrawing(true,true,true,true,false)==D::None);     // night map
-    CHECK(bf::cloudDrawing(true,true,true,false,true)==D::ModOwn);   // Desert Combat Neo, both modes
-    CHECK(bf::cloudDrawing(false,false,false,false,true)==D::ModOwn);
+    CHECK(bf::cloudDrawing(true,false,true,true,false,false)==D::Volumetric);
+    CHECK(bf::cloudDrawing(false,false,true,true,false,false)==D::Original);
+    CHECK(bf::cloudDrawing(true,false,false,true,false,false)==D::None);   // the map has no cloud layer
+    CHECK(bf::cloudDrawing(true,false,true,false,false,false)==D::None);   // no picture to read
+    CHECK(bf::cloudDrawing(true,false,true,true,true,false)==D::None);     // night map
+    CHECK(bf::cloudDrawing(true,false,true,true,false,true)==D::ModOwn);   // Desert Combat Neo, both modes
+    CHECK(bf::cloudDrawing(false,false,false,false,false,true)==D::ModOwn);
+}
+static void aMapCanSetItsOwnCeiling(){
+    CHECK(bf::mapFlightCeiling("game.setGameMode 1\n")==1000);                          // the game's own
+    CHECK(bf::mapFlightCeiling("physics.airDensityZeroAtHeight 600\n")==600);
+    CHECK(bf::mapFlightCeiling("rem physics.airDensityZeroAtHeight 300\n")==1000);      // a comment
+    CHECK(bf::mapFlightCeiling("Physics.AirDensityZeroAtHeight 0\n")==1000);            // nonsense keeps the game's
+    CHECK(bf::mapFlightCeiling("physics.airDensityZeroAtHeight abc\n")==1000);
+    CHECK(bf::mapFlightCeiling("x.airdensityzeroatheight 1500\nx.airdensityzeroatheight 1800\n")==1800); // the last one counts
+}
+static void everyMapGivesVolumetricToMapsWithoutALayer(){using D=bf::CloudDrawing;
+    CHECK(bf::cloudDrawing(true,true,false,true,false,false)==D::Volumetric);
+    CHECK(bf::cloudDrawing(true,true,false,true,true,false)==D::None);     // still never at night
+    CHECK(bf::cloudDrawing(true,true,false,true,false,true)==D::ModOwn);   // nor over Desert Combat Neo's own
+}
+static void everyMapNeedsAPicture(){CHECK(bf::cloudDrawing(true,true,false,false,false,false)==bf::CloudDrawing::None);}
+static void originalStaysWithCloudMaps(){
+    CHECK(bf::cloudDrawing(false,true,false,true,false,false)==bf::CloudDrawing::None);
+    CHECK(bf::cloudDrawing(false,true,true,true,false,false)==bf::CloudDrawing::Original);
+}
+static void theDefaultLayerIsWakes(){
+    const auto l=bf::defaultCloudLayer();
+    CHECK(l.height==3500&&l.tiling==8&&near(l.speed[0],-.03f)&&near(l.speed[1],.015f)&&l.texture=="texture/cloud1.dds");
 }
 int main(){
 #define RUN(test) current=#test;test()
@@ -47,5 +70,10 @@ int main(){
     RUN(theTextureNameGetsDds);
     RUN(aMissingPictureFallsBack);
     RUN(whoDrawsTheClouds);
+    RUN(aMapCanSetItsOwnCeiling);
+    RUN(everyMapGivesVolumetricToMapsWithoutALayer);
+    RUN(everyMapNeedsAPicture);
+    RUN(originalStaysWithCloudMaps);
+    RUN(theDefaultLayerIsWakes);
     std::cout<<"map cloud tests passed"<<std::endl;
 }

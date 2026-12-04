@@ -47,11 +47,34 @@ inline std::string cloudPicturePath(const MapCloudLayer& layer,const std::functi
     return {};
 }
 enum class CloudDrawing {None, Original, Volumetric, ModOwn};
-// Desert Combat Neo draws its own clouds in both modes; otherwise only a map with a cloud layer and
-// a picture for it gets clouds, and never at night.
-inline CloudDrawing cloudDrawing(bool volumetricChosen,bool mapHasLayer,bool pictureFound,bool night,bool modOwnsClouds){
+// Desert Combat Neo draws its own clouds in both modes; otherwise a map with a cloud layer and a
+// picture for it gets clouds, never at night. With "Every map", Volumetric also comes to maps
+// without a cloud layer (Original stays the game's own layer, so it doesn't).
+inline CloudDrawing cloudDrawing(bool volumetricChosen,bool everyMap,bool mapHasLayer,bool pictureFound,bool night,bool modOwnsClouds){
     if(modOwnsClouds)return CloudDrawing::ModOwn;
-    if(!mapHasLayer||!pictureFound||night)return CloudDrawing::None;
+    if(!pictureFound||night)return CloudDrawing::None;
+    if(!mapHasLayer)return volumetricChosen&&everyMap?CloudDrawing::Volumetric:CloudDrawing::None;
     return volumetricChosen?CloudDrawing::Volumetric:CloudDrawing::Original;
+}
+// The layer "Every map" gives a map without one: Wake's.
+inline MapCloudLayer defaultCloudLayer(){
+    MapCloudLayer layer;layer.texture="texture/cloud1.dds";layer.height=3500;layer.tiling=8;layer.speed[0]=-.03f;layer.speed[1]=.015f;
+    return layer;
+}
+// How high planes can fly: the game's airDensityZeroAtHeight, where lift has faded to nothing. No
+// base map sets it, so it is the game's 1,000 m unless a map's or mod's files say otherwise (the
+// last such line counts; values of 50 m or less, or not numbers, are ignored).
+inline float mapFlightCeiling(std::string_view initText,float fallback=1000){
+    float ceiling=fallback;
+    std::istringstream lines{std::string(initText)};std::string line;
+    auto lower=[](std::string s){for(char& c:s)c=char(std::tolower(static_cast<unsigned char>(c)));return s;};
+    const std::string key="airdensityzeroatheight";
+    while(std::getline(lines,line)){
+        std::istringstream words(line);std::string command;if(!(words>>command))continue;
+        command=lower(command);
+        if(command=="rem"||command.size()<key.size()||command.compare(command.size()-key.size(),key.size(),key)!=0)continue;
+        float metres=0;if(words>>metres&&metres>50)ceiling=metres;
+    }
+    return ceiling;
 }
 }
