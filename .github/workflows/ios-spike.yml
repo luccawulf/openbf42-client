@@ -40,6 +40,8 @@ jobs:
           ./build/dds_limit
           clang++ -std=c++17 -Wall -Wextra -Iios -Isrc tests/rumble_mix.cpp -o build/rumble_mix
           ./build/rumble_mix
+          clang++ -std=c++17 -Wall -Wextra -Iios -Isrc tests/gyro_look.cpp -o build/gyro_look
+          ./build/gyro_look
           clang++ -std=c++17 -Wall -Wextra -Isrc tests/ios_performance.cpp -o build/ios_performance
           ./build/ios_performance
           clang++ -std=c++17 -Wall -Wextra -Isrc tests/sound_panning.cpp -o build/sound_panning
