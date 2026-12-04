@@ -147,7 +147,6 @@
         std::cout<<"[clouds] buffer "<<size.width<<"x"<<size.height<<" ("<<(strong?"half":"quarter")<<" size), "<<size.steps<<" steps"<<std::endl;
     }
     const simd::float3 eye=camera.columns[3].xyz;
-    const bool inside=eye.y>cloudField.bottom()&&eye.y<cloudField.top();
     simd::float3 sun=standardMeshLighting.sunDirection;sun=simd_length(sun)>1e-4f?simd_normalize(sun):simd::float3{0,1,0};
     if(sun.y<0)sun=-sun; // lit from where the sun is drawn
     const simd::float3 ambient=[self cloudAmbient],sunColour=[self cloudSunColour];
@@ -158,7 +157,7 @@
     frame[4]=cloudPrevBasis[0];frame[5]=cloudPrevBasis[1];frame[6]=cloudPrevBasis[2];
     using Look=bf::VolumetricCloudLook;
     const bool fresh=!cloudHistoryValid||bf::cloudCameraJumped(simd_distance(eye,cloudPrevEye)); // a reset, or a respawn
-    frame[6].w=fresh?1.f:inside?Look::historyShareInside:Look::historyShare; // all of this frame when fresh
+    frame[6].w=fresh?1.f:Look::historyShare; // all of this frame when fresh
     frame[15]={cloudPrevEye.x,cloudPrevEye.y,cloudPrevEye.z,0};cloudPrevEye=eye;
     float ownFarSide=0; // the player's vehicle, from its cockpit or from behind: the clouds stay behind all of it
     if(jeepWorld&&jeepWorld->driving())if(const auto model=jeepWorld->drivenModel()){

@@ -106,7 +106,7 @@ static void theLayoutKeepsTheAmountOfCloud(){
 // The running picture keeps most of the last frames, inside the layer too: the clouds are found
 // where the last camera saw them, so moving near them no longer means throwing the picture away.
 static void theRunningPictureKeepsMostOfTheLastFrames(){
-    CHECK(bf::VolumetricCloudLook::historyShare<=.1f);CHECK(bf::VolumetricCloudLook::historyShareInside<=.15f);
+    CHECK(bf::VolumetricCloudLook::historyShare<=.1f); // the same inside the layer and outside it, so nothing changes at its edges
 }
 // Each frame's rays are moved within their pixel, over eight frames covering it evenly, so the
 // small cloud picture builds up finer detail instead of its edges crawling.
