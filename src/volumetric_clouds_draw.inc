@@ -38,6 +38,9 @@
     [enc setVertexBytes:frame length:sizeof(frame) atIndex:0];[enc setFragmentBytes:frame length:sizeof(frame) atIndex:0];
     [enc setFragmentTexture:mapCloudTexture atIndex:0];[enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
 }
+// The light on the clouds: the sky and fog colours around them, and the map's sun.
+- (simd::float3)cloudAmbient { return (skyZenith*.6f+fog.color*.4f)*.9f+standardMeshLighting.ambient*.3f; }
+- (simd::float3)cloudSunColour { return standardMeshLighting.diffuse*1.15f; }
 // Volumetric: the field from the map's picture (hills and noise, made here once), as GPU textures.
 - (BOOL)loadVolumetricClouds:(bf::Vfs&)assets picture:(const std::string&)path level:(const std::string&)level {
     const auto started=std::chrono::steady_clock::now();
@@ -89,7 +92,7 @@
     const bool inside=eye.y>cloudField.bottom()&&eye.y<cloudField.top();
     simd::float3 sun=standardMeshLighting.sunDirection;sun=simd_length(sun)>1e-4f?simd_normalize(sun):simd::float3{0,1,0};
     if(sun.y<0)sun=-sun; // lit from where the sun is drawn
-    const auto& light=standardMeshLighting;const simd::float3 ambient=(skyZenith*.6f+fog.color*.4f)*.9f+light.ambient*.3f;
+    const simd::float3 ambient=[self cloudAmbient],sunColour=[self cloudSunColour];
     simd::float4 frame[13];
     frame[0]=camera.columns[0]/proj.columns[0].x;frame[1]=camera.columns[1]/proj.columns[1].y;
     frame[2]=camera.columns[2];frame[2].w=float(size.steps);
@@ -97,7 +100,7 @@
     frame[4]=cloudPrevBasis[0];frame[5]=cloudPrevBasis[1];frame[6]=cloudPrevBasis[2];
     frame[6].w=!cloudHistoryValid?1.f:inside?.5f:.15f; // this frame's share: all of it after a reset, more while inside
     frame[7]={sun.x,sun.y,sun.z,Look::extinction};
-    frame[8]={light.diffuse.x*1.15f,light.diffuse.y*1.15f,light.diffuse.z*1.15f,float(cloudFrame++%4096)};
+    frame[8]={sunColour.x,sunColour.y,sunColour.z,float(cloudFrame++%4096)};
     frame[9]={ambient.x,ambient.y,ambient.z,0};
     frame[10]={cloudField.bottom(),cloudField.top(),Look::fadeStart,Look::fadeEnd};
     frame[11]={cloudField.tile,cloudField.driftX,cloudField.driftZ,cloudField.clearShare};

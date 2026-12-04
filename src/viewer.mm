@@ -4851,6 +4851,19 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         fogColor.xyz=simd_mix(fog.color,underwater->color*daylight,airRate>0?immersion:1.f);
         fogColor.w=1.f+immersion*(daylight-1.f);
     }
+#if TARGET_OS_IPHONE
+    if(mapCloudDrawing==bf::CloudDrawing::Volumetric&&gameplay&&immersion<=0){ // flying into a cloud fills the view with it
+        const float target=std::clamp(cloudField.densityAt(cameraWorldPosition.x,cameraWorldPosition.y,cameraWorldPosition.z,surfaceState.x)*2,0.f,1.f);
+        cloudInside+=(target-cloudInside)*(1-std::exp(-cameraFrameSeconds/.2f));
+        if(cloudInside>.002f){
+            const simd::float3 lit=[self cloudAmbient]+[self cloudSunColour]*.45f;
+            const float cloud[3]={bf::clouds::cloudShoulder(lit.x),bf::clouds::cloudShoulder(lit.y),bf::clouds::cloudShoulder(lit.z)};
+            const bool mapFog=fogRange.z>0; // with the map's fog off, the cloud brings its own
+            const auto f=bf::fogInsideCloud({mapFog?fogRange.x:1e5f,mapFog?fogRange.y:2e5f,fogColor.x,fogColor.y,fogColor.z},cloudInside,cloud);
+            fogRange={f.start,f.end,1,fogRange.w};fogColor.xyz=simd::float3{f.r,f.g,f.b};
+        }
+    }else cloudInside=0;
+#endif
     [enc setFragmentBytes:&fogRange length:sizeof(fogRange) atIndex:3];[enc setFragmentBytes:&fogColor length:sizeof(fogColor) atIndex:4];
     [enc setVertexBytes:&view length:sizeof(view) atIndex:6];
     float objectOpacity=1;[enc setFragmentBytes:&objectOpacity length:sizeof(objectOpacity) atIndex:2];
