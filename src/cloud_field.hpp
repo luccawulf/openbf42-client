@@ -45,7 +45,7 @@ struct VolumetricCloudLook {
     // 0.11.2: the share of each frame in the clouds' running picture (the rest is the last frames,
     // found where the last camera saw them), and the room around the camera they are never drawn
     // in front of, in metres.
-    static constexpr float historyShare=.15f,historyShareInside=.25f,clearAround=40;
+    static constexpr float historyShare=.1f,historyShareInside=.15f,clearAround=40; // 0.12.0: lower, with the smoothing pass's neighbourhood clip
     static constexpr float jump=50; // metres the camera moves in one frame that mean a new view (a respawn), not flight
     static constexpr int layoutPictures=4; // the hills are laid out again over a square this many pictures wide
 };
@@ -168,6 +168,12 @@ struct CloudField {
         return clouds::cloudPointDensity(hill,fillNoise,fill,clear,clearShare,shape,detail,h);
     }
 };
+// Where in its pixel each frame's rays go (-0.5 to 0.5 across and down): the Halton sequence in
+// bases 2 and 3, eight frames long, so the small cloud picture builds up finer detail over them.
+inline std::array<float,2> cloudSubPixelOffset(uint32_t frame){
+    auto halton=[](uint32_t index,uint32_t base){float f=1,r=0;while(index>0){f/=float(base);r+=f*float(index%base);index/=base;}return r;};
+    const uint32_t i=frame%8+1;return {halton(i,2)-.5f,halton(i,3)-.5f};
+}
 // A respawn or a new view puts the camera somewhere else: the clouds start afresh.
 inline bool cloudCameraJumped(float moved){return moved>VolumetricCloudLook::jump;}
 // The room around the camera the clouds are never drawn in front of: the cockpit and anything

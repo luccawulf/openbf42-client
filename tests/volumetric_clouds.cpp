@@ -97,7 +97,21 @@ static void theClearStretchesRemoveCloud(){CHECK(cloudPointDensity(1,0,0,0,.3f,.
 static void aFillMakesCloudWithoutAHill(){CHECK(cloudPointDensity(0,1,1,1,0,.5f,.5f,.5f)>0);CHECK(cloudPointDensity(0,1,0,1,0,.5f,.5f,.5f)==0);CHECK(cloudPointDensity(0,0,1,1,0,.5f,.5f,.5f)==0);}
 // Inside the slab a level ray would reach the horizon in steps wider than a cloud: it stays near,
 // with its steps closest together by the eye.
-static void insideTheSlabTheMarchStaysNear(){CHECK(cloudMarchReach(true,60000)<=8000);CHECK(cloudMarchReach(false,60000)==60000);CHECK(cloudMarchReach(true,13000)<=13000*.14f);} // scales with the fade
+// From inside the cloud layer the march still reaches the horizon, so the far clouds don't vanish
+// when a plane climbs into the layer; a long ray (towards the horizon) gets more steps, up to a limit.
+static void theLayerIsMarchedToTheHorizonFromInsideIt(){
+    const auto span=cloudSlabSpan(550,.01f,400,700,13090);CHECK(near(span.x,0)&&near(span.y,13090,.5f));
+    CHECK(cloudMarchSteps(span.y-span.x,300,32,96)==96);
+}
+static void longerRaysGetMoreSteps(){
+    CHECK(cloudMarchSteps(300,300,32,96)==32);CHECK(cloudMarchSteps(2400,300,32,96)==32);
+    CHECK(cloudMarchSteps(4000,300,32,96)==54);CHECK(cloudMarchSteps(1e6f,300,32,96)==96);
+}
+// The smoothing pass keeps last frames' picture only within what this frame's neighbourhood shows,
+// so a cloud that has moved leaves no trail even though each frame counts for little.
+static void theHistoryIsKeptWithinTheNeighbourhood(){
+    CHECK(near(cloudClipToNeighbours(.5f,.4f,.2f),.5f));CHECK(near(cloudClipToNeighbours(.9f,.4f,.2f),.6f));CHECK(near(cloudClipToNeighbours(0,.4f,.2f),.2f));
+}
 static void insideTheStepsStartClose(){
     CHECK(cloudMarchAt(0,100,8100)==100);CHECK(near(cloudMarchAt(1,100,8100),8100,.01f));
     CHECK(cloudMarchAt(.1f,100,8100)-cloudMarchAt(0,100,8100)<cloudMarchAt(1,100,8100)-cloudMarchAt(.9f,100,8100));
@@ -134,13 +148,14 @@ static void theJitterCoversTheStepEvenly(){
         CHECK(gap<.15f);
     }
 }
-// Where the last frame saw something else at this point (a near cloud that has moved off the sky or
-// a far cloud, or a cloud now gone), this frame counts for more, so nothing trails behind a cloud.
-// A small difference (the march's own step) keeps the usual share.
+// Where the last frame saw a cloud at a very different distance at this point (a near cloud that has
+// moved off a far one), this frame counts for more. A small difference (the march's own step) keeps
+// the usual share, and so does a cloud on one side only: thin far wisps come and go from frame to
+// frame, and the neighbourhood clip already keeps a cloud that has gone from trailing.
 static void whatTheLastFrameSawElsewhereDoesNotTrail(){
     CHECK(near(cloudHistoryShare(.15f,500,520),.15f));   // the same cloud
-    CHECK(near(cloudHistoryShare(.15f,500,0),.5f));     // a cloud where the sky was: half and half
-    CHECK(near(cloudHistoryShare(.15f,0,500),.5f));     // the sky where a cloud was
+    CHECK(near(cloudHistoryShare(.15f,500,0),.15f));    // a cloud where the sky was
+    CHECK(near(cloudHistoryShare(.15f,0,500),.15f));    // the sky where a cloud was
     CHECK(near(cloudHistoryShare(.15f,0,0),.15f));      // sky both times
     CHECK(near(cloudHistoryShare(.15f,3000,300),1));    // a far cloud out from behind a near one
     CHECK(near(cloudHistoryShare(.15f,300,3000),1));    // a near cloud moved over a far one
@@ -167,7 +182,9 @@ int main(){
     RUN(theBaseIsRoughened);
     RUN(theClearStretchesRemoveCloud);
     RUN(aFillMakesCloudWithoutAHill);
-    RUN(insideTheSlabTheMarchStaysNear);
+    RUN(theLayerIsMarchedToTheHorizonFromInsideIt);
+    RUN(longerRaysGetMoreSteps);
+    RUN(theHistoryIsKeptWithinTheNeighbourhood);
     RUN(insideTheStepsStartClose);
     RUN(theCloudsDepthFollowsTheReversedProjection);
     RUN(theUndersideRoundsUpTowardsTheEdge);
