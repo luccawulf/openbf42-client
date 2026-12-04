@@ -26,6 +26,7 @@ void openbf42ApplyTextureSet();
     UISegmentedControl* inversion;
     UISegmentedControl* stats;
     UISegmentedControl* shadows;
+    UISegmentedControl* longShadows;
     UISegmentedControl* water;
     UISegmentedControl* clouds;
     UISegmentedControl* cloudSky;
@@ -78,8 +79,9 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
     if(control==gyro){[self refreshGyroChoices];return;}
     if(control==cloudSky||control==cloudMaps)return; // the look, not speed: Automatic stays
     if(control==clouds)[self refreshCloudChoices];
+    if(control==shadows)[self refreshShadowChoices];
     if(control==metalHud){openbf42ApplyMetalHud();return;}
-    if(control==graphics||control==resolutions||control==rates||control==shadows||control==water||control==clouds||control==textureSize){
+    if(control==graphics||control==resolutions||control==rates||control==shadows||control==longShadows||control==water||control==clouds||control==textureSize){
         openbf42UseAutomaticGraphics(false);mode.selectedSegmentIndex=1;
     }
 }
@@ -90,8 +92,10 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
     if(rates)rates.selectedSegmentIndex=[defaults integerForKey:rates.accessibilityIdentifier];
     textureSize.selectedSegmentIndex=[defaults integerForKey:textureSize.accessibilityIdentifier];
     mode.selectedSegmentIndex=openbf42AutomaticGraphics()?0:1;
-    [self refreshTextureChoices];[self refreshCloudChoices];
+    [self refreshTextureChoices];[self refreshCloudChoices];[self refreshShadowChoices];
 }
+// Long shadows only matter with shadows on.
+- (void)refreshShadowChoices { longShadows.enabled=shadows.selectedSegmentIndex==1; }
 // The sky and the maps the volumetric clouds come to only matter with Volumetric.
 - (void)refreshCloudChoices { cloudSky.enabled=cloudMaps.enabled=clouds.selectedSegmentIndex==1; }
 // A sensor nothing connected has is greyed out, and so are speed and timing while gyro is off.
@@ -140,6 +144,7 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
     speeds=[self choice:@[@"Slow",@"Normal",@"Fast",@"Fastest"] key:@"iosLookSpeed" fallback:1];
     inversion=[self choice:@[@"Normal",@"Inverted"] key:@"iosInvertLook" fallback:0];
     shadows=[self choice:@[@"Off",@"On"] key:@"iosShadows" fallback:1];
+    longShadows=[self choice:@[@"Off",@"On"] key:@"iosLongShadows" fallback:0];
     water=[self choice:@[@"Original",@"Enhanced"] key:@"iosWater" fallback:0];
     clouds=[self choice:@[@"Original",@"Volumetric"] key:@"iosClouds" fallback:0];
     cloudSky=[self choice:@[@"Painted",@"Clean"] key:@"iosCloudSky" fallback:0];
@@ -166,13 +171,14 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
     NSMutableArray<UIView*>* settings=[NSMutableArray arrayWithObjects:[self setting:@"Settings" control:mode],[self setting:@"Graphics" control:graphics],[self setting:@"Resolution" control:resolutions],nil];
     if(rates)[settings addObject:[self setting:@"Frame rate" control:rates]];
     [settings addObject:[self setting:@"Shadows" control:shadows]];
+    [settings addObject:[self setting:@"Long shadows (planes overhead too)" control:longShadows]];
     [settings addObject:[self setting:@"Water (from the next map)" control:water]];
     [settings addObject:[self setting:@"Clouds (from the next map)" control:clouds]];
     [settings addObject:[self setting:@"Volumetric sky" control:cloudSky]];
     [settings addObject:[self setting:@"Volumetric clouds on" control:cloudMaps]];
     [settings addObject:[self setting:@"Textures (from the next map)" control:textureSet]];
     [settings addObject:[self setting:@"Texture size (from the next map)" control:textureSize]];
-    [self refreshTextureChoices];[self refreshCloudChoices];
+    [self refreshTextureChoices];[self refreshCloudChoices];[self refreshShadowChoices];
     [settings addObjectsFromArray:@[
         [self setting:@"Rumble" control:rumble],
         [self setting:@"Gyro aiming" control:gyro],[self setting:@"Gyro speed" control:gyroSpeed],[self setting:@"Gyro" control:gyroWhen],

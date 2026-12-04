@@ -78,10 +78,13 @@ static NSInteger savedChoice(NSString* key,NSInteger fallback,NSInteger count){
 static float savedResolution(){const float choices[]={.5f,.75f,1.f};return choices[savedChoice(@"iosResolution",2,3)];}
 int openbf42GraphicsQuality(){return int(savedChoice(@"iosGraphicsQuality",2,3))+1;}
 // Read every frame, so kept here instead of asking the defaults each time.
-static bool lightmapsOn=true,shadowsOn=true;
-static void loadLightChoices(){lightmapsOn=savedChoice(@"iosLightmaps",1,2)==1;shadowsOn=savedChoice(@"iosShadows",1,2)==1;}
+static bool lightmapsOn=true,shadowsOn=true,longShadowsOn=false;
+static void loadLightChoices(){
+    lightmapsOn=savedChoice(@"iosLightmaps",1,2)==1;shadowsOn=savedChoice(@"iosShadows",1,2)==1;longShadowsOn=savedChoice(@"iosLongShadows",0,2)==1;
+}
 bool openbf42ObjectLightmaps(){return lightmapsOn;}
 bool openbf42Shadows(){return shadowsOn;}
+bool openbf42LongShadows(){return shadowsOn&&longShadowsOn;}
 // A choice the player makes ends Automatic.
 static void markCustomGraphics(){[NSUserDefaults.standardUserDefaults setInteger:1 forKey:@"iosSettingsMode"];}
 void openbf42SetLight(bool lightmaps,bool shadows){
