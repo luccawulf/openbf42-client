@@ -46,6 +46,8 @@ std::array<uint32_t,2> openbf42DisplayPixels{1334,750};
 
 static std::atomic<uint64_t> gpuMicroseconds{0},gpuFrames{0};
 void openbf42GpuFrame(double seconds){gpuMicroseconds+=uint64_t(std::max(0.,seconds)*1e6);++gpuFrames;}
+static std::atomic<uint64_t> cloudMicroseconds{0},cloudFrames{0}; // the volumetric clouds' own pass
+void openbf42CloudGpu(double seconds){cloudMicroseconds+=uint64_t(std::max(0.,seconds)*1e6);++cloudFrames;}
 static double megabytes(uint64_t bytes){return double(bytes)/(1024*1024);}
 static uint64_t footprintBytes(){
     task_vm_info_data_t info{};mach_msg_type_number_t count=TASK_VM_INFO_COUNT;
@@ -1032,6 +1034,8 @@ static GCController* gyroController(){
     NSString* line=[NSString stringWithFormat:@"%.0f fps  game %.1f ms  gpu %.1f ms  wait %.1f ms  worst %.0f ms  memory %.0f MB  (%.0f MB left)  %.0fx%.0f",
         windowFrames/elapsed,1000*(windowBusy-wait)/windowFrames,finished?gpuTime/1000./finished:0.,1000*wait/windowFrames,
         1000*windowWorst,megabytes(footprintBytes()),megabytes(os_proc_available_memory()),gameView.drawableSize.width,gameView.drawableSize.height];
+    if(const uint64_t passes=cloudFrames.exchange(0),cloudTime=cloudMicroseconds.exchange(0);passes)
+        line=[line stringByAppendingFormat:@"  clouds %.1f ms",cloudTime/1000./passes];
     NSString* devices=[NSString stringWithFormat:@"keyboard %@  mouse %@  controller %@  pointer %@  mouse %.0f moves/s",input.keyboardConnected?@"yes":@"no",
         input.mouseConnected?@"yes":@"no",[self controllerConnected]?@"yes":@"no",[self pointerLocked]?@"locked":@"free",windowMoves/elapsed];
     const std::string problem=gameView.renderer->previewProblem;
