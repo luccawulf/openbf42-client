@@ -477,13 +477,13 @@ float sunlight(float4 at,float depth,constant ShadowView& view,depth2d<float> ma
     float4 p=view.fromScreen*screen;p/=p.w;
     const float rim=max(abs(p.x),abs(p.y));
     const float nearShare=rim<1&&p.z>0&&p.z<1?saturate((1-rim)*8):0.f; // the near map, fading out at its edge
-    const float lit=nearShare>0?shadowTaps(p,map,view.offsets.x):1.f;
-    float beyond=1; // past it, the long shadows' map (when on), fading out at its own edge
-    if(view.offsets.z>0&&nearShare<1){
+    const float lit=nearShare>0?mix(1.f,shadowTaps(p,map,view.offsets.x),nearShare):1.f;
+    float beyond=1; // the long shadows' map (when on): all that isn't in the near one, planes overhead too, under it as well
+    if(view.offsets.z>0){
         float4 f=view.farFromScreen*screen;f/=f.w;const float farRim=max(abs(f.x),abs(f.y));
         if(farRim<1&&f.z>0&&f.z<1)beyond=mix(1.f,shadowTaps(f,farMap,view.offsets.y),saturate((1-farRim)*8));
     }
-    return mix(view.screen.z,1.f,mix(beyond,lit,nearShare));
+    return mix(view.screen.z,1.f,min(lit,beyond));
 }
 fragment float4 lightmapFragment(Out in [[stage_in]], texture2d<float> tex [[texture(0)]],texture2d_array<float> lightmaps [[texture(2)]],
     texture2d<float> palette [[texture(3)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],
@@ -1187,7 +1187,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     id<MTLDepthStencilState> shadowDepthState;
     id<MTLTexture> shadowMap,farShadowMap,emptyLayers;
     std::vector<ShadowCaster> shadowCasters;
-    float3 shadowEye;float4x4 shadowMatrix,farShadowMatrix;float farShadowSpan;
+    float3 shadowEye;float4x4 shadowMatrix,farShadowMatrix;float farShadowSpan;size_t nearCasterCount,farCasterCount;
     BOOL shadowMapReady,farShadowReady; // hold this frame's shadows, near and long
 #endif
     id<MTLRenderPipelineState> environmentOpaquePipeline,environmentTransparentPipeline;
@@ -4731,7 +4731,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     shadowMapReady=draw(shadowMap,shadowMatrix,.004f,false); // 1.2 m in the 300 m deep map
     if(!openbf42LongShadows())return;
     farShadowMap=target(farShadowMap);if(!farShadowMap)return;
-    const auto reach=bf::shadowReach(standardMeshLighting.sunDirection,shadowEye.y,bf::longShadowLowest,bf::longShadowHighest);
+    const auto reach=bf::shadowReach(standardMeshLighting.sunDirection,shadowEye.y,bf::longShadowLowest,bf::longShadowHighest,bf::longShadowRadius);
     farShadowSpan=reach.towardSun+reach.awayFromSun;
     farShadowMatrix=bf::sunShadowMatrixReaching(standardMeshLighting.sunDirection,shadowEye,bf::longShadowRadius,reach.towardSun,reach.awayFromSun,int(size));
     farShadowReady=draw(farShadowMap,farShadowMatrix,bf::shadowDepthOffset(1.2f,farShadowSpan),true);
@@ -5020,16 +5020,16 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
 #if TARGET_OS_IPHONE
     const bool casting=openbf42Shadows()&&gameplay&&!night&&!directionalMeshLighting&&!terrain.landscape,shaded=shadowMapReady&&casting;
     const bool longCasting=casting&&openbf42LongShadows(),longShaded=shaded&&longCasting&&farShadowReady&&farShadowMap;
-    shadowEye=eye;shadowCasters.clear();
+    shadowEye=eye;shadowCasters.clear();nearCasterCount=farCasterCount=0;
     if(shaded){
         const auto sun=bf::shadowSun(standardMeshLighting.sunDirection);const auto sunView=view*float4{sun.x,sun.y,sun.z,0};
-        const float longTexel=2*bf::longShadowRadius/float(farShadowMap?farShadowMap.width:1); // offsets of about 2.7 texels, as the near map's 12 cm
+        const float longTexel=2*bf::longShadowRadius/float(farShadowMap?farShadowMap.width:1); // an offset of 1.5 texels: low jeeps and prone soldiers still cast
         const ShadowView shadowView{bf::screenToShadow(shadowMatrix,eye,projection,view),
             longShaded?bf::screenToShadow(farShadowMatrix,eye,projection,view):matrix_identity_float4x4,
             {1/width,1/height,bf::shadowStrength(standardMeshLighting.globalAmbient+standardMeshLighting.ambient,standardMeshLighting.diffuse),0},
             {2/(width*projection.columns[0].x),-2/(height*projection.columns[1].y),-1/projection.columns[0].x,1/projection.columns[1].y},
             {sunView.x,sunView.y,sunView.z,0},
-            {bf::shadowDepthOffset(.12f,300),longShaded?bf::shadowDepthOffset(2.7f*longTexel,farShadowSpan):0.f,longShaded?1.f:0.f,0}};
+            {bf::shadowDepthOffset(.12f,300),longShaded?bf::shadowDepthOffset(1.5f*longTexel,farShadowSpan):0.f,longShaded?1.f:0.f,0}};
         [enc setFragmentBytes:&shadowView length:sizeof(shadowView) atIndex:15];[enc setFragmentTexture:shadowMap atIndex:4];
         [enc setFragmentTexture:longShaded?farShadowMap:shadowMap atIndex:5]; // a map is always bound; the near one stands in when off
     }
@@ -5325,12 +5325,17 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         const auto selectedProjection=fov!=-1?bf::metalReversedProjectionMatrix(width/height,fov,.05f,gameplay?fog.viewDistance:30000.f):projection;
         const auto clip=selectedProjection*view*world,modelView=view*world;
 #if TARGET_OS_IPHONE
-        const bool counted=casting&&fov==-1&&!cockpit&&alpha==255,nearCast=counted&&simd_distance(world.columns[3].xyz,eye)<70;
-        const bool farCast=counted&&longCasting&&bf::castsIntoShadowSquare(standardMeshLighting.sunDirection,eye,world.columns[3].xyz,bf::longShadowRadius+30),casts=nearCast||farCast;
+        // With long shadows on, the near map takes only what casts wholly inside it and the long map the rest (planes
+        // overhead too), so nothing is drawn twice; each has its own budget, so far things can't crowd out near ones.
+        const bool counted=casting&&fov==-1&&!cockpit&&alpha==255;const float3 castFrom=world.columns[3].xyz;
+        const bool nearCast=counted&&(longCasting?bf::castsIntoNearShadow(standardMeshLighting.sunDirection,eye,castFrom,30,140):simd_distance(castFrom,eye)<70);
+        const bool farCast=counted&&longCasting&&!nearCast&&bf::castsIntoShadowSquare(standardMeshLighting.sunDirection,eye,castFrom,bf::longShadowRadius+30),casts=nearCast||farCast;
 #endif
         for(const auto& batch:instanceBatches?*instanceBatches:vehicleBatches.at(mesh)) {
 #if TARGET_OS_IPHONE
-            if(casts&&!batch.transparent&&!batch.particleMesh&&shadowCasters.size()<2400)shadowCasters.push_back({batch.vertices,batch.indices,batch.count,world,nearCast,farCast});
+            if(casts&&!batch.transparent&&!batch.particleMesh&&(nearCast?nearCasterCount:farCasterCount)<1200){
+                shadowCasters.push_back({batch.vertices,batch.indices,batch.count,world,nearCast,farCast});++(nearCast?nearCasterCount:farCasterCount);
+            }
 #endif
             // Posed vertices use independent buffers. Only the original rigid
             // vertex upload is guaranteed to be enclosed by this stored box.
