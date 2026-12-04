@@ -700,14 +700,20 @@ void JeepLiveWorld::updatePlayer(SoldierPreview& soldier,bool pollRespawns) {
     if(pollRespawns)updateRespawns(soldier);
     if(deathCamera.active)deathCamera.update(1.f/30,[&](float x,float z){return terrain.facetedCollisionSurfaceAt(x,z).height;});
 }
-bool JeepLiveWorld::onMovingVehicle(const SoldierPreview& soldier) const {
-    const auto& support=soldier.state().support;if(support.terrain||!support.hasContact())return false;
+bool JeepLiveWorld::onMovingVehicle(const SoldierPreview& soldier) const {return standingOnModel(soldier).has_value();}
+std::optional<size_t> JeepLiveWorld::standingOnModel(const SoldierPreview& soldier) const {
+    const auto& support=soldier.state().support;if(support.terrain||!support.hasContact())return {};
     const V3 at=soldier.state().object.worldPosition();
-    for(auto* body:bodies){
+    for(size_t model=0;model<bodies.size();++model){
+        auto* body=bodies[model];
         if(body->removed()||simd::length(body->body.linear.velocity)<.2f)continue;
         auto& root=body->graph.nodes.front()->object;
-        if(simd::length(root.worldPosition()-at)<root.boundingRadius(body->graph.context)+1)return true;
+        if(simd::length(root.worldPosition()-at)<root.boundingRadius(body->graph.context)+1)return model;
     }
+    return {};
+}
+bool JeepLiveWorld::modelIsShip(size_t model) const {
+    for(const auto& mount:mounts)if(mount->modelIndex==model)return mount->physics.ship();
     return false;
 }
 M4 JeepLiveWorld::playerCamera(SoldierPreview& soldier) {

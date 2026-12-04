@@ -124,6 +124,8 @@ static void aVehicleNewSinceTheRecordIsDrawnAsStepped(){
 }
 static void aRespawnedVehicleIsNotSwept(){FleetSmoother fleet;fleet.record({at(0)});fleet.step({at(100)});CHECK(near(fleet.apply(0,at(100),.5f).position[0],100));}
 static void clearingForgetsEveryVehicle(){FleetSmoother fleet;fleet.record({at(0)});fleet.step({at(3)});fleet.clear();CHECK(near(fleet.apply(0,at(3),0).position[0],3));}
+// Ships, which soldiers stand on, and whatever the player stands on keep stepping with the soldiers on them.
+static void shipsAndWhatThePlayerStandsOnStayStepped(){CHECK(fleetSmooths(false,false));CHECK(!fleetSmooths(true,false));CHECK(!fleetSmooths(false,true));}
 int main(){
 #define RUN(test) current=#test;test()
     RUN(withoutAStepThePoseIsUnchanged);
@@ -148,5 +150,6 @@ int main(){
     RUN(aVehicleNewSinceTheRecordIsDrawnAsStepped);
     RUN(aRespawnedVehicleIsNotSwept);
     RUN(clearingForgetsEveryVehicle);
-    std::cout<<"22 view tests passed"<<std::endl;
+    RUN(shipsAndWhatThePlayerStandsOnStayStepped);
+    std::cout<<"23 view tests passed"<<std::endl;
 }
