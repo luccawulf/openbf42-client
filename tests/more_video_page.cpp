@@ -89,6 +89,33 @@ static void theMorePageShowsTheRows(){
     CHECK(buttonFor(f,"Options/Video/SaveVideoOptions")&&buttonFor(f,"VideoNavigation"));
     for(const auto& e:f.audioEvents)CHECK(!(near(e.rectangle[0],474)&&near(e.rectangle[1],286))); // the old box's sound went with it
 }
+// A box clicks as the Video page's own do: the check sound when it ticks, the other when it clears.
+static void theBoxesClickLikeTheVideoPages(){
+    auto f=videoPage();CHECK(makeMoreVideoPage(f,rows()));
+    auto soundAt=[&](float x,float y)->std::string{for(const auto& e:f.audioEvents)if(near(e.rectangle[0],x)&&near(e.rectangle[1],y))return e.function;return "";};
+    CHECK(soundAt(474,191)=="Sound/PlayMenuUnCheck"); // Enhanced water is ticked
+    CHECK(soundAt(474,221)=="Sound/PlayMenuCheck");   // Long shadows isn't
+    CHECK(soundAt(474,251).empty());                   // Clean sky can't be changed
+}
+// A setting with two choices can still be a slider (Texture size where the device allows 1K and 2K).
+static void twoChoicesCanBeASlider(){
+    auto f=videoPage();MoreVideoRow size{"OpenBF42/Video/TextureSize","TEXTURE SIZE:",{"1K","2K"},1,true,true,true};
+    CHECK(makeMoreVideoPage(f,{size}));const auto* w=widgetFor(f,"OpenBF42/Video/TextureSize");
+    CHECK(w&&w->kind==RetailFrontWidget::Kind::Slider&&w->maximum==1);CHECK(textNamed(f,"2K"));CHECK(!buttonFor(f,"OpenBF42/Video/TextureSize"));
+}
+// A movie on the page stays on its own picture when the pictures before it are cleared.
+static void aMovieKeepsItsPicture(){
+    auto f=videoPage();SpawnMenuDraw movie;movie.texture="movie";movie.rectangle={20,540,64,64};f.draws.push_back(movie);f.movies[f.draws.size()-1]="intro";
+    CHECK(makeMoreVideoPage(f,rows()));CHECK(f.movies.size()==1);
+    const auto at=f.movies.begin()->first;CHECK(at<f.draws.size()&&f.draws[at].texture=="movie");
+}
+// MORE copies SAVE as it looks when nothing is pointed at, not SAVE lit up.
+static void moreLooksLikeAnUnlitButton(){
+    auto f=videoPage();for(auto& d:f.draws)if(d.texture=="Menu/knapp3_N.tga"&&near(d.rectangle[0],453))d.texture="Menu/knapp3_MC.tga";
+    CHECK(addMoreVideoButton(f));bool unlit=false;
+    for(const auto& d:f.draws)if(near(d.rectangle[0],561)&&near(d.rectangle[1],85)){CHECK(d.texture!="Menu/knapp3_MC.tga");unlit|=d.texture=="Menu/knapp3_N.tga";}
+    CHECK(unlit);
+}
 // A mod's Video page without the rows the More page is laid out from is left as it is.
 static void aPageWithoutTheVideoRowsIsLeftAlone(){
     RetailFrontFrame f;SpawnMenuDraw d;d.texture="Menu/Background.tga";f.draws.push_back(d);
@@ -100,5 +127,9 @@ int main(){
     RUN(theVideoPageGetsAMoreButtonBesideSave);
     RUN(theMorePageShowsTheRows);
     RUN(aPageWithoutTheVideoRowsIsLeftAlone);
+    RUN(theBoxesClickLikeTheVideoPages);
+    RUN(twoChoicesCanBeASlider);
+    RUN(aMovieKeepsItsPicture);
+    RUN(moreLooksLikeAnUnlitButton);
     std::cout<<"more video page tests passed"<<std::endl;
 }

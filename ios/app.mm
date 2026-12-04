@@ -95,10 +95,14 @@ bool openbf42EnhancedWater(){return savedChoice(@"iosWater",0,2)==1;}
 // The in-game Video page's More page (more_video_page.hpp): the first screen's settings that the
 // original Video page has no rows for. All but Long shadows take effect from the next map.
 std::vector<bf::MoreVideoRow> openbf42MoreVideoRows(){
-    bool original=false,hd=false;openbf42TextureSets(&original,&hd);
-    const NSInteger largest=openbf42LargestTextureSize();const bool volumetric=savedChoice(@"iosClouds",0,2)==1;
+    // Asked on every redraw of the page (each pointer move): what is on the disk and the device is
+    // looked up again at most every two seconds.
+    static bool original=false,hd=false;static NSInteger largest=0;static CFTimeInterval checked=-10;
+    if(const CFTimeInterval now=CACurrentMediaTime();now-checked>2){openbf42TextureSets(&original,&hd);largest=openbf42LargestTextureSize();checked=now;}
+    const bool volumetric=savedChoice(@"iosClouds",0,2)==1;
+    std::vector<std::string> sizes{"1K","2K","FULL"};sizes.resize(size_t(std::clamp<NSInteger>(largest,0,2)+1)); // only what the device can hold
     return {
-        {"OpenBF42/Video/TextureSize","TEXTURE SIZE:",{"1K","2K","FULL"},int(std::min(savedChoice(@"iosTextureSize",largest,3),largest)),largest>0,true},
+        {"OpenBF42/Video/TextureSize","TEXTURE SIZE:",sizes,int(std::min(savedChoice(@"iosTextureSize",largest,3),largest)),largest>0,true,true},
         {"OpenBF42/Video/HDTextures","HD TEXTURES:",{"OFF","ON"},int(hd&&(savedChoice(@"iosTextureSet",0,2)==1||!original)),hd&&original,true},
         {"OpenBF42/Video/Water","ENHANCED WATER:",{"OFF","ON"},int(savedChoice(@"iosWater",0,2)),true,true},
         {"OpenBF42/Video/Clouds","VOLUMETRIC CLOUDS:",{"OFF","ON"},int(volumetric),true,true},

@@ -497,7 +497,12 @@
             [self playFrontMusic:bf::FrontMusicTrack::Menu];[self goFront:Page::InstantBattle];return;
         case Page::InstantBattle:[self goFront:Page::SinglePlayer];return;
         case Page::Internet:case Page::Local:case Page::CreateGame:[self goFront:Page::Multiplayer];return;
-        case Page::GeneralOptions:case Page::Controls:case Page::Sound:case Page::Video:[self goFront:Page::Options];return;
+        case Page::GeneralOptions:case Page::Controls:case Page::Sound:[self goFront:Page::Options];return;
+        case Page::Video:
+#if TARGET_OS_IPHONE
+            if(frontNumbers["OpenBF42/MoreVideo"]!=0){frontNumbers["OpenBF42/MoreVideo"]=0;[self refreshFront];return;} // More: back to the Video page
+#endif
+            [self goFront:Page::Options];return;
         default:[self goFront:Page::Home];return;
     }
 }
@@ -1134,7 +1139,10 @@
         }
         if(w.kind==bf::RetailFrontWidget::Kind::Slider){
             bf::SpawnMenuView state;frontSettings->bind(state);frontCreate->bind(state);frontDevice.bind(state);if(frontAir)frontAir->bind(state);
-            float current=state.numbers.at(w.binding);
+#if TARGET_OS_IPHONE
+            if(w.binding.rfind("OpenBF42/Video/",0)==0)for(const auto& row:openbf42MoreVideoRows())state.numbers[row.binding]=float(row.value); // the More page's
+#endif
+            const auto found=state.numbers.find(w.binding);const float current=found!=state.numbers.end()?found->second:w.minimum;
             const float travel=w.rectangle[2]-w.thumbWidth;
             float cursor=(current-w.minimum)*(travel/(w.maximum-w.minimum));
             const float local=point.x-w.rectangle[0];
