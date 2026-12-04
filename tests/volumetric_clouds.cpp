@@ -1,23 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The volumetric clouds' maths, as the shader runs it.
 // Needs <simd/simd.h>: clang++ -std=c++17 -Isrc tests/volumetric_clouds.cpp on a Mac.
-#include <simd/simd.h>
+#include "cloud_field.hpp"
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
 #include <vector>
-#include "cloud_coverage.hpp"
-
-namespace clouds {
-using simd::float2;using simd::float3;
-using std::floor;using std::sqrt;using std::pow;using std::exp;using std::abs;
-inline float2 cloudVec2(float x,float y){float2 v;v.x=x;v.y=y;return v;}
-inline float3 cloudVec3(float x,float y,float z){float3 v;v.x=x;v.y=y;v.z=z;return v;}
-#define OPENBF42_VOLUMETRIC_CLOUDS(...) __VA_ARGS__
-#include "volumetric_clouds.inc"
-#undef OPENBF42_VOLUMETRIC_CLOUDS
-}
-using namespace clouds;
+using namespace bf::clouds;
 static const char* current="";
 #define CHECK(x) do{if(!(x)){std::cerr<<"FAILED "<<current<<": " #x " (line "<<__LINE__<<")\n";std::exit(1);}}while(0)
 static bool near(float a,float b,float by=1e-4f){return std::fabs(a-b)<by;}
@@ -102,6 +91,7 @@ static void brightTopsKeepTheirShading(){
     CHECK(cloudShoulder(3)<1);CHECK(cloudShoulder(1.5f)<cloudShoulder(2)); // bright parts roll off below white,
     CHECK(cloudShoulder(2)-cloudShoulder(1.5f)>.02f);                    // still apart, so their shading shows
 }
+static void theClearStretchesRemoveCloud(){CHECK(cloudPointDensity(1,0,.3f,.5f,.5f,.5f)==0);CHECK(cloudPointDensity(1,1,.3f,.5f,.5f,.5f)>0);CHECK(cloudPointDensity(1,1,0,.5f,.5f,.5f)==cloudDensity(1,.5f,.5f,.5f));}
 int main(){
 #define RUN(test) current=#test;test()
     RUN(zeroCoverageGivesNoDensity);
@@ -121,6 +111,7 @@ int main(){
     RUN(hillsWrapAroundLikeTheTiledPicture);
     RUN(theNoiseIsStretchedToTheFullRange);
     RUN(theBaseIsRoughened);
+    RUN(theClearStretchesRemoveCloud);
     RUN(theUndersideRoundsUpTowardsTheEdge);
     RUN(growingMakesPatchesWider);
     RUN(brightTopsKeepTheirShading);

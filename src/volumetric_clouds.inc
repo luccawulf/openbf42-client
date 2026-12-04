@@ -83,6 +83,14 @@ inline float cloudDensity(float coverage,float shape,float detail,float h){
     float body=cloudSaturate(cloudMin(above/.15f,below/.08f));
     return cloudRemap(body,(1.f-detail)*.4f,1.f);
 }
+// Clear stretches of sky: where the large-scale noise is below the share, the hills are cleared,
+// with a soft edge, so about that share of the sky has no cloud.
+inline float cloudClearMask(float noise,float share){return cloudSmooth(cloudSaturate((noise-(share-.12f))/.24f));}
+// The density at a point from what was sampled there: the hill under it, the large-scale noise for
+// the clear stretches, and the shape and detail noise. The app's CPU and GPU both end here.
+inline float cloudPointDensity(float hill,float clearNoise,float share,float shape,float detail,float h){
+    return cloudDensity(hill*cloudClearMask(clearNoise,share),shape,detail,h);
+}
 // Henyey–Greenstein phase: how much light leaves towards the viewer, cosAngle being the cosine
 // between the view ray and the light.
 inline float cloudHenyeyGreenstein(float cosAngle,float g){
