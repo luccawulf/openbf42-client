@@ -2,6 +2,7 @@
 #pragma once
 #include "animation_state.hpp"
 #include <simd/simd.h>
+#include <cmath>
 #include <string>
 namespace bf {
 struct SoldierLookLimits {
@@ -39,5 +40,13 @@ simd::float3x3 originalFreeCameraLook(simd::float3x3 basis,float yawDegrees,floa
 // MouseDevice::update and Controls::setMouse arithmetic. Device deltas/timing
 // are supplied by the host adapter; this is not a port of Carbon event polling.
 float soldierMouseAxis(float delta,float seconds,float sensitivity,bool invert=false);
+// The degrees one look count turns a soldier: soldierMouseAxis over the 1/30 s input sample, one
+// simulation step, then SoldierLook's 3 degrees a unit sideways and 2.5 up and down. For gyro aiming.
+// soldierMouseAxis(1,1/30,s) is .001*(5s+.1)*30; a look step multiplies by dt and fps, which cancel.
+struct LookDegrees {float yaw=0,pitch=0;};
+inline LookDegrees soldierLookDegreesPerCount(float sensitivity){
+    const float unit=.001f*std::fma(5.0f,sensitivity,.1f)*30;
+    return {3*unit,2.5f*unit};
+}
 float sanitizeSoldierLookAxis(float);
 }
