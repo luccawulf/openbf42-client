@@ -103,6 +103,7 @@ struct SoldierPreview::Impl {
     std::optional<AnimationInstance> canopy;
     std::optional<SoldierPoseCameras> cameras;
     CameraShakeInstance cameraShake;
+    size_t shakeCount=0;float shakeKick=0;
     M4 shakeTransform=matrix_identity_float4x4;
     V3 camera={0,0,0};
     std::optional<float> fixedHeading;
@@ -1122,7 +1123,11 @@ void SoldierPreview::configureProjectileGeometry(Vfs& assets,const SoldierVisual
 const SoldierVisualDefinition* SoldierPreview::soldierTemplate()const{return impl->projectileDefinition?&*impl->projectileDefinition:nullptr;}
 const SoldierSkeletonCollision* SoldierPreview::projectileGeometry() const{return impl->projectileShape.get();}
 void SoldierPreview::finishAnimationFrame(){impl->finishAnimationFrame();}
-void SoldierPreview::triggerCameraShake(const CameraShakeDefinition& definition){impl->cameraShake.trigger(definition);}
+void SoldierPreview::triggerCameraShake(const CameraShakeDefinition& definition){
+    impl->cameraShake.trigger(definition);++impl->shakeCount;impl->shakeKick=shakeKick(definition);
+}
+size_t SoldierPreview::cameraShakeCount() const{return impl->shakeCount;}
+float SoldierPreview::cameraShakeKick() const{return impl->shakeKick;}
 void SoldierPreview::advanceCameraShake(float dt){
     auto& i=*impl;
     // BFSoldierTemplate::cameraShakeFactor is zero-initialized BSS; no mounted
