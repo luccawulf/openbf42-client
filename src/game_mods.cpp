@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "game_mods.hpp"
+#include "texture_archives.hpp"
 #include <algorithm>
 #include <fstream>
 #include <iterator>
@@ -197,8 +198,11 @@ void GameModActivation::mountShared(Vfs& files)const {
     static const char* archives[]={"shaders.rfa","objects.rfa","animations.rfa","font.rfa","treeMesh.rfa",
         "texture_001.rfa","texture.rfa","sound_001.rfa","sound.rfa","standardMesh_001.rfa","standardMesh.rfa",
         "ai.rfa","aiMeshes.rfa","menu_001.rfa","Bf1942/game.rfa"};
+    const auto textures=textureArchiveChoice(); // the iOS Original/HD switch; empty on the Mac
     for(const auto& modPath:mod_.modPaths)for(const auto* archive:archives){
-        const auto path=gameModFile(dataDirectory_,modPath+"Archives/"+archive);
+        auto path=gameModFile(dataDirectory_,modPath+"Archives/"+archive);
+        if(isTextureArchive(archive)&&!textures.hdRoot.empty())
+            path=chosenTextureArchive(path,gameModFile(textures.hdRoot,modPath+"Archives/"+archive),textures.useHd);
         if(!path.empty())files.mountOriginalArchive(path,archive);
     }
     // Menu base archives are registered in a second dependency pass.

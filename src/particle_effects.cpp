@@ -111,7 +111,7 @@ float ParticleRandom::sample(const ParticleDistribution& d){float sign=1;if(d.si
     if(d.kind==ParticleDistribution::Uniform)v=std::fma(d.second-d.first,uniform(),d.first);
     else if(d.kind==ParticleDistribution::Exponential)v=-d.first*float(std::log(double(uniform())));
     else if(d.kind==ParticleDistribution::Normal){float n;if(normalCached){normalCached=false;n=normalValue;}else{float x,y,r;do{x=std::fma(2.f,uniform(),-1.f);y=std::fma(2.f,uniform(),-1.f);r=std::fma(x,x,y*y);}while(r>1);float scale=float(std::sqrt(double((-2.f*float(std::log(double(r))))/r)));normalValue=y*scale;normalCached=true;n=x*scale;}v=std::fma(d.second,n,d.first);}return v*sign;}
-ParticleEffects ParticleEffects::load(Vfs& v,const VehicleModels& models,const std::vector<std::string>& additionalRoots){ParticleEffects out;out.data=std::make_shared<ParticleDefinitions>();std::map<std::string,Object> objects;std::string selected;
+ParticleEffects ParticleEffects::load(Vfs& v,const VehicleModels& models,const std::vector<std::string>& additionalRoots,uint32_t textureLimit){ParticleEffects out;out.data=std::make_shared<ParticleDefinitions>();std::map<std::string,Object> objects;std::string selected;
     for(auto& file:v.names()){if(file.rfind("objects/effects/",0)||file.size()<12||file.substr(file.size()-12)!="/effects.con")continue;selected.clear();commands(file,v.text(file),[&](const std::string& key,const std::string& args){
         if(key=="objecttemplate.create"){std::istringstream in(args);std::string type;in>>type>>selected;selected=canonical(selected);objects[selected]=Object{canonical(type),{}, {},{},{}};}
         else if(key=="objecttemplate.active")selected=canonical(args);
@@ -246,7 +246,7 @@ b.lifetime=dist(p,"timetolive",1);b.minimumDepth=value(p,"mindistanceunderwaters
                         "Unrecovered non-default sprite alpha-reference curve");
                 }
                 for(const char* unsupported:{"useuvrotation","hasprojectedlightmap","haslighting","hasstretchtomovement","followemitter","hasphysicalcollision","hascollisionphysics","hasresponsephysics","turnsinmovingdirection"})if(value(p,unsupported)!=0)throw std::runtime_error(std::string("sprite ")+unsupported);
-                if(!out.textures.count(s.texture)){std::string file=s.texture;if(v.contains(file+".dds")){file+=".dds";out.textures[s.texture]=decodeDDS(v.read(file));}else if(v.contains(file+".tga")){file+=".tga";out.textures[s.texture]=decodeMenuTGA(v.read(file));}else throw std::runtime_error("Missing original particle texture "+s.texture);}
+                if(!out.textures.count(s.texture)){std::string file=s.texture;if(v.contains(file+".dds")){file+=".dds";out.textures[s.texture]=decodeDDS(v.read(file),textureLimit);}else if(v.contains(file+".tga")){file+=".tga";out.textures[s.texture]=decodeMenuTGA(v.read(file));}else throw std::runtime_error("Missing original particle texture "+s.texture);}
                 out.data->sprites[name]=std::move(s);
             }else if(object.type=="particle") {
                 requireProperties(p,"geometry timetolive size gravitymodifier drag sizemodifier sizeovertime gravitymodifierovertime dragovertime alphaovertime",name,out.issues);
