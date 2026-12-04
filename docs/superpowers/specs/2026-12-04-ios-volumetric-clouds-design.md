@@ -2,8 +2,8 @@
 
 Date: 2026-12-04.
 
-Status: approach approved by the user ("I like your idea, lets do it"). The PC previews come first,
-so the user can judge the look before anything is built into the app.
+Status: approach approved by the user ("I like your idea, lets do it"). The look was chosen from
+five rounds of PC previews (see "The look the user chose" below).
 
 Branch: `ios-clouds`, from 0.10.0. It goes into the version after 0.10.0.
 
@@ -77,21 +77,36 @@ Sky.setCloudFog 0
 
 ### Volumetric
 
+**The look the user chose** from the PC previews (round 5: "spacing D", "1.5km"; a little grey from
+below is fine). The numbers are the preview tool's, and the app uses the same ones:
+
 **Shape:**
-- A slab of cloud around the map's cloud height.
-- Coverage (where cloud is, and how dense) comes from the map's cloud picture, with the same tiling
-  and drift, so each map keeps its own cloud character.
-- A tiling 3D noise texture, made when the map loads, gives billowing shapes and frayed edges.
-- A height profile gives flatter bases and rounded tops.
+- **Where the clouds are:** the map's cloud picture, drifting at the map's speed. One copy of it
+  covers twice the client's flat-layer mapping: `2 × 12 × height / TexScale` metres (10.5 km on
+  Wake).
+- **Clouds about 1.5 km across:** each patch of the picture is widened by 10 pixels (of 256) and
+  blurred (sigma 13 pixels) into a smooth hill, scaled so the highest point is 1
+  (`cloudHills`, `src/cloud_coverage.hpp`). Done once when the map loads.
+- **Clear stretches of sky:** a large-scale noise (one period is 60 km) clears about 30% of the sky,
+  in stretches several kilometres across. It also hides that the picture repeats.
+- **The slab:** 1,375 m thick, from the cloud height − 275 m to + 1,100 m.
+- **Each cloud** (`cloudDensity`): its top follows its hill, so it is tallest in the middle and
+  rounded to its edge; its underside is low in the middle and curves up to the edge, so from below
+  it is rounded, not a cut-off disc. 3D noise makes both surfaces puffy and wears the fringe into
+  wisps.
+- **The noise:** a tiling 64³ texture made when the map loads (`cloudBillow`, stretched to the full
+  0–1 range with `cloudStretch`). Puffs repeat every 2,214 m, wisps every 474 m.
 
 **Light:**
-- The map's sun direction and colour.
-- Light fades through the cloud (Beer–Lambert), with a short march towards the sun for
-  self-shadowing.
-- Forward scattering gives bright edges when looking towards the sun.
-- The ambient light comes from the sky and fog colours.
+- The map's sun direction and colour; ambient from the sky and fog colours, a little darker towards
+  the underside (× 0.7 at the base, × 1 at the top).
+- Light fades through the cloud (Beer–Lambert, 0.015 per metre at full density), with six growing
+  steps towards the sun for self-shadowing, reaching about the slab's height.
+- Light that bounces around inside (`cloudMultipleScatter`) keeps the undersides a light grey.
+- Two-lobe scattering gives a silver edge towards the sun (`cloudPhase`).
+- A soft shoulder (`cloudShoulder`) keeps sunlit tops from clipping to flat white.
 
-**Distance:** clouds fade into the map's fog colour.
+**Distance:** clouds fade out between 10 km and 60 km, into the sky behind them.
 
 **Depth:**
 - Terrain and objects hide the clouds behind them.
@@ -130,9 +145,6 @@ Sky.setCloudFog 0
 
 ## Left to the builder
 
-- The slab's thickness.
-- The noise texture's recipe.
-- The coverage remap from the picture.
 - Step counts, and the history weight.
 - How the Original plane maps `TexScale` and `changeOfsCloudDist` to metres, checked against the
   previews.
