@@ -60,6 +60,11 @@ Sky.setCloudFog 0
   (a 64³ noise texture of about 1 MB, and a cloud buffer of a few MB). Its cost is GPU work.
 - **Automatic** turns it on only for the strong class, as with Enhanced water. Choosing it by hand
   marks the settings Custom.
+- **Only maps that use the cloud system get clouds**, in either mode: a map whose sky files add a
+  cloud layer (`Sky.addCloud`). A map without one has a clear sky, as today; nothing is invented
+  for it.
+- **Volumetric replaces the map's clouds; it is never drawn alongside them.** In Volumetric the
+  map's flat cloud layer is not drawn, and its picture is only read to place the volumetric clouds.
 
 ### Original
 

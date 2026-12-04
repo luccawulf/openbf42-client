@@ -17,16 +17,29 @@ inline void cloudStretch(std::vector<float>& values){
 // The picture's alpha (size by size, tiling) blurred into one smooth hill per patch, scaled so the
 // highest point is 1. Each patch's height then rises gently from its edge to its middle, so the
 // heaps built on it are rounded rather than walls that follow the picture's pixels. `sigma` is the
-// blur's width in pixels.
-inline std::vector<float> cloudHills(const std::vector<float>& alpha,int size,float sigma){
+// blur's width in pixels. `grow` first widens every patch by that many pixels on each side, so the
+// clouds are bigger without being further apart.
+inline std::vector<float> cloudHills(const std::vector<float>& alpha,int size,float sigma,int grow=0){
+    auto wrap=[size](int i){return ((i%size)+size)%size;};
+    std::vector<float> source=alpha;
+    if(grow>0){ // the largest value within `grow` pixels, across then down
+        std::vector<float> across(alpha.size(),0.f);
+        for(int y=0;y<size;++y)for(int x=0;x<size;++x){
+            float most=0;for(int i=-grow;i<=grow;++i)most=std::max(most,alpha[size_t(y)*size+wrap(x+i)]);
+            across[size_t(y)*size+x]=most;
+        }
+        for(int y=0;y<size;++y)for(int x=0;x<size;++x){
+            float most=0;for(int i=-grow;i<=grow;++i)most=std::max(most,across[size_t(wrap(y+i))*size+x]);
+            source[size_t(y)*size+x]=most;
+        }
+    }
     const int reach=std::max(1,int(std::ceil(sigma*3.f)));
     std::vector<float> weights(2*reach+1);float total=0;
     for(int i=-reach;i<=reach;++i)total+=weights[i+reach]=std::exp(-float(i*i)/(2.f*sigma*sigma));
     for(float& w:weights)w/=total;
-    auto wrap=[size](int i){return ((i%size)+size)%size;};
     std::vector<float> across(alpha.size(),0.f),hills(alpha.size(),0.f);
     for(int y=0;y<size;++y)for(int x=0;x<size;++x){
-        float sum=0;for(int i=-reach;i<=reach;++i)sum+=alpha[size_t(y)*size+wrap(x+i)]*weights[i+reach];
+        float sum=0;for(int i=-reach;i<=reach;++i)sum+=source[size_t(y)*size+wrap(x+i)]*weights[i+reach];
         across[size_t(y)*size+x]=sum;
     }
     float highest=0;

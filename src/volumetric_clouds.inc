@@ -67,16 +67,21 @@ inline float2 cloudCoverageUV(float2 xz,float time,float2 drift,float tile){
 }
 // The map's picture as coverage: the same soft edge the client gives its flat cloud layer.
 inline float cloudCoverage(float alpha){float t=cloudSaturate((alpha-.07f)/(.84f-.07f));return cloudSmooth(t);}
+// x moved from the range [from, 1] onto [0, 1], clamped.
+inline float cloudRemap(float x,float from,float to){return cloudSaturate((x-from)/cloudMax(to-from,1e-4f));}
 // The density at a point, h being the height through the slab (0 at the base, 1 at the top).
 // `coverage` is the map's picture made into smooth hills (cloud_coverage.hpp): each patch becomes a
-// heap whose top follows its hill, so it is tallest in the middle and rounded down to its edge, on a
-// flat base. The shape noise billows that top in and out, the detail noise frays the surface, and the
-// hill's foot is cut so no thin haze spreads around a heap.
+// cloud whose top follows its hill, tallest in the middle and rounded down to its edge. Its underside
+// sits near the base in the middle and curves up towards the edge, so from below a cloud is rounded
+// rather than a cut-off disc. The shape noise makes both surfaces puffy, the detail noise wears the
+// soft fringe into wisps, and the hill's foot is cut so no thin haze spreads around a cloud.
 inline float cloudDensity(float coverage,float shape,float detail,float h){
     if(coverage<=0.f||h<=0.f||h>=1.f)return 0.f;
     float heap=pow(cloudSaturate((coverage-.08f)/.92f),.6f); // a dome, not a cone
-    float surface=heap*(.35f+1.3f*shape)-h-(1.f-detail)*.18f;
-    return cloudSaturate(surface/.1f)*cloudSaturate((h-(1.f-shape)*.07f)/.04f); // a base that is flat, but not ruled
+    float above=heap*(.35f+1.3f*shape)-h;                     // below the puffy top
+    float below=h-((1.f-heap)*.35f+(1.f-shape)*.14f);         // above the lumpy underside
+    float body=cloudSaturate(cloudMin(above/.15f,below/.08f));
+    return cloudRemap(body,(1.f-detail)*.4f,1.f);
 }
 // Henyey–Greenstein phase: how much light leaves towards the viewer, cosAngle being the cosine
 // between the view ray and the light.
@@ -94,8 +99,11 @@ inline float cloudSunlight(float depth,float density){
     return exp(-depth)*cloudMix(1.f,1.f-exp(-density*4.f),.5f);
 }
 // Sunlight that has bounced around inside the cloud: it fades far more slowly with depth than the
-// direct light, so the shaded sides and the inside are grey rather than black.
-inline float cloudMultipleScatter(float depth){return .45f*exp(-depth*.2f);}
+// direct light, so the shaded sides and the undersides are light grey rather than dark.
+inline float cloudMultipleScatter(float depth){return exp(-depth*.08f);}
+// The cloud's colour, softly held below white: up to .6 it is left alone, above that it rolls off
+// towards 1, so the sunlit tops keep their shading instead of clipping to flat white.
+inline float cloudShoulder(float x){return x<=.6f?x:.6f+.4f*(1.f-exp(-(x-.6f)/.4f));}
 // Far clouds fade out towards the horizon instead of ending in a hard line.
 inline float cloudHorizonFade(float distance,float start,float end){return cloudSaturate((end-distance)/cloudMax(end-start,1.f));}
 )
