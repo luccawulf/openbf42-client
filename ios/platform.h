@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <string>
 #include <vector>
+#include "more_video_rows.hpp"
 
 // Landscape pixel size of the screen, filled in on the main thread at launch.
 extern std::array<uint32_t,2> openbf42DisplayPixels;
@@ -24,6 +25,9 @@ void openbf42SetGraphicsQuality(int quality); // from the next launch on
 bool openbf42ObjectLightmaps();              // read when a map loads
 bool openbf42Shadows();                      // read every frame
 bool openbf42LongShadows();                  // long shadows (planes overhead too), read every frame
+// The in-game Video page's More page: the iPad's own settings as rows, and a change made there.
+std::vector<bf::MoreVideoRow> openbf42MoreVideoRows();
+void openbf42SetMoreVideo(const std::string& binding,float value);
 void openbf42SetLight(bool lightmaps,bool shadows);
 bool openbf42AutomaticGraphics();               // the device chooses the graphics settings
 void openbf42UseAutomaticGraphics(bool automatic); // true writes the device's settings now; false marks Custom

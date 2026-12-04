@@ -33,6 +33,7 @@ static bf::SystemExactTime clientSystemClock(bf::nativeAiPerformanceCounter());
 #include "ai_infantry_encounter.hpp"
 #include "ai_hosted_round.hpp"
 #include "retail_front_menu.hpp"
+#include "more_video_page.hpp"
 #include "server_discovery.hpp"
 #include "game_connection.hpp"
 #include "game_session.hpp"
