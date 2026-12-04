@@ -229,6 +229,10 @@ public:
     float stepPart() const {return float(std::clamp((elapsed-cadence.last())*30,0.,1.));}
     // Standing on something that moves, such as a ship's deck.
     bool onMovingVehicle(const SoldierPreview&) const;
+    // The moving vehicle a soldier stands on (not seated in), by model index.
+    std::optional<size_t> standingOnModel(const SoldierPreview&) const;
+    // A ship: soldiers walk about on its deck.
+    bool modelIsShip(size_t model) const;
     bool driving() const{return driver.has_value()||pilot.has_value()||mounted.has_value();}
     bool inLandOrWaterVehicle() const{return driver.has_value();} // not a plane, not a mounted gun
     // Called once on the local authority's copy of pilot input before equipment consumes it.

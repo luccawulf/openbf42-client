@@ -4721,8 +4721,10 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     fleetShift.assign(jeepWorld?jeepWorld->modelCount():0,matrix_identity_float4x4);
     if(![self smoothsFleet])return;
     const float part=jeepWorld->stepPart();const auto driven=jeepWorld->drivenModel();
+    const auto standing=jeepWorld->standingOnModel(*physicsPreview); // what the player walks on keeps stepping with him
     for(size_t model=0;model<fleetShift.size();++model){
         if((driven&&*driven==model)||jeepWorld->modelRemoved(model))continue;
+        if(!bf::fleetSmooths(jeepWorld->modelIsShip(model),standing&&*standing==model))continue;
         auto root=jeepWorld->modelWorld(model,0);for(int c=0;c<3;++c)root.columns[c].xyz=simd_normalize(root.columns[c].xyz);
         fleetShift[model]=bf::originalMatrixMultiply(bf::originalRigidInverse(root),viewMatrix4(fleetView.apply(model,viewPose(root),part)));
     }
