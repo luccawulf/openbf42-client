@@ -54,6 +54,13 @@ static void fullPushIsOneAndHalfIsAboutHalf(){
     const auto corner=stickShare(1,1);CHECK(std::hypot(corner.x,corner.y)<=1.0001f); // never more than full
 }
 static void aLightPushWalks(){CHECK(stickWalks(stickShare(0,.4f)));CHECK(!stickWalks(stickShare(0,.9f)));CHECK(!stickWalks(stickShare(0,0)));}
+static void aStickPointsInEightDirections(){ // on foot the game takes a direction only
+    auto way=stickDirection(stickShare(0,.9f));CHECK(way.forward==1);CHECK(way.strafe==0);
+    way=stickDirection(stickShare(.6f,.6f));CHECK(way.forward==1);CHECK(way.strafe==1);
+    way=stickDirection(stickShare(.2f,-.9f));CHECK(way.forward==-1);CHECK(way.strafe==0); // a little sideways is still straight back
+    way=stickDirection(stickShare(-.9f,.1f));CHECK(way.forward==0);CHECK(way.strafe==-1);
+    way=stickDirection(stickShare(0,0));CHECK(way.forward==0);CHECK(way.strafe==0);
+}
 static void everyButtonAndActionHasAName(){
     for(int b=0;b<int(PadButton::Count);++b)CHECK(*padButtonName(PadButton(b)));
     for(int a=0;a<int(PadAction::Count);++a)CHECK(*padActionName(PadAction(a)));
@@ -68,6 +75,7 @@ int main(){
     RUN(aRestingStickDoesNotMove);
     RUN(fullPushIsOneAndHalfIsAboutHalf);
     RUN(aLightPushWalks);
+    RUN(aStickPointsInEightDirections);
     RUN(everyButtonAndActionHasAName);
     std::cout<<"pad layout tests passed"<<std::endl;
 }

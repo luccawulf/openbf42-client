@@ -75,6 +75,14 @@ inline StickShare stickShare(float x,float y){
     const float scaled=(std::fmin(length,1.f)-dead)/(1-dead);
     return {x/length*scaled,y/length*scaled};
 }
+// On foot the game only takes a direction: one of eight, each axis counting once it is more than
+// 22.5 degrees off the other.
+struct StickDirection {int forward=0,strafe=0;};
+inline StickDirection stickDirection(const StickShare& s){
+    const float length=std::hypot(s.x,s.y);if(!(length>0))return {};
+    constexpr float sin22=.3827f;
+    return {std::fabs(s.y)>sin22*length?(s.y>0?1:-1):0,std::fabs(s.x)>sin22*length?(s.x>0?1:-1):0};
+}
 // On foot the game only takes a direction; a light push walks (as Shift does), a full one runs.
 inline bool stickWalks(const StickShare& s){const float length=std::hypot(s.x,s.y);return length>0&&length<.6f;}
 }

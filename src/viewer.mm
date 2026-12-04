@@ -2,6 +2,7 @@
 #include <TargetConditionals.h>
 #if TARGET_OS_IPHONE
 #import "../ios/platform.h"
+#include "../ios/pad_layout.hpp"
 #else
 #import <Cocoa/Cocoa.h>
 #endif
@@ -866,6 +867,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     std::vector<bf::ViewSmoother> partViews;std::vector<bf::ViewPose> shownParts;int64_t partModel;bool partsSmoothed;
     std::vector<std::pair<float3,float>> feedbackBlasts; // where and how big, since rumble last asked (iOS)
     std::array<float,4> spawnHover; // the spawn menu button under the pointer, for its hover tick (iOS)
+    float2 padMove; // the controller's left stick as a share of full, in a local game (iOS); 0 otherwise
     bf::ViewSmoother outsideView;bf::ViewPose shownOutside;
     bool gamePaused; // P in a local round, as in the original (c_GITogglePause)
     std::chrono::steady_clock::time_point pauseStarted;
@@ -4316,11 +4318,29 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
                     sample.landSea=channels;sample.freeLook=controls.freeLook;
                     sample.soldier.forward=channels.throttle;sample.soldier.strafe=channels.yaw;
                     sample.soldier.mouseX=channels.lookX;sample.soldier.mouseY=channels.lookY;
+#if TARGET_OS_IPHONE
+                    // The stick's amount drives the vehicle: land vehicles read the soldier's axes, ships and planes
+                    // their own. A step that gets out (Use) keeps whole values, which a soldier on foot needs.
+                    if((padMove.x!=0||padMove.y!=0)&&!keys.count(14)){
+                        const auto stronger=[](float key,float stick){return std::fabs(stick)>std::fabs(key)?stick:key;};
+                        sample.soldier.forward=stronger(sample.soldier.forward,padMove.y);sample.soldier.strafe=stronger(sample.soldier.strafe,padMove.x);
+                        sample.landSea.throttle=stronger(sample.landSea.throttle,padMove.y);sample.landSea.yaw=stronger(sample.landSea.yaw,padMove.x);
+                        sample.aircraft.throttle=stronger(sample.aircraft.throttle,padMove.y);sample.aircraft.yaw=stronger(sample.aircraft.yaw,padMove.x);
+                    }
+#endif
                     // Installed Air.con: Mouse0/Space primary, Mouse1/Numpad0 alternate.
                     if(*map==bf::VehicleControlMap::Air){sample.fire=sample.fire||keys.count(49);sample.altFire=sample.altFire||keys.count(82);}
                     pendingControls={};
                 }else {
                     sample.soldier=pendingControls.sample(held,driving?vehicleViewSettings.mouseSensitivity:mouseSettings.sensitivity,driving?vehicleViewSettings.invert:mouseSettings.invert);
+#if TARGET_OS_IPHONE
+                    if(padMove.x!=0||padMove.y!=0){ // on foot the game takes a direction: one of eight, walking when pushed lightly
+                        const bf::ios::StickShare share{padMove.x,padMove.y};const auto way=bf::ios::stickDirection(share);
+                        if(way.forward)sample.soldier.forward=float(way.forward);
+                        if(way.strafe)sample.soldier.strafe=float(way.strafe);
+                        if(bf::ios::stickWalks(share))sample.soldier.walk=true;
+                    }
+#endif
                     const auto* inventory=jeepWorld->soldierInventory();
                     if(hardwareInputs&&inventory&&inventory->hasActiveParts())
                         sample.soldier.equipmentActions=bf::activeKitActions(gameplayBindings.sample("Infantry",deviceHeld,devicePresses,0,0));

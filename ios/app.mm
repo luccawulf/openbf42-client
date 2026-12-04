@@ -10,6 +10,7 @@
 #include "game_import.hpp"
 #include "rumble_mix.hpp"
 #include "gyro_look.hpp"
+#include "pad_layout.hpp"
 #import "haptics.h"
 #include "texture_archives.hpp"
 #include "held_sources.hpp"
@@ -303,6 +304,7 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
     bf::ios::KeyRepeat repeats;
     bf::ios::RumbleMix rumbleMix;OpenBF42Rumble* rumble; // docs/superpowers/specs/2026-12-04-ios-rumble-gyro-design.md
     CMMotionManager* deviceMotion;std::array<double,3> padGravity; // gyro aiming
+    bf::ios::PadLayout padLayout; // which button does what: docs/superpowers/specs/2026-12-04-ios-controller-layout-design.md
     bool modal;
     NSUInteger modifiers;
     CFTimeInterval lastTick,lastPoll,windowStart;
@@ -331,6 +333,7 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
     [super viewDidLoad];
     self.view.backgroundColor=UIColor.blackColor;gameController=self;
     openbf42CleanImports(gameDataPath());
+    [self loadPadLayout];
     openbf42ApplyTextureSet(); // before anything mounts the game's archives
     __weak GameViewController* weakSelf=self;
     if(openbf42AutomaticGraphics())applyAutomaticGraphics(); // before the first screen shows the settings
@@ -747,6 +750,27 @@ static NSUInteger modifierFor(unsigned short code){
     const BOOL dragging=mouseLeft||padFire||touchDown;
     if([gameView wantsPointer])[gameView movePointer:delta dragging:dragging];else [gameView sendLook:delta dragging:dragging];
 }
+- (void)loadPadLayout {
+    NSString* saved=[NSUserDefaults.standardUserDefaults stringForKey:@"iosPadLayout"];
+    padLayout=bf::ios::PadLayout::load(saved.UTF8String?:"");
+}
+// True only on the frame a held state goes down.
+- (bool)pressedNow:(const char*)name down:(bool)down {
+    if(!down){padHeld.erase(name);return false;}
+    return padHeld.insert(name).second;
+}
+// Every button of the controller, triggers counting above 0.3.
+static std::array<bool,size_t(bf::ios::PadButton::Count)> padButtonsDown(GCExtendedGamepad* pad){
+    using B=bf::ios::PadButton;std::array<bool,size_t(B::Count)> down{};
+    auto set=[&](B b,bool value){down[size_t(b)]=value;};
+    set(B::A,pad.buttonA.pressed);set(B::B,pad.buttonB.pressed);set(B::X,pad.buttonX.pressed);set(B::Y,pad.buttonY.pressed);
+    set(B::LeftShoulder,pad.leftShoulder.pressed);set(B::RightShoulder,pad.rightShoulder.pressed);
+    set(B::LeftTrigger,pad.leftTrigger.value>.3f);set(B::RightTrigger,pad.rightTrigger.value>.3f);
+    set(B::LeftStick,pad.leftThumbstickButton.pressed);set(B::RightStick,pad.rightThumbstickButton.pressed);
+    set(B::Up,pad.dpad.up.pressed);set(B::Down,pad.dpad.down.pressed);set(B::Left,pad.dpad.left.pressed);set(B::Right,pad.dpad.right.pressed);
+    set(B::Menu,pad.buttonMenu.pressed);set(B::Options,pad.buttonOptions.pressed);
+    return down;
+}
 // True only on the frame the button goes down.
 - (bool)pressed:(const char*)name button:(GCControllerButtonInput*)button {
     if(!button.pressed){padHeld.erase(name);return false;}
@@ -775,7 +799,11 @@ static NSUInteger modifierFor(unsigned short code){
     auto curve=[](float v){return v*std::fabs(v);};
     const bool menu=[gameView wantsPointer];bf::ios::PadFrame frame;
     const bool b=[self pressed:"b" button:pad.buttonB];
-    switch(menuButton.update(pad.buttonMenu.pressed,CACurrentMediaTime())){ // tap: spawn menu, hold: main menu
+    const auto down=padButtonsDown(pad);
+    auto held=[&](bf::ios::PadAction action){return down[size_t(padLayout.buttons[size_t(action)])];};
+    Renderer* world=gameView.renderer;const bool online=world&&world->remoteWorld;
+    if(world)world->padMove=float2{0,0}; // set below in a local game
+    switch(menuButton.update(held(bf::ios::PadAction::Menu),CACurrentMediaTime())){ // tap: spawn menu, hold: main menu
         case bf::ios::TapOrHold::Result::Tap:[self tapKey:36];break;
         case bf::ios::TapOrHold::Result::Hold:[self tapKey:53];break;
         case bf::ios::TapOrHold::Result::None:break;
@@ -787,19 +815,22 @@ static NSUInteger modifierFor(unsigned short code){
         if([self pressed:"rb" button:pad.rightShoulder])[gameView sendWheel:-1];
         if([self pressed:"lb" button:pad.leftShoulder])[gameView sendWheel:1];
     }else{
-        frame.moveX=pad.leftThumbstick.xAxis.value;frame.moveY=pad.leftThumbstick.yAxis.value;
-        frame.crouch=pad.buttonB.pressed;frame.use=pad.buttonY.pressed;frame.jump=pad.buttonA.pressed;frame.reload=pad.buttonX.pressed;
-        frame.kit=pad.dpad.left.pressed;frame.map=pad.dpad.right.pressed;frame.parachute=pad.dpad.up.pressed;frame.prone=pad.dpad.down.pressed;
-        frame.camera=pad.rightThumbstickButton.pressed;
+        using A=bf::ios::PadAction;
+        // Online the stick still presses W, A, S and D; in a local game the renderer takes its amount.
+        if(online){frame.moveX=pad.leftThumbstick.xAxis.value;frame.moveY=pad.leftThumbstick.yAxis.value;}
+        else if(world){const auto share=bf::ios::stickShare(pad.leftThumbstick.xAxis.value,pad.leftThumbstick.yAxis.value);world->padMove=float2{share.x,share.y};}
+        frame.crouch=held(A::Crouch);frame.use=held(A::Use);frame.jump=held(A::Jump);frame.reload=held(A::Reload);
+        frame.kit=held(A::Kit);frame.map=held(A::Map);frame.parachute=held(A::Parachute);frame.prone=held(A::Prone);
+        frame.camera=held(A::Camera);
         const auto turn=bf::ios::padLook(pad.rightThumbstick.xAxis.value,pad.rightThumbstick.yAxis.value,dt,setupView.lookSpeed,setupView.invertLook);
         [self look:CGVectorMake(turn.x,turn.y)];
-        if([self pressed:"rb" button:pad.rightShoulder])[gameView sendWheel:1];
-        if([self pressed:"lb" button:pad.leftShoulder])[gameView sendWheel:-1];
-        const bool fire=pad.rightTrigger.value>.3f,alternate=pad.leftTrigger.value>.3f;
+        if([self pressedNow:"next" down:held(A::NextWeapon)])[gameView sendWheel:1];
+        if([self pressedNow:"previous" down:held(A::PreviousWeapon)])[gameView sendWheel:-1];
+        const bool fire=held(A::Fire),alternate=held(A::AlternateFire);
         if(fire!=padFire){padFire=fire;[self button:0 source:1 down:fire];}
         if(alternate!=padAltFire){padAltFire=alternate;[self button:1 source:1 down:alternate];}
     }
-    auto wanted=bf::ios::padKeys(frame);if(!menu&&pad.buttonOptions.pressed)wanted.insert(48); // scoreboard
+    auto wanted=bf::ios::padKeys(frame);if(!menu&&held(bf::ios::PadAction::Scoreboard))wanted.insert(48); // scoreboard
     const auto before=padDown;padDown=wanted;
     for(const auto code:before)if(!wanted.count(code))[self hold:code source:1 down:NO];
     for(const auto code:wanted)if(!before.count(code))[self hold:code source:1 down:YES];
@@ -860,6 +891,7 @@ static GCController* gyroController(){
     if(turn.x!=0||turn.y!=0)[self look:CGVectorMake(turn.x,turn.y)];
 }
 - (void)releaseController {
+    if(gameView.renderer)gameView.renderer->padMove=float2{0,0};
     if(padFire){padFire=false;[self button:0 source:1 down:NO];}
     if(padAltFire){padAltFire=false;[self button:1 source:1 down:NO];}
     const auto before=padDown;padDown.clear();padHeld.clear();
