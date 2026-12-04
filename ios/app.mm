@@ -280,8 +280,18 @@ void openbf42UseAutomaticGraphics(bool automatic){
 - (std::vector<std::string>)displayModes; // highest resolution first, and 60 before 120 Hz
 - (size_t)displayMode;
 - (void)setDisplayMode:(size_t)mode;
+- (CAMetalLayer*)gameLayer; // nil until a game view exists
 @end
 static __weak GameViewController* gameController;
+// Apple's Metal Performance HUD over the game, by the first screen's choice. The system switch in
+// Developer settings only reaches some apps; this asks for it directly.
+void openbf42ApplyMetalHud(){
+    if(!gameController)return;
+    CAMetalLayer* layer=[gameController gameLayer];if(!layer)return;
+    const bool on=savedChoice(@"iosMetalHud",0,2)==1;
+    layer.developerHUDProperties=on?@{@"mode":@"default",@"logging":@"default"}:nil;
+    std::cout<<"[graphics] Metal HUD "<<(on?"on":"off")<<std::endl;
+}
 std::vector<std::string> openbf42DisplayModes(){return gameController?[gameController displayModes]:std::vector<std::string>{};}
 size_t openbf42DisplayMode(){return gameController?[gameController displayMode]:0;}
 void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
@@ -347,6 +357,7 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
             case SetupActionKeys:[weakSelf editKeys];break;
             case SetupActionMaster:[weakSelf editMaster];break;
             case SetupActionLogs:[weakSelf shareLogsFrom:button];break;
+            case SetupActionControllerButtons:[weakSelf showControllerButtons];break;
         }
     };
     [self.view addSubview:setupView];
@@ -562,6 +573,7 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
         Renderer* home=[[Renderer alloc] initForMenu:*assets level:level game:game];
         home->levelAssetsOwner=assets;home->focused=true;
         gameView=[[GameView alloc] initWithFrame:self.view.bounds device:home->device];
+        openbf42ApplyMetalHud();
         gameView.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
         gameView.colorPixelFormat=clientColorFormat;gameView.depthStencilPixelFormat=MTLPixelFormatDepth32Float;
         gameView.clearColor=MTLClearColorMake(.55,.70,.78,1);gameView.paused=YES;gameView.enableSetNeedsDisplay=NO;gameView.autoResizeDrawable=NO;
@@ -749,6 +761,52 @@ static NSUInteger modifierFor(unsigned short code){
     if(delta.dx==0&&delta.dy==0)return;
     const BOOL dragging=mouseLeft||padFire||touchDown;
     if([gameView wantsPointer])[gameView movePointer:delta dragging:dragging];else [gameView sendLook:delta dragging:dragging];
+}
+- (CAMetalLayer*)gameLayer { return [gameView.layer isKindOfClass:CAMetalLayer.class]?(CAMetalLayer*)gameView.layer:nil; }
+// The list of actions and their buttons; choosing one waits for the button to put it on.
+- (void)showControllerButtons {
+    UIAlertController* list=[UIAlertController alertControllerWithTitle:@"Controller buttons"
+        message:@"Choose an action, then press the button you want for it. If that button had another action, the two swap."
+        preferredStyle:UIAlertControllerStyleAlert];
+    for(int a=0;a<int(bf::ios::PadAction::Count);++a){
+        const auto action=bf::ios::PadAction(a);
+        NSString* title=[NSString stringWithFormat:@"%s: %s",bf::ios::padActionName(action),bf::ios::padButtonName(padLayout.buttons[size_t(a)])];
+        [list addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(UIAlertAction*){[self waitForButtonFor:action];}]];
+    }
+    [list addAction:[UIAlertAction actionWithTitle:@"Reset to default" style:UIAlertActionStyleDestructive handler:^(UIAlertAction*){
+        [self savePadLayout:bf::ios::PadLayout::standard()];[self showControllerButtons];
+    }]];
+    [list addAction:[UIAlertAction actionWithTitle:@"Close" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:list animated:YES completion:nil];
+}
+- (void)savePadLayout:(const bf::ios::PadLayout&)layout {
+    padLayout=layout;[NSUserDefaults.standardUserDefaults setObject:@(layout.save().c_str()) forKey:@"iosPadLayout"];
+    std::cout<<"[controller] layout "<<layout.save()<<std::endl;
+}
+- (void)waitForButtonFor:(bf::ios::PadAction)action {
+    GCExtendedGamepad* pad=GCController.current.extendedGamepad;
+    if(!pad)for(GCController* controller in GCController.controllers)if((pad=controller.extendedGamepad))break;
+    if(!pad){
+        UIAlertController* none=[UIAlertController alertControllerWithTitle:@"No controller" message:@"Connect a controller first."
+            preferredStyle:UIAlertControllerStyleAlert];
+        [none addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:^(UIAlertAction*){[self showControllerButtons];}]];
+        [self presentViewController:none animated:YES completion:nil];return;
+    }
+    UIAlertController* wait=[UIAlertController alertControllerWithTitle:[NSString stringWithFormat:@"%s",bf::ios::padActionName(action)]
+        message:@"Press the button you want for it." preferredStyle:UIAlertControllerStyleAlert];
+    __block NSTimer* timer=nil;
+    // Buttons already down when the question opens (the one that chose it) don't count until let go.
+    __block auto before=padButtonsDown(pad);
+    timer=[NSTimer scheduledTimerWithTimeInterval:.05 repeats:YES block:^(NSTimer*){
+        GCExtendedGamepad* now=GCController.current.extendedGamepad?:pad;const auto down=padButtonsDown(now);
+        for(size_t b=0;b<down.size();++b)if(down[b]&&!before[b]){
+            [timer invalidate];auto layout=padLayout;layout.assign(action,bf::ios::PadButton(b));[self savePadLayout:layout];
+            [wait dismissViewControllerAnimated:YES completion:^{[self showControllerButtons];}];return;
+        }
+        before=down;
+    }];
+    [wait addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:^(UIAlertAction*){[timer invalidate];[self showControllerButtons];}]];
+    [self presentViewController:wait animated:YES completion:nil];
 }
 - (void)loadPadLayout {
     NSString* saved=[NSUserDefaults.standardUserDefaults stringForKey:@"iosPadLayout"];
