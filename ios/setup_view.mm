@@ -3,7 +3,9 @@
 #import <CoreMotion/CoreMotion.h>
 #import <GameController/GameController.h>
 
-// From platform.h, which this file can't include: the app's Automatic graphics.
+// From platform.h, which this file can't include.
+void openbf42ApplyMetalHud();
+// The app's Automatic graphics.
 bool openbf42AutomaticGraphics();
 void openbf42UseAutomaticGraphics(bool automatic);
 // And the HD textures: docs/superpowers/specs/2026-12-03-ios-hd-textures-design.md
@@ -32,6 +34,7 @@ void openbf42ApplyTextureSet();
     UISegmentedControl* gyro;           // Off, Controller or Device
     UISegmentedControl* gyroSpeed;      // Slow, Normal or Fast
     UISegmentedControl* gyroWhen;       // Always or While aiming
+    UISegmentedControl* metalHud;       // Apple's Metal Performance HUD over the game
 }
 static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alpha:1];}
 
@@ -70,6 +73,7 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
     [NSUserDefaults.standardUserDefaults setInteger:control.selectedSegmentIndex forKey:control.accessibilityIdentifier];
     if(control==textureSet){openbf42ApplyTextureSet();return;} // content, not speed: Automatic stays
     if(control==gyro){[self refreshGyroChoices];return;}
+    if(control==metalHud){openbf42ApplyMetalHud();return;}
     if(control==graphics||control==resolutions||control==rates||control==shadows||control==water||control==textureSize){
         openbf42UseAutomaticGraphics(false);mode.selectedSegmentIndex=1;
     }
@@ -137,6 +141,7 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
     gyro=[self choice:@[@"Off",@"Controller",@"Device"] key:@"iosGyro" fallback:0];
     gyroSpeed=[self choice:@[@"Slow",@"Normal",@"Fast"] key:@"iosGyroSpeed" fallback:1];
     gyroWhen=[self choice:@[@"Always",@"While aiming"] key:@"iosGyroWhen" fallback:0];
+    metalHud=[self choice:@[@"Off",@"On"] key:@"iosMetalHud" fallback:0];
     NSString* version=[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"]?:@"";
     NSString* client=[NSBundle.mainBundle objectForInfoDictionaryKey:@"OpenBF42ClientBuild"]?:@"";
     UIStackView* left=[self columnWith:@[
@@ -144,6 +149,7 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
         [self buttonWithTitle:@"Play" action:SetupActionPlay],
         [self buttonWithTitle:@"Add game files or a mod…" action:SetupActionAdd],
         [self buttonWithTitle:@"Installed mods…" action:SetupActionMods],
+        [self buttonWithTitle:@"Controller buttons…" action:SetupActionControllerButtons],
         [self buttonWithTitle:@"Multiplayer CD keys…" action:SetupActionKeys],
         [self buttonWithTitle:@"Master server address…" action:SetupActionMaster],
         [self buttonWithTitle:@"Share logs…" action:SetupActionLogs]]];
@@ -158,7 +164,7 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
         [self setting:@"Rumble" control:rumble],
         [self setting:@"Gyro aiming" control:gyro],[self setting:@"Gyro speed" control:gyroSpeed],[self setting:@"Gyro" control:gyroWhen],
         [self setting:@"Controller look speed" control:speeds],[self setting:@"Controller look up and down" control:inversion],
-        [self setting:@"Performance numbers" control:stats],devicesLabel,
+        [self setting:@"Performance numbers" control:stats],[self setting:@"Metal HUD" control:metalHud],devicesLabel,
         [self labelWithText:[NSString stringWithFormat:@"Version %@, from OpenBF42 Client build %@. Unofficial fan project, not affiliated with EA. Uses your own game files.",version,client]
             font:[UIFont systemFontOfSize:12] color:UIColor.lightGrayColor]]];
     UIStackView* right=[self columnWith:settings];
