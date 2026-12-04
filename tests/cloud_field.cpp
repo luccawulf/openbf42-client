@@ -83,6 +83,11 @@ static void aLowSunStillWarmsTheInside(){ // a sunset map's clouds glow warm, th
     const auto c=bf::cloudInsideColour(lit,sun);
     CHECK(c[0]>c[2]);CHECK(c[0]/c[2]<1/.4f);CHECK(near(luma(c.data()),luma(lit),.01f));
 }
+// A respawn or a new view puts the camera somewhere else: the clouds start afresh instead of
+// blending in the old ones. A fast plane's move from one frame to the next is not a jump.
+static void aJumpingCameraStartsTheCloudsAfresh(){
+    CHECK(!bf::cloudCameraJumped(7));CHECK(bf::cloudCameraJumped(500));
+}
 // The clouds are never drawn in front of the room around the camera: the cockpit, and the player's
 // own plane seen from behind, a bomber's too.
 static void theCloudsKeepClearOfYourOwnVehicle(){
@@ -107,5 +112,6 @@ int main(){
     RUN(theInsideOfACloudIsWhiteNotTheMapsFog);
     RUN(aLowSunStillWarmsTheInside);
     RUN(theCloudsKeepClearOfYourOwnVehicle);
+    RUN(aJumpingCameraStartsTheCloudsAfresh);
     std::cout<<"cloud field tests passed"<<std::endl;
 }

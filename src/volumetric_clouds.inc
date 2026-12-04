@@ -138,6 +138,16 @@ inline float2 cloudPreviousScreen(float3 v,float3 right,float3 up,float3 forward
 // Where in its first step a pixel's march starts this frame: a fixed random offset for the pixel,
 // moved on by the golden ratio each frame, so a few frames cover the step evenly.
 inline float cloudJitter(float x,float y,float frame){return cloudFract(cloudHash(x,y,0.f,4096.f)+frame*.618034f);}
+// This frame's share of the running picture at a pixel, `expected` being how far from the last
+// camera this frame's cloud point is and `before` how far the cloud the last frame saw there was
+// (0: none). Where the last frame saw something else there (a near cloud that has moved off the sky
+// or a far cloud, or a cloud now gone), this frame counts for more, so nothing trails behind a
+// cloud; a difference within the march's own step keeps the usual share.
+inline float cloudHistoryShare(float share,float expected,float before){
+    if(expected<=0.f||before<=0.f)return expected>0.f||before>0.f?cloudMax(share,.5f):share;
+    float ratio=cloudMax(expected,before)/cloudMax(cloudMin(expected,before),1.f);
+    return cloudMix(share,1.f,cloudSaturate((ratio-2.f)/2.f));
+}
 // Far clouds fade out towards the horizon instead of ending in a hard line.
 inline float cloudHorizonFade(float distance,float start,float end){return cloudSaturate((end-distance)/cloudMax(end-start,1.f));}
 )
