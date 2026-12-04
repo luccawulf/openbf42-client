@@ -164,3 +164,20 @@ below is fine). The numbers are the preview tool's, and the app uses the same on
 - The frame rate and the clouds' GPU time on the iPad Pro 10.5 and the iPhone 15 Pro Max.
 - Flying through a cloud.
 - Original mode on the base maps.
+
+## 0.11.1: under the flight ceiling, and two new settings
+
+After testing 0.11.0 on Desert Combat's No Fly Zone Day 2, the user found the 3D clouds "look like they are part of the skybox": they sat at the map's cloud height (3,500 m) in front of a sky box with clouds painted on it.
+
+**Under the flight ceiling** (user: the clouds "can't go above the air density setting ... because planes cannot reach above it"):
+- The ceiling is the game's `airDensityZeroAtHeight`: lift fades linearly to nothing there. No base map and no Desert Combat map sets it, so they use the game's 1,000 m. A map or mod that does set it (any line ending in `airDensityZeroAtHeight <metres>` in its init files) gets its own.
+- The cloud layer sits from 40% to 70% of the ceiling (400-700 m by default), whatever cloud height the map names.
+- **Same look from the ground** (the user's choice "A" of three previews): every size scales with the layer, by k = its thickness / 1,375 m (0.218 at the default ceiling). The picture's tile, the noise periods, the clear stretches, the drift, the fade distances and the march reach are multiplied by k, and the extinction divided by it, so the clouds look as approved from the ground and are about 300 m across.
+
+**Volumetric sky: Painted / Clean** (first screen, default Painted):
+- Painted keeps each map's own sky box, as in 0.11.0, with the approved cloud amount. The user prefers it.
+- Clean draws a clean sky in the map's own colours instead, read from the sky box when the map loads (the clear colour at each height, from its darkest fifth away from the sun), with the sun drawn where the map puts it. The cloud amount then follows how much of the painted sky is cloud: Wake's 45% is the approved look; more cover clears less sky, grows the patches and, past Wake's, fills in a field of cloud-sized patches; less cover clears more.
+
+**Volumetric clouds on: Cloud maps / Every map** (first screen, default Cloud maps): Every map also gives maps without the cloud system Volumetric clouds, with Wake's cloud settings (the shared `texture/cloud1.dds`, tiled 8 times, its drift). Night maps and Desert Combat Neo stay as before.
+
+Both rows are greyed out while Clouds is Original; neither is part of Automatic (they are about the look, not speed). Original is unchanged: the game's own flat layer at the map's cloud height.
