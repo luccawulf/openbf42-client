@@ -865,6 +865,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     // like the body; outside views smooth their swing around it. docs/superpowers/specs/2026-12-04-ios-rumble-gyro-design.md
     std::vector<bf::ViewSmoother> partViews;std::vector<bf::ViewPose> shownParts;int64_t partModel;bool partsSmoothed;
     std::vector<std::pair<float3,float>> feedbackBlasts; // where and how big, since rumble last asked (iOS)
+    std::array<float,4> spawnHover; // the spawn menu button under the pointer, for its hover tick (iOS)
     bf::ViewSmoother outsideView;bf::ViewPose shownOutside;
     bool gamePaused; // P in a local round, as in the original (c_GITogglePause)
     std::chrono::steady_clock::time_point pauseStarted;
@@ -1247,6 +1248,9 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
 - (bf::SpawnMenuPlayerView)menuPlayer;
 - (bf::SpawnMenuFrame)hitIndicationFrame:(float)seconds showCrosshair:(bool)showCrosshair periscope:(bool)periscope;
 - (bf::SpawnMenuFrame)menuFrame;
+#if TARGET_OS_IPHONE
+- (void)spawnMenuHover:(bf::V2)point;
+#endif
 - (void)menuClick:(bf::V2)point button:(int)button;
 - (void)menuEnter;
 - (void)syncMenuVisibility:(bool)previouslyVisible;
@@ -3340,6 +3344,16 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     kitInteraction.move(spawnMenuProfile.paint(state),menuMouse.x,menuMouse.y);kitInteraction.bind(state);
     return spawnMenuProfile.paint(state);
 }
+#if TARGET_OS_IPHONE
+// The original ticks when the pointer moves onto a kit, a team or a button of the spawn menu.
+- (void)spawnMenuHover:(bf::V2)point {
+    if(remoteLevel||scoreboardHeld||!jeepWorld||!spawnMenu.visible)return;
+    std::array<float,4> over{0,0,0,0};
+    for(const auto& control:[self menuFrame].buttons)if(control.contains(point.x,point.y)){over=control.rectangle;break;}
+    if(over!=spawnHover&&over[2]>0&&spawnButtonSound)spawnButtonSound("Sound/PlayMenuHighLight");
+    spawnHover=over;
+}
+#endif
 - (void)menuClick:(bf::V2)point button:(int)button {
     if(remoteLevel){[self remoteMenuClick:point button:button];return;}
     menuMouse=point;if(scoreboardHeld||!jeepWorld||!spawnMenu.visible||button!=1)return;
@@ -6452,7 +6466,13 @@ static NSURL* onlineMovementDirectory(){
         const bf::UiViewport ui(self.bounds.size.width,self.bounds.size.height);
         self.renderer->radioWheel.move(bf::V2{float(e.deltaX),float(e.deltaY)}/ui.scale);return;
     }
-    if(self.renderer->spawnMenu.visible){self.renderer->menuMouse=[self menuPoint:[self convertPoint:e.locationInWindow fromView:nil]];return;}
+    if(self.renderer->spawnMenu.visible){
+        self.renderer->menuMouse=[self menuPoint:[self convertPoint:e.locationInWindow fromView:nil]];
+#if TARGET_OS_IPHONE
+        [self.renderer spawnMenuHover:self.renderer->menuMouse];
+#endif
+        return;
+    }
     if(!self.renderer->mouseCaptured)return;
     // MacMouse::Acquire centers the pointer, clears its deltas and discards
     // the next motion report (0xe38c, 0xea28). Preserve that handoff to play.

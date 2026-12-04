@@ -115,7 +115,8 @@
         frontCatalog.clear();frontLevels.clear();frontSettings.reset();frontCreate.reset();frontAir.reset();[self loadFrontSettings];
         frontNumbers.clear();frontMusic.reset();[self playFrontMusic:bf::FrontMusicTrack::Menu];
         frontFeedback.reset();frontFeedback=std::make_unique<bf::FrontFeedback>();
-        frontFeedback->configure(*frontResources,frontAuditMuted?0.f:frontMusic->effectsVolume());
+        if(!frontFeedback->configure(*frontResources,frontAuditMuted?0.f:frontMusic->effectsVolume()))
+            std::cout<<"[menu sound] "<<frontFeedback->lastError()<<std::endl;
         [self goFront:bf::RetailFrontPage::Home];
         self.window.subtitle=[NSString stringWithFormat:@"Active game: %s",frontMod->mod().displayName.c_str()];
     }catch(const std::exception& e){frontError=e.what();self.window.subtitle=[NSString stringWithUTF8String:frontError.c_str()];}
@@ -1053,7 +1054,10 @@
         if(event.kind!=kind)continue;
         auto inside=[&](bf::V2 p){const auto& b=event.rectangle;return p.x>=b[0]&&p.x<b[0]+b[2]&&p.y>=b[1]&&p.y<b[1]+b[3];};
         if(inside(point)&&(kind!=bf::RetailFrontFrame::AudioEvent::Kind::Hover||!inside(self.renderer->menuMouse))){
-            frontFeedback->play(event.function);break;
+            if(!frontFeedback->play(event.function)){ // once a session is enough to see why
+                static bool told=false;if(!told){told=true;std::cout<<"[menu sound] "<<frontFeedback->lastError()<<std::endl;}
+            }
+            break;
         }
     }
 }
