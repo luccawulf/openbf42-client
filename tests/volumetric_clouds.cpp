@@ -161,6 +161,30 @@ static void whatTheLastFrameSawElsewhereDoesNotTrail(){
     CHECK(near(cloudHistoryShare(.15f,300,3000),1));    // a near cloud moved over a far one
     CHECK(cloudHistoryShare(.15f,900,300)>.15f&&cloudHistoryShare(.15f,900,300)<1);
 }
+// Far clouds fade out by their distance the way a thin veil would: a cloud at half fade covers half
+// as much of the sky as it would close by, however thick it is, and keeps its own colour.
+static CloudAccumulation marchThrough(int steps,float keep,float fade){
+    CloudAccumulation a;a.light=cloudVec3(0,0,0);a.transmittance=1;a.covered=0;
+    for(int i=0;i<steps;++i)a=cloudAddStep(a,cloudVec3(.8f,.8f,.8f),keep,fade);
+    return a;
+}
+static void farCloudsFadeLikeAVeil(){
+    const auto near=marchThrough(12,.6f,1),half=marchThrough(12,.6f,.5f);
+    CHECK(near.covered>.99f);CHECK(::near(half.covered,.5f*near.covered,1e-3f));
+    CHECK(::near(half.light.x/half.covered,near.light.x/near.covered,1e-3f)); // the same colour, only less of it
+    CHECK(::near(half.transmittance,near.transmittance,1e-6f)); // inside, the cloud is just as thick
+    const auto gone=marchThrough(12,.6f,0);CHECK(gone.covered==0&&gone.light.x==0);
+}
+// The last frames' distance to a cloud was measured from the last camera: moved to this one, a plane
+// flying at a cloud doesn't see it further away than it is.
+static void aSavedDistanceIsMovedToThisCamera(){
+    CHECK(near(cloudDistanceNow(110,110,100),100));CHECK(near(cloudDistanceNow(500,505,500),495));
+}
+// The neighbourhood clip keeps a little room even where this frame's neighbours all agree, so a far
+// wisp that no ray hit this frame doesn't blink out.
+static void theClipKeepsALittleRoom(){
+    CHECK(near(cloudClipSpread(0),.08f));CHECK(near(cloudClipSpread(.2f),.25f));
+}
 int main(){
 #define RUN(test) current=#test;test()
     RUN(zeroCoverageGivesNoDensity);
@@ -193,6 +217,9 @@ int main(){
     RUN(theCompositeKeepsClearAroundTheCamera);
     RUN(aCloudPointIsFoundWhereTheLastCameraSawIt);
     RUN(theJitterCoversTheStepEvenly);
+    RUN(farCloudsFadeLikeAVeil);
+    RUN(aSavedDistanceIsMovedToThisCamera);
+    RUN(theClipKeepsALittleRoom);
     RUN(whatTheLastFrameSawElsewhereDoesNotTrail);
     std::cout<<"volumetric cloud tests passed"<<std::endl;
 }

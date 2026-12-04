@@ -41,40 +41,36 @@ float cloudFieldDensity(float3 p,constant CloudMarchFrame& f,texture2d<float> hi
 fragment CloudMarchOut cloudMarchFragment(CloudScreenOut in [[stage_in]],constant CloudMarchFrame& f [[buffer(0)]],
                                    texture2d<float> hills [[texture(0)]],texture3d<float> noise [[texture(1)]]) {
     const float3 ray=normalize(in.ray+f.jitter.x*f.right.xyz+f.jitter.y*f.up.xyz),eye=f.eye.xyz;
-    const bool inside=eye.y>f.slab.x&&eye.y<f.slab.y;
     const float2 span=cloudSlabSpan(eye.y,ray.y,f.slab.x,f.slab.y,f.slab.w);
-    float3 light=float3(0);float transmittance=1,firstHit=0,surface=0; // where the cloud starts: its first sample, and where it turns solid
+    CloudAccumulation a;a.light=float3(0);a.transmittance=1;a.covered=0;
+    float firstHit=0,surface=0; // where the cloud starts: its first sample, and where it turns solid
     if(span.y>span.x){
         const float spanLength=span.y-span.x;const int fewest=max(int(f.forward.w),1);
         const int steps=cloudMarchSteps(spanLength,f.noise.w,fewest,fewest*3);
         const float jitter=cloudJitter(in.position.x,in.position.y,f.sunColour.w);
         const float phase=cloudPhase(dot(ray,f.sun.xyz)),ext=f.sun.w,lightStep=f.noise.w/10.0;
-        for(int i=0;i<steps&&transmittance>.02;++i){
+        for(int i=0;i<steps&&a.transmittance>.02;++i){ // the steps closest together at the near end, from any height
             const float u=(float(i)+jitter)/float(steps);
-            const float t=inside?cloudMarchAt(u,span.x,span.y):span.x+u*spanLength;
-            const float dt=inside?max(spanLength*2*u/float(steps),1.0):spanLength/float(steps);
-            const float fade=cloudHorizonFade(t,f.slab.z,f.slab.w); // far clouds fade by their own distance, from any height
-            if(fade<=0)break;
+            const float t=cloudMarchAt(u,span.x,span.y),dt=max(spanLength*2*u/float(steps),1.0);
             const float3 p=eye+ray*t;
-            const float d=cloudFieldDensity(p,f,hills,noise,-1.0)*fade;if(d<=0)continue;
+            const float d=cloudFieldDensity(p,f,hills,noise,-1.0);if(d<=0)continue;
             if(firstHit==0)firstHit=t;
-            // Towards the sun, reaching the slab's height: four growing steps, past the fade's start two longer ones.
-            const int lightSteps=t<f.slab.z?4:2;const float stretch=lightSteps==4?1.0:10.0/3.0;
-            float depth=0,along=0;
-            for(int j=1;j<=lightSteps;++j){
-                const float seg=lightStep*float(j)*stretch;const float3 q=p+f.sun.xyz*(along+seg*.5);along+=seg;
+            const float keep=exp(-d*ext*dt),fade=cloudHorizonFade(t,f.slab.z,f.slab.w); // far clouds fade by their own distance
+            if(fade*(1-keep)<=1e-4){a.transmittance*=keep;continue;} // too faint to light
+            float depth=0,along=0; // four growing steps towards the sun, reaching the slab's height
+            for(int j=1;j<=4;++j){
+                const float seg=lightStep*float(j);const float3 q=p+f.sun.xyz*(along+seg*.5);along+=seg;
                 if(q.y>f.slab.y)break;
                 depth+=cloudFieldDensity(q,f,hills,noise,.5)*seg;
             }
             const float h=cloudSaturate((p.y-f.slab.x)/f.noise.w);
             const float3 s=f.sunColour.rgb*(cloudSunlight(depth*ext,d)*phase+cloudMultipleScatter(depth*ext))+f.ambient.rgb*(.7+.3*h);
-            const float keep=exp(-d*ext*dt);light+=s*(transmittance*(1-keep));transmittance*=keep;
-            if(surface==0&&transmittance<.95)surface=t;
+            a=cloudAddStep(a,s,keep,fade);
+            if(surface==0&&a.transmittance<.95)surface=t;
         }
-        const float covered=1-transmittance;
-        if(covered>1e-4)light=float3(cloudShoulder(light.r/covered),cloudShoulder(light.g/covered),cloudShoulder(light.b/covered))*covered;
+        if(a.covered>1e-4)a.light=float3(cloudShoulder(a.light.r/a.covered),cloudShoulder(a.light.g/a.covered),cloudShoulder(a.light.b/a.covered))*a.covered;
     }
-    return {float4(light,transmittance),surface>0?surface:firstHit};
+    return {float4(a.light,1-a.covered),surface>0?surface:firstHit};
 }
 // The smoothing pass: this frame's raw clouds over the last frames', found where the last camera saw
 // this pixel's cloud and kept within what this frame shows around the pixel (its neighbours' average,
@@ -86,10 +82,11 @@ fragment CloudMarchOut cloudResolveFragment(CloudScreenOut in [[stage_in]],const
     const int2 at=int2(in.position.xy),last=int2(int(current.get_width())-1,int(current.get_height())-1);
     float4 sum=float4(0),squares=float4(0);
     for(int y=-1;y<=1;++y)for(int x=-1;x<=1;++x){const float4 c=current.read(uint2(clamp(at+int2(x,y),int2(0),last)));sum+=c;squares+=c*c;}
-    const float4 mean=sum/9,spread=sqrt(max(squares/9-mean*mean,float4(0)))*1.25;
+    const float4 mean=sum/9,sigma=sqrt(max(squares/9-mean*mean,float4(0)));
+    const float4 spread=float4(cloudClipSpread(sigma.r),cloudClipSpread(sigma.g),cloudClipSpread(sigma.b),cloudClipSpread(sigma.a));
     CloudMarchOut out={current.read(uint2(at)),currentDistance.read(uint2(at)).r};
     if(f.prevForward.w>=1)return out; // a fresh start
-    const float3 ray=normalize(in.ray+f.jitter.x*f.right.xyz+f.jitter.y*f.up.xyz); // the ray this frame marched
+    const float3 ray=normalize(in.ray); // the pixel's centre, which the saved picture stands for (not this frame's moved ray)
     const float3 v=out.distance>0?f.eye.xyz+ray*out.distance-f.prevEye.xyz:ray; // a ray with no cloud: as if endlessly far
     const float2 uv=cloudPreviousScreen(v,f.prevRight.xyz,f.prevUp.xyz,f.prevForward.xyz);
     if(any(uv<0)||any(uv>1))return out; // off the last frame's screen
@@ -97,9 +94,9 @@ fragment CloudMarchOut cloudResolveFragment(CloudScreenOut in [[stage_in]],const
     float4 kept=history.sample(cloudClamp,uv);
     kept=float4(cloudClipToNeighbours(kept.r,mean.r,spread.r),cloudClipToNeighbours(kept.g,mean.g,spread.g),
                 cloudClipToNeighbours(kept.b,mean.b,spread.b),cloudClipToNeighbours(kept.a,mean.a,spread.a));
-    const float share=cloudHistoryShare(f.prevForward.w,out.distance>0?length(v):0.0f,before);
+    const float fromLast=out.distance>0?length(v):0.0f,share=cloudHistoryShare(f.prevForward.w,fromLast,before);
     out.light=mix(kept,out.light,share);
-    if(out.distance>0)out.distance=before>0?mix(before,out.distance,share):out.distance;
+    if(out.distance>0)out.distance=before>0?mix(cloudDistanceNow(before,fromLast,out.distance),out.distance,share):out.distance;
     else out.distance=out.light.a<.999?before:0; // none this frame: the last one's, while it still shows
     return out;
 }

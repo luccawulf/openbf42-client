@@ -94,8 +94,23 @@ inline int cloudMarchSteps(float spanLength,float thickness,int fewest,int most)
 // clouds around a plane flying through them are sampled finely.
 inline float cloudMarchAt(float u,float enter,float leave){return enter+(leave-enter)*u*u;}
 // The smoothing pass keeps last frames' picture within this frame's neighbourhood: its average,
-// give or take its spread.
+// give or take its spread; the spread is 1.25 times the neighbours' standard deviation, but never
+// below .08, so a far wisp that no ray hit this frame doesn't blink out.
 inline float cloudClipToNeighbours(float value,float mean,float spread){return cloudMin(cloudMax(value,mean-spread),mean+spread);}
+inline float cloudClipSpread(float sigma){return cloudMax(sigma*1.25f,.08f);}
+// The last frames' distance to a cloud, measured from the last camera, moved to this one: the point
+// is `fromLast` from the last camera and `fromNow` from this one.
+inline float cloudDistanceNow(float before,float fromLast,float fromNow){return before-(fromLast-fromNow);}
+// A march's running totals: the light gathered, how much light still comes through the cloud itself,
+// and how much of what is behind the (faded) cloud covers.
+struct CloudAccumulation {float3 light;float transmittance,covered;};
+// One step that keeps `keep` of the light passing through it, lit `s`. A far cloud fades by `fade` as a
+// thin veil would: its light and how much it covers scale with it, while inside the cloud the light
+// still dims at its full thickness, so a cloud at half fade covers half as much, in its own colour.
+inline CloudAccumulation cloudAddStep(CloudAccumulation a,float3 s,float keep,float fade){
+    const float part=a.transmittance*(1.f-keep)*fade;
+    a.light=a.light+s*part;a.covered+=part;a.transmittance*=keep;return a;
+}
 // The depth a cloud at view distance z gets in the depth buffer, from the projection's columns 2
 // and 3 (their z and w terms): with the client's reversed projection, near is 1 and far 0.
 inline float cloudDepth(float z,float c2z,float c2w,float c3z,float c3w){return (c2z*z+c3z)/cloudMax(c2w*z+c3w,1e-6f);}

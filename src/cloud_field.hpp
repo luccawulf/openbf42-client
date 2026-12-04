@@ -45,7 +45,7 @@ struct VolumetricCloudLook {
     // 0.11.2: the share of each frame in the clouds' running picture (the rest is the last frames,
     // found where the last camera saw them), and the room around the camera they are never drawn
     // in front of, in metres.
-    static constexpr float historyShare=.1f,historyShareInside=.15f,clearAround=40; // 0.12.0: lower, with the smoothing pass's neighbourhood clip
+    static constexpr float historyShare=.1f,clearAround=40; // 0.12.0: lower, with the smoothing pass's neighbourhood clip; the same inside the layer
     static constexpr float jump=50; // metres the camera moves in one frame that mean a new view (a respawn), not flight
     static constexpr int layoutPictures=4; // the hills are laid out again over a square this many pictures wide
 };
