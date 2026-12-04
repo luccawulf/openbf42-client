@@ -868,7 +868,6 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     std::vector<std::pair<float3,float>> feedbackBlasts; // where and how big, since rumble last asked (iOS)
     std::array<float,4> spawnHover; // the spawn menu button under the pointer, for its hover tick (iOS)
     float2 padMove; // the controller's left stick as a share of full, in a local game (iOS); 0 otherwise
-    bf::ViewSmoother outsideView;bf::ViewPose shownOutside;
     bool gamePaused; // P in a local round, as in the original (c_GITogglePause)
     std::chrono::steady_clock::time_point pauseStarted;
     bf::RemoteInfantryView remoteInfantryView;
@@ -1571,7 +1570,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     if(textureLimit)textureBudget.emplace(textureLimit);
 #endif
     soldierVariantOrdinal=bf::originalInitialBundleVariantOrdinal;
-    vehicleView=seatView=outsideView=bf::ViewSmoother(bf::ViewSmoother::vehicleReach);vehicleViewSeat=-1;partModel=-1;
+    vehicleView=seatView=bf::ViewSmoother(bf::ViewSmoother::vehicleReach);vehicleViewSeat=-1;partModel=-1;
     modelAssets=&assets;rosterMode=hosted;remoteWorld=remote;wakeBotCount=defaultWakeBotCount;
     const auto lightProfile=t.prefix+"/openbf42/night.lights";
     if(assets.contains(lightProfile))night=bf::NightLighting::load(assets.text(lightProfile));
@@ -4633,26 +4632,20 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
     for(int c=0;c<3;++c){scale[c]=simd_length(m.columns[c].xyz);if(scale[c]>1e-6f)m.columns[c].xyz/=scale[c];}
     return viewPose(m);
 }
-- (void)resetVehicleParts { partViews.clear();shownParts.clear();partModel=-1;outsideView.reset(); }
-// What each part, the first-person view and an outside view show now, before a step moves them.
+- (void)resetVehicleParts { partViews.clear();shownParts.clear();partModel=-1; }
+// What each part and the first-person view show now, before a step moves them. Outside views are
+// not smoothed here: the game moves them every drawn frame (cameraWorld(dt) in updateSpawnMenu), so
+// a step-to-step correction would fight it and shake the view whenever the vehicle turns (0.10.0).
 - (void)recordShownVehicle:(bf::ViewPose&)vehicle seat:(bf::ViewPose&)seat {
     const auto rootPose=viewPose([self steppedVehicleRoot]);vehicle=rootPose;
     const auto camera=viewPose(jeepWorld->playerCamera(*physicsPreview));
     seat=bf::poseRelativeTo(camera,rootPose);
-    shownOutside=camera;const float3 target=jeepWorld->cameraObjectWorld().columns[3].xyz;
-    for(int i=0;i<3;++i)shownOutside.position[i]-=target[i];
     const auto model=*jeepWorld->drivenModel();const size_t count=jeepWorld->dynamics(model).graph.nodes.size();
     shownParts.resize(count);float3 scale;
     for(size_t node=0;node<count;++node)shownParts[node]=bf::poseRelativeTo(unscaledPose(jeepWorld->modelWorld(model,node),scale),rootPose);
 }
 - (void)stepVehicleParts:(const bf::ViewPose&)root {
     const auto model=*jeepWorld->drivenModel();const size_t count=jeepWorld->dynamics(model).graph.nodes.size();
-    if(jeepWorld->firstPersonVehicleCamera()||jeepWorld->vehicleCameraMode()==bf::VehicleCameraMode::Flyby)outsideView.reset();
-    else{
-        auto camera=viewPose(jeepWorld->playerCamera(*physicsPreview));const float3 target=jeepWorld->cameraObjectWorld().columns[3].xyz;
-        for(int i=0;i<3;++i)camera.position[i]-=target[i];
-        outsideView.step(shownOutside,camera);
-    }
     // A new vehicle, or poses recorded for another one, start unsmoothed.
     if(partModel!=int64_t(model)||partViews.size()!=count||shownParts.size()!=count){
         partViews.assign(count,bf::ViewSmoother(bf::ViewSmoother::vehicleReach));partModel=int64_t(model);
@@ -4728,15 +4721,10 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
             }else if(const auto mode=jeepWorld->vehicleCameraMode();mode!=bf::VehicleCameraMode::Target){
                 // Outside views follow the vehicle as drawn but stay level: they don't share its turns, rolls and pitches.
                 // Chase, front and trace views travel with it; the flyby camera stands and only aims.
+                // The game already moves these cameras every drawn frame, so nothing else smooths them.
                 const float3 target=jeepWorld->cameraObjectWorld().columns[3].xyz;
                 const float3 shown=(vehicleToView*float4{target.x,target.y,target.z,1}).xyz;
-                auto pose=viewPose(camera);
-                if(mode!=bf::VehicleCameraMode::Flyby){ // the swing around the vehicle (looking around) is spread over the step
-                    for(int i=0;i<3;++i)pose.position[i]-=target[i];
-                    pose=outsideView.apply(pose,part);
-                    for(int i=0;i<3;++i)pose.position[i]+=target[i];
-                }
-                camera=viewMatrix4(bf::aimAtShown(pose,{target.x,target.y,target.z},{shown.x,shown.y,shown.z},mode!=bf::VehicleCameraMode::Flyby));
+                camera=viewMatrix4(bf::aimAtShown(viewPose(camera),{target.x,target.y,target.z},{shown.x,shown.y,shown.z},mode!=bf::VehicleCameraMode::Flyby));
                 if(mode==bf::VehicleCameraMode::Chase||mode==bf::VehicleCameraMode::Front) // the original keeps them 1 m above the ground
                     camera.columns[3].y=std::max(camera.columns[3].y,1.f+terrain.facetedCollisionSurfaceAt(camera.columns[3].x,camera.columns[3].z).height);
             }
