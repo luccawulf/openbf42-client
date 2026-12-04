@@ -134,6 +134,47 @@ static void aboveDryGroundTheMapDecides(){ // a map whose water fades out at the
         waterVec3(1,1,1),waterVec3(.8f,.8f,.8f),waterVec3(.4f,.4f,.4f),waterVec3(.7f,.7f,.7f),waterVec3(.5f,.6f,.8f));
     CHECK(c.w<.05f);
 }
+// How well the waves' slopes at 256 places spread over 750 m match the same places moved by 60 to
+// 300 m (1 is a perfect repeat). A handful of straight waves repeats almost exactly, which shows as
+// one lattice across the whole sea.
+static float bestRepeat(float footprint){
+    float2 at[256],here[256];
+    for(int i=0;i<256;++i){
+        at[i]=waterVec2(47.f*(i%16)+3.1f*(i/16),47.f*(i/16)-2.3f*(i%16));here[i]=waterSurfaceSlope(at[i],3.7f,wind,footprint,1);
+    }
+    float best=0;
+    for(float sx=-300;sx<=300;sx+=6)for(float sz=-300;sz<=300;sz+=6){
+        if(sx*sx+sz*sz<60*60)continue;
+        float both=0,first=0,second=0;
+        for(int i=0;i<256;++i){
+            const auto moved=waterSurfaceSlope(waterVec2(at[i].x+sx,at[i].y+sz),3.7f,wind,footprint,1);
+            both+=dot(here[i],moved);first+=dot(here[i],here[i]);second+=dot(moved,moved);
+        }
+        best=std::max(best,both/std::sqrt(first*second+1e-20f));
+    }
+    return best;
+}
+static void theSeaDoesNotRepeat(){ // close by and far away, where only the longer waves are left
+    CHECK(bestRepeat(.05f)<.5f);CHECK(bestRepeat(1.5f)<.5f);
+}
+static void wavesTooSmallToDrawAreCounted(){ // their slopes, as a variance, roughen the reflection instead
+    const auto p=waterVec2(12,-7);
+    CHECK(waterSurfaceWaves(p,1,wind,.001f,1).w<1e-5f);
+    float before=0;
+    // The 3 m waves start to go at 0.5 m, the 43 m swell last.
+    for(float footprint:{.5f,1.f,2.f,4.f,8.f}){const float unseen=waterSurfaceWaves(p,1,wind,footprint,1).w;CHECK(unseen>before);before=unseen;}
+    const float all=waterSurfaceWaves(p,1,wind,1000,1).w;CHECK(all>before);CHECK(near(waterSurfaceWaves(p,1,wind,1000,.5f).w,all*.25f,1e-5f));
+}
+static void farAwayTheSwellIsSoft(){ // seen low over the sea, a few hundred metres out: no bright stripes
+    const auto hue=waterVec3(.26f,.35f,.36f),tint=waterVec3(.9f,.9f,.9f),sun=normalize(waterVec3(.63f,.66f,-.41f));
+    float low=1,high=0;
+    for(int i=0;i<300;++i){
+        const auto c=waterShade(hue,tint,tint,5,1.5f,.2f,30,32,waterVec2(500+.37f*i,300+1.9f*i),normalize(waterVec3(.3f,.1f,-1)),2.5f,3.7f,
+            waterVec2(1,0),1,sun,waterVec3(1,1,1),waterVec3(.8f,.8f,.8f),waterVec3(.4f,.4f,.4f),waterVec3(.81f,.83f,.92f),waterVec3(.74f,.76f,.84f));
+        low=std::min(low,luma(waterVec3(c.x,c.y,c.z)));high=std::max(high,luma(waterVec3(c.x,c.y,c.z)));
+    }
+    CHECK(high-low<.2f);
+}
 int main(){
 #define RUN(test) current=#test;test()
     RUN(theNormalIsAUnitVectorPointingUp);
@@ -152,5 +193,8 @@ int main(){
     RUN(wavesComeFromOneSum);
     RUN(distantFoamDoesNotFlicker);
     RUN(aboveDryGroundTheMapDecides);
-    std::cout<<"16 water tests passed"<<std::endl;
+    RUN(farAwayTheSwellIsSoft);
+    RUN(wavesTooSmallToDrawAreCounted);
+    RUN(theSeaDoesNotRepeat);
+    std::cout<<"19 water tests passed"<<std::endl;
 }
