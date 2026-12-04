@@ -109,6 +109,21 @@ static void aTurretTurningOnAMovingHullBlendsByItsOwnTurn(){ // the hull moves 1
     const auto half=part.apply(poseRelativeTo(turret1,hull1),.5f);
     CHECK(near(yawOf(half),.175f));CHECK(near(half.position[0],0));CHECK(near(half.position[1],1));
 }
+// Bots' vehicles: each one's hull is spread over the frames between steps, like the player's.
+static void aBotsPlaneIsDrawnBetweenSteps(){
+    FleetSmoother fleet;fleet.record({at(0),at(10)});fleet.step({at(3),at(10)});
+    CHECK(near(fleet.apply(0,at(3),0).position[0],0));CHECK(near(fleet.apply(0,at(3),.5f).position[0],1.5f));
+    CHECK(near(fleet.apply(0,at(3),1).position[0],3));CHECK(near(fleet.apply(1,at(10),.5f).position[0],10)); // a parked one stays
+}
+static void aBotsVehicleTurnsHalfWayMidStep(){
+    FleetSmoother fleet;fleet.record({at(0,0)});fleet.step({at(0,.3f)});CHECK(near(yawOf(fleet.apply(0,at(0,.3f),.5f)),.15f));
+}
+static void aVehicleNewSinceTheRecordIsDrawnAsStepped(){
+    FleetSmoother fleet;fleet.record({at(0)});fleet.step({at(1),at(50)});
+    CHECK(near(fleet.apply(1,at(50),.5f).position[0],50));CHECK(near(fleet.apply(7,at(4),.5f).position[0],4)); // and one never seen
+}
+static void aRespawnedVehicleIsNotSwept(){FleetSmoother fleet;fleet.record({at(0)});fleet.step({at(100)});CHECK(near(fleet.apply(0,at(100),.5f).position[0],100));}
+static void clearingForgetsEveryVehicle(){FleetSmoother fleet;fleet.record({at(0)});fleet.step({at(3)});fleet.clear();CHECK(near(fleet.apply(0,at(3),0).position[0],3));}
 int main(){
 #define RUN(test) current=#test;test()
     RUN(withoutAStepThePoseIsUnchanged);
@@ -128,5 +143,10 @@ int main(){
     RUN(aPoseRelativeToItselfIsIdentity);
     RUN(relativeThenOnGivesTheSamePose);
     RUN(aTurretTurningOnAMovingHullBlendsByItsOwnTurn);
-    std::cout<<"17 view tests passed"<<std::endl;
+    RUN(aBotsPlaneIsDrawnBetweenSteps);
+    RUN(aBotsVehicleTurnsHalfWayMidStep);
+    RUN(aVehicleNewSinceTheRecordIsDrawnAsStepped);
+    RUN(aRespawnedVehicleIsNotSwept);
+    RUN(clearingForgetsEveryVehicle);
+    std::cout<<"22 view tests passed"<<std::endl;
 }
