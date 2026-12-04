@@ -18,6 +18,7 @@ static bf::SystemExactTime clientSystemClock(bf::nativeAiPerformanceCounter());
 #include "client_data.hpp"
 #include "frame_buffers.hpp"
 #include "view_smoothing.hpp"
+#include "map_clouds.hpp"
 #include "texture_budget.hpp"
 #include "player_feedback.hpp"
 #include "dds.hpp"
@@ -1101,6 +1102,10 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     bf::ModSkyEffects modSky;
     id<MTLTexture> cloudTexture,opticsTexture;
     id<MTLRenderPipelineState> cloudPipeline,opticsPipeline;
+#if TARGET_OS_IPHONE
+    // The map's own clouds (volumetric_clouds_draw.inc): who draws them, its layer, Original's picture.
+    bf::CloudDrawing mapCloudDrawing;bf::MapCloudLayer mapCloudLayer;id<MTLTexture> mapCloudTexture;
+#endif
     struct SunQuery {id<MTLBuffer> buffer;id<MTLCommandBuffer> command;bf::V3 eye;uint64_t sequence;bool issued;bf::V3 forward;bool goggles;};
     std::array<SunQuery,3> sunQueries;
     int activeSunQuery;
@@ -2047,6 +2052,9 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         draw.indices=[device newBufferWithBytes:part.indices.data() length:part.indices.size()*sizeof(uint32_t) options:MTLResourceStorageModeShared];
         draw.count=part.indices.size();draw.texture=retailTexture(part.texture);skyBatches.push_back(draw);
     }
+#if TARGET_OS_IPHONE
+    [self loadMapClouds:assets prefix:t.prefix level:t.name upload:[&](const std::string& path){return retailTexture(path);}];
+#endif
     skyZenith=fog.color; // a map without a sky mesh reflects its fog overhead too
     waterHue=float3{.26f,.35f,.35f};
     if(enhancedWater)try{ // the colour of the map's water without its pattern
@@ -4475,6 +4483,9 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
 }
 #include "client_radio_wheel_world.inc"
 #include "mod_sky_draw.inc"
+#if TARGET_OS_IPHONE
+#include "volumetric_clouds_draw.inc"
+#endif
 #include "night_lighting_draw.inc"
 - (void)dispatchRadio:(const bf::RadioCommand&)command context:(const bf::RadioContext&)context {
     if(remoteLevel){
@@ -4832,6 +4843,13 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         [self drawModClouds:enc camera:camera projection:projection];
         [enc setRenderPipelineState:pipeline];[enc setDepthStencilState:depthState];
     }
+#if TARGET_OS_IPHONE
+    if(mapCloudDrawing==bf::CloudDrawing::Original&&immersion<1){ // the map's own flat layer
+        auto camera=bf::originalRigidInverse(view);camera.columns[3].xyz=cameraWorldPosition;
+        [self drawMapClouds:enc camera:camera projection:projection];
+        [enc setRenderPipelineState:pipeline];[enc setDepthStencilState:depthState];
+    }
+#endif
     if(immersion>0){
         const float4 color={fogColor.x,fogColor.y,fogColor.z,immersion};
         const HudVertex waterBackground[]={{{-1,-1,0,1},color},{{3,-1,0,1},color},{{-1,3,0,1},color}};
