@@ -61,6 +61,7 @@ static void theShapeNoiseBillowsTheTop(){CHECK(cloudDensity(.7f,.8f,.5f,.6f)>0);
 static void deepCloudStillGetsSomeLight(){
     CHECK(cloudMultipleScatter(10)>.05f);CHECK(cloudMultipleScatter(10)<cloudMultipleScatter(1));
     CHECK(cloudMultipleScatter(10)>cloudSunlight(10,1)); // light bounced around inside outlasts the direct light
+    CHECK(cloudMultipleScatter(20)>.15f); // under a thick cloud: a little grey, not dark
 }
 static std::vector<float> squarePatch(int size,int from,int to){
     std::vector<float> a(size*size,0.f);for(int y=from;y<to;++y)for(int x=from;x<to;++x)a[y*size+x]=1;return a;
@@ -85,6 +86,22 @@ static void theNoiseIsStretchedToTheFullRange(){
     std::vector<float> flat(5,.4f);cloudStretch(flat);for(float x:flat)CHECK(x==0);
 }
 static void theBaseIsRoughened(){CHECK(cloudDensity(1,.2f,.5f,.05f)==0);CHECK(cloudDensity(1,.9f,.5f,.05f)>0);} // the noise lifts parts of the flat base
+static void theUndersideRoundsUpTowardsTheEdge(){
+    CHECK(cloudDensity(1,.5f,.5f,.12f)>0);   // the middle of a cloud sits low, near the base
+    CHECK(cloudDensity(.4f,.5f,.5f,.12f)==0); // towards its edge the underside has curved up off the base
+    CHECK(cloudDensity(.4f,.5f,.5f,.35f)>0);  // and the cloud is there higher up
+}
+static void growingMakesPatchesWider(){
+    const auto plain=cloudHills(squarePatch(64,28,36),64,2),grown=cloudHills(squarePatch(64,28,36),64,2,4);
+    CHECK(grown[32*64+40]>plain[32*64+40]+.3f); // four pixels past the patch's edge there is now cloud
+    CHECK(near(grown[32*64+32],1,1e-3f));       // still 1 in the middle
+    CHECK(grown[32*64+50]<.05f);                // and it has not spread far
+}
+static void brightTopsKeepTheirShading(){
+    CHECK(cloudShoulder(.5f)==.5f);CHECK(cloudShoulder(0)==0); // ordinary brightness is left alone
+    CHECK(cloudShoulder(3)<1);CHECK(cloudShoulder(1.5f)<cloudShoulder(2)); // bright parts roll off below white,
+    CHECK(cloudShoulder(2)-cloudShoulder(1.5f)>.02f);                    // still apart, so their shading shows
+}
 int main(){
 #define RUN(test) current=#test;test()
     RUN(zeroCoverageGivesNoDensity);
@@ -104,5 +121,8 @@ int main(){
     RUN(hillsWrapAroundLikeTheTiledPicture);
     RUN(theNoiseIsStretchedToTheFullRange);
     RUN(theBaseIsRoughened);
+    RUN(theUndersideRoundsUpTowardsTheEdge);
+    RUN(growingMakesPatchesWider);
+    RUN(brightTopsKeepTheirShading);
     std::cout<<"volumetric cloud tests passed"<<std::endl;
 }
