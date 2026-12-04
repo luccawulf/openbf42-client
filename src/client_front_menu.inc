@@ -65,6 +65,7 @@
        key=="Options/Controls/ShowControlsConfirmation"){frontNumbers[key]=value;return YES;}
 #if TARGET_OS_IPHONE
     if(frontDevice.set(key,value)){[self applyDeviceSettings];return YES;}
+    if(key.rfind("OpenBF42/Video/",0)==0){openbf42SetMoreVideo(key,value);return YES;} // the More page
 #endif
     if(frontSettings->set(key,value))return YES;
     if(bf::FrontCreateSettings::editable(key)&&frontCreate->numbers.count(key)){frontCreate->numbers[key]=value;return YES;}
@@ -432,6 +433,7 @@
     using Page=bf::RetailFrontPage;
 #if TARGET_OS_IPHONE
     if(frontPage==Page::Sound&&page!=frontPage)[self finishDeviceSettings];
+    if(page!=Page::Video)frontNumbers["OpenBF42/MoreVideo"]=0; // the Video page opens on itself, not on More
 #endif
     if(page==Page::Credits)[self startFrontCredits];else [self stopFrontCredits];
     if(page==Page::Home||page==Page::Profile||(page==Page::InstantBattle&&frontListPictures.returningToSkirmish))frontListPictures.sawMain=true;
@@ -747,6 +749,12 @@
 #endif
         return supported.count(action)!=0||bf::FrontCreateSettings::editable(action);
     });
+#if TARGET_OS_IPHONE
+    if(frontPage==Page::Video){ // OpenBF42's More page behind it: the iPad's own settings (more_video_page.hpp)
+        if(frontNumbers["OpenBF42/MoreVideo"]!=0)bf::makeMoreVideoPage(frontLayout,openbf42MoreVideoRows());
+        else bf::addMoreVideoButton(frontLayout);
+    }
+#endif
     if(frontPage!=Page::Loading){
         for(const auto& picture:frontLayout.pictureRequests)frontListPictures.remember(picture.handle(frontMod->mod().id));
         for(size_t i=0;i<frontLayout.draws.size();++i){
@@ -977,7 +985,9 @@
 #if TARGET_OS_IPHONE
     else if(action=="SoundNavigation"){frontSoundPage="SoundOptionsPage1";[self goFront:Page::Sound];} // the original opens on page 1
     else if(action=="SoundOptionsPage1"||action=="SoundOptionsPage2"){frontSoundPage=action;[self refreshFront];}
-    else if(action=="VideoNavigation")[self goFront:Page::Video];
+    else if(action=="VideoNavigation"){frontNumbers["OpenBF42/MoreVideo"]=0;[self goFront:Page::Video];}
+    else if(action==bf::moreVideoAction){frontNumbers["OpenBF42/MoreVideo"]=1;[self refreshFront];}
+    else if(action==bf::moreVideoBackAction){frontNumbers["OpenBF42/MoreVideo"]=0;[self refreshFront];}
     else if(action=="Options/Sound/SaveSoundOptions"||action=="Options/Video/SaveVideoOptions")[self goFront:Page::Options];
 #endif
     else if(const auto context=bf::frontControlsContext(action);!context.empty()){

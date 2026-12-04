@@ -92,6 +92,31 @@ void openbf42SetLight(bool lightmaps,bool shadows){
     loadLightChoices();markCustomGraphics();
 }
 bool openbf42EnhancedWater(){return savedChoice(@"iosWater",0,2)==1;}
+// The in-game Video page's More page (more_video_page.hpp): the first screen's settings that the
+// original Video page has no rows for. All but Long shadows take effect from the next map.
+std::vector<bf::MoreVideoRow> openbf42MoreVideoRows(){
+    bool original=false,hd=false;openbf42TextureSets(&original,&hd);
+    const NSInteger largest=openbf42LargestTextureSize();const bool volumetric=savedChoice(@"iosClouds",0,2)==1;
+    return {
+        {"OpenBF42/Video/TextureSize","TEXTURE SIZE:",{"1K","2K","FULL"},int(std::min(savedChoice(@"iosTextureSize",largest,3),largest)),largest>0,true},
+        {"OpenBF42/Video/HDTextures","HD TEXTURES:",{"OFF","ON"},int(hd&&(savedChoice(@"iosTextureSet",0,2)==1||!original)),hd&&original,true},
+        {"OpenBF42/Video/Water","ENHANCED WATER:",{"OFF","ON"},int(savedChoice(@"iosWater",0,2)),true,true},
+        {"OpenBF42/Video/Clouds","VOLUMETRIC CLOUDS:",{"OFF","ON"},int(volumetric),true,true},
+        {"OpenBF42/Video/CleanSky","CLEAN SKY:",{"OFF","ON"},int(savedChoice(@"iosCloudSky",0,2)),volumetric,true},
+        {"OpenBF42/Video/EveryMap","CLOUDS ON EVERY MAP:",{"OFF","ON"},int(savedChoice(@"iosCloudMaps",0,2)),volumetric,true},
+        {"OpenBF42/Video/LongShadows","LONG SHADOWS:",{"OFF","ON"},int(savedChoice(@"iosLongShadows",0,2)),openbf42Shadows(),false}};
+}
+void openbf42SetMoreVideo(const std::string& binding,float value){
+    NSUserDefaults* defaults=NSUserDefaults.standardUserDefaults;const NSInteger on=value>.5f?1:0;
+    if(binding=="OpenBF42/Video/TextureSize"){ // speed: Custom, as on the first screen
+        [defaults setInteger:std::clamp<NSInteger>(NSInteger(std::lround(value)),0,openbf42LargestTextureSize()) forKey:@"iosTextureSize"];markCustomGraphics();
+    }else if(binding=="OpenBF42/Video/HDTextures"){[defaults setInteger:on forKey:@"iosTextureSet"];openbf42ApplyTextureSet();}
+    else if(binding=="OpenBF42/Video/Water"){[defaults setInteger:on forKey:@"iosWater"];markCustomGraphics();}
+    else if(binding=="OpenBF42/Video/Clouds"){[defaults setInteger:on forKey:@"iosClouds"];markCustomGraphics();}
+    else if(binding=="OpenBF42/Video/CleanSky")[defaults setInteger:on forKey:@"iosCloudSky"];
+    else if(binding=="OpenBF42/Video/EveryMap")[defaults setInteger:on forKey:@"iosCloudMaps"];
+    else if(binding=="OpenBF42/Video/LongShadows"){[defaults setInteger:on forKey:@"iosLongShadows"];loadLightChoices();markCustomGraphics();}
+}
 bool openbf42VolumetricClouds(){return savedChoice(@"iosClouds",0,2)==1;}
 bool openbf42CleanCloudSky(){return savedChoice(@"iosCloudSky",0,2)==1;}
 bool openbf42CloudsOnEveryMap(){return savedChoice(@"iosCloudMaps",0,2)==1;}
