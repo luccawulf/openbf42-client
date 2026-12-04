@@ -117,7 +117,7 @@
     }catch(const std::exception& e){std::cerr<<"[clouds] "<<level<<": "<<path<<": "<<e.what()<<std::endl;return NO;}
     cloudTargets[0]=cloudTargets[1]=nil;cloudHistoryValid=false;cloudInside=0;
     const double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();
-    std::cout<<"[clouds] "<<level<<": volumetric field made in "<<std::lround(ms)<<" ms (height "<<cloudField.height<<" m, one picture covers "
+    std::cout<<"[clouds] "<<level<<": volumetric field made in "<<std::lround(ms)<<" ms (scale "<<cloudField.scale<<", one picture covers "
              <<std::lround(cloudField.tile)<<" m)"<<std::endl;
     return YES;
 }
