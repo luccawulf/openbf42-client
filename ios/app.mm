@@ -103,7 +103,10 @@ static int highestAppleGpuFamily(){
     return 0;
 }
 static bf::ios::DeviceFacts currentDeviceFacts(){
-    static const bool bcTextures=[MTLCreateSystemDefaultDevice() supportsBCTextureCompression];
+    static const bool bcTextures=[]{ // the question itself only exists from iOS 16.4: before that, textures are unpacked
+        if(@available(iOS 16.4,*))return bool([MTLCreateSystemDefaultDevice() supportsBCTextureCompression]);
+        return false;
+    }();
     return {NSProcessInfo.processInfo.physicalMemory,highestAppleGpuFamily(),UIScreen.mainScreen.maximumFramesPerSecond>=120,bcTextures};
 }
 // The Texture size choice, never above what the device can hold.
