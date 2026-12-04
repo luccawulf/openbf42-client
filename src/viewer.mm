@@ -3890,7 +3890,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     if(textureBudget)limit=textureBudget->limitFor(openbf42MemoryLeft());
 #endif
     id<MTLTexture> texture=nil;
-    if(compressedTextures)if(const auto blocks=bf::compressedDDS(bytes,limit)) {
+    if(compressedTextures)if(@available(iOS 16.4,*))if(const auto blocks=bf::compressedDDS(bytes,limit)) { // BC formats: iOS 16.4
         const MTLPixelFormat formats[]={MTLPixelFormatBC1_RGBA,MTLPixelFormatBC2_RGBA,MTLPixelFormatBC3_RGBA};
         const uint32_t blockBytes=blocks->format==bf::BlockFormat::BC1?8:16;
         auto td=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:formats[int(blocks->format)] width:blocks->width height:blocks->height mipmapped:YES];
