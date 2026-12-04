@@ -14,7 +14,7 @@
     const bool layer=!layers.empty()&&layers.front().height>0&&layers.front().tiling>0;
     if(layer)mapCloudLayer=layers.front();
     const auto picture=layer?bf::cloudPicturePath(mapCloudLayer,[&](const std::string& path){return assets.contains(path);}):std::string();
-    mapCloudDrawing=bf::cloudDrawing(openbf42VolumetricClouds(),layer,!picture.empty(),night.has_value(),cloudTexture!=nil);
+    mapCloudDrawing=bf::cloudDrawing(openbf42VolumetricClouds(),false,layer,!picture.empty(),night.has_value(),cloudTexture!=nil);
     const char* why=cloudTexture?"the mod's own":!layer?"none (no cloud layer)":night?"none (night map)":picture.empty()?"none (no cloud picture)":nullptr;
     if(mapCloudDrawing==bf::CloudDrawing::Original){
         try{mapCloudTexture=upload(picture);}
