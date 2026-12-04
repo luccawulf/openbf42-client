@@ -543,6 +543,7 @@
         bf::bindFrontControlKeys(frontKeys,bf::frontControlsContext(frontControlsLayer),state,frontLexicon?&*frontLexicon:nullptr);
         frontAir->bind(state);state.strings["OpenBF42/ControlsLayer"]=frontControlsLayer;state.strings["OpenBF42/ControlsPageLayer"]=frontControlsPage;
     }
+    if(frontPage==Page::Sound&&!frontSoundPage.empty())state.strings["OpenBF42/SoundPageLayer"]=frontSoundPage;
     if(frontEditing&&frontNumericEdits.count(frontEditBinding))state.strings[frontEditBinding]=frontNumericEdits.at(frontEditBinding);
     if(frontPage==Page::CustomGame&&frontMods){
         auto& list=state.lists["CustomGame/CustomGameList"];list.columns={0,8,170,210};list.totalRows=frontMods->mods().size();list.firstRow=frontModFirst;
@@ -676,7 +677,7 @@
     static const std::set<std::string> supported={
         "MainNavigationIntro","IntroNavigation","PlayIntro","MainNavigationCredits",
 #if TARGET_OS_IPHONE
-        "SoundNavigation","VideoNavigation","Options/Sound/SaveSoundOptions","Options/Video/SaveVideoOptions",
+        "SoundNavigation","VideoNavigation","Options/Sound/SaveSoundOptions","Options/Video/SaveVideoOptions","SoundOptionsPage1","SoundOptionsPage2",
 #endif
         "MainNavigationSingleplayer","SingleplayerNavigation","SkirmishMenu","SkirmishNavigation","Skirmish/InitSkirmish",
         "MainNavigationOptions","OptionsNavigation","GeneralOptionsMenu","GeneralOptionsNavigation",
@@ -973,7 +974,8 @@
     else if(action=="ControlsMenu"||action=="ControlsNavigation")[self goFront:Page::Controls];
     else if(action=="MainNavigationCredits")[self goFront:Page::Credits];
 #if TARGET_OS_IPHONE
-    else if(action=="SoundNavigation")[self goFront:Page::Sound];
+    else if(action=="SoundNavigation"){frontSoundPage="SoundOptionsPage1";[self goFront:Page::Sound];} // the original opens on page 1
+    else if(action=="SoundOptionsPage1"||action=="SoundOptionsPage2"){frontSoundPage=action;[self refreshFront];}
     else if(action=="VideoNavigation")[self goFront:Page::Video];
     else if(action=="Options/Sound/SaveSoundOptions"||action=="Options/Video/SaveVideoOptions")[self goFront:Page::Options];
 #endif

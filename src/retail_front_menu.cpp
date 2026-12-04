@@ -111,7 +111,7 @@ struct Page {
     }
     std::string action(const MemeRecords& m,size_t p)const{
         Actions a;actions(m,p,a);
-        for(const auto* layer:{"MenuLayer","MainNavigationLayer","ButtonNavigationLayer","SecondNavigationLayer","CreateGameMenuPageLayer","ControlsLayer","ControlsPageLayer"})
+        for(const auto* layer:{"MenuLayer","MainNavigationLayer","ButtonNavigationLayer","SecondNavigationLayer","CreateGameMenuPageLayer","ControlsLayer","ControlsPageLayer","SoundOptionsPageLayer"})
             for(auto& value:a.paths){const auto at=value.find('=');const auto dest=value.substr(at+1);
                 if(value.substr(0,at)==layer&&dest!="MainMenu"&&dest!="ButtonNavigationMenu"&&dest!="SecondNavigationMenu")return dest;}
         for(const auto& f:a.functions)if(!f.empty()&&f.compare(0,6,"Sound/")&&f!="PostShowEvent")return f;

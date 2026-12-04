@@ -5980,7 +5980,7 @@ struct FrontRemoteLoadResult {
     bf::FrontKeyBindings frontKeys,playKeys;
     std::map<std::string,std::vector<bf::FrontKeySlot>> heldBindings;
     std::string heldContext;
-    std::string frontControlsLayer,frontControlsPage;
+    std::string frontControlsLayer,frontControlsPage,frontSoundPage;
     std::optional<bf::GameModCatalog> frontMods;
     std::optional<bf::GameModActivation> frontMod;
     std::shared_ptr<bf::Vfs> frontResources;
