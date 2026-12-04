@@ -51,6 +51,25 @@ inline ViewPose aimAtShown(ViewPose camera,const std::array<float,3>& target,con
     }
     camera.position=eye;return camera;
 }
+// A pose in the frame of a root pose, and back: how a turret or camera mount sits on its
+// vehicle. Rotations are orthonormal, so the transpose is the inverse.
+inline ViewPose poseRelativeTo(const ViewPose& world,const ViewPose& root){
+    ViewPose out;const auto& r=root.rotation;float d[3];
+    for(int i=0;i<3;++i)d[i]=world.position[i]-root.position[i];
+    for(int c=0;c<3;++c)out.position[c]=r[c*3]*d[0]+r[c*3+1]*d[1]+r[c*3+2]*d[2];
+    for(int column=0;column<3;++column)for(int row=0;row<3;++row){
+        float v=0;for(int k=0;k<3;++k)v+=r[row*3+k]*world.rotation[column*3+k];out.rotation[column*3+row]=v;
+    }
+    return out;
+}
+inline ViewPose poseOn(const ViewPose& relative,const ViewPose& root){
+    ViewPose out;const auto& r=root.rotation;
+    for(int i=0;i<3;++i)out.position[i]=root.position[i]+r[i]*relative.position[0]+r[3+i]*relative.position[1]+r[6+i]*relative.position[2];
+    for(int column=0;column<3;++column)for(int row=0;row<3;++row){
+        float v=0;for(int k=0;k<3;++k)v+=r[k*3+row]*relative.rotation[column*3+k];out.rotation[column*3+row]=v;
+    }
+    return out;
+}
 class ViewSmoother {
     std::array<float,3> offset_{},axis_{0,1,0};
     float angle_=0,farthest_;
