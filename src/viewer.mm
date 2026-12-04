@@ -243,8 +243,8 @@ struct AnimatedBundleDraw {
 };
 #if TARGET_OS_IPHONE
 // Something drawn in the last frame that casts a shadow in this one.
-struct ShadowCaster {id<MTLBuffer> vertices,indices;NSUInteger count;float4x4 world;};
-struct ShadowView {float4x4 fromScreen;float4 screen,viewRay,sunView;};
+struct ShadowCaster {id<MTLBuffer> vertices,indices;NSUInteger count;float4x4 world;bool near,far;}; // into the near map, the long one
+struct ShadowView {float4x4 fromScreen,farFromScreen;float4 screen,viewRay,sunView,offsets;};
 static bf::ViewPose viewPose(const bf::M4& m){
     bf::ViewPose pose;for(int c=0;c<3;++c)for(int r=0;r<3;++r)pose.rotation[c*3+r]=m.columns[c][r];
     pose.position={m.columns[3].x,m.columns[3].y,m.columns[3].z};return pose;
@@ -458,21 +458,32 @@ float3 bakedLight(Out in,texture2d_array<float> lightmaps,texture2d<float> palet
 }
 // screen: one over the size in pixels, then what is left of the light in a shadow.
 // viewRay turns a pixel and its view depth into a view-space point, as nightShade does; sunView points at the sun.
-struct ShadowView { float4x4 fromScreen; float4 screen,viewRay,sunView; };
-float sunlight(float4 at,float depth,constant ShadowView& view,depth2d<float> map) {
+// farFromScreen: the same for the long shadows' map; offsets: the near and long maps' depth offsets
+// (against speckles on surfaces that also cast), and 1 when there are long shadows.
+struct ShadowView { float4x4 fromScreen,farFromScreen; float4 screen,viewRay,sunView,offsets; };
+// How lit a point is on one map: four taps a texel apart, each compared over 2 x 2 texels.
+float shadowTaps(float4 p,depth2d<float> map,float offset) {
+    constexpr sampler nearer(coord::normalized,filter::linear,address::clamp_to_edge,compare_func::less_equal);
+    const float2 uv=float2(p.x*.5f+.5f,.5f-p.y*.5f);const float texel=1.f/map.get_width();const float z=p.z-offset;
+    return .25f*(map.sample_compare(nearer,uv+float2(-texel,-texel),z)+map.sample_compare(nearer,uv+float2(texel,-texel),z)
+        +map.sample_compare(nearer,uv+float2(-texel,texel),z)+map.sample_compare(nearer,uv+float2(texel,texel),z));
+}
+float sunlight(float4 at,float depth,constant ShadowView& view,depth2d<float> map,depth2d<float> farMap) {
     // A face turned away from the sun already has its shade: a shadow on it would darken it twice.
     const float3 q=float3(at.xy*view.viewRay.xy+view.viewRay.zw,1)*depth;float3 normal=cross(dfdx(q),dfdy(q));
     if(dot(normal,q)>0)normal=-normal;
     if(dot(normal,view.sunView.xyz)<=0)return 1;
-    float4 p=view.fromScreen*float4(at.x*view.screen.x*2-1,1-at.y*view.screen.y*2,at.z,1);p/=p.w;
+    const float4 screen=float4(at.x*view.screen.x*2-1,1-at.y*view.screen.y*2,at.z,1);
+    float4 p=view.fromScreen*screen;p/=p.w;
     const float rim=max(abs(p.x),abs(p.y));
-    if(rim>=1||p.z<=0||p.z>=1)return 1;
-    constexpr sampler nearer(coord::normalized,filter::linear,address::clamp_to_edge,compare_func::less_equal);
-    const float2 uv=float2(p.x*.5f+.5f,.5f-p.y*.5f);const float texel=.75f/map.get_width();
-    const float z=p.z-.0004f; // about 12 cm in the 300 m deep map, against speckles on surfaces that also cast
-    const float lit=.25f*(map.sample_compare(nearer,uv+float2(-texel,-texel),z)+map.sample_compare(nearer,uv+float2(texel,-texel),z)
-        +map.sample_compare(nearer,uv+float2(-texel,texel),z)+map.sample_compare(nearer,uv+float2(texel,texel),z));
-    return mix(1.f,mix(view.screen.z,1.f,lit),saturate((1-rim)*8));
+    const float nearShare=rim<1&&p.z>0&&p.z<1?saturate((1-rim)*8):0.f; // the near map, fading out at its edge
+    const float lit=nearShare>0?shadowTaps(p,map,view.offsets.x):1.f;
+    float beyond=1; // past it, the long shadows' map (when on), fading out at its own edge
+    if(view.offsets.z>0&&nearShare<1){
+        float4 f=view.farFromScreen*screen;f/=f.w;const float farRim=max(abs(f.x),abs(f.y));
+        if(farRim<1&&f.z>0&&f.z<1)beyond=mix(1.f,shadowTaps(f,farMap,view.offsets.y),saturate((1-farRim)*8));
+    }
+    return mix(view.screen.z,1.f,mix(beyond,lit,nearShare));
 }
 fragment float4 lightmapFragment(Out in [[stage_in]], texture2d<float> tex [[texture(0)]],texture2d_array<float> lightmaps [[texture(2)]],
     texture2d<float> palette [[texture(3)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],
@@ -482,25 +493,25 @@ fragment float4 lightmapFragment(Out in [[stage_in]], texture2d<float> tex [[tex
     return worldFog(float4(color.rgb*bakedLight(in,lightmaps,palette),1),in.fogDepth,fogRange,fogColor);
 }
 fragment float4 lightmapShadowFragment(Out in [[stage_in]], texture2d<float> tex [[texture(0)]],texture2d_array<float> lightmaps [[texture(2)]],
-    texture2d<float> palette [[texture(3)]],depth2d<float> shadows [[texture(4)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],
+    texture2d<float> palette [[texture(3)]],depth2d<float> shadows [[texture(4)]],depth2d<float> farShadows [[texture(5)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],
     constant float& alphaReference [[buffer(5)]],constant ShadowView& shadowView [[buffer(15)]], sampler sampleFilter [[sampler(0)]]) {
     float4 color=tex.sample(sampleFilter,in.uv.xy);
     if(color.a<=alphaReference)discard_fragment();
-    return worldFog(float4(color.rgb*bakedLight(in,lightmaps,palette)*sunlight(in.position,in.fogDepth,shadowView,shadows),1),in.fogDepth,fogRange,fogColor);
+    return worldFog(float4(color.rgb*bakedLight(in,lightmaps,palette)*sunlight(in.position,in.fogDepth,shadowView,shadows,farShadows),1),in.fogDepth,fogRange,fogColor);
 }
-fragment float4 terrainShadowFragment(Out in [[stage_in]], texture2d<float> tex [[texture(0)]], texture2d<float> detail [[texture(1)]],depth2d<float> shadows [[texture(4)]],
+fragment float4 terrainShadowFragment(Out in [[stage_in]], texture2d<float> tex [[texture(0)]], texture2d<float> detail [[texture(1)]],depth2d<float> shadows [[texture(4)]],depth2d<float> farShadows [[texture(5)]],
     constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],constant ShadowView& shadowView [[buffer(15)]], sampler sampleFilter [[sampler(0)]]) {
     float4 color=tex.sample(sampleFilter,in.uv.xy)*in.color;
     if(in.uv.z>0.5)color.rgb*=detail.sample(sampleFilter,in.uv.xy*in.uv.w).rgb*2;
-    color.rgb*=sunlight(in.position,in.fogDepth,shadowView,shadows);
+    color.rgb*=sunlight(in.position,in.fogDepth,shadowView,shadows,farShadows);
     return worldFog(float4(color.rgb,1),in.fogDepth,fogRange,fogColor);
 }
-fragment float4 solidShadowFragment(Out in [[stage_in]], texture2d<float> tex [[texture(0)]],depth2d<float> shadows [[texture(4)]],
+fragment float4 solidShadowFragment(Out in [[stage_in]], texture2d<float> tex [[texture(0)]],depth2d<float> shadows [[texture(4)]],depth2d<float> farShadows [[texture(5)]],
     constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],constant float& alphaReference [[buffer(5)]],
     constant ShadowView& shadowView [[buffer(15)]], sampler sampleFilter [[sampler(0)]]) {
     float4 color=tex.sample(sampleFilter,in.uv.xy)*in.color;
     if(color.a<=alphaReference)discard_fragment();
-    return worldFog(float4(color.rgb*sunlight(in.position,in.fogDepth,shadowView,shadows),1),in.fogDepth,fogRange,fogColor);
+    return worldFog(float4(color.rgb*sunlight(in.position,in.fogDepth,shadowView,shadows,farShadows),1),in.fogDepth,fogRange,fogColor);
 }
 vertex float4 shadowVertex(uint id [[vertex_id]],const device Vertex* vertices [[buffer(0)]],constant float4x4& mvp [[buffer(1)]]) {
     return mvp*float4(vertices[id].position.xyz,1);
@@ -1174,10 +1185,10 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
 #if TARGET_OS_IPHONE
     id<MTLRenderPipelineState> lightmapShadowPipeline,terrainShadowPipeline,shadowPipeline,treeLightmapPipeline,treeLightmapShadowPipeline,vehicleShadowPipeline;
     id<MTLDepthStencilState> shadowDepthState;
-    id<MTLTexture> shadowMap,emptyLayers;
+    id<MTLTexture> shadowMap,farShadowMap,emptyLayers;
     std::vector<ShadowCaster> shadowCasters;
-    float3 shadowEye;float4x4 shadowMatrix;
-    BOOL shadowMapReady; // holds this frame's shadows
+    float3 shadowEye;float4x4 shadowMatrix,farShadowMatrix;float farShadowSpan;
+    BOOL shadowMapReady,farShadowReady; // hold this frame's shadows, near and long
 #endif
     id<MTLRenderPipelineState> environmentOpaquePipeline,environmentTransparentPipeline;
     id<MTLRenderPipelineState> environment2DOpaquePipeline,environment2DTransparentPipeline;
@@ -4687,27 +4698,43 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
 }
 #if TARGET_OS_IPHONE
 // Draws what the last frame showed near the viewer, as seen from the sun.
+// Long shadows (0.11.2): a second map, 500 m across and reaching up to planes near the flight
+// ceiling, for what is past the near one.
 - (void)encodeShadowMap:(id<MTLCommandBuffer>)command {
-    shadowMapReady=NO;std::vector<ShadowCaster> casters;casters.swap(shadowCasters);
-    if(!openbf42Shadows()){shadowMap=nil;return;}
+    shadowMapReady=farShadowReady=NO;std::vector<ShadowCaster> casters;casters.swap(shadowCasters);
+    if(!openbf42Shadows()){shadowMap=farShadowMap=nil;return;}
+    if(!openbf42LongShadows())farShadowMap=nil;
     if(casters.empty())return;
-    const NSUInteger size=openbf42GraphicsQuality()>=3?2048:1024;
-    if(shadowMap.width!=size){
+    const NSUInteger size=openbf42GraphicsQuality()>=3?2048:1024;id<MTLDevice> gpu=device;
+    auto target=[&](id<MTLTexture> current)->id<MTLTexture>{
+        if(current.width==size)return current;
         auto description=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float width:size height:size mipmapped:NO];
         description.storageMode=MTLStorageModePrivate;description.usage=MTLTextureUsageRenderTarget|MTLTextureUsageShaderRead;
-        shadowMap=[device newTextureWithDescriptor:description];if(!shadowMap)return;
-    }
-    auto pass=[MTLRenderPassDescriptor renderPassDescriptor];pass.depthAttachment.texture=shadowMap;
-    pass.depthAttachment.loadAction=MTLLoadActionClear;pass.depthAttachment.storeAction=MTLStoreActionStore;pass.depthAttachment.clearDepth=1;
-    auto enc=[command renderCommandEncoderWithDescriptor:pass];if(!enc)return;
+        return [gpu newTextureWithDescriptor:description];
+    };
+    id<MTLRenderPipelineState> casting=shadowPipeline;id<MTLDepthStencilState> depthTest=shadowDepthState;
+    auto draw=[&](id<MTLTexture> map,const float4x4& matrix,float slopeClamp,bool far)->BOOL{
+        auto pass=[MTLRenderPassDescriptor renderPassDescriptor];pass.depthAttachment.texture=map;
+        pass.depthAttachment.loadAction=MTLLoadActionClear;pass.depthAttachment.storeAction=MTLStoreActionStore;pass.depthAttachment.clearDepth=1;
+        auto enc=[command renderCommandEncoderWithDescriptor:pass];if(!enc)return NO;
+        [enc setRenderPipelineState:casting];[enc setDepthStencilState:depthTest];[enc setCullMode:MTLCullModeNone];
+        [enc setDepthBias:0 slopeScale:2.f clamp:slopeClamp]; // more on slopes; the constant part is in sunlight()
+        for(const auto& caster:casters){
+            if(!(far?caster.far:caster.near))continue;
+            const float4x4 mvp=matrix*caster.world;[enc setVertexBytes:&mvp length:sizeof(mvp) atIndex:1];[enc setVertexBuffer:caster.vertices offset:0 atIndex:0];
+            [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:caster.count indexType:MTLIndexTypeUInt32 indexBuffer:caster.indices indexBufferOffset:0];
+        }
+        [enc endEncoding];return YES;
+    };
+    shadowMap=target(shadowMap);if(!shadowMap)return;
     shadowMatrix=bf::sunShadowMatrix(standardMeshLighting.sunDirection,shadowEye,45,150,int(size));
-    [enc setRenderPipelineState:shadowPipeline];[enc setDepthStencilState:shadowDepthState];[enc setCullMode:MTLCullModeNone];
-    [enc setDepthBias:0 slopeScale:2.f clamp:.004f]; // more on slopes; the constant part is in sunlight()
-    for(const auto& caster:casters){
-        const float4x4 mvp=shadowMatrix*caster.world;[enc setVertexBytes:&mvp length:sizeof(mvp) atIndex:1];[enc setVertexBuffer:caster.vertices offset:0 atIndex:0];
-        [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:caster.count indexType:MTLIndexTypeUInt32 indexBuffer:caster.indices indexBufferOffset:0];
-    }
-    [enc endEncoding];shadowMapReady=YES;
+    shadowMapReady=draw(shadowMap,shadowMatrix,.004f,false); // 1.2 m in the 300 m deep map
+    if(!openbf42LongShadows())return;
+    farShadowMap=target(farShadowMap);if(!farShadowMap)return;
+    const auto reach=bf::shadowReach(standardMeshLighting.sunDirection,shadowEye.y,bf::longShadowLowest,bf::longShadowHighest);
+    farShadowSpan=reach.towardSun+reach.awayFromSun;
+    farShadowMatrix=bf::sunShadowMatrix(standardMeshLighting.sunDirection,shadowEye,bf::longShadowRadius,reach.towardSun,reach.awayFromSun,int(size));
+    farShadowReady=draw(farShadowMap,farShadowMatrix,bf::shadowDepthOffset(1.2f,farShadowSpan),true);
 }
 // Local rounds only: online play already smooths its own view.
 // Local rounds in a vehicle. Online play already smooths its own view.
@@ -4992,14 +5019,19 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
     }
 #if TARGET_OS_IPHONE
     const bool casting=openbf42Shadows()&&gameplay&&!night&&!directionalMeshLighting&&!terrain.landscape,shaded=shadowMapReady&&casting;
+    const bool longCasting=casting&&openbf42LongShadows(),longShaded=shaded&&longCasting&&farShadowReady&&farShadowMap;
     shadowEye=eye;shadowCasters.clear();
     if(shaded){
         const auto sun=bf::shadowSun(standardMeshLighting.sunDirection);const auto sunView=view*float4{sun.x,sun.y,sun.z,0};
+        const float longTexel=2*bf::longShadowRadius/float(farShadowMap?farShadowMap.width:1); // offsets of about 2.7 texels, as the near map's 12 cm
         const ShadowView shadowView{bf::screenToShadow(shadowMatrix,eye,projection,view),
+            longShaded?bf::screenToShadow(farShadowMatrix,eye,projection,view):matrix_identity_float4x4,
             {1/width,1/height,bf::shadowStrength(standardMeshLighting.globalAmbient+standardMeshLighting.ambient,standardMeshLighting.diffuse),0},
             {2/(width*projection.columns[0].x),-2/(height*projection.columns[1].y),-1/projection.columns[0].x,1/projection.columns[1].y},
-            {sunView.x,sunView.y,sunView.z,0}};
+            {sunView.x,sunView.y,sunView.z,0},
+            {bf::shadowDepthOffset(.12f,300),longShaded?bf::shadowDepthOffset(2.7f*longTexel,farShadowSpan):0.f,longShaded?1.f:0.f,0}};
         [enc setFragmentBytes:&shadowView length:sizeof(shadowView) atIndex:15];[enc setFragmentTexture:shadowMap atIndex:4];
+        [enc setFragmentTexture:longShaded?farShadowMap:shadowMap atIndex:5]; // a map is always bound; the near one stands in when off
     }
     [enc setRenderPipelineState:shaded?terrainShadowPipeline:pipeline];[enc setDepthStencilState:depthState];
 #endif
@@ -5293,11 +5325,12 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         const auto selectedProjection=fov!=-1?bf::metalReversedProjectionMatrix(width/height,fov,.05f,gameplay?fog.viewDistance:30000.f):projection;
         const auto clip=selectedProjection*view*world,modelView=view*world;
 #if TARGET_OS_IPHONE
-        const bool casts=casting&&fov==-1&&!cockpit&&alpha==255&&simd_distance(world.columns[3].xyz,eye)<70;
+        const bool counted=casting&&fov==-1&&!cockpit&&alpha==255,nearCast=counted&&simd_distance(world.columns[3].xyz,eye)<70;
+        const bool farCast=counted&&longCasting&&bf::castsIntoShadowSquare(standardMeshLighting.sunDirection,eye,world.columns[3].xyz,bf::longShadowRadius+30),casts=nearCast||farCast;
 #endif
         for(const auto& batch:instanceBatches?*instanceBatches:vehicleBatches.at(mesh)) {
 #if TARGET_OS_IPHONE
-            if(casts&&!batch.transparent&&!batch.particleMesh&&shadowCasters.size()<1200)shadowCasters.push_back({batch.vertices,batch.indices,batch.count,world});
+            if(casts&&!batch.transparent&&!batch.particleMesh&&shadowCasters.size()<2400)shadowCasters.push_back({batch.vertices,batch.indices,batch.count,world,nearCast,farCast});
 #endif
             // Posed vertices use independent buffers. Only the original rigid
             // vertex upload is guaranteed to be enclosed by this stored box.

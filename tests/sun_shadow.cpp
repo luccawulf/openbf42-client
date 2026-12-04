@@ -48,6 +48,35 @@ static void shadowsAreAsDarkAsTheMapsShade(){
     CHECK(near(bf::shadowStrength({.2f,.2f,.2f},{.8f,.8f,.8f}),.35f));CHECK(near(bf::shadowStrength({.5f,.5f,.5f},{.5f,.5f,.5f}),.5f));
     CHECK(near(bf::shadowStrength({1,1,1},{0,0,0}),.75f));CHECK(near(bf::shadowStrength({0,0,0},{0,0,0}),.6f));
 }
+// Long shadows (0.11.2): a second, wider map that reaches from the ground up to planes near the
+// flight ceiling, so a plane overhead throws its shadow onto the ground around the player.
+static void theLongMapReachesPlanesOverhead(){
+    const float3 sunVector{.4f,.8f,-.3f},sun=bf::shadowSun(sunVector),ground{812,60,-377};
+    const auto reach=bf::shadowReach(sunVector,ground.y,-100,1500);
+    const auto m=bf::sunShadowMatrix(sunVector,ground,250,reach.towardSun,reach.awayFromSun,2048);
+    const auto plane=clip(m,ground+sun*((1450-ground.y)/sun.y)),below=clip(m,float3{ground.x,-90,ground.z});
+    CHECK(plane.z>0&&plane.z<1);CHECK(below.z>0&&below.z<1);
+    CHECK(near(plane.x,0,2e-3f)&&near(plane.y,0,2e-3f)); // its shadow falls where the player stands
+    CHECK(clip(m,ground).z>plane.z); // nearer the sun is nearer 0
+}
+static void aReachIsNeverNegative(){ // a player above the highest caster still has the ground below
+    const auto reach=bf::shadowReach({0,1,0},2000,-100,1500);CHECK(reach.towardSun>0);CHECK(reach.awayFromSun>=2100);
+}
+static void theEvenMatrixIsTheOldOne(){
+    const auto a=bf::sunShadowMatrix({.4f,.8f,-.3f},eye,45,150,2048),b=bf::sunShadowMatrix({.4f,.8f,-.3f},eye,45,150,150,2048);
+    for(int c=0;c<4;++c)for(int r=0;r<4;++r)CHECK(near(a.columns[c][r],b.columns[c][r],1e-6f));
+}
+// Which drawn things go into the long map: those whose shadow lands in its square, however high.
+static void aPlaneOverheadCastsIntoTheLongSquare(){
+    const float3 sunVector{.4f,.8f,-.3f},sun=bf::shadowSun(sunVector);
+    CHECK(bf::castsIntoShadowSquare(sunVector,eye,eye+sun*900.f,250));
+    CHECK(bf::castsIntoShadowSquare(sunVector,eye,eye+float3{100,0,100},250));
+    CHECK(!bf::castsIntoShadowSquare(sunVector,eye,eye+float3{2000,0,0},250));
+}
+// The offset that keeps a surface from shadowing itself, in metres along a map's depth.
+static void theDepthOffsetIsInMetres(){
+    CHECK(near(bf::shadowDepthOffset(.12f,300),.0004f,1e-6f));CHECK(near(bf::shadowDepthOffset(.5f,5000),1e-4f,1e-7f));
+}
 
 int main(){
 #define RUN(test) current=#test;test()
@@ -58,5 +87,10 @@ int main(){
     RUN(aLowOrMissingSunIsRaised);
     RUN(aPixelFindsItsPlaceOnTheMap);
     RUN(shadowsAreAsDarkAsTheMapsShade);
-    std::cout<<"7 shadow tests passed"<<std::endl;
+    RUN(theLongMapReachesPlanesOverhead);
+    RUN(aReachIsNeverNegative);
+    RUN(theEvenMatrixIsTheOldOne);
+    RUN(aPlaneOverheadCastsIntoTheLongSquare);
+    RUN(theDepthOffsetIsInMetres);
+    std::cout<<"12 shadow tests passed"<<std::endl;
 }
