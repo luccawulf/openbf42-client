@@ -65,6 +65,7 @@ static bf::SystemExactTime clientSystemClock(bf::nativeAiPerformanceCounter());
 #include "mod_sky_effects.hpp"
 #include "underwater_view.hpp"
 #include "water_look.hpp"
+#include "water_tile.hpp"
 #include "night_lighting.hpp"
 #include "tree_sway.hpp"
 #include "player_render_view.hpp"
@@ -683,13 +684,22 @@ fragment float4 waterFragment(WaterOut in [[stage_in]], texture2d<float> layer1 
     return worldFog(waterUnderside(c,fogColor,fogRange.w,in.world,eyeTime),in.fogDepth,fogRange,fogColor);
 }
 // Enhanced water, coloured by waterShade (enhanced_water.inc) from the map's palette instead of
-// its water textures. The original highlight pass is left out.
+// its water textures. The waves are four reads of the wave tile (water_tile.hpp), the rough and
+// calm stretches one read of the weather tile. The original highlight pass is left out.
 struct WaterLook { float4 sunDirection,glint,light,ambient,horizon,zenith,hue,shallowTint,deepTint,depths,wind; };
 fragment float4 enhancedWaterFragment(WaterOut in [[stage_in]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],
-    constant float4& eyeTime [[buffer(6)]],constant WaterLook& look [[buffer(16)]]) {
-    const float footprint=max(max(length(dfdx(in.world.xz)),length(dfdy(in.world.xz))),.001f);
+    constant float4& eyeTime [[buffer(6)]],constant WaterLook& look [[buffer(16)]],
+    texture2d<float> waveTile [[texture(2)]],texture2d<float> weatherTile [[texture(3)]]) {
+    constexpr sampler tileSampler(address::repeat,filter::linear,mip_filter::linear);
+    const float2 xz=in.world.xz,wind=look.wind.xy;
+    const float footprint=max(max(length(dfdx(xz)),length(dfdy(xz))),.001f);
+    const float4 t0=waveTile.sample(tileSampler,waterLayerUV(xz,eyeTime.w,wind,0),bias(waterTileBias()));
+    const float4 t1=waveTile.sample(tileSampler,waterLayerUV(xz,eyeTime.w,wind,1),bias(waterTileBias()));
+    const float4 t2=waveTile.sample(tileSampler,waterLayerUV(xz,eyeTime.w,wind,2),bias(waterTileBias()));
+    const float4 t3=waveTile.sample(tileSampler,waterLayerUV(xz,eyeTime.w,wind,3),bias(waterTileBias()));
+    const float2 weather=weatherTile.sample(tileSampler,waterWeatherUV(xz)).xy;
     const float4 colour=waterShade(look.hue.rgb,look.shallowTint.rgb,look.deepTint.rgb,look.depths.x,look.depths.y,look.depths.z,
-        in.uv.w,in.uv.z,in.world.xz,normalize(eyeTime.xyz-in.world),footprint,eyeTime.w,look.wind.xy,look.wind.z,
+        in.uv.w,in.uv.z,waterSurfaceFrom(t0,t1,t2,t3,wind),weather,waterFoamPattern(t2,t3),normalize(eyeTime.xyz-in.world),footprint,eyeTime.w,look.wind.z,
         look.sunDirection.xyz,look.glint.rgb,look.light.rgb,look.ambient.rgb,look.horizon.rgb,look.zenith.rgb);
     return worldFog(colour,in.fogDepth,fogRange,fogColor);
 }
@@ -1128,6 +1138,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     id<MTLRenderPipelineState> pipeline,vehicleFadePipeline,waterPipeline,skyPipeline,waterHighlightPipeline,crosshairPipeline,menuPipeline,menuChatPipeline,clearDepthPipeline;
     id<MTLRenderPipelineState> enhancedWaterPipeline; // iOS, when chosen on the first screen
     bool enhancedWater; // read when the map loaded
+    id<MTLTexture> waterWaveTexture,waterWeatherTexture; // the Enhanced water's tiles, made once when first needed
     float3 skyZenith;   // the sky texture's average colour, which the water reflects overhead
     float3 waterHue;    // the map's water textures' average colour, made richer
     id<MTLRenderPipelineState> particlePipeline,particleAdditivePipeline,particleInversePipeline,particleInverseAdditivePipeline;
@@ -2049,6 +2060,16 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         draw.indices=[device newBufferWithBytes:part.indices.data() length:part.indices.size()*sizeof(uint32_t) options:MTLResourceStorageModeShared];
         draw.count=part.indices.size();draw.texture=retailTexture(part.texture);skyBatches.push_back(draw);
     }
+    if(enhancedWater&&!waterWaveTexture)try{ // the same for every map, so made once
+        auto tileTexture=[&](const std::vector<bf::Image>& levels){
+            auto td=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:levels.front().width height:levels.front().height mipmapped:YES];
+            td.mipmapLevelCount=levels.size();td.storageMode=MTLStorageModeShared;td.usage=MTLTextureUsageShaderRead;
+            id<MTLTexture> tex=[device newTextureWithDescriptor:td];if(!tex)throw std::runtime_error("Cannot allocate an Enhanced water tile");
+            for(size_t i=0;i<levels.size();++i)[tex replaceRegion:MTLRegionMake2D(0,0,levels[i].width,levels[i].height) mipmapLevel:i withBytes:levels[i].rgba.data() bytesPerRow:levels[i].width*4];
+            return tex;
+        };
+        waterWaveTexture=tileTexture(bf::waterWaveTile(256));waterWeatherTexture=tileTexture(bf::waterWeatherTile(128,16));
+    }catch(const std::exception& e){std::cerr<<"Enhanced water tiles: "<<e.what()<<std::endl;}
     skyZenith=fog.color; // a map without a sky mesh reflects its fog overhead too
     waterHue=float3{.26f,.35f,.35f};
     if(enhancedWater)try{ // the colour of the map's water without its pattern
@@ -5565,7 +5586,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
     // PatchShaderBuilder::beginDrawMesh halves and byte-packs fog RGB for
     // its two water passes; endDrawMesh restores the surrounding world state.
     // Enhanced water by day and from above; night and the view from below keep the original water.
-    const bool enhanced=enhancedWater&&enhancedWaterPipeline&&!night&&immersion<=0&&eye.y>=terrain.waterLevel;
+    const bool enhanced=enhancedWater&&enhancedWaterPipeline&&waterWaveTexture&&waterWeatherTexture&&!night&&immersion<=0&&eye.y>=terrain.waterLevel;
     // The original fogs water to half the colour and its highlight pass adds the other half.
     // Enhanced water has no highlight pass, so it fogs to the whole colour.
     auto waterFog= fog.waterColor(waterAppearance.specularEnabled&&!enhanced);
@@ -5614,6 +5635,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
             {shallow.x,shallow.y,shallow.z,1},{deep.x,deep.y,deep.z,1},
             {waterAppearance.colorDepth,waterAppearance.alphaDepth,waterAppearance.shallowAlpha,0},{wind.x,wind.y,1,0}};
         [enc setFragmentBytes:&look length:sizeof(look) atIndex:16];
+        [enc setFragmentTexture:waterWaveTexture atIndex:2];[enc setFragmentTexture:waterWeatherTexture atIndex:3];
     }
     [enc setFragmentTexture:waterTexture1 atIndex:0];[enc setFragmentTexture:waterTexture2 atIndex:1];
     float4 settings={waterAppearance.tile1,waterAppearance.tile2,0,0};
