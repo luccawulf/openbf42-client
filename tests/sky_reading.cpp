@@ -31,16 +31,16 @@ static bf::PaintedSky cube(bool cloudy){
     if(cloudy){ // the +x side's upper half is painted cloud
         auto& im=images[2];for(uint32_t y=0;y<8;++y)for(uint32_t x=0;x<8;++x)if(y>=4)for(int c=0;c<3;++c)im.rgba[(y*8+x)*4+c]=uint8_t(white[c]*255);
     }
-    face(tris,{1,0,0},{0,0,1},{0,1,0},2);face(tris,{-1,0,0},{0,0,1},{0,1,0},0);
-    face(tris,{0,0,1},{1,0,0},{0,1,0},0);face(tris,{0,0,-1},{1,0,0},{0,1,0},0);
-    face(tris,{0,1,0},{1,0,0},{0,0,1},1);face(tris,{0,-1,0},{1,0,0},{0,0,1},0);
+    face(tris,float3{1,0,0},float3{0,0,1},float3{0,1,0},2);face(tris,float3{-1,0,0},float3{0,0,1},float3{0,1,0},0);
+    face(tris,float3{0,0,1},float3{1,0,0},float3{0,1,0},0);face(tris,float3{0,0,-1},float3{1,0,0},float3{0,1,0},0);
+    face(tris,float3{0,1,0},float3{1,0,0},float3{0,0,1},1);face(tris,float3{0,-1,0},float3{1,0,0},float3{0,0,1},0);
     return bf::PaintedSky::from(std::move(tris),std::move(images));
 }
 static float3 up(float degrees,float azimuth=0){return bf::SkyReading::direction(azimuth,degrees*3.14159265f/180);}
 static void aClearSkyHasNoCover(){
     const auto r=bf::SkyReading::of(cube(false),sun,float3{.5f,.5f,.5f});
     CHECK(r.cover<.02f);
-    const float3 high=r.at(up(89),{0,0,0}),low=r.at(up(10),{0,0,0});
+    const float3 high=r.at(up(89),float3{0,0,0}),low=r.at(up(10),float3{0,0,0});
     CHECK(near(high.z,top.z,.06f));CHECK(near(low.z,blue.z,.06f));
 }
 static void paintedCloudsAreCounted(){
@@ -49,25 +49,25 @@ static void paintedCloudsAreCounted(){
 }
 static void theClearColourComesFromTheGaps(){ // not the white of the painted clouds
     const auto r=bf::SkyReading::of(cube(true),sun,float3{.5f,.5f,.5f});
-    const float3 c=r.at(up(30),{0,0,0});CHECK(c.x<.5f);CHECK(near(c.z,blue.z,.08f));
+    const float3 c=r.at(up(30),float3{0,0,0});CHECK(c.x<.5f);CHECK(near(c.z,blue.z,.08f));
 }
 static void belowTheHorizonIsTheGivenColour(){
     const auto r=bf::SkyReading::of(cube(false),sun,float3{.5f,.5f,.5f});
     const float3 c=r.at(simd::normalize(float3{1,-.3f,0}),float3{.1f,.2f,.3f});CHECK(near(c.x,.1f,1e-4f)&&near(c.z,.3f,1e-4f));
 }
 static void aUniformSkyHasNoCloudsToCount(){ // a flat grey overcast reads as a grey sky
-    std::vector<bf::SkyTriangle> tris;std::vector<bf::Image> images{plain({.7f,.7f,.7f})};
-    face(tris,{1,0,0},{0,0,1},{0,1,0},0);face(tris,{-1,0,0},{0,0,1},{0,1,0},0);face(tris,{0,0,1},{1,0,0},{0,1,0},0);
-    face(tris,{0,0,-1},{1,0,0},{0,1,0},0);face(tris,{0,1,0},{1,0,0},{0,0,1},0);face(tris,{0,-1,0},{1,0,0},{0,0,1},0);
+    std::vector<bf::SkyTriangle> tris;std::vector<bf::Image> images{plain(float3{.7f,.7f,.7f})};
+    face(tris,float3{1,0,0},float3{0,0,1},float3{0,1,0},0);face(tris,float3{-1,0,0},float3{0,0,1},float3{0,1,0},0);face(tris,float3{0,0,1},float3{1,0,0},float3{0,1,0},0);
+    face(tris,float3{0,0,-1},float3{1,0,0},float3{0,1,0},0);face(tris,float3{0,1,0},float3{1,0,0},float3{0,0,1},0);face(tris,float3{0,-1,0},float3{1,0,0},float3{0,0,1},0);
     const auto r=bf::SkyReading::of(bf::PaintedSky::from(std::move(tris),std::move(images)),sun,float3{0,0,0});
-    CHECK(r.cover<.02f);CHECK(near(r.at(up(45),{0,0,0}).x,.7f,.02f));
+    CHECK(r.cover<.02f);CHECK(near(r.at(up(45),float3{0,0,0}).x,.7f,.02f));
 }
 static void aSkyThatIsNeverHitUsesTheFallback(){
     const auto r=bf::SkyReading::of(bf::PaintedSky::from({},{}),sun,float3{.4f,.5f,.6f});
-    CHECK(r.cover==0);const float3 c=r.at(up(40),{0,0,0});CHECK(near(c.x,.4f,1e-4f)&&near(c.y,.5f,1e-4f)&&near(c.z,.6f,1e-4f));
+    CHECK(r.cover==0);const float3 c=r.at(up(40),float3{0,0,0});CHECK(near(c.x,.4f,1e-4f)&&near(c.y,.5f,1e-4f)&&near(c.z,.6f,1e-4f));
 }
 static void textureCoordinatesWrap(){ // sky meshes use 0 to -1, which the GPU wraps
-    bf::Image im=plain({0,0,0},4);for(int i=0;i<16;++i)im.rgba[i*4]=uint8_t(i*16);
+    bf::Image im=plain(float3{0,0,0},4);for(int i=0;i<16;++i)im.rgba[i*4]=uint8_t(i*16);
     const float3 a=bf::PaintedSky::sample(im,float2{-.25f,-.75f}),b=bf::PaintedSky::sample(im,float2{.75f,.25f});
     CHECK(near(a.x,b.x,1e-4f));
 }
