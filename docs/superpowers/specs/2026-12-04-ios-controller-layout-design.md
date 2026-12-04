@@ -1,6 +1,6 @@
 # Controller button remapping and analog movement on iOS: design
 
-Date: 2026-12-04. Status: waiting for approval. Goes into the same test version as rumble and gyro
+Date: 2026-12-04. Status: approved by the user ("Approve, build it"), with the calls below made while building. Goes into the same test version as rumble and gyro
 (0.10.0), on branch `ios-rumble-gyro`.
 
 ## Why
@@ -41,6 +41,20 @@ on/off.
 - The right stick already turns the view by how far it is pushed, and gyro adds to it; neither
   changes.
 - Keyboards still press full strength. Whichever input moves further wins.
+
+## Calls made while building
+
+- **On foot, a light push walks and a full push runs.** The original soldier only uses the direction
+  of its movement input: it ramps up to full speed the same way whichever amount it gets
+  (`SoldierMotion::advance`), and the client accepts only whole values for a soldier. A light push
+  (under 60%) uses the game's own walk, as Shift does.
+- **Vehicles get the real amount.** Throttle and steering are amounts in the engine, so jeeps, tanks,
+  boats and planes get 0 to 100%.
+- **Online keeps today's stick for now.** Online input runs through a separate path, so there the
+  stick still presses W, A, S and D. Remapping works online too.
+- **Menu navigation stays fixed.** In menus the left stick moves the pointer, A clicks, B goes back
+  and the shoulders scroll. Remapping covers the actions in the game, and the Menu button's spawn
+  menu and main menu.
 
 ## Not part of this
 
