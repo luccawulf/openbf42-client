@@ -20,6 +20,7 @@ static bf::SystemExactTime clientSystemClock(bf::nativeAiPerformanceCounter());
 #include "view_smoothing.hpp"
 #include "map_clouds.hpp"
 #include "cloud_field.hpp"
+#include "sky_reading.hpp"
 #include "texture_budget.hpp"
 #include "player_feedback.hpp"
 #include "dds.hpp"
@@ -1131,6 +1132,9 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     bf::CloudField cloudField;id<MTLTexture> cloudHillsTexture,cloudNoiseTexture,cloudTargets[2];
     id<MTLRenderPipelineState> cloudMarchPipeline,cloudCompositePipeline;
     int cloudTarget;bool cloudHistoryValid;uint32_t cloudFrame;simd::float4 cloudPrevBasis[3];float cloudInside;double cloudFogClock;
+    // Volumetric sky: Clean: the clean sky's colour per degree above the horizon, read from the sky
+    // box when the map loads, drawn instead of it; and its colour overhead, which lights the clouds.
+    bool cleanSky;std::vector<simd::float4> cleanSkyBands;simd::float3 cleanZenith;id<MTLRenderPipelineState> cleanSkyPipeline;
     // The queue of the command buffer this renderer is drawn into, when that isn't its own (as the
     // briefing screen's backdrop): the cloud pass must run on it, before that buffer.
     id<MTLCommandQueue> cloudQueue;
@@ -1540,6 +1544,11 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         cloudMarchPipeline=[device newRenderPipelineStateWithDescriptor:march error:&error];
         if(!cloudCompositePipeline||!cloudMarchPipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
         descriptor.vertexFunction=[lib newFunctionWithName:@"cloudVertex"]; // as the night sky below expects
+        descriptor.fragmentFunction=[lib newFunctionWithName:@"cleanSkyFragment"]; // Clean: drawn instead of the sky box
+        colorAttachment.blendingEnabled=NO;
+        cleanSkyPipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
+        colorAttachment.blendingEnabled=YES;
+        if(!cleanSkyPipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
     }
 #endif
     if(night){
@@ -4940,7 +4949,13 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         [enc setRenderPipelineState:nightSkyPipeline];
         [enc setVertexBytes:rays length:sizeof(rays) atIndex:0];
         [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-    }else for(auto& batch:skyBatches){[enc setVertexBuffer:batch.vertices offset:0 atIndex:0];[enc setFragmentTexture:batch.texture atIndex:0];[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:batch.count indexType:MTLIndexTypeUInt32 indexBuffer:batch.indices indexBufferOffset:0];}
+    }
+#if TARGET_OS_IPHONE
+    else if(cleanSky&&mapCloudDrawing==bf::CloudDrawing::Volumetric&&gameplay){ // Volumetric sky: Clean, instead of the painted sky box
+        auto camera=bf::originalRigidInverse(view);[self drawCleanSky:enc camera:camera projection:projection];
+    }
+#endif
+    else for(auto& batch:skyBatches){[enc setVertexBuffer:batch.vertices offset:0 atIndex:0];[enc setFragmentTexture:batch.texture atIndex:0];[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:batch.count indexType:MTLIndexTypeUInt32 indexBuffer:batch.indices indexBufferOffset:0];}
     [enc setRenderPipelineState:pipeline];[enc setDepthStencilState:depthState];
     [enc setVertexBytes:&mvp length:sizeof(mvp) atIndex:1];
     if(!night&&cloudTexture&&immersion<1){

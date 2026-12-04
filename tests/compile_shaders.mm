@@ -22,7 +22,7 @@ int main(int argc, char** argv) {
         if (![device newLibraryWithSource:shaders options:day error:&error]) { std::fprintf(stderr, "day: %s\n", error.localizedDescription.UTF8String); return 1; }
         id<MTLLibrary> library = [device newLibraryWithSource:shaders options:nil error:&error];
         if (!library) { std::fprintf(stderr, "%s\n", error.localizedDescription.UTF8String); return 1; }
-        for (NSString* name in @[ @"lightmapFragment", @"lightmapShadowFragment", @"terrainShadowFragment", @"shadowVertex", @"treeSceneryVertex", @"goggleFragment", @"solidShadowFragment", @"enhancedWaterFragment", @"cloudScreenVertex", @"cloudMarchFragment", @"cloudCompositeFragment" ])
+        for (NSString* name in @[ @"lightmapFragment", @"lightmapShadowFragment", @"terrainShadowFragment", @"shadowVertex", @"treeSceneryVertex", @"goggleFragment", @"solidShadowFragment", @"enhancedWaterFragment", @"cloudScreenVertex", @"cloudMarchFragment", @"cloudCompositeFragment", @"cleanSkyFragment" ])
             if (![library newFunctionWithName:name]) { std::fprintf(stderr, "Missing function %s\n", name.UTF8String); return 1; }
         std::printf("%lu shader functions compiled on %s\n", (unsigned long)library.functionNames.count, device.name.UTF8String);
     }
