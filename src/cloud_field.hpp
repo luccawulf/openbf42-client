@@ -128,6 +128,12 @@ struct CloudField {
         return clouds::cloudPointDensity(hill,fillNoise,fill,clear,clearShare,shape,detail,h);
     }
 };
+// How much of this frame goes into the clouds' running picture. The history is reprojected for
+// turning only, so when the camera moves near the clouds (a plane passing them) last frame's
+// picture is out of place: the share grows with the move against the distance to the layer.
+inline float cloudHistoryWeight(float base,float moved,float distanceToLayer){
+    return std::clamp(std::max(base,moved*40/std::max(distanceToLayer,1.f)),0.f,1.f);
+}
 // The reduced-size buffer the clouds are drawn into, and the steps along each ray.
 struct CloudBuffer {int width,height,steps;};
 inline CloudBuffer cloudBuffer(int drawableWidth,int drawableHeight,bool strong){

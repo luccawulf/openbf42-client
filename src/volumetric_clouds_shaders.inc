@@ -8,8 +8,11 @@ R"METAL(
 // time; prevRight/prevUp: last frame's axes times the projection's scale, prevForward.w the weight
 // of this frame's sample (1 after a reset); sun.w extinction; sunColour.w the frame number;
 // slab (bottom, top, fade start, fade end); coverage (tile, drift x, drift z, clear share);
-// noise (puff period, wisp period, clear period, thickness); extra (fill, fill period, 0, 0).
-struct CloudMarchFrame {float4 right,up,forward,eye,prevRight,prevUp,prevForward,sun,sunColour,ambient,slab,coverage,noise,extra;};
+// noise (puff period, wisp period, clear period, thickness); extra (fill, fill period, 0, 0);
+// depthTerms: the projection's columns 2 and 3, z and w (c2z, c2w, c3z, c3w).
+struct CloudMarchFrame {float4 right,up,forward,eye,prevRight,prevUp,prevForward,sun,sunColour,ambient,slab,coverage,noise,extra,depthTerms;};
+// The march writes the clouds' light and transmittance, and how far along the ray they start.
+struct CloudMarchOut {float4 light [[color(0)]];float distance [[color(1)]];};
 struct CloudScreenOut {float4 position [[position]];float3 ray;float2 uv;};
 constexpr sampler cloudRepeat(coord::normalized,address::repeat,filter::linear);
 constexpr sampler cloudClamp(coord::normalized,address::clamp_to_edge,filter::linear);
@@ -29,13 +32,13 @@ float cloudFieldDensity(float3 p,constant CloudMarchFrame& f,texture2d<float> hi
     if(detail<0)detail=noise.sample(cloudRepeat,q/f.noise.y+float3(.31,.17,.53)).r;
     return cloudPointDensity(hill,fillNoise,f.extra.x,clear,f.coverage.w,shape,detail,h);
 }
-fragment float4 cloudMarchFragment(CloudScreenOut in [[stage_in]],constant CloudMarchFrame& f [[buffer(0)]],
+fragment CloudMarchOut cloudMarchFragment(CloudScreenOut in [[stage_in]],constant CloudMarchFrame& f [[buffer(0)]],
                                    texture2d<float> hills [[texture(0)]],texture3d<float> noise [[texture(1)]],
-                                   texture2d<float> history [[texture(2)]]) {
+                                   texture2d<float> history [[texture(2)]],texture2d<float> historyDistance [[texture(3)]]) {
     const float3 ray=normalize(in.ray),eye=f.eye.xyz;
     const bool inside=eye.y>f.slab.x&&eye.y<f.slab.y;const float reach=cloudMarchReach(inside,f.slab.w);
     const float2 span=cloudSlabSpan(eye.y,ray.y,f.slab.x,f.slab.y,reach);
-    float3 light=float3(0);float transmittance=1;
+    float3 light=float3(0);float transmittance=1,firstHit=0,surface=0; // where the cloud starts: its first sample, and where it turns solid
     if(span.y>span.x){
         const int steps=max(int(f.forward.w),1);const float spanLength=span.y-span.x;
         const float jitter=cloudHash(in.position.x,in.position.y,f.sunColour.w,4096.0);
@@ -47,6 +50,7 @@ fragment float4 cloudMarchFragment(CloudScreenOut in [[stage_in]],constant Cloud
             const float3 p=eye+ray*t;
             float d=cloudFieldDensity(p,f,hills,noise,-1.0);if(d<=0)continue;
             if(inside)d*=cloudHorizonFade(t,reach*.5,reach);
+            if(firstHit==0)firstHit=t;
             float depth=0,along=0; // four growing steps towards the sun, reaching the slab's height
             for(int j=1;j<=4;++j){
                 const float seg=lightStep*float(j);const float3 q=p+f.sun.xyz*(along+seg*.5);along+=seg;
@@ -56,21 +60,26 @@ fragment float4 cloudMarchFragment(CloudScreenOut in [[stage_in]],constant Cloud
             const float h=cloudSaturate((p.y-f.slab.x)/f.noise.w);
             const float3 s=f.sunColour.rgb*(cloudSunlight(depth*ext,d)*phase+cloudMultipleScatter(depth*ext))+f.ambient.rgb*(.7+.3*h);
             const float keep=exp(-d*ext*dt);light+=s*(transmittance*(1-keep));transmittance*=keep;
+            if(surface==0&&transmittance<.95)surface=t;
         }
         const float covered=1-transmittance;
         if(covered>1e-4)light=float3(cloudShoulder(light.r/covered),cloudShoulder(light.g/covered),cloudShoulder(light.b/covered))*covered;
         const float fade=cloudHorizonFade(span.x,f.slab.z,f.slab.w);
         light*=fade;transmittance=1-(1-transmittance)*fade;
     }
-    const float4 now=float4(light,transmittance);
+    CloudMarchOut out={float4(light,transmittance),surface>0?surface:firstHit};
     if(f.prevForward.w<1){ // build on where this ray pointed last frame, while that was on screen
         const float z=dot(ray,f.prevForward.xyz);
         if(z>1e-3){
             const float2 ndc=float2(dot(ray,f.prevRight.xyz),dot(ray,f.prevUp.xyz))/z,uv=float2(ndc.x*.5+.5,.5-ndc.y*.5);
-            if(all(uv>=0)&&all(uv<=1))return mix(history.sample(cloudClamp,uv),now,f.prevForward.w);
+            if(all(uv>=0)&&all(uv<=1)){
+                out.light=mix(history.sample(cloudClamp,uv),out.light,f.prevForward.w);
+                const float before=historyDistance.sample(cloudClamp,uv).r; // no distance on either side: keep the other
+                out.distance=before>0&&out.distance>0?mix(before,out.distance,f.prevForward.w):max(before,out.distance);
+            }
         }
     }
-    return now;
+    return out;
 }
 // Volumetric sky: Clean: the sky in the map's own colours by height, with its sun, drawn with
 // cloudVertex (the first three float4 are the same rays) instead of the painted sky box.
@@ -83,8 +92,16 @@ fragment float4 cleanSkyFragment(CloudOut in [[stage_in]],constant CleanSkyFrame
     const float s=max(0.0,dot(ray,f.sun.xyz));
     return float4(c+f.sunColour.rgb*(pow(s,800.0)*3.0+pow(s,16.0)*.1),1);
 }
-// rgb is the cloud's light and a how much of the sky still shows: blended as src + dst x src.a.
-fragment float4 cloudCompositeFragment(CloudScreenOut in [[stage_in]],texture2d<float> clouds [[texture(0)]]) {
-    return clouds.sample(cloudClamp,in.uv);
+// rgb is the cloud's light and a how much of what is behind still shows: blended as src + dst x src.a.
+// Drawn after the solid world and the water with the depth test: the cloud gets the depth of where
+// it starts, so the ground, buildings and vehicles in front of a cloud hide it and the ones behind
+// it don't. Clouds past the game's far plane stay just in front of the empty sky.
+struct CloudCompositeOut {float4 colour [[color(0)]];float depth [[depth(any)]];};
+fragment CloudCompositeOut cloudCompositeFragment(CloudScreenOut in [[stage_in]],constant CloudMarchFrame& f [[buffer(20)]],
+                                                  texture2d<float> clouds [[texture(20)]],texture2d<float> distances [[texture(21)]]) {
+    const float4 c=clouds.sample(cloudClamp,in.uv);if(c.a>.999)discard_fragment();
+    const float along=distances.sample(cloudClamp,in.uv).r,viewZ=along/max(length(in.ray),1e-4);
+    const float depth=along>0?cloudDepth(viewZ,f.depthTerms.x,f.depthTerms.y,f.depthTerms.z,f.depthTerms.w):0;
+    return {c,clamp(depth,1e-9,1.0)};
 }
 )METAL"

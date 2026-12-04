@@ -88,6 +88,9 @@ inline float cloudDensity(float coverage,float shape,float detail,float h){
 // by the eye, so the clouds around a plane flying through them are sampled finely.
 inline float cloudMarchReach(bool eyeInSlab,float fadeEnd){return eyeInSlab?fadeEnd*.13333f:fadeEnd;}
 inline float cloudMarchAt(float u,float enter,float leave){return enter+(leave-enter)*u*u;}
+// The depth a cloud at view distance z gets in the depth buffer, from the projection's columns 2
+// and 3 (their z and w terms): with the client's reversed projection, near is 1 and far 0.
+inline float cloudDepth(float z,float c2z,float c2w,float c3z,float c3w){return (c2z*z+c3z)/cloudMax(c2w*z+c3w,1e-6f);}
 // Clear stretches of sky: where the large-scale noise is below the share, the hills are cleared,
 // with a soft edge, so about that share of the sky has no cloud.
 inline float cloudClearMask(float noise,float share){return cloudSmooth(cloudSaturate((noise-(share-.12f))/.24f));}

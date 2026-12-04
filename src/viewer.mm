@@ -1129,7 +1129,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     bf::CloudDrawing mapCloudDrawing;bf::MapCloudLayer mapCloudLayer;id<MTLTexture> mapCloudTexture;
     // Volumetric: the field (kept for the camera's fog), its textures, the two buffers the pass
     // takes turns writing (one is the history), and last frame's view for reprojection.
-    bf::CloudField cloudField;id<MTLTexture> cloudHillsTexture,cloudNoiseTexture,cloudTargets[2];
+    bf::CloudField cloudField;id<MTLTexture> cloudHillsTexture,cloudNoiseTexture,cloudTargets[2],cloudDistances[2];simd::float3 cloudPrevEye;
     id<MTLRenderPipelineState> cloudMarchPipeline,cloudCompositePipeline;
     int cloudTarget;bool cloudHistoryValid;uint32_t cloudFrame;simd::float4 cloudPrevBasis[3];float cloudInside;double cloudFogClock;
     // Volumetric sky: Clean: the clean sky's colour per degree above the horizon, read from the sky
@@ -1540,7 +1540,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         colorAttachment.sourceAlphaBlendFactor=MTLBlendFactorOne;colorAttachment.destinationAlphaBlendFactor=MTLBlendFactorOneMinusSourceAlpha;
         auto march=[MTLRenderPipelineDescriptor new]; // and the reduced-size pass: its own buffer, no depth, no blending
         march.vertexFunction=[lib newFunctionWithName:@"cloudScreenVertex"];march.fragmentFunction=[lib newFunctionWithName:@"cloudMarchFragment"];
-        march.colorAttachments[0].pixelFormat=MTLPixelFormatRGBA16Float;
+        march.colorAttachments[0].pixelFormat=MTLPixelFormatRGBA16Float;march.colorAttachments[1].pixelFormat=MTLPixelFormatR16Float;
         cloudMarchPipeline=[device newRenderPipelineStateWithDescriptor:march error:&error];
         if(!cloudCompositePipeline||!cloudMarchPipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
         descriptor.vertexFunction=[lib newFunctionWithName:@"cloudVertex"]; // as the night sky below expects
@@ -4969,9 +4969,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         [self drawMapClouds:enc camera:camera projection:projection];
         [enc setRenderPipelineState:pipeline];[enc setDepthStencilState:depthState];
     }
-    if(mapCloudDrawing==bf::CloudDrawing::Volumetric&&gameplay&&immersion<1){ // instead of it: everything drawn later hides them
-        auto camera=bf::originalRigidInverse(view);camera.columns[3].xyz=cameraWorldPosition;
-        [self drawVolumetricClouds:enc camera:camera projection:projection width:width height:height];
+    if(mapCloudDrawing==bf::CloudDrawing::Volumetric&&gameplay&&immersion<1){ // the clouds themselves come after the world, below
         if(cloudInside>.002f){ // inside a cloud the whole sky is cloud, past the reach of the march too
             const float4 color={fogColor.x,fogColor.y,fogColor.z,cloudInside};
             const HudVertex cloudFill[]={{{-1,-1,0,1},color},{{3,-1,0,1},color},{{-1,3,0,1},color}};
@@ -5776,6 +5774,12 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
             [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:batch.count];
         }
     }
+#if TARGET_OS_IPHONE
+    if(mapCloudDrawing==bf::CloudDrawing::Volumetric&&gameplay&&immersion<1){ // after the solid world and the water: depth-tested
+        auto camera=bf::originalRigidInverse(view);camera.columns[3].xyz=cameraWorldPosition;
+        [self drawVolumetricClouds:enc camera:camera projection:projection width:width height:height];
+    }
+#endif
     // StandardMeshRenderer's transparent world phase follows water for static
     // scenery as well as vehicles. Material state remains authored per batch.
     for(const auto* batch:transparentScenery)drawScenery(*batch);

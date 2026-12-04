@@ -101,6 +101,13 @@ static void insideTheStepsStartClose(){
     CHECK(cloudMarchAt(0,100,8100)==100);CHECK(near(cloudMarchAt(1,100,8100),8100,.01f));
     CHECK(cloudMarchAt(.1f,100,8100)-cloudMarchAt(0,100,8100)<cloudMarchAt(1,100,8100)-cloudMarchAt(.9f,100,8100));
 }
+// The cloud's depth for the depth test, from its distance along the view axis, with the client's
+// reversed projection (near 1, far 0): columns 2 and 3's z and w terms.
+static void theCloudsDepthFollowsTheReversedProjection(){
+    const float n=.05f,f=1000,c2z=n/(n-f),c2w=1,c3z=n*f/(f-n),c3w=0;
+    CHECK(near(cloudDepth(n,c2z,c2w,c3z,c3w),1,1e-4f));CHECK(near(cloudDepth(f,c2z,c2w,c3z,c3w),0,1e-4f));
+    CHECK(cloudDepth(100,c2z,c2w,c3z,c3w)>cloudDepth(500,c2z,c2w,c3z,c3w)); // nearer is greater
+}
 int main(){
 #define RUN(test) current=#test;test()
     RUN(zeroCoverageGivesNoDensity);
@@ -124,6 +131,7 @@ int main(){
     RUN(aFillMakesCloudWithoutAHill);
     RUN(insideTheSlabTheMarchStaysNear);
     RUN(insideTheStepsStartClose);
+    RUN(theCloudsDepthFollowsTheReversedProjection);
     RUN(theUndersideRoundsUpTowardsTheEdge);
     RUN(growingMakesPatchesWider);
     RUN(brightTopsKeepTheirShading);
