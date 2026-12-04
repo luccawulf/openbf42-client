@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <vector>
 
 namespace bf {
 struct ViewPose {
@@ -106,5 +107,22 @@ public:
         if(angle_!=0&&left>0)pose.rotation=turned(axis_,angle_*left,pose.rotation);
         return pose;
     }
+};
+// Every vehicle the player isn't driving (bots' planes, tanks and ships in a local game): each
+// one's hull is spread over the frames between steps like the player's own. Indices are the
+// game's model indices.
+class FleetSmoother {
+    std::vector<ViewSmoother> roots_;
+    std::vector<ViewPose> shown_;
+public:
+    // Where each vehicle is before a step.
+    void record(const std::vector<ViewPose>& roots){shown_=roots;}
+    // Where the step left them. A vehicle added since the record starts unsmoothed.
+    void step(const std::vector<ViewPose>& roots){
+        roots_.resize(roots.size(),ViewSmoother(ViewSmoother::vehicleReach));
+        for(size_t i=0;i<roots.size();++i)if(i<shown_.size())roots_[i].step(shown_[i],roots[i]);else roots_[i].reset();
+    }
+    ViewPose apply(size_t model,const ViewPose& stepped,float part)const{return model<roots_.size()?roots_[model].apply(stepped,part):stepped;}
+    void clear(){roots_.clear();shown_.clear();}
 };
 }
