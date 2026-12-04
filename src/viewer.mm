@@ -1680,6 +1680,9 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     for(const auto& issue:particleEffects.issues)std::cout<<"Particle import: "<<issue<<'\n';
     particles=std::make_unique<bf::ParticleScene>(particleEffects,effectRandom);particles->setWaterLevel(t.waterLevel);
     if(t.finiteWater)particles->setWaterSurface([water=t.finiteWater](bf::V3 p){return water->height(p.x,p.z).value_or(-1.f);});
+#if TARGET_OS_IPHONE
+    particles->setSurfaceParticlesFloat(true); // a torpedo's streaks stay on the sea, as in the original
+#endif
     damageProfile=bf::DamageMaterials::load(assets);
     spawnCatalog=bf::SoldierSpawnCatalog::load(assets,t.prefix,vehicleModels,placementMode);
     // Temporary Wake playtest setting, shared by deployment, HUD and Replay.

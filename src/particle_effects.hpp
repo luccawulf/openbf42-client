@@ -106,6 +106,9 @@ public:
     void visualUpdate(uint64_t owner,float distance);
     void setWaterLevel(float);
     void setWaterSurface(std::function<float(V3)>);
+    // Mesh particles an emitter places on the water's surface (moveToWaterSurface, such as a
+    // torpedo's streaks) stay on it for their life instead of sinking under default gravity.
+    void setSurfaceParticlesFloat(bool);
     void stop(uint64_t owner); // Stop emitters; detached particles finish their own lifetime.
     // Called once per original simulation step, after Armor effect selection.
     // Emitter inherited velocity uses original gravity; particle gravity is -9.82.

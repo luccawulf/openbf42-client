@@ -305,13 +305,14 @@ struct ParticleScene::State {
     struct Emitter {uint64_t owner;const EmitterDefinition* definition;M4 relative,pose;V3 velocity,previous;float damage=0,delay=0,lifetime=0,elapsed=-1,next=0,bundleLife=-1,firstPersonFov=-1;bool active=true;uint64_t gate=0;bool renderTracked=false;uint64_t visibleUntil=0;};
     struct Particle {const SpriteDefinition* definition;V3 position,velocity;double age=0;float lifetime=0,gravity=0,drag=0,size=1,aspect=1,rotation=0,rotationSpeed=0,frame=0,animationSpeed=0,damage=0,colorOffset=0,renderStep=0;uint64_t bornGeneration=0;};
     struct MeshAttachment {uint64_t owner;M4 relative;};
-    struct GeometryParticle {const MeshParticleDefinition* definition=nullptr;M4 world=matrix_identity_float4x4;PositionalPhysics body;V3 scale={1,1,1};float age=0,lifetime=0,size=1,gravity=1,drag=0,stepGravity=1,stepDrag=0,pointRadius=0;uint8_t alpha=255;uint64_t bornGeneration=0;std::optional<MeshAttachment> attachment;float firstPersonFov=-1;};
+    struct GeometryParticle {const MeshParticleDefinition* definition=nullptr;M4 world=matrix_identity_float4x4;PositionalPhysics body;V3 scale={1,1,1};float age=0,lifetime=0,size=1,gravity=1,drag=0,stepGravity=1,stepDrag=0,pointRadius=0;uint8_t alpha=255;uint64_t bornGeneration=0;std::optional<MeshAttachment> attachment;float firstPersonFov=-1;bool floats=false;};
     struct Gate {uint64_t owner=0,id=0;std::string name;M4 relative,pose;V3 velocity;float damage=0,lifetime=-1;bool emitting=false;};
     std::shared_ptr<EmittedObjectWorld> ordinaryObjects=std::make_shared<EmittedObjectWorld>();std::function<V3(uint64_t)> angularVelocityAt;
     std::vector<GeometryParticle> geometryParticles;std::vector<Gate> gates;uint64_t nextGate=1;
     float waterLevel=0;uint64_t renderGeneration=0;std::shared_ptr<ParticleDefinitions> definitions;std::function<V3(uint64_t,V3)> velocityAt;
     std::function<float(V3)> waterSurface;
     float waterAt(V3 point) const {return waterSurface?waterSurface(point):waterLevel;}
+    bool surfaceFloats=false;
     ParticleRandom ownedRandom;ParticleRandom& random;std::vector<Emitter> emitters;std::vector<Particle> particles;
     ~State(){ordinaryObjects->clear();}
     State(const ParticleEffects& c,uint32_t seed):definitions(c.data),ownedRandom(seed),random(ownedRandom){}
@@ -368,7 +369,7 @@ struct ParticleScene::State {
             // this order, using the complete distributions (not sprite build).
             p.lifetime=random.sample(definition.lifetime);p.size=random.sample(definition.size);p.gravity=random.sample(definition.gravity);p.drag=random.sample(definition.drag);
             demand(p.lifetime>0&&std::isfinite(p.lifetime),"Invalid mesh Particle lifetime");
-            p.firstPersonFov=e.firstPersonFov;
+            p.firstPersonFov=e.firstPersonFov;p.floats=surfaceFloats&&!d.addChild&&d.moveToWaterSurface;
             if(d.addChild){
                 // Emitter +78 calls BCompositeObject::addChild, which puts the
                 // child at identity relative to the emitter. Then +6c/+70
@@ -447,6 +448,7 @@ void ParticleScene::visualUpdate(uint64_t owner,float distance){
 }
 void ParticleScene::setWaterLevel(float value){demand(std::isfinite(value),"Invalid particle water level");state->waterLevel=value;}
 void ParticleScene::setWaterSurface(std::function<float(V3)> source){state->waterSurface=std::move(source);}
+void ParticleScene::setSurfaceParticlesFloat(bool floats){state->surfaceFloats=floats;}
 void ParticleScene::stop(uint64_t owner){
     state->rigidSources.erase(owner);
     auto& meshes=state->geometryParticles;
@@ -515,6 +517,7 @@ void ParticleScene::update(float dt,float worldGravity,V3 wind){demand(std::isfi
     // pre-increment age as gravity in Particle::handleUpdate.
     for(auto i=state->geometryParticles.rbegin();i!=state->geometryParticles.rend();++i){auto& p=*i;if(p.attachment)continue;
         originalPointPhysicsStep(p.body,dt,worldGravity,p.stepGravity,wind,p.stepDrag,1,p.pointRadius,0);
+        if(p.floats){p.body.position.y=state->waterAt(p.body.position)+.2f;p.body.velocity.y=0;} // as placed, 0.2 m above the surface
         p.world.columns[3]={p.body.position.x,p.body.position.y,p.body.position.z,1};
     }
 }
