@@ -49,7 +49,7 @@
         if(image.width!=image.height||image.width==0){std::cout<<"[clouds] "<<level<<": none (the cloud picture isn't square)"<<std::endl;return NO;}
         std::vector<float> alpha(size_t(image.width)*image.height);
         for(size_t i=0;i<alpha.size();++i)alpha[i]=image.rgba[i*4+3]/255.f;
-        cloudField=bf::CloudField::make(alpha,int(image.width),mapCloudLayer,bf::VolumetricCloudLook::noiseSize,
+        cloudField=bf::CloudField::make(alpha,int(image.width),mapCloudLayer,bf::VolumetricCloudLook::defaultCeiling,{},bf::VolumetricCloudLook::noiseSize,
             [](int count,const std::function<void(int)>& work){
                 dispatch_apply(size_t(count),dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^(size_t z){work(int(z));});
             });
