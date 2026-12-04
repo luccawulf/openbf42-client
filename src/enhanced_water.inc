@@ -57,54 +57,70 @@ inline float3 waterTurnedNoise(float2 xz,float c,float s,float size,float2 offse
     return waterVec3(n.x,(n.y*c+n.z*s)/size,(n.z*c-n.y*s)/size);
 }
 
-// How strong a group of waves is where a noise (0 to 1) has value n: 1 on average, from 1-reach to
-// 1+reach. y is its rate of change with n.
-inline float2 waterGroupStrength(float n,float reach){
-    float t=1.5f/reach*(n-.5f)+.5f;
-    return waterVec2(1.f-reach+2.f*reach*waterSaturate(t),t>0.f&&t<1.f?3.f:0.f);
-}
-
-// Nine waves spread around the wind, from 43 m swells to 3 m ripples, each about 1.4 times the
-// next, so no two line up. As on a real sea, the longer waves keep close to the wind's direction
-// and the shorter ones spread wider, so long waves don't cross into a checkerboard.
-// A handful of straight waves would add up to one lattice repeating across the whole sea, so
-// over a few hundred metres the waves' lines bend by up to 7 m, and where each wave is strong
-// comes and goes in patches: one group of the longer waves is strong where the other is weak,
-// and the same for the shorter ones. Each group turns both ways from the wind, and the shorter
-// ones never quite give way, or two waves alone would cross into a small lattice of their own.
-// The patches drift with the wind.
+// Thirty-two waves, 48 m down to 2 m, each about 0.9 times the one before, so no two line up and
+// no handful of them can add up to a pattern: a sea is a sum of countless waves, and with only a
+// few the crests line up into a lattice, over the whole sea or within a patch of it. Their
+// directions and starting phases come from golden-ratio sequences, which spread them evenly
+// without repeating. As on a real sea, the longer waves keep within 0.55 radians of the wind and
+// the shorter ones spread to 1.4, and groups of higher and lower waves come from the waves
+// themselves. Over a few hundred metres their lines also bend by up to 7 m, and 7 m chop sits on
+// top. Far away the shorter blocks would be faded out entirely, so they're skipped and only their
+// slope's variance is counted.
 // x is the height, y and z the slope along x and z, w the variance of the slope too small to
 // draw at this footprint. The turns are written as their cosines and sines.
 inline float4 waterSurfaceWaves(float2 xz,float time,float2 wind,float footprint,float strength){
     float2 drift=wind*(time*.6f);
-    float3 a=waterTurnedNoise(xz-drift,.80902f,.58779f,80.f,waterVec2(3.7f,1.3f));      // a grid turned 36 degrees
-    float3 b=waterTurnedNoise(xz-drift,.30902f,-.95106f,80.f,waterVec2(-5.1f,8.9f));    // and -72
-    float3 c=waterTurnedNoise(xz-drift*2.5f,.93358f,.35837f,30.f,waterVec2(11.3f,-2.6f)); // and 21
+    float3 a=waterTurnedNoise(xz-drift,.80902f,.58779f,80.f,waterVec2(3.7f,1.3f));   // a grid turned 36 degrees
+    float3 b=waterTurnedNoise(xz-drift,.30902f,-.95106f,80.f,waterVec2(-5.1f,8.9f)); // and -72
     float2 bent=waterVec2(xz.x+14.f*a.x-7.f,xz.y+14.f*b.x-7.f);
-    float4 longA=waterWave(bent,time,wind,43.f,.045f,0.f,footprint)
-        +waterWave(bent,time,waterTurnBy(wind,.82534f,.56464f),15.7f,.065f,2.9f,footprint);  // 0.6 radians
-    float4 longB=waterWave(bent,time,waterTurnBy(wind,.93937f,.34290f),31.f,.05f,1.7f,footprint) // 0.35
-        +waterWave(bent,time,waterTurnBy(wind,.95534f,-.29552f),22.f,.06f,4.1f,footprint);   // -0.3
-    float4 shortA=waterWave(bent,time,waterTurnBy(wind,.65998f,-.75128f),11.3f,.07f,5.3f,footprint) // -0.85
-        +waterWave(bent,time,waterTurnBy(wind,.73169f,.68164f),4.1f,.06f,2.2f,footprint)            // 0.75
-        +waterWave(bent,time,waterTurnBy(wind,.98877f,-.14944f),2.9f,.05f,4.9f,footprint);           // -0.15
-    float4 shortB=waterWave(bent,time,waterTurnBy(wind,.96891f,.24740f),8.1f,.07f,.6f,footprint)    // 0.25
-        +waterWave(bent,time,waterTurnBy(wind,.31532f,-.94898f),5.8f,.065f,3.8f,footprint);          // -1.25
-    float2 groupA=waterGroupStrength(a.x,.7f),groupC=waterGroupStrength(c.x,.5f);
-    float strongA=groupA.x,strongC=groupC.x,weakA=2.f-strongA,weakC=2.f-strongC; // the B waves are strong where the A waves are weak
-    float height=longA.x*strongA+longB.x*weakA+shortA.x*strongC+shortB.x*weakC;
-    // The slopes along the bent lines, turned back to the map's x and z, plus how each wave's strength changes.
-    float2 along=waterVec2(longA.y*strongA+longB.y*weakA+shortA.y*strongC+shortB.y*weakC,
-        longA.z*strongA+longB.z*weakA+shortA.z*strongC+shortB.z*weakC);
-    float2 slope=waterVec2(along.x*(1.f+14.f*a.y)+along.y*14.f*b.y,along.x*14.f*a.z+along.y*(1.f+14.f*b.z))
-        +waterVec2(a.y,a.z)*(groupA.y*(longA.x-longB.x))+waterVec2(c.y,c.z)*(groupC.y*(shortA.x-shortB.x));
-    float unseen=longA.w*strongA*strongA+longB.w*weakA*weakA+shortA.w*strongC*strongC+shortB.w*weakC*weakC;
+    const float s=0.0318f; // each wave's steepness; all 32 together make a gentle sea
+    float4 w=waterVec4(waterVec3(0.f,0.f,0.f),0.f);
+    // 48 to 23 m
+    w=w+waterWave(bent,time,waterTurnBy(wind,0.97824f,-0.20748f),48.0f,s,0.82f,footprint);
+    w=w+waterWave(bent,time,waterTurnBy(wind,0.88030f,0.47442f),43.3f,s,5.56f,footprint);
+    w=w+waterWave(bent,time,waterTurnBy(wind,0.99845f,0.05570f),39.1f,s,4.02f,footprint);
+    w=w+waterWave(bent,time,waterTurnBy(wind,0.91114f,-0.41209f),35.3f,s,2.48f,footprint);
+    w=w+waterWave(bent,time,waterTurnBy(wind,0.93152f,0.36370f),31.9f,s,0.94f,footprint);
+    w=w+waterWave(bent,time,waterTurnBy(wind,0.99060f,-0.13676f),28.7f,s,5.68f,footprint);
+    w=w+waterWave(bent,time,waterTurnBy(wind,0.77220f,-0.63538f),25.9f,s,4.14f,footprint);
+    w=w+waterWave(bent,time,waterTurnBy(wind,0.97964f,0.20079f),23.4f,s,2.60f,footprint);
+    if(footprint<5.28f){ // 21.1 to 10.3 m, faded out entirely from a footprint of a quarter of the longest
+        w=w+waterWave(bent,time,waterTurnBy(wind,0.92937f,-0.36916f),21.1f,s,1.06f,footprint);
+        w=w+waterWave(bent,time,waterTurnBy(wind,0.82911f,0.55909f),19.1f,s,5.81f,footprint);
+        w=w+waterWave(bent,time,waterTurnBy(wind,0.99987f,-0.01592f),17.2f,s,4.26f,footprint);
+        w=w+waterWave(bent,time,waterTurnBy(wind,0.78566f,-0.61865f),15.5f,s,2.72f,footprint);
+        w=w+waterWave(bent,time,waterTurnBy(wind,0.92182f,0.38761f),14.0f,s,1.18f,footprint);
+        w=w+waterWave(bent,time,waterTurnBy(wind,0.96050f,-0.27829f),12.7f,s,5.93f,footprint);
+        w=w+waterWave(bent,time,waterTurnBy(wind,0.64956f,0.76031f),11.4f,s,4.39f,footprint);
+        w=w+waterWave(bent,time,waterTurnBy(wind,0.98804f,0.15417f),10.3f,s,2.85f,footprint);
+    }else w.w=w.w+0.004050f;
+    if(footprint<2.33f){ // 9.3 to 4.5 m, faded out entirely from a footprint of a quarter of the longest
+        w=w+waterWave(bent,time,waterTurnBy(wind,0.82753f,-0.56142f),9.3f,s,1.31f,footprint);
+        w=w+waterWave(bent,time,waterTurnBy(wind,0.80008f,0.59989f),8.4f,s,6.05f,footprint);
+        w=w+waterWave(bent,time,waterTurnBy(wind,0.99070f,-0.13605f),7.6f,s,4.51f,footprint);
+        w=w+waterWave(bent,time,waterTurnBy(wind,0.57499f,-0.81816f),6.8f,s,2.97f,footprint);
+        w=w+waterWave(bent,time,waterTurnBy(wind,0.93053f,0.36622f),6.2f,s,1.43f,footprint);
+        w=w+waterWave(bent,time,waterTurnBy(wind,0.88896f,-0.45799f),5.6f,s,6.17f,footprint);
+        w=w+waterWave(bent,time,waterTurnBy(wind,0.59129f,0.80646f),5.0f,s,4.63f,footprint);
+        w=w+waterWave(bent,time,waterTurnBy(wind,0.99829f,0.05848f),4.5f,s,3.09f,footprint);
+    }else w.w=w.w+0.004050f;
+    if(footprint<1.02f){ // 4.1 to 2.0 m, faded out entirely from a footprint of a quarter of the longest
+        w=w+waterWave(bent,time,waterTurnBy(wind,0.65016f,-0.75980f),4.1f,s,1.55f,footprint);
+        w=w+waterWave(bent,time,waterTurnBy(wind,0.79937f,0.60084f),3.7f,s,0.01f,footprint);
+        w=w+waterWave(bent,time,waterTurnBy(wind,0.95357f,-0.30117f),3.3f,s,4.76f,footprint);
+        w=w+waterWave(bent,time,waterTurnBy(wind,0.28445f,0.95869f),3.0f,s,3.22f,footprint);
+        w=w+waterWave(bent,time,waterTurnBy(wind,0.95446f,0.29834f),2.7f,s,1.67f,footprint);
+        w=w+waterWave(bent,time,waterTurnBy(wind,0.75289f,-0.65815f),2.5f,s,0.13f,footprint);
+        w=w+waterWave(bent,time,waterTurnBy(wind,0.57056f,0.82125f),2.2f,s,4.88f,footprint);
+        w=w+waterWave(bent,time,waterTurnBy(wind,0.99625f,-0.08654f),2.0f,s,3.34f,footprint);
+    }else w.w=w.w+0.004050f;
+    float2 slope=waterVec2(w.y*(1.f+14.f*a.y)+w.z*14.f*b.y,w.y*14.f*a.z+w.z*(1.f+14.f*b.z)); // back from the bent lines
     // Chop: irregular bumps about 7 m across, half a metre high, that no sum of waves can repeat.
     float3 chop=waterTurnedNoise(xz-wind*(time*1.5f),.54464f,.83867f,7.f,waterVec2(-7.7f,4.4f)); // a grid turned 57 degrees
     float chopFade=waterWaveFade(10.f,footprint);
-    height=height+.5f*(chop.x-.5f)*chopFade;
+    float height=w.x+.5f*(chop.x-.5f)*chopFade;
     slope=slope+waterVec2(chop.y,chop.z)*(.5f*chopFade);
-    unseen=unseen+.0025f*(1.f-chopFade*chopFade);
+    float unseen=w.w+.0025f*(1.f-chopFade*chopFade);
     return waterVec4(waterVec3(height,slope.x,slope.y)*strength,unseen*strength*strength);
 }
 inline float waterSurfaceHeight(float2 xz,float time,float2 wind,float footprint,float strength){
