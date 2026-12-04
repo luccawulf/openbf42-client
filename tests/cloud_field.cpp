@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
+#include <utility>
 
 static const char* current="";
 #define CHECK(x) do{if(!(x)){std::cerr<<"FAILED "<<current<<": " #x " (line "<<__LINE__<<")\n";std::exit(1);}}while(0)
@@ -16,12 +17,26 @@ static bf::MapCloudLayer wakeLayer(){bf::MapCloudLayer l;l.height=3500;l.tiling=
 static std::vector<float> onePatch(){std::vector<float> a(256*256,0.f);for(int y=100;y<140;++y)for(int x=100;x<140;++x)a[y*256+x]=1;return a;}
 static const auto field=bf::CloudField::make(onePatch(),256,wakeLayer(),1000,{},16); // small noise keeps the test quick
 static const float k=300.f/1375; // the layer's thickness over the approved one
-static float atTexel(float px){return px/256*field.tile;}
+// Places in the field, from its hills: they are laid out again over a square several pictures wide.
+static std::pair<float,float> where(const bf::CloudField& f,int i,int j){return {(i+.5f)/f.hillsSize*f.hillsPeriod,(j+.5f)/f.hillsSize*f.hillsPeriod};}
+static float hillAtTexel(const bf::CloudField& f,int i,int j){i=(i%f.hillsSize+f.hillsSize)%f.hillsSize;j=(j%f.hillsSize+f.hillsSize)%f.hillsSize;return f.hills[size_t(j)*f.hillsSize+i];}
+static std::pair<float,float> peak(const bf::CloudField& f){
+    size_t best=0;for(size_t k=0;k<f.hills.size();++k)if(f.hills[k]>f.hills[best])best=k;
+    return where(f,int(best%f.hillsSize),int(best/f.hillsSize));
+}
+static std::pair<float,float> clearOfHills(const bf::CloudField& f){ // no hill within 16 texels
+    for(int j=0;j<f.hillsSize;j+=8)for(int i=0;i<f.hillsSize;i+=8){
+        bool clear=true;for(int y=-16;y<=16&&clear;++y)for(int x=-16;x<=16&&clear;++x)clear=hillAtTexel(f,i+x,j+y)<=0;
+        if(clear)return where(f,i,j);
+    }
+    return {-1,-1};
+}
 static void theLayerSitsUnderTheCeiling(){ // 40% to 70% of the game's 1,000 m, every size scaled with it
     CHECK(near(field.bottom(),400));CHECK(near(field.top(),700));CHECK(near(field.scale,k));
     CHECK(near(field.tile,10500*k,.5f));CHECK(near(field.driftX,-12*k));CHECK(near(field.driftZ,6*k));
     CHECK(near(field.extinction,.015f/k,1e-4f));CHECK(near(field.fadeStart,10000*k,.5f));CHECK(near(field.fadeEnd,60000*k,.5f));
     CHECK(near(field.shapePeriod,2214*k,.1f));CHECK(near(field.detailPeriod,474*k,.1f));
+    CHECK(near(field.hillsPeriod,field.tile*4,.5f));CHECK(field.hillsSize==1024&&field.hills.size()==size_t(1024)*1024);
 }
 static void aLowCeilingScalesTheClouds(){
     const auto low=bf::CloudField::make(onePatch(),256,wakeLayer(),500,{},16);const float lk=150.f/1375;
@@ -33,13 +48,13 @@ static void theMapsCloudHeightNoLongerMatters(){ // the picture's tile follows t
     auto high=wakeLayer();high.height=9000;
     CHECK(near(bf::CloudField::make(onePatch(),256,high,1000,{},16).tile,field.tile,.5f));
 }
-static void noCloudOutsideTheSlab(){const float c=atTexel(120);CHECK(field.densityAt(c,390,c,0)==0);CHECK(field.densityAt(c,701,c,0)==0);}
-static void aPatchMakesACloud(){const float c=atTexel(120);auto open=field;open.clearShare=0;float most=0; // no clear stretch over it by chance
-    for(float y=410;y<690;y+=6){for(float d=-40;d<=40;d+=20)most=std::max(most,open.densityAt(c+d,y,c-d,0));}
+static void noCloudOutsideTheSlab(){const auto [x,z]=peak(field);CHECK(field.densityAt(x,390,z,0)==0);CHECK(field.densityAt(x,701,z,0)==0);}
+static void aPatchMakesACloud(){const auto [x,z]=peak(field);auto open=field;open.clearShare=0;float most=0; // no clear stretch over it by chance
+    for(float y=410;y<690;y+=6){for(float d=-40;d<=40;d+=20)most=std::max(most,open.densityAt(x+d,y,z-d,0));}
     CHECK(most>0);}
-static void farFromThePatchThereIsNone(){const float f=atTexel(10);for(float y=405;y<700;y+=10)CHECK(field.densityAt(f,y,f,0)==0);}
-static void theCloudsDrift(){const float c=atTexel(120);
-    for(float y=420;y<690;y+=40)CHECK(near(field.densityAt(c,y,c,100),field.densityAt(c+12*k*100,y,c-6*k*100,0),1e-4f));}
+static void farFromThePatchThereIsNone(){const auto [x,z]=clearOfHills(field);CHECK(x>=0);for(float y=405;y<700;y+=10)CHECK(field.densityAt(x,y,z,0)==0);}
+static void theCloudsDrift(){const auto [x,z]=peak(field);
+    for(float y=420;y<690;y+=40)CHECK(near(field.densityAt(x,y,z,100),field.densityAt(x+12*k*100,y,z-6*k*100,0),1e-4f));}
 static void wakesCoverIsTheApprovedAmount(){const auto a=bf::cloudAmount(.45f);CHECK(near(a.clearShare,.3f));CHECK(near(a.grow,10));CHECK(a.fill==0);
     const bf::CloudAmount d;CHECK(near(d.clearShare,.3f)&&near(d.grow,10)&&d.fill==0);} // the default is the same
 static void moreCoverMeansMoreCloud(){
@@ -49,8 +64,8 @@ static void moreCoverMeansMoreCloud(){
 }
 static void aFillMakesCloudBetweenPatches(){ // an overcast map: cloud where the picture has none
     auto overcast=bf::CloudField::make(onePatch(),256,wakeLayer(),1000,bf::cloudAmount(1),16);overcast.clearShare=0;
-    const float f=atTexel(10);float most=0;
-    for(float x=0;x<overcast.fillPeriod;x+=overcast.fillPeriod/23)for(float y=420;y<690;y+=30)most=std::max(most,overcast.densityAt(f+x,y,f,0));
+    const auto [f,g]=clearOfHills(overcast);CHECK(f>=0);float most=0;
+    for(float x=0;x<overcast.fillPeriod;x+=overcast.fillPeriod/23)for(float y=420;y<690;y+=30)most=std::max(most,overcast.densityAt(f+x,y,g,0));
     CHECK(most>0);
 }
 static void theBufferFollowsTheScreen(){auto s=bf::cloudBuffer(2796,1290,true);CHECK(s.width==1398&&s.height==645&&s.steps==48);
@@ -63,8 +78,30 @@ static void fogInsideACloud(){const bf::CloudFogValues map{75,450,.7f,.7f,.8f};c
 static void aLargePictureIsShrunkFirst(){ // an HD cloud picture: the hills are made at 256, where the look was tuned
     std::vector<float> a(512*512,0.f);for(int y=200;y<280;++y)for(int x=200;x<280;++x)a[y*512+x]=1;
     const auto big=bf::CloudField::make(a,512,wakeLayer(),1000,{},16);
-    CHECK(big.pictureSize==256);CHECK(big.hills.size()==256*256);
-    for(int i=0;i<256;++i)CHECK(near(big.hills[size_t(120)*256+i],field.hills[size_t(120)*256+i],.02f)); // the same patch at 256 gives the same hills
+    CHECK(big.pictureSize==256);CHECK(big.hillsSize==1024);
+    for(int i=0;i<1024;++i)CHECK(near(big.hills[size_t(480)*1024+i],field.hills[size_t(480)*1024+i],.02f)); // the same patch at 256 gives the same hills
+}
+// The picture repeats every tile: read as it is, the same clouds would line up picture after picture.
+// Laid out again, the patch lands in different places (or turned) from one picture to the next.
+static void theCloudsDontLineUpPictureAfterPicture(){
+    const float first=hillAtTexel(field,120,120);int differ=0;
+    for(int j=0;j<4;++j)for(int i=0;i<4;++i)if(std::fabs(hillAtTexel(field,120+256*i,120+256*j)-first)>.1f)++differ;
+    CHECK(differ>=4);
+}
+// The square they are laid out over still tiles, without a seam where it meets the next copy.
+static void theLayoutTilesWithoutASeam(){
+    const int n=field.hillsSize;float inside=0,seam=0;
+    for(int j=0;j<n;j+=3)for(int i=0;i+1<n;++i)inside=std::max(inside,std::fabs(hillAtTexel(field,i+1,j)-hillAtTexel(field,i,j)));
+    for(int j=0;j<n;++j)seam=std::max({seam,std::fabs(hillAtTexel(field,0,j)-hillAtTexel(field,n-1,j)),std::fabs(hillAtTexel(field,j,0)-hillAtTexel(field,j,n-1))});
+    CHECK(seam<=inside*1.5f+1e-3f);
+}
+// About as much cloud as the picture has: the layout moves the clouds, it doesn't add or take away.
+static void theLayoutKeepsTheAmountOfCloud(){
+    const auto plain=cloudHills(onePatch(),256,13,10);double a=0,b=0;
+    for(float h:plain){a+=h;}
+    for(float h:field.hills){b+=h;}
+    a/=plain.size();b/=field.hills.size();
+    CHECK(b>a*.8&&b<a*1.2);
 }
 // The running picture keeps most of the last frames, inside the layer too: the clouds are found
 // where the last camera saw them, so moving near them no longer means throwing the picture away.
@@ -109,6 +146,9 @@ int main(){
     RUN(fogInsideACloud);
     RUN(aLargePictureIsShrunkFirst);
     RUN(theRunningPictureKeepsMostOfTheLastFrames);
+    RUN(theCloudsDontLineUpPictureAfterPicture);
+    RUN(theLayoutTilesWithoutASeam);
+    RUN(theLayoutKeepsTheAmountOfCloud);
     RUN(theInsideOfACloudIsWhiteNotTheMapsFog);
     RUN(aLowSunStillWarmsTheInside);
     RUN(theCloudsKeepClearOfYourOwnVehicle);

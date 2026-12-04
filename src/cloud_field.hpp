@@ -47,6 +47,7 @@ struct VolumetricCloudLook {
     // in front of, in metres.
     static constexpr float historyShare=.15f,historyShareInside=.25f,clearAround=40;
     static constexpr float jump=50; // metres the camera moves in one frame that mean a new view (a respawn), not flight
+    static constexpr int layoutPictures=4; // the hills are laid out again over a square this many pictures wide
 };
 // How much cloud, from how much of a map's painted sky is cloud. Wake's 45% is the look the user
 // chose: more cover clears less sky, grows the patches and, past Wake's, fills in between; less
@@ -74,10 +75,41 @@ inline std::vector<float> cloudPictureAt256(const std::vector<float>& alpha,int 
     }
     return out;
 }
+// The picture repeats every tile, so read as it is the same clouds line up picture after picture.
+// The hills are laid out again over a square VolumetricCloudLook::layoutPictures pictures wide: each
+// point reads the picture pushed sideways by a slow noise (up to about a tenth of a picture), and a
+// second noise picks between that and a reading turned 37 degrees and a fifth smaller (where both
+// meet, the taller of the two, lowered), so
+// neighbouring pictures get different clouds in different places. Heights are not touched. The
+// square still tiles: the noises repeat with it, and the turn (4/5, 3/5, times 5/4) takes its sides
+// onto whole pictures. forEach(count, work) may run the rows in parallel.
+inline std::vector<float> cloudLayout(const std::vector<float>& hills,int size,const std::function<void(int,const std::function<void(int)>&)>& forEach={}){
+    constexpr int pictures=VolumetricCloudLook::layoutPictures;static_assert(pictures%4==0,"the turn needs whole pictures");
+    const int n=size*pictures;std::vector<float> out(size_t(std::max(n,0))*std::max(n,0),0.f);
+    if(size<=0||hills.size()!=size_t(size)*size)return out;
+    auto at=[&](float u,float v){ // as Metal samples a linear, repeating texture
+        const float x=u*size-.5f,y=v*size-.5f;const int x0=int(std::floor(x)),y0=int(std::floor(y));const float fx=x-x0,fy=y-y0;
+        auto h=[&](int i,int j){i=((i%size)+size)%size;j=((j%size)+size)%size;return hills[size_t(j)*size+i];};
+        return (h(x0,y0)*(1-fx)+h(x0+1,y0)*fx)*(1-fy)+(h(x0,y0+1)*(1-fx)+h(x0+1,y0+1)*fx)*fy;
+    };
+    const std::function<void(int)> row=[&](int j){
+        using clouds::cloudValueNoise;using clouds::cloudVec3;
+        for(int i=0;i<n;++i){
+            const float u=(i+.5f)/size,v=(j+.5f)/size; // in pictures
+            const float a=u+(cloudValueNoise(cloudVec3(u,v,1.7f),pictures)-.5f)*.3f,b=v+(cloudValueNoise(cloudVec3(u,v,5.3f),pictures)-.5f)*.3f;
+            const float first=at(a,b),turned=at((a*.8f-b*.6f)*1.25f+.37f,(a*.6f+b*.8f)*1.25f+.61f);
+            const float pick=clouds::cloudSmooth(clouds::cloudSaturate((cloudValueNoise(cloudVec3(u*1.5f,v*1.5f,3.1f),pictures*1.5f)-.4f)/.2f));
+            const float x=first-pick*.4f,y=turned-(1-pick)*.4f; // where both meet, the taller wins (rounded): whole clouds, no faint doubles
+            out[size_t(j)*n+i]=std::max(0.f,(x+y+std::sqrt((x-y)*(x-y)+.15f*.15f))*.5f-.075f);
+        }
+    };
+    if(forEach)forEach(n,row);else for(int j=0;j<n;++j)row(j);
+    return out;
+}
 struct CloudField {
-    int pictureSize=0,noiseSize=0;
-    std::vector<float> hills,noise; // pictureSize^2 and noiseSize^3, both tiling
-    float bottomHeight=0,topHeight=1,scale=1,tile=1,driftX=0,driftZ=0;
+    int pictureSize=0,noiseSize=0,hillsSize=0;
+    std::vector<float> hills,noise; // hillsSize^2 (the picture laid out over several) and noiseSize^3, both tiling
+    float bottomHeight=0,topHeight=1,scale=1,tile=1,hillsPeriod=1,driftX=0,driftZ=0;
     float shapePeriod=1,detailPeriod=1,clearPeriod=1,fillPeriod=1,extinction=0,fadeStart=0,fadeEnd=0;
     float clearShare=VolumetricCloudLook::clearShare,fill=0;
     float bottom() const{return bottomHeight;}
@@ -92,7 +124,7 @@ struct CloudField {
         if(!(ceiling>50))ceiling=Look::defaultCeiling;
         f.bottomHeight=Look::ceilingBase*ceiling;f.topHeight=Look::ceilingTop*ceiling;
         const float k=f.thickness()/Look::thickness;f.scale=k;
-        f.tile=Look::tileScale*12*Look::referenceHeight/std::max(layer.tiling,1.f)*k;
+        f.tile=Look::tileScale*12*Look::referenceHeight/std::max(layer.tiling,1.f)*k;f.hillsPeriod=f.tile*Look::layoutPictures;
         f.driftX=layer.speed[0]*Look::driftPerSpeed*k;f.driftZ=layer.speed[1]*Look::driftPerSpeed*k;
         f.shapePeriod=Look::shapePeriod*k;f.detailPeriod=Look::detailPeriod*k;f.clearPeriod=Look::clearPeriod*k;f.fillPeriod=Look::fillPeriod*k;
         f.extinction=Look::extinction/k;f.fadeStart=Look::fadeStart*k;f.fadeEnd=Look::fadeEnd*k;
@@ -100,7 +132,8 @@ struct CloudField {
         if(pictureSize<=0||alpha.size()!=size_t(pictureSize)*size_t(pictureSize)||noiseSize<=0)return f;
         const int size=std::min(pictureSize,256);const float pixels=size/256.f;
         f.pictureSize=size; // grown by the amount, blurred by 8 + half of it (13 at the approved 10)
-        f.hills=cloudHills(cloudPictureAt256(alpha,pictureSize),size,(8+amount.grow*.5f)*pixels,int(amount.grow*pixels+.5f));
+        f.hills=cloudLayout(cloudHills(cloudPictureAt256(alpha,pictureSize),size,(8+amount.grow*.5f)*pixels,int(amount.grow*pixels+.5f)),size,forEach);
+        f.hillsSize=size*Look::layoutPictures;
         f.noiseSize=noiseSize;f.noise.assign(size_t(noiseSize)*noiseSize*noiseSize,0.f);
         const std::function<void(int)> slice=[&](int z){fillCloudNoiseSlice(f.noise,noiseSize,z);};
         if(forEach)forEach(noiseSize,slice);else for(int z=0;z<noiseSize;++z)slice(z);
@@ -109,8 +142,9 @@ struct CloudField {
     }
     // Sampled as Metal samples a linear, repeating texture: texel centres at (i + 0.5) / size.
     float hillAt(float u,float v) const{
-        const float x=u*pictureSize-.5f,y=v*pictureSize-.5f;const int x0=int(std::floor(x)),y0=int(std::floor(y));const float fx=x-x0,fy=y-y0;
-        auto at=[&](int i,int j){i=((i%pictureSize)+pictureSize)%pictureSize;j=((j%pictureSize)+pictureSize)%pictureSize;return hills[size_t(j)*pictureSize+i];};
+        const int n=hillsSize;
+        const float x=u*n-.5f,y=v*n-.5f;const int x0=int(std::floor(x)),y0=int(std::floor(y));const float fx=x-x0,fy=y-y0;
+        auto at=[&](int i,int j){i=((i%n)+n)%n;j=((j%n)+n)%n;return hills[size_t(j)*n+i];};
         return (at(x0,y0)*(1-fx)+at(x0+1,y0)*fx)*(1-fy)+(at(x0,y0+1)*(1-fx)+at(x0+1,y0+1)*fx)*fy;
     }
     float noiseAt(float u,float v,float w) const{
@@ -126,7 +160,7 @@ struct CloudField {
         if(hills.empty()||noise.empty())return 0;
         const float h=(y-bottom())/thickness();if(h<=0||h>=1)return 0;
         const float px=x-driftX*time,pz=z-driftZ*time;
-        const float hill=hillAt(px/tile,pz/tile),fillNoise=fill>0?noiseAt(px/fillPeriod,.61f,pz/fillPeriod):0;
+        const float hill=hillAt(px/hillsPeriod,pz/hillsPeriod),fillNoise=fill>0?noiseAt(px/fillPeriod,.61f,pz/fillPeriod):0;
         if(hill<=0&&clouds::cloudFill(fillNoise,fill)<=0)return 0;
         const float clear=noiseAt(px/clearPeriod,.37f,pz/clearPeriod);
         const float shape=noiseAt(px/shapePeriod,y/shapePeriod,pz/shapePeriod);
