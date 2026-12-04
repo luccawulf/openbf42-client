@@ -108,6 +108,10 @@ public:
         return pose;
     }
 };
+// Which bots' vehicles are smoothed. Soldiers stand on ships' decks, and soldiers on foot are drawn
+// where the step left them, so a ship drawn between steps would slide under them; the same goes
+// for whatever the player is standing on. Those keep stepping with the soldiers on them.
+inline bool fleetSmooths(bool ship,bool playerStandsOnIt){return !ship&&!playerStandsOnIt;}
 // Every vehicle the player isn't driving (bots' planes, tanks and ships in a local game): each
 // one's hull is spread over the frames between steps like the player's own. Indices are the
 // game's model indices.
