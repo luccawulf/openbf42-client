@@ -77,6 +77,7 @@
 // (committed now, so the GPU runs it before this frame's), then lay the result over the sky.
 - (void)drawVolumetricClouds:(id<MTLRenderCommandEncoder>)enc camera:(const bf::M4&)camera projection:(const bf::M4&)proj width:(float)w height:(float)h {
     using Look=bf::VolumetricCloudLook;
+    id<MTLCommandQueue> frameQueue=cloudQueue?:queue;cloudQueue=nil; // handed over for this one draw only
     if(!cloudHillsTexture||!cloudNoiseTexture||!cloudMarchPipeline||!cloudCompositePipeline)return;
     const bool strong=[device supportsFamily:MTLGPUFamilyApple7]&&NSProcessInfo.processInfo.physicalMemory>=bf::ios::sixGigabytes; // device_graphics.hpp's strong class
     const auto size=bf::cloudBuffer(int(w),int(h),strong);
@@ -110,7 +111,7 @@
     auto pass=[MTLRenderPassDescriptor renderPassDescriptor];
     pass.colorAttachments[0].texture=cloudTargets[write];pass.colorAttachments[0].loadAction=MTLLoadActionDontCare;
     pass.colorAttachments[0].storeAction=MTLStoreActionStore;
-    auto command=[queue commandBuffer];command.label=@"Volumetric clouds";
+    auto command=[frameQueue commandBuffer];command.label=@"Volumetric clouds";
     auto march=[command renderCommandEncoderWithDescriptor:pass];
     [march setRenderPipelineState:cloudMarchPipeline];
     [march setVertexBytes:frame length:sizeof(frame) atIndex:0];[march setFragmentBytes:frame length:sizeof(frame) atIndex:0];

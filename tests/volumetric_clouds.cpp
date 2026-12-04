@@ -92,6 +92,13 @@ static void brightTopsKeepTheirShading(){
     CHECK(cloudShoulder(2)-cloudShoulder(1.5f)>.02f);                    // still apart, so their shading shows
 }
 static void theClearStretchesRemoveCloud(){CHECK(cloudPointDensity(1,0,.3f,.5f,.5f,.5f)==0);CHECK(cloudPointDensity(1,1,.3f,.5f,.5f,.5f)>0);CHECK(cloudPointDensity(1,1,0,.5f,.5f,.5f)==cloudDensity(1,.5f,.5f,.5f));}
+// Inside the slab a level ray would reach the horizon in steps wider than a cloud: it stays near,
+// with its steps closest together by the eye.
+static void insideTheSlabTheMarchStaysNear(){CHECK(cloudMarchReach(true,60000)<=8000);CHECK(cloudMarchReach(false,60000)==60000);}
+static void insideTheStepsStartClose(){
+    CHECK(cloudMarchAt(0,100,8100)==100);CHECK(near(cloudMarchAt(1,100,8100),8100,.01f));
+    CHECK(cloudMarchAt(.1f,100,8100)-cloudMarchAt(0,100,8100)<cloudMarchAt(1,100,8100)-cloudMarchAt(.9f,100,8100));
+}
 int main(){
 #define RUN(test) current=#test;test()
     RUN(zeroCoverageGivesNoDensity);
@@ -112,6 +119,8 @@ int main(){
     RUN(theNoiseIsStretchedToTheFullRange);
     RUN(theBaseIsRoughened);
     RUN(theClearStretchesRemoveCloud);
+    RUN(insideTheSlabTheMarchStaysNear);
+    RUN(insideTheStepsStartClose);
     RUN(theUndersideRoundsUpTowardsTheEdge);
     RUN(growingMakesPatchesWider);
     RUN(brightTopsKeepTheirShading);
