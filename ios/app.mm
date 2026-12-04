@@ -9,12 +9,14 @@
 #include "frame_share.hpp"
 #include "game_import.hpp"
 #include "rumble_mix.hpp"
+#include "gyro_look.hpp"
 #import "haptics.h"
 #include "texture_archives.hpp"
 #include "held_sources.hpp"
 #include "play_input.hpp"
 #import <AVFoundation/AVFoundation.h>
 #import <GameController/GameController.h>
+#import <CoreMotion/CoreMotion.h>
 #import <QuartzCore/QuartzCore.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include <mach/mach.h>
@@ -300,6 +302,7 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
     bf::ios::TapOrHold menuButton;
     bf::ios::KeyRepeat repeats;
     bf::ios::RumbleMix rumbleMix;OpenBF42Rumble* rumble; // docs/superpowers/specs/2026-12-04-ios-rumble-gyro-design.md
+    CMMotionManager* deviceMotion;std::array<double,3> padGravity; // gyro aiming
     bool modal;
     NSUInteger modifiers;
     CFTimeInterval lastTick,lastPoll,windowStart;
@@ -377,6 +380,7 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
     if(input.keyboardConnected)[found addObject:@"keyboard"];
     if(input.mouseConnected)[found addObject:@"mouse"];
     if([self controllerConnected])[found addObject:@"controller"];
+    [setupView refreshGyroChoices];
     setupView.devices=found.count?[@"Connected: " stringByAppendingString:[found componentsJoinedByString:@", "]]:
         @"Connect a Bluetooth keyboard and mouse or a game controller to play.";
 }
@@ -812,6 +816,47 @@ static NSUInteger modifierFor(unsigned short code){
     const auto motors=rumbleMix.update(feedback,dt);
     [rumble setGrips:motors.grips trigger:motors.trigger];
 }
+// Gyro aiming adds to the right stick: the controller's sensor or the device's own, by the first screen's choice.
+static GCController* gyroController(){
+    GCController* current=GCController.current;if(current.motion)return current;
+    for(GCController* controller in GCController.controllers)if(controller.motion)return controller;
+    return nil;
+}
+- (void)stopDeviceMotion { if(deviceMotion.deviceMotionActive)[deviceMotion stopDeviceMotionUpdates]; }
+- (void)pollGyro:(double)dt {
+    const NSInteger source=savedChoice(@"iosGyro",0,3);
+    Renderer* world=gameView.renderer;
+    if(source!=2)[self stopDeviceMotion];
+    if(source==0||!world||[gameView wantsPointer]||[gameView wantsText]||dt<=0)return;
+    GCExtendedGamepad* pad=GCController.current.extendedGamepad;
+    if(!pad)for(GCController* controller in GCController.controllers)if((pad=controller.extendedGamepad))break;
+    const bool aiming=(pad&&pad.leftTrigger.value>.3f)||mouseRight; // the same test as alternate fire
+    bf::ios::GyroReading reading;
+    if(source==1){
+        GCMotion* motion=gyroController().motion;if(!motion)return;
+        if(motion.sensorsRequireManualActivation&&!motion.sensorsActive)motion.sensorsActive=YES;
+        reading.rate={motion.rotationRate.x,motion.rotationRate.y,motion.rotationRate.z};
+        if(motion.hasGravityAndUserAcceleration)padGravity={motion.gravity.x,motion.gravity.y,motion.gravity.z};
+        else{ // only raw acceleration: gravity is what stays when it is smoothed over a tenth of a second
+            const double k=dt/(.1+dt);const double raw[3]={motion.acceleration.x,motion.acceleration.y,motion.acceleration.z};
+            for(int i=0;i<3;++i)padGravity[i]+=(raw[i]-padGravity[i])*k;
+        }
+        reading.gravity=padGravity;reading.screenRight={1,0,0};
+    }else{
+        if(!deviceMotion)deviceMotion=[CMMotionManager new];
+        if(!deviceMotion.deviceMotionAvailable)return;
+        if(!deviceMotion.deviceMotionActive){deviceMotion.deviceMotionUpdateInterval=1./100;[deviceMotion startDeviceMotionUpdates];}
+        CMDeviceMotion* now=deviceMotion.deviceMotion;if(!now)return;
+        reading.rate={now.rotationRate.x,now.rotationRate.y,now.rotationRate.z};
+        reading.gravity={now.gravity.x,now.gravity.y,now.gravity.z};
+        reading.screenRight=bf::ios::deviceScreenRight(self.view.window.windowScene.interfaceOrientation==UIInterfaceOrientationLandscapeLeft);
+    }
+    if(!bf::ios::gyroActive(int(savedChoice(@"iosGyroWhen",0,2)),aiming))return;
+    const auto degrees=bf::soldierLookDegreesPerCount(world->mouseSettings.sensitivity);
+    const double speeds[]={.5,1,2};
+    const auto turn=bf::ios::gyroLook(reading,dt,degrees.yaw,degrees.pitch,speeds[savedChoice(@"iosGyroSpeed",1,3)],setupView.invertLook);
+    if(turn.x!=0||turn.y!=0)[self look:CGVectorMake(turn.x,turn.y)];
+}
 - (void)releaseController {
     if(padFire){padFire=false;[self button:0 source:1 down:NO];}
     if(padAltFire){padAltFire=false;[self button:1 source:1 down:NO];}
@@ -839,7 +884,7 @@ static NSUInteger modifierFor(unsigned short code){
     if(!link||[self updateModal])return;
     const CFTimeInterval now=CACurrentMediaTime();const double dt=std::min(.1,now-lastPoll);lastPoll=now;
     __weak GameViewController* weakSelf=self;
-    pending.push_back([weakSelf,dt]{[weakSelf finishTaps];[weakSelf repeatHeldKey];[weakSelf pollMouse];[weakSelf pollController:dt];[weakSelf pollRumble:dt];[weakSelf updateScreenKeyboard];});
+    pending.push_back([weakSelf,dt]{[weakSelf finishTaps];[weakSelf repeatHeldKey];[weakSelf pollMouse];[weakSelf pollController:dt];[weakSelf pollRumble:dt];[weakSelf pollGyro:dt];[weakSelf updateScreenKeyboard];});
 }
 // Handlers can start a map load, whose progress callback drains input again.
 - (void)drainInput {

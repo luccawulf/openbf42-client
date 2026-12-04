@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #import "setup_view.h"
+#import <CoreMotion/CoreMotion.h>
+#import <GameController/GameController.h>
 
 // From platform.h, which this file can't include: the app's Automatic graphics.
 bool openbf42AutomaticGraphics();
@@ -27,6 +29,9 @@ void openbf42ApplyTextureSet();
     UISegmentedControl* textureSet;     // Original or HD, outside Automatic
     UISegmentedControl* textureSize;    // 1K, 2K or Full, part of Automatic
     UISegmentedControl* rumble;         // Off or On, outside Automatic
+    UISegmentedControl* gyro;           // Off, Controller or Device
+    UISegmentedControl* gyroSpeed;      // Slow, Normal or Fast
+    UISegmentedControl* gyroWhen;       // Always or While aiming
 }
 static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alpha:1];}
 
@@ -64,6 +69,7 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
     }
     [NSUserDefaults.standardUserDefaults setInteger:control.selectedSegmentIndex forKey:control.accessibilityIdentifier];
     if(control==textureSet){openbf42ApplyTextureSet();return;} // content, not speed: Automatic stays
+    if(control==gyro){[self refreshGyroChoices];return;}
     if(control==graphics||control==resolutions||control==rates||control==shadows||control==water||control==textureSize){
         openbf42UseAutomaticGraphics(false);mode.selectedSegmentIndex=1;
     }
@@ -76,6 +82,14 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
     textureSize.selectedSegmentIndex=[defaults integerForKey:textureSize.accessibilityIdentifier];
     mode.selectedSegmentIndex=openbf42AutomaticGraphics()?0:1;
     [self refreshTextureChoices];
+}
+// A sensor nothing connected has is greyed out, and so are speed and timing while gyro is off.
+- (void)refreshGyroChoices {
+    BOOL controllerSensor=NO;for(GCController* controller in GCController.controllers)if(controller.motion)controllerSensor=YES;
+    static const BOOL deviceSensor=[[CMMotionManager new] isDeviceMotionAvailable];
+    [gyro setEnabled:controllerSensor||gyro.selectedSegmentIndex==1 forSegmentAtIndex:1]; // a saved choice stays visible
+    [gyro setEnabled:deviceSensor forSegmentAtIndex:2];
+    gyroSpeed.enabled=gyroWhen.enabled=gyro.selectedSegmentIndex!=0;
 }
 // A set that isn't on the device is greyed out, and so are sizes the device can't hold. The game
 // falls back to whichever set exists, so that is the one shown.
@@ -120,6 +134,9 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
     textureSize=[self choice:@[@"1K",@"2K",@"Full"] key:@"iosTextureSize" fallback:openbf42LargestTextureSize()];
     stats=[self choice:@[@"Hide",@"Show"] key:@"iosStats" fallback:0];
     rumble=[self choice:@[@"Off",@"On"] key:@"iosRumble" fallback:1];
+    gyro=[self choice:@[@"Off",@"Controller",@"Device"] key:@"iosGyro" fallback:0];
+    gyroSpeed=[self choice:@[@"Slow",@"Normal",@"Fast"] key:@"iosGyroSpeed" fallback:1];
+    gyroWhen=[self choice:@[@"Always",@"While aiming"] key:@"iosGyroWhen" fallback:0];
     NSString* version=[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"]?:@"";
     NSString* client=[NSBundle.mainBundle objectForInfoDictionaryKey:@"OpenBF42ClientBuild"]?:@"";
     UIStackView* left=[self columnWith:@[
@@ -139,6 +156,7 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
     [self refreshTextureChoices];
     [settings addObjectsFromArray:@[
         [self setting:@"Rumble" control:rumble],
+        [self setting:@"Gyro aiming" control:gyro],[self setting:@"Gyro speed" control:gyroSpeed],[self setting:@"Gyro" control:gyroWhen],
         [self setting:@"Controller look speed" control:speeds],[self setting:@"Controller look up and down" control:inversion],
         [self setting:@"Performance numbers" control:stats],devicesLabel,
         [self labelWithText:[NSString stringWithFormat:@"Version %@, from OpenBF42 Client build %@. Unofficial fan project, not affiliated with EA. Uses your own game files.",version,client]
