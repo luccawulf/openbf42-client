@@ -66,12 +66,27 @@ static void aLargePictureIsShrunkFirst(){ // an HD cloud picture: the hills are 
     CHECK(big.pictureSize==256);CHECK(big.hills.size()==256*256);
     for(int i=0;i<256;++i)CHECK(near(big.hills[size_t(120)*256+i],field.hills[size_t(120)*256+i],.02f)); // the same patch at 256 gives the same hills
 }
-// Flying past clouds a hundred metres away, last frame's picture is out of place: this frame counts for more.
-static void movingNearTheCloudsTrustsThisFrameMore(){
-    CHECK(near(bf::cloudHistoryWeight(.15f,0,100),.15f));       // standing still: the usual share
-    CHECK(bf::cloudHistoryWeight(.15f,1.5f,100)>=.5f);           // a plane passing 100 m from them
-    CHECK(near(bf::cloudHistoryWeight(.15f,1.5f,5000),.15f,.01f)); // far away, the same move hardly shows
-    CHECK(bf::cloudHistoryWeight(.15f,100,1)<=1);
+// The running picture keeps most of the last frames, inside the layer too: the clouds are found
+// where the last camera saw them, so moving near them no longer means throwing the picture away.
+static void theRunningPictureKeepsMostOfTheLastFrames(){
+    CHECK(bf::VolumetricCloudLook::historyShare<=.2f);CHECK(bf::VolumetricCloudLook::historyShareInside<=.3f);
+}
+// Inside a cloud the view is the cloud's own white, whatever colour the map's fog is (a desert's beige).
+static float luma(const float c[3]){return .2126f*c[0]+.7152f*c[1]+.0722f*c[2];}
+static void theInsideOfACloudIsWhiteNotTheMapsFog(){
+    const float lit[3]={.74f,.70f,.61f},sun[3]={1,1,1};
+    const auto c=bf::cloudInsideColour(lit,sun);
+    CHECK(near(c[0],c[1],.01f)&&near(c[1],c[2],.01f));CHECK(near(luma(c.data()),luma(lit),.01f));
+}
+static void aLowSunStillWarmsTheInside(){ // a sunset map's clouds glow warm, though less than its sun
+    const float lit[3]={.6f,.6f,.6f},sun[3]={1,.7f,.4f};
+    const auto c=bf::cloudInsideColour(lit,sun);
+    CHECK(c[0]>c[2]);CHECK(c[0]/c[2]<1/.4f);CHECK(near(luma(c.data()),luma(lit),.01f));
+}
+// The clouds are never drawn in front of the room around the camera: the cockpit, and the player's
+// own plane seen from behind, a bomber's too.
+static void theCloudsKeepClearOfYourOwnVehicle(){
+    CHECK(bf::cloudClearAround(0)>=30);CHECK(bf::cloudClearAround(10)==bf::cloudClearAround(0));CHECK(bf::cloudClearAround(75)==75);
 }
 int main(){
 #define RUN(test) current=#test;test()
@@ -88,6 +103,9 @@ int main(){
     RUN(theBufferFollowsTheScreen);
     RUN(fogInsideACloud);
     RUN(aLargePictureIsShrunkFirst);
-    RUN(movingNearTheCloudsTrustsThisFrameMore);
+    RUN(theRunningPictureKeepsMostOfTheLastFrames);
+    RUN(theInsideOfACloudIsWhiteNotTheMapsFog);
+    RUN(aLowSunStillWarmsTheInside);
+    RUN(theCloudsKeepClearOfYourOwnVehicle);
     std::cout<<"cloud field tests passed"<<std::endl;
 }

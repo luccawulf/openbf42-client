@@ -181,3 +181,11 @@ After testing 0.11.0 on Desert Combat's No Fly Zone Day 2, the user found the 3D
 **Volumetric clouds on: Cloud maps / Every map** (first screen, default Cloud maps): Every map also gives maps without the cloud system Volumetric clouds, with Wake's cloud settings (the shared `texture/cloud1.dds`, tiled 8 times, its drift). Night maps and Desert Combat Neo stay as before.
 
 Both rows are greyed out while Clouds is Original; neither is part of Automatic (they are about the look, not speed). Original is unchanged: the game's own flat layer at the map's cloud height.
+
+## 0.11.2: fixes from the first device test
+
+The user flew through the clouds on Desert Combat (iPad Pro 10.5) and found three things:
+
+- **The clouds covered the cockpit.** The composite gave each cloud the depth where it starts, which inside a cloud is the camera itself. Now the composite never puts a cloud nearer than the room kept clear around the camera: 40 m, or the player's vehicle's far side when further (a bomber seen from behind). Inside a cloud (the camera's own density, 0 to 1) the composite fades out, because the in-cloud fog already covers everything past that room; the cockpit and the player's plane get only that fog.
+- **Shimmer up close.** 0.11.1 trusted each new frame more when moving near the layer (to stop smearing), which left the jittered quarter-size march showing raw. Now the history is found where the last camera saw this ray's cloud point (its distance from the distance buffer, the last camera's position in the frame), so the share of each frame stays at 15% (25% inside), and each pixel's first step moves by the golden ratio every frame instead of at random.
+- **Beige inside the clouds.** The in-cloud colour came from the cloud's ambient light, which mixes in the map's sky and fog colours. Inside a cloud it is now white at the same brightness, keeping a quarter of the sun's tint. The clouds seen from outside are unchanged.

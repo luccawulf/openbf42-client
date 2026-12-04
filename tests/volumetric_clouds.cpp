@@ -2,6 +2,7 @@
 // The volumetric clouds' maths, as the shader runs it.
 // Needs <simd/simd.h>: clang++ -std=c++17 -Isrc tests/volumetric_clouds.cpp on a Mac.
 #include "cloud_field.hpp"
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
@@ -108,6 +109,31 @@ static void theCloudsDepthFollowsTheReversedProjection(){
     CHECK(near(cloudDepth(n,c2z,c2w,c3z,c3w),1,1e-4f));CHECK(near(cloudDepth(f,c2z,c2w,c3z,c3w),0,1e-4f));
     CHECK(cloudDepth(100,c2z,c2w,c3z,c3w)>cloudDepth(500,c2z,c2w,c3z,c3w)); // nearer is greater
 }
+// The composite gives a cloud the depth where it starts, but never nearer than the room kept clear
+// around the camera, and none where there is no cloud.
+static void theCompositeKeepsClearAroundTheCamera(){
+    CHECK(cloudCompositeAlong(5,40)==40);CHECK(cloudCompositeAlong(300,40)==300);CHECK(cloudCompositeAlong(0,40)==0);
+}
+// The last frame's picture is looked up where the last camera saw this frame's cloud point, so the
+// clouds stay put when a plane flies past them. The last camera here sits at the origin looking
+// down +z, its axes already times a 90 degree view's scale (1).
+static void aCloudPointIsFoundWhereTheLastCameraSawIt(){
+    const float3 right=cloudVec3(1,0,0),up=cloudVec3(0,1,0),forward=cloudVec3(0,0,1);
+    auto uv=cloudPreviousScreen(cloudVec3(0,0,100),right,up,forward);CHECK(near(uv.x,.5f)&&near(uv.y,.5f));
+    uv=cloudPreviousScreen(cloudVec3(50,0,100),right,up,forward);CHECK(near(uv.x,.75f)&&near(uv.y,.5f));
+    uv=cloudPreviousScreen(cloudVec3(0,50,100),right,up,forward);CHECK(near(uv.x,.5f)&&near(uv.y,.25f)); // up is the top of the picture
+    uv=cloudPreviousScreen(cloudVec3(0,0,-100),right,up,forward);CHECK(uv.x<0); // behind it: no history
+}
+// Each pixel's first step moves through the step evenly from frame to frame, so a few frames fill
+// it in instead of leaving random gaps (which shimmer).
+static void theJitterCoversTheStepEvenly(){
+    for(float px=0;px<60;px+=7){
+        std::vector<float> seen;for(int frame=0;frame<16;++frame){const float j=cloudJitter(px,3,float(frame));CHECK(j>=0&&j<1);seen.push_back(j);}
+        std::sort(seen.begin(),seen.end());float gap=seen.front()+1-seen.back();
+        for(size_t i=1;i<seen.size();++i)gap=std::max(gap,seen[i]-seen[i-1]);
+        CHECK(gap<.15f);
+    }
+}
 int main(){
 #define RUN(test) current=#test;test()
     RUN(zeroCoverageGivesNoDensity);
@@ -135,5 +161,8 @@ int main(){
     RUN(theUndersideRoundsUpTowardsTheEdge);
     RUN(growingMakesPatchesWider);
     RUN(brightTopsKeepTheirShading);
+    RUN(theCompositeKeepsClearAroundTheCamera);
+    RUN(aCloudPointIsFoundWhereTheLastCameraSawIt);
+    RUN(theJitterCoversTheStepEvenly);
     std::cout<<"volumetric cloud tests passed"<<std::endl;
 }

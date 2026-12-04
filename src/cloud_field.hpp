@@ -8,6 +8,7 @@
 #include "map_clouds.hpp"
 #include <simd/simd.h>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <functional>
 #include <vector>
@@ -41,6 +42,10 @@ struct VolumetricCloudLook {
     // tile is worked out from the 3,500 m the look was chosen at, not the height the map names.
     static constexpr float ceilingBase=.4f,ceilingTop=.7f,defaultCeiling=1000,referenceHeight=3500;
     static constexpr float fillPeriod=9000; // the patches that fill in a cloudier sky (Clean sky, matched clouds)
+    // 0.11.2: the share of each frame in the clouds' running picture (the rest is the last frames,
+    // found where the last camera saw them), and the room around the camera they are never drawn
+    // in front of, in metres.
+    static constexpr float historyShare=.15f,historyShareInside=.25f,clearAround=40;
 };
 // How much cloud, from how much of a map's painted sky is cloud. Wake's 45% is the look the user
 // chose: more cover clears less sky, grows the patches and, past Wake's, fills in between; less
@@ -128,11 +133,19 @@ struct CloudField {
         return clouds::cloudPointDensity(hill,fillNoise,fill,clear,clearShare,shape,detail,h);
     }
 };
-// How much of this frame goes into the clouds' running picture. The history is reprojected for
-// turning only, so when the camera moves near the clouds (a plane passing them) last frame's
-// picture is out of place: the share grows with the move against the distance to the layer.
-inline float cloudHistoryWeight(float base,float moved,float distanceToLayer){
-    return std::clamp(std::max(base,moved*40/std::max(distanceToLayer,1.f)),0.f,1.f);
+// The room around the camera the clouds are never drawn in front of: the cockpit and anything
+// close, or the player's own vehicle seen from behind, out to its far side when that is further.
+inline float cloudClearAround(float ownVehicleFarSide){return std::max(VolumetricCloudLook::clearAround,ownVehicleFarSide);}
+// The colour inside a cloud: as bright as the lit cloud, but white rather than the map's sky and
+// fog colours (a desert's beige), keeping a quarter of the sun's own tint (a low sun's warmth).
+inline std::array<float,3> cloudInsideColour(const float lit[3],const float sun[3]){
+    const auto luma=[](const float* c){return .2126f*c[0]+.7152f*c[1]+.0722f*c[2];};
+    const float sunLuma=std::max(luma(sun),1e-4f);
+    std::array<float,3> c{};
+    for(int i=0;i<3;++i)c[i]=1+(sun[i]/sunLuma-1)*.25f;
+    const float scale=luma(lit)/std::max(luma(c.data()),1e-4f);
+    for(auto& x:c)x*=scale;
+    return c;
 }
 // The reduced-size buffer the clouds are drawn into, and the steps along each ray.
 struct CloudBuffer {int width,height,steps;};

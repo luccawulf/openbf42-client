@@ -4921,10 +4921,12 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         const double now=CACurrentMediaTime();const float seconds=cloudFogClock>0?float(std::min(now-cloudFogClock,.25)):0;cloudFogClock=now; // online too
         cloudInside+=(target-cloudInside)*(1-std::exp(-seconds/.2f));
         if(cloudInside>.002f){
-            const simd::float3 lit=[self cloudAmbient]+[self cloudSunColour]*.45f;
-            const float cloud[3]={bf::clouds::cloudShoulder(lit.x),bf::clouds::cloudShoulder(lit.y),bf::clouds::cloudShoulder(lit.z)};
+            const simd::float3 sunColour=[self cloudSunColour],lit=[self cloudAmbient]+sunColour*.45f;
+            const float shouldered[3]={bf::clouds::cloudShoulder(lit.x),bf::clouds::cloudShoulder(lit.y),bf::clouds::cloudShoulder(lit.z)};
+            const float sun[3]={sunColour.x,sunColour.y,sunColour.z};
+            const auto cloud=bf::cloudInsideColour(shouldered,sun); // white inside, not the map's fog colour
             const bool mapFog=fogRange.z>0; // with the map's fog off, the cloud brings its own
-            const auto f=bf::fogInsideCloud({mapFog?fogRange.x:1e5f,mapFog?fogRange.y:2e5f,fogColor.x,fogColor.y,fogColor.z},cloudInside,cloud);
+            const auto f=bf::fogInsideCloud({mapFog?fogRange.x:1e5f,mapFog?fogRange.y:2e5f,fogColor.x,fogColor.y,fogColor.z},cloudInside,cloud.data());
             fogRange={f.start,f.end,1,fogRange.w};fogColor.xyz=simd::float3{f.r,f.g,f.b};
         }
     }else{cloudInside=0;cloudFogClock=0;}
