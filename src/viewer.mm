@@ -1140,8 +1140,8 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     bf::CloudDrawing mapCloudDrawing;bf::MapCloudLayer mapCloudLayer;id<MTLTexture> mapCloudTexture;
     // Volumetric: the field (kept for the camera's fog), its textures, the two buffers the pass
     // takes turns writing (one is the history), and last frame's view for reprojection.
-    bf::CloudField cloudField;id<MTLTexture> cloudHillsTexture,cloudNoiseTexture,cloudTargets[2],cloudDistances[2];simd::float3 cloudPrevEye;
-    id<MTLRenderPipelineState> cloudMarchPipeline,cloudCompositePipeline;
+    bf::CloudField cloudField;id<MTLTexture> cloudHillsTexture,cloudNoiseTexture,cloudTargets[2],cloudDistances[2],cloudCurrent,cloudCurrentDistance;simd::float3 cloudPrevEye;
+    id<MTLRenderPipelineState> cloudMarchPipeline,cloudResolvePipeline,cloudCompositePipeline;
     int cloudTarget;bool cloudHistoryValid;uint32_t cloudFrame;simd::float4 cloudPrevBasis[3];float cloudInside;double cloudFogClock;
     // Volumetric sky: Clean: the clean sky's colour per degree above the horizon, read from the sky
     // box when the map loads, drawn instead of it; and its colour overhead, which lights the clouds.
@@ -1553,7 +1553,9 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         march.vertexFunction=[lib newFunctionWithName:@"cloudScreenVertex"];march.fragmentFunction=[lib newFunctionWithName:@"cloudMarchFragment"];
         march.colorAttachments[0].pixelFormat=MTLPixelFormatRGBA16Float;march.colorAttachments[1].pixelFormat=MTLPixelFormatR16Float;
         cloudMarchPipeline=[device newRenderPipelineStateWithDescriptor:march error:&error];
-        if(!cloudCompositePipeline||!cloudMarchPipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
+        march.fragmentFunction=[lib newFunctionWithName:@"cloudResolveFragment"]; // the smoothing pass, into the same two formats
+        if(cloudMarchPipeline)cloudResolvePipeline=[device newRenderPipelineStateWithDescriptor:march error:&error];
+        if(!cloudCompositePipeline||!cloudMarchPipeline||!cloudResolvePipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
         descriptor.vertexFunction=[lib newFunctionWithName:@"cloudVertex"]; // as the night sky below expects
         descriptor.fragmentFunction=[lib newFunctionWithName:@"cleanSkyFragment"]; // Clean: drawn instead of the sky box
         colorAttachment.blendingEnabled=NO;

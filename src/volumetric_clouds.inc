@@ -83,11 +83,19 @@ inline float cloudDensity(float coverage,float shape,float detail,float h){
     float body=cloudSaturate(cloudMin(above/.15f,below/.08f));
     return cloudRemap(body,(1.f-detail)*.4f,1.f);
 }
-// How far a ray is marched. From inside the slab a level ray would reach the horizon in steps wider
-// than a cloud, so it stays near; and where step u (0 to 1) falls along it there, closest together
-// by the eye, so the clouds around a plane flying through them are sampled finely.
-inline float cloudMarchReach(bool eyeInSlab,float fadeEnd){return eyeInSlab?fadeEnd*.13333f:fadeEnd;}
+// How many steps a ray takes through `spanLength` metres of the layer: one every quarter of its
+// thickness, at least `fewest`, at most `most`, so the long rays towards the horizon (from inside
+// the layer, out to the fade's end) are sampled as finely as the short ones.
+inline int cloudMarchSteps(float spanLength,float thickness,int fewest,int most){
+    int steps=int(ceil(spanLength/cloudMax(thickness*.25f,1.f)));
+    return steps<fewest?fewest:(steps>most?most:steps);
+}
+// Where step u (0 to 1) falls along a ray from inside the layer: closest together by the eye, so the
+// clouds around a plane flying through them are sampled finely.
 inline float cloudMarchAt(float u,float enter,float leave){return enter+(leave-enter)*u*u;}
+// The smoothing pass keeps last frames' picture within this frame's neighbourhood: its average,
+// give or take its spread.
+inline float cloudClipToNeighbours(float value,float mean,float spread){return cloudMin(cloudMax(value,mean-spread),mean+spread);}
 // The depth a cloud at view distance z gets in the depth buffer, from the projection's columns 2
 // and 3 (their z and w terms): with the client's reversed projection, near is 1 and far 0.
 inline float cloudDepth(float z,float c2z,float c2w,float c3z,float c3w){return (c2z*z+c3z)/cloudMax(c2w*z+c3w,1e-6f);}
@@ -142,9 +150,11 @@ inline float cloudJitter(float x,float y,float frame){return cloudFract(cloudHas
 // camera this frame's cloud point is and `before` how far the cloud the last frame saw there was
 // (0: none). Where the last frame saw something else there (a near cloud that has moved off the sky
 // or a far cloud, or a cloud now gone), this frame counts for more, so nothing trails behind a
-// cloud; a difference within the march's own step keeps the usual share.
+// cloud; a difference within the march's own step keeps the usual share, and so does a cloud on one
+// side only (thin far wisps come and go from frame to frame; the smoothing pass's neighbourhood clip
+// keeps a cloud that has gone from trailing).
 inline float cloudHistoryShare(float share,float expected,float before){
-    if(expected<=0.f||before<=0.f)return expected>0.f||before>0.f?cloudMax(share,.5f):share;
+    if(expected<=0.f||before<=0.f)return share; // a cloud on one side only: the neighbourhood clip keeps it from trailing
     float ratio=cloudMax(expected,before)/cloudMax(cloudMin(expected,before),1.f);
     return cloudMix(share,1.f,cloudSaturate((ratio-2.f)/2.f));
 }

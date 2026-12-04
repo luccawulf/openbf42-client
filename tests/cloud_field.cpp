@@ -106,7 +106,16 @@ static void theLayoutKeepsTheAmountOfCloud(){
 // The running picture keeps most of the last frames, inside the layer too: the clouds are found
 // where the last camera saw them, so moving near them no longer means throwing the picture away.
 static void theRunningPictureKeepsMostOfTheLastFrames(){
-    CHECK(bf::VolumetricCloudLook::historyShare<=.2f);CHECK(bf::VolumetricCloudLook::historyShareInside<=.3f);
+    CHECK(bf::VolumetricCloudLook::historyShare<=.1f);CHECK(bf::VolumetricCloudLook::historyShareInside<=.15f);
+}
+// Each frame's rays are moved within their pixel, over eight frames covering it evenly, so the
+// small cloud picture builds up finer detail instead of its edges crawling.
+static void theRaysMoveAcrossTheirPixelEvenly(){
+    std::vector<float> xs,ys;
+    for(uint32_t frame=0;frame<8;++frame){const auto o=bf::cloudSubPixelOffset(frame);CHECK(o[0]>=-.5f&&o[0]<.5f&&o[1]>=-.5f&&o[1]<.5f);xs.push_back(o[0]);ys.push_back(o[1]);}
+    std::sort(xs.begin(),xs.end());std::sort(ys.begin(),ys.end());
+    for(size_t i=1;i<8;++i){CHECK(xs[i]-xs[i-1]<=.13f);CHECK(ys[i]-ys[i-1]<=.26f);}
+    CHECK(bf::cloudSubPixelOffset(3)==bf::cloudSubPixelOffset(11)); // eight frames, then again
 }
 // Inside a cloud the view is the cloud's own white, whatever colour the map's fog is (a desert's beige).
 static float luma(const float c[3]){return .2126f*c[0]+.7152f*c[1]+.0722f*c[2];}
@@ -146,6 +155,7 @@ int main(){
     RUN(fogInsideACloud);
     RUN(aLargePictureIsShrunkFirst);
     RUN(theRunningPictureKeepsMostOfTheLastFrames);
+    RUN(theRaysMoveAcrossTheirPixelEvenly);
     RUN(theCloudsDontLineUpPictureAfterPicture);
     RUN(theLayoutTilesWithoutASeam);
     RUN(theLayoutKeepsTheAmountOfCloud);
