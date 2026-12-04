@@ -8,8 +8,8 @@ R"METAL(
 // time; prevRight/prevUp: last frame's axes times the projection's scale, prevForward.w the weight
 // of this frame's sample (1 after a reset); sun.w extinction; sunColour.w the frame number;
 // slab (bottom, top, fade start, fade end); coverage (tile, drift x, drift z, clear share);
-// noise (puff period, wisp period, clear period, thickness).
-struct CloudMarchFrame {float4 right,up,forward,eye,prevRight,prevUp,prevForward,sun,sunColour,ambient,slab,coverage,noise;};
+// noise (puff period, wisp period, clear period, thickness); extra (fill, fill period, 0, 0).
+struct CloudMarchFrame {float4 right,up,forward,eye,prevRight,prevUp,prevForward,sun,sunColour,ambient,slab,coverage,noise,extra;};
 struct CloudScreenOut {float4 position [[position]];float3 ray;float2 uv;};
 constexpr sampler cloudRepeat(coord::normalized,address::repeat,filter::linear);
 constexpr sampler cloudClamp(coord::normalized,address::clamp_to_edge,filter::linear);
@@ -21,11 +21,13 @@ vertex CloudScreenOut cloudScreenVertex(uint id [[vertex_id]],constant CloudMarc
 float cloudFieldDensity(float3 p,constant CloudMarchFrame& f,texture2d<float> hills,texture3d<float> noise,float detail){
     const float h=(p.y-f.slab.x)/f.noise.w;if(h<=0||h>=1)return 0;
     const float3 q=float3(p.x-f.coverage.y*f.eye.w,p.y,p.z-f.coverage.z*f.eye.w);
-    const float hill=hills.sample(cloudRepeat,q.xz/f.coverage.x).r;if(hill<=0)return 0;
+    const float hill=hills.sample(cloudRepeat,q.xz/f.coverage.x).r;
+    const float fillNoise=f.extra.x>0?noise.sample(cloudRepeat,float3(q.x/f.extra.y,.61,q.z/f.extra.y)).r:0;
+    if(hill<=0&&cloudFill(fillNoise,f.extra.x)<=0)return 0;
     const float clear=noise.sample(cloudRepeat,float3(q.x/f.noise.z,.37,q.z/f.noise.z)).r;
     const float shape=noise.sample(cloudRepeat,q/f.noise.x).r;
     if(detail<0)detail=noise.sample(cloudRepeat,q/f.noise.y+float3(.31,.17,.53)).r;
-    return cloudPointDensity(hill,0,0,clear,f.coverage.w,shape,detail,h);
+    return cloudPointDensity(hill,fillNoise,f.extra.x,clear,f.coverage.w,shape,detail,h);
 }
 fragment float4 cloudMarchFragment(CloudScreenOut in [[stage_in]],constant CloudMarchFrame& f [[buffer(0)]],
                                    texture2d<float> hills [[texture(0)]],texture3d<float> noise [[texture(1)]],
@@ -69,6 +71,17 @@ fragment float4 cloudMarchFragment(CloudScreenOut in [[stage_in]],constant Cloud
         }
     }
     return now;
+}
+// Volumetric sky: Clean: the sky in the map's own colours by height, with its sun, drawn with
+// cloudVertex (the first three float4 are the same rays) instead of the painted sky box.
+struct CleanSkyFrame {float4 right,up,forward,sun,sunColour,below;float4 bands[90];};
+fragment float4 cleanSkyFragment(CloudOut in [[stage_in]],constant CleanSkyFrame& f [[buffer(0)]]) {
+    const float3 ray=normalize(in.ray);
+    const float elevation=asin(clamp(ray.y,-1.0,1.0))*57.2957795;
+    float3 c=f.below.rgb;
+    if(elevation>=0){const float x=clamp(elevation-.5,0.0,89.0);const int i=int(x);c=mix(f.bands[i].rgb,f.bands[min(i+1,89)].rgb,x-float(i));}
+    const float s=max(0.0,dot(ray,f.sun.xyz));
+    return float4(c+f.sunColour.rgb*(pow(s,800.0)*3.0+pow(s,16.0)*.1),1);
 }
 // rgb is the cloud's light and a how much of the sky still shows: blended as src + dst x src.a.
 fragment float4 cloudCompositeFragment(CloudScreenOut in [[stage_in]],texture2d<float> clouds [[texture(0)]]) {

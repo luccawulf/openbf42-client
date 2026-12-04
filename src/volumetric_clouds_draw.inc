@@ -6,22 +6,32 @@
 // already loaded by then, and night is known.
 - (void)loadMapClouds:(bf::Vfs&)assets prefix:(const std::string&)prefix level:(const std::string&)level
                upload:(const std::function<id<MTLTexture>(const std::string&)>&)upload {
-    mapCloudDrawing=bf::CloudDrawing::None;mapCloudTexture=nil;mapCloudLayer={};
+    mapCloudDrawing=bf::CloudDrawing::None;mapCloudTexture=nil;mapCloudLayer={};cleanSky=false;cleanSkyBands.clear();
     std::vector<bf::MapCloudLayer> layers;
     const std::string sky=prefix+"/init/skyandsun.con";
     try{if(assets.contains(sky))layers=bf::readMapCloudLayers(assets.text(sky));}
     catch(const std::exception& e){std::cerr<<"[clouds] "<<level<<": "<<e.what()<<std::endl;}
     const bool layer=!layers.empty()&&layers.front().height>0&&layers.front().tiling>0;
-    if(layer)mapCloudLayer=layers.front();
-    const auto picture=layer?bf::cloudPicturePath(mapCloudLayer,[&](const std::string& path){return assets.contains(path);}):std::string();
-    mapCloudDrawing=bf::cloudDrawing(openbf42VolumetricClouds(),false,layer,!picture.empty(),night.has_value(),cloudTexture!=nil);
-    const char* why=cloudTexture?"the mod's own":!layer?"none (no cloud layer)":night?"none (night map)":picture.empty()?"none (no cloud picture)":nullptr;
+    const bool volumetric=openbf42VolumetricClouds(),everyMap=openbf42CloudsOnEveryMap(); // Every map: Wake's layer where a map has none
+    mapCloudLayer=layer?layers.front():bf::defaultCloudLayer();
+    const auto picture=layer||everyMap?bf::cloudPicturePath(mapCloudLayer,[&](const std::string& path){return assets.contains(path);}):std::string();
+    mapCloudDrawing=bf::cloudDrawing(volumetric,everyMap,layer,!picture.empty(),night.has_value(),cloudTexture!=nil);
+    const char* why=cloudTexture?"the mod's own":night?"none (night map)":!layer&&!(volumetric&&everyMap)?"none (no cloud layer)":picture.empty()?"none (no cloud picture)":nullptr;
     if(mapCloudDrawing==bf::CloudDrawing::Original){
         try{mapCloudTexture=upload(picture);}
         catch(const std::exception& e){mapCloudDrawing=bf::CloudDrawing::None;std::cerr<<"[clouds] "<<level<<": "<<picture<<": "<<e.what()<<std::endl;return;}
     }
-    if(mapCloudDrawing==bf::CloudDrawing::Volumetric&&![self loadVolumetricClouds:assets picture:picture level:level]){
-        mapCloudDrawing=bf::CloudDrawing::None;return;
+    if(mapCloudDrawing==bf::CloudDrawing::Volumetric){
+        // Under the map's flight ceiling: the game's airDensityZeroAtHeight, 1,000 m unless its files say otherwise.
+        std::string init;
+        for(const char* file:{"/init.con","/init/terrain.con","/init/skyandsun.con","/init/physics.con"})
+            try{if(assets.contains(prefix+file))init+=assets.text(prefix+file)+"\n";}catch(const std::exception&){}
+        const float ceiling=bf::mapFlightCeiling(init);
+        bf::CloudAmount amount;
+        if(openbf42CleanCloudSky())amount=[self readCleanSky:assets level:level];
+        if(![self loadVolumetricClouds:assets picture:picture level:level ceiling:ceiling amount:amount]){mapCloudDrawing=bf::CloudDrawing::None;cleanSky=false;return;}
+        std::cout<<"[clouds] "<<level<<": ceiling "<<std::lround(ceiling)<<" m, layer "<<std::lround(cloudField.bottom())<<"-"<<std::lround(cloudField.top())
+                 <<" m, "<<(cleanSky?"clean sky":"painted sky")<<(layer?"":", Every map")<<std::endl;
     }
     if(why)std::cout<<"[clouds] "<<level<<": "<<why<<std::endl;
     else std::cout<<"[clouds] "<<level<<": "<<(mapCloudDrawing==bf::CloudDrawing::Volumetric?"volumetric ":"original ")<<picture<<std::endl;
@@ -39,17 +49,55 @@
     [enc setFragmentTexture:mapCloudTexture atIndex:0];[enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
 }
 // The light on the clouds: the sky and fog colours around them, and the map's sun.
-- (simd::float3)cloudAmbient { return (skyZenith*.6f+fog.color*.4f)*.9f+standardMeshLighting.ambient*.3f; }
+- (simd::float3)cloudAmbient { return ((cleanSky?cleanZenith:skyZenith)*.6f+fog.color*.4f)*.9f+standardMeshLighting.ambient*.3f; }
+// Volumetric sky: Clean: reads the painted sky box (its faces decoded here) for the clean sky's
+// colours and how much of it is painted cloud, which sets the cloud amount. A sky it can't read
+// keeps the painted one and the approved amount.
+- (bf::CloudAmount)readCleanSky:(bf::Vfs&)assets level:(const std::string&)level {
+    try{
+        std::vector<bf::SkyTriangle> tris;std::vector<bf::Image> images;
+        const auto world=bf::transform(bf::V3{0,skyAppearance.heightOffset,0},bf::V3{skyAppearance.rotationDegrees,0,0});
+        for(const auto& part:skyAppearance.mesh.parts){
+            images.push_back(bf::decodeDDS(assets.read(part.texture)));const int image=int(images.size())-1;
+            auto at=[&](uint32_t i){const auto p=part.vertices.at(i).position;const simd::float4 w=world*simd::float4{p.x,p.y,p.z,1};return simd::float3{w.x,w.y,w.z};};
+            for(size_t i=0;i+2<part.indices.size();i+=3){
+                const auto ia=part.indices[i],ib=part.indices[i+1],ic=part.indices[i+2];
+                tris.push_back({at(ia),at(ib),at(ic),part.vertices.at(ia).uv,part.vertices.at(ib).uv,part.vertices.at(ic).uv,image});
+            }
+        }
+        simd::float3 sun=standardMeshLighting.sunDirection;sun=simd_length(sun)>1e-4f?simd_normalize(sun):simd::float3{0,1,0};if(sun.y<0)sun=-sun;
+        const auto reading=bf::SkyReading::of(bf::PaintedSky::from(std::move(tris),std::move(images)),sun,fog.color);
+        cleanSkyBands.clear();for(const auto& c:reading.clear)cleanSkyBands.push_back(simd::float4{c.x,c.y,c.z,1});
+        if(cleanSkyBands.size()!=90)return {};
+        cleanZenith=reading.clear[85];cleanSky=true;
+        std::cout<<"[clouds] "<<level<<": clean sky, painted cover "<<std::lround(reading.cover*100)<<"%"<<std::endl;
+        return bf::cloudAmount(reading.cover);
+    }catch(const std::exception& e){std::cerr<<"[clouds] "<<level<<": the sky box can't be read ("<<e.what()<<"), keeping it"<<std::endl;}
+    cleanSky=false;return {};
+}
+- (void)drawCleanSky:(id<MTLRenderCommandEncoder>)enc camera:(const bf::M4&)camera projection:(const bf::M4&)proj {
+    struct {simd::float4 right,up,forward,sun,sunColour,below;simd::float4 bands[90];} frame;
+    static_assert(sizeof(frame)==96*16,"CleanSkyFrame");
+    simd::float3 sun=standardMeshLighting.sunDirection;sun=simd_length(sun)>1e-4f?simd_normalize(sun):simd::float3{0,1,0};if(sun.y<0)sun=-sun;
+    const simd::float3 light=[self cloudSunColour];
+    frame.right=camera.columns[0]/proj.columns[0].x;frame.up=camera.columns[1]/proj.columns[1].y;frame.forward=camera.columns[2];
+    frame.sun={sun.x,sun.y,sun.z,0};frame.sunColour={light.x,light.y,light.z,0};frame.below={fog.color.x,fog.color.y,fog.color.z,1};
+    for(size_t i=0;i<90;++i)frame.bands[i]=cleanSkyBands[i];
+    [enc setRenderPipelineState:cleanSkyPipeline];[enc setDepthStencilState:skyDepthState];
+    [enc setVertexBytes:&frame length:sizeof(frame) atIndex:0];[enc setFragmentBytes:&frame length:sizeof(frame) atIndex:0];
+    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+}
 - (simd::float3)cloudSunColour { return standardMeshLighting.diffuse*1.15f; }
 // Volumetric: the field from the map's picture (hills and noise, made here once), as GPU textures.
-- (BOOL)loadVolumetricClouds:(bf::Vfs&)assets picture:(const std::string&)path level:(const std::string&)level {
+- (BOOL)loadVolumetricClouds:(bf::Vfs&)assets picture:(const std::string&)path level:(const std::string&)level
+                      ceiling:(float)ceiling amount:(const bf::CloudAmount&)amount {
     const auto started=std::chrono::steady_clock::now();
     try{
         const auto image=bf::decodeDDS(assets.read(path));
         if(image.width!=image.height||image.width==0){std::cout<<"[clouds] "<<level<<": none (the cloud picture isn't square)"<<std::endl;return NO;}
         std::vector<float> alpha(size_t(image.width)*image.height);
         for(size_t i=0;i<alpha.size();++i)alpha[i]=image.rgba[i*4+3]/255.f;
-        cloudField=bf::CloudField::make(alpha,int(image.width),mapCloudLayer,bf::VolumetricCloudLook::defaultCeiling,{},bf::VolumetricCloudLook::noiseSize,
+        cloudField=bf::CloudField::make(alpha,int(image.width),mapCloudLayer,ceiling,amount,bf::VolumetricCloudLook::noiseSize,
             [](int count,const std::function<void(int)>& work){
                 dispatch_apply(size_t(count),dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^(size_t z){work(int(z));});
             });
@@ -94,18 +142,19 @@
     simd::float3 sun=standardMeshLighting.sunDirection;sun=simd_length(sun)>1e-4f?simd_normalize(sun):simd::float3{0,1,0};
     if(sun.y<0)sun=-sun; // lit from where the sun is drawn
     const simd::float3 ambient=[self cloudAmbient],sunColour=[self cloudSunColour];
-    simd::float4 frame[13];
+    simd::float4 frame[14];
     frame[0]=camera.columns[0]/proj.columns[0].x;frame[1]=camera.columns[1]/proj.columns[1].y;
     frame[2]=camera.columns[2];frame[2].w=float(size.steps);
     frame[3]={eye.x,eye.y,eye.z,surfaceState.x};
     frame[4]=cloudPrevBasis[0];frame[5]=cloudPrevBasis[1];frame[6]=cloudPrevBasis[2];
     frame[6].w=!cloudHistoryValid?1.f:inside?.5f:.15f; // this frame's share: all of it after a reset, more while inside
-    frame[7]={sun.x,sun.y,sun.z,Look::extinction};
+    frame[7]={sun.x,sun.y,sun.z,cloudField.extinction};
     frame[8]={sunColour.x,sunColour.y,sunColour.z,float(cloudFrame++%4096)};
     frame[9]={ambient.x,ambient.y,ambient.z,0};
-    frame[10]={cloudField.bottom(),cloudField.top(),Look::fadeStart,Look::fadeEnd};
+    frame[10]={cloudField.bottom(),cloudField.top(),cloudField.fadeStart,cloudField.fadeEnd};
     frame[11]={cloudField.tile,cloudField.driftX,cloudField.driftZ,cloudField.clearShare};
-    frame[12]={Look::shapePeriod,Look::detailPeriod,Look::clearPeriod,Look::thickness};
+    frame[12]={cloudField.shapePeriod,cloudField.detailPeriod,cloudField.clearPeriod,cloudField.thickness()};
+    frame[13]={cloudField.fill,cloudField.fillPeriod,0,0};
     cloudPrevBasis[0]=camera.columns[0]*proj.columns[0].x;cloudPrevBasis[1]=camera.columns[1]*proj.columns[1].y;cloudPrevBasis[2]=camera.columns[2];
     const int write=cloudTarget^1; // the other buffer holds last frame's clouds
     auto pass=[MTLRenderPassDescriptor renderPassDescriptor];
