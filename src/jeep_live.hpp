@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
-#include <utility>
 #include "willy_ground_physics.hpp"
 #include "passive_vehicle_physics.hpp"
 #include "vehicle_seat.hpp"
@@ -307,8 +306,6 @@ public:
     size_t vehiclePairContacts() const{return collisions.vehiclePairContacts();}
     size_t vehiclePairChecks() const{return collisions.vehiclePairChecks();}
     size_t vehicleExplosions() const{return explosions;}
-    // Every blast since the last call, oldest first (at most the last 64): read by rumble on iOS.
-    std::vector<ExplosionParameters> takeExplosions(){return std::exchange(recentExplosions,{});}
     size_t blastDamageDeliveries() const{return blastDeliveries;}
     size_t pendingBlastDamage() const{return blastQueue.pending();}
     void configureLifecycle(SoldierSpawnCatalog,int team=2,
@@ -615,7 +612,6 @@ private:
     const DamageMaterials* damageMaterials;
     ExplosionDamageQueue blastQueue;
     size_t explosions=0,blastDeliveries=0;
-    std::vector<ExplosionParameters> recentExplosions;
     VehicleStaticContacts scenery;
     std::vector<std::unique_ptr<PassiveVehiclePhysics>> passive;
     PassiveVehiclePhysics::PropellerFactory propellerFactory;

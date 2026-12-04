@@ -20,7 +20,7 @@ class RumbleMix {
     static float lost(float before,float now){return before>=0&&now>=0&&now<before?before-now:0;}
 public:
     Motors update(const PlayerFeedback& f,double dt){
-        const bool fired=seen_&&f.shots>shots_;
+        const bool fired=seen_&&f.shots>shots_,fresh=!seen_; // a fresh mix starts from now: earlier blasts are old news
         const float soldierLost=lost(soldier_,f.soldierHealth),vehicleLost=lost(vehicle_,f.vehicleHealth);
         shots_=f.shots;seen_=true;soldier_=f.soldierHealth;vehicle_=f.vehicleHealth;
         if(!f.playing){pulses_.clear();return {};} // menus, pause and death: silent, and nothing saved up
@@ -29,7 +29,7 @@ public:
         }
         if(soldierLost>0)add(.3f+soldierLost*1.4f,.2f+soldierLost*.3f);
         if(vehicleLost>0)add(.25f+vehicleLost*1.5f,.25f+vehicleLost*.3f);
-        for(size_t i=0;i<f.explosionDistances.size();++i){
+        for(size_t i=0;!fresh&&i<f.explosionDistances.size();++i){
             const float distance=f.explosionDistances[i],radius=i<f.explosionRadii.size()?f.explosionRadii[i]:0;
             if(distance<60)add((1-distance/60)*std::clamp(.5f+radius/40,.5f,1.f),.3f);
         }

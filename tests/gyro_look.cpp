@@ -44,6 +44,13 @@ static void tiltingUpLooksUp(){ // the top edge tipping away from you: the view 
 }
 static void stillDeviceDoesNotDrift(){const auto r=flat();CHECK(turn(r,r.gravity,.3).x==0);CHECK(turn(r,r.screenRight,.3).y==0);}
 static void noGravityNoTurn(){GyroReading r{};r.screenRight={1,0,0};CHECK(turn(r,{0,0,1},40).x==0);}
+// Review finding 3: held tilted 15 degrees sideways, a pure turn must not look up or down, and
+// tipping about the level right edge still looks up as far as it tipped.
+static void aTiltedDeviceTurningDoesNotLookUp(){
+    GyroReading r=flat();const double tilt=15*degree;r.screenRight={std::cos(tilt),0,std::sin(tilt)};
+    CHECK(near(turn(r,r.gravity,90).y,0));CHECK(near(turn(r,r.gravity,90).x*.234,90,.05));
+    CHECK(near(-turn(r,{1,0,0},20).y*.195,20,.02));
+}
 static void whileAimingOnlyWhenAiming(){
     CHECK(gyroActive(0,false));CHECK(gyroActive(0,true));CHECK(!gyroActive(1,false));CHECK(gyroActive(1,true));
 }
@@ -61,6 +68,7 @@ int main(){
     RUN(tiltingUpLooksUp);
     RUN(stillDeviceDoesNotDrift);
     RUN(noGravityNoTurn);
+    RUN(aTiltedDeviceTurningDoesNotLookUp);
     RUN(whileAimingOnlyWhenAiming);
     RUN(soldierDegreesMatchTheGamesOwnRule);
     std::cout<<"gyro look tests passed"<<std::endl;

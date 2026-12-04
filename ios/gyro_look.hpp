@@ -25,7 +25,15 @@ inline Point gyroLook(const GyroReading& r,double dt,double yawDegreesPerCount,d
     const auto dot=[](const std::array<double,3>& a,const std::array<double,3>& b){return a[0]*b[0]+a[1]*b[1]+a[2]*b[2];};
     const double g=std::sqrt(dot(r.gravity,r.gravity));
     double right=g>.1?dot(r.rate,r.gravity)/g*toDegrees:0; // about "down": a turn to the right
-    double up=dot(r.rate,r.screenRight)*toDegrees;           // the far edge tipping up
+    // Up and down is about the screen's right edge laid level, so a device held tilted sideways
+    // doesn't look up or down while it turns. A right edge pointing almost straight down keeps its own.
+    auto edge=r.screenRight;
+    if(g>.1){
+        const double along=dot(edge,r.gravity)/(g*g);std::array<double,3> level{};
+        for(int i=0;i<3;++i)level[i]=edge[i]-along*r.gravity[i];
+        if(const double length=std::sqrt(dot(level,level));length>.2)for(int i=0;i<3;++i)edge[i]=level[i]/length;
+    }
+    double up=dot(r.rate,edge)*toDegrees;                     // the far edge tipping up
     if(std::fabs(right)<still)right=0;
     if(std::fabs(up)<still)up=0;
     return {right*dt/yawDegreesPerCount*speed,-up*dt/pitchDegreesPerCount*speed*(inverted?-1:1)};
