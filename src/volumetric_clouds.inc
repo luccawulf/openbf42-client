@@ -83,6 +83,11 @@ inline float cloudDensity(float coverage,float shape,float detail,float h){
     float body=cloudSaturate(cloudMin(above/.15f,below/.08f));
     return cloudRemap(body,(1.f-detail)*.4f,1.f);
 }
+// How far a ray is marched. From inside the slab a level ray would reach the horizon in steps wider
+// than a cloud, so it stays near; and where step u (0 to 1) falls along it there, closest together
+// by the eye, so the clouds around a plane flying through them are sampled finely.
+inline float cloudMarchReach(bool eyeInSlab,float fadeEnd){return eyeInSlab?cloudMin(fadeEnd,8000.f):fadeEnd;}
+inline float cloudMarchAt(float u,float enter,float leave){return enter+(leave-enter)*u*u;}
 // Clear stretches of sky: where the large-scale noise is below the share, the hills are cleared,
 // with a soft edge, so about that share of the sky has no cloud.
 inline float cloudClearMask(float noise,float share){return cloudSmooth(cloudSaturate((noise-(share-.12f))/.24f));}

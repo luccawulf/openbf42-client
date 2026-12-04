@@ -32,6 +32,12 @@ static void fogInsideACloud(){const bf::CloudFogValues map{75,450,.7f,.7f,.8f};c
     f=bf::fogInsideCloud(map,1,white);CHECK(f.start==0&&f.end<=60&&near(f.r,.9f));
     f=bf::fogInsideCloud({0,40,0,0,0},1,white);CHECK(f.end<=40);
     const float half=bf::fogInsideCloud(map,.5f,white).end;CHECK(half<450&&half>60);}
+static void aLargePictureIsShrunkFirst(){ // an HD cloud picture: the hills are made at 256, where the look was tuned
+    std::vector<float> a(512*512,0.f);for(int y=200;y<280;++y)for(int x=200;x<280;++x)a[y*512+x]=1;
+    const auto big=bf::CloudField::make(a,512,wakeLayer(),16);
+    CHECK(big.pictureSize==256);CHECK(big.hills.size()==256*256);
+    for(int i=0;i<256;++i)CHECK(near(big.hills[size_t(120)*256+i],field.hills[size_t(120)*256+i],.02f)); // the same patch at 256 gives the same hills
+}
 int main(){
 #define RUN(test) current=#test;test()
     RUN(theChosenNumbers);
@@ -41,5 +47,6 @@ int main(){
     RUN(theCloudsDrift);
     RUN(theBufferFollowsTheScreen);
     RUN(fogInsideACloud);
+    RUN(aLargePictureIsShrunkFirst);
     std::cout<<"cloud field tests passed"<<std::endl;
 }

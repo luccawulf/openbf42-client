@@ -1130,7 +1130,10 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     // takes turns writing (one is the history), and last frame's view for reprojection.
     bf::CloudField cloudField;id<MTLTexture> cloudHillsTexture,cloudNoiseTexture,cloudTargets[2];
     id<MTLRenderPipelineState> cloudMarchPipeline,cloudCompositePipeline;
-    int cloudTarget;bool cloudHistoryValid;uint32_t cloudFrame;simd::float4 cloudPrevBasis[3];float cloudInside;
+    int cloudTarget;bool cloudHistoryValid;uint32_t cloudFrame;simd::float4 cloudPrevBasis[3];float cloudInside;double cloudFogClock;
+    // The queue of the command buffer this renderer is drawn into, when that isn't its own (as the
+    // briefing screen's backdrop): the cloud pass must run on it, before that buffer.
+    id<MTLCommandQueue> cloudQueue;
 #endif
     struct SunQuery {id<MTLBuffer> buffer;id<MTLCommandBuffer> command;bf::V3 eye;uint64_t sequence;bool issued;bf::V3 forward;bool goggles;};
     std::array<SunQuery,3> sunQueries;
@@ -1536,6 +1539,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         march.colorAttachments[0].pixelFormat=MTLPixelFormatRGBA16Float;
         cloudMarchPipeline=[device newRenderPipelineStateWithDescriptor:march error:&error];
         if(!cloudCompositePipeline||!cloudMarchPipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
+        descriptor.vertexFunction=[lib newFunctionWithName:@"cloudVertex"]; // as the night sky below expects
     }
 #endif
     if(night){
@@ -4649,10 +4653,18 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     }
 }
 - (void)encode:(id<MTLRenderCommandEncoder>)enc width:(float)width height:(float)height {
+#if TARGET_OS_IPHONE
+    cloudQueue=nil; // this renderer draws the frame: its own queue (a backdrop's handed-over one is gone)
+#endif
     if(frontFrame){
         // continueStartSkirmish clears Setup::isMainMenu after activating
         // the info panel. RenderSetup draws the loaded world before BfMenu.
-        if(frontBackdrop)[frontBackdrop encodeWorld:enc width:width height:height hud:NO];
+        if(frontBackdrop){
+#if TARGET_OS_IPHONE
+            frontBackdrop->cloudQueue=queue; // the frame's command buffer comes from this renderer's queue
+#endif
+            [frontBackdrop encodeWorld:enc width:width height:height hud:NO];
+        }
         [self uploadFrontMovie];[self encodeMenu:enc width:width height:height forward:bf::V3{0,0,1}];return;
     }
     if([self showingRemoteResults]){
@@ -4897,7 +4909,8 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
 #if TARGET_OS_IPHONE
     if(mapCloudDrawing==bf::CloudDrawing::Volumetric&&gameplay&&immersion<=0){ // flying into a cloud fills the view with it
         const float target=std::clamp(cloudField.densityAt(cameraWorldPosition.x,cameraWorldPosition.y,cameraWorldPosition.z,surfaceState.x)*2,0.f,1.f);
-        cloudInside+=(target-cloudInside)*(1-std::exp(-cameraFrameSeconds/.2f));
+        const double now=CACurrentMediaTime();const float seconds=cloudFogClock>0?float(std::min(now-cloudFogClock,.25)):0;cloudFogClock=now; // online too
+        cloudInside+=(target-cloudInside)*(1-std::exp(-seconds/.2f));
         if(cloudInside>.002f){
             const simd::float3 lit=[self cloudAmbient]+[self cloudSunColour]*.45f;
             const float cloud[3]={bf::clouds::cloudShoulder(lit.x),bf::clouds::cloudShoulder(lit.y),bf::clouds::cloudShoulder(lit.z)};
@@ -4905,7 +4918,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
             const auto f=bf::fogInsideCloud({mapFog?fogRange.x:1e5f,mapFog?fogRange.y:2e5f,fogColor.x,fogColor.y,fogColor.z},cloudInside,cloud);
             fogRange={f.start,f.end,1,fogRange.w};fogColor.xyz=simd::float3{f.r,f.g,f.b};
         }
-    }else cloudInside=0;
+    }else{cloudInside=0;cloudFogClock=0;}
 #endif
     [enc setFragmentBytes:&fogRange length:sizeof(fogRange) atIndex:3];[enc setFragmentBytes:&fogColor length:sizeof(fogColor) atIndex:4];
     [enc setVertexBytes:&view length:sizeof(view) atIndex:6];
@@ -4944,6 +4957,13 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
     if(mapCloudDrawing==bf::CloudDrawing::Volumetric&&gameplay&&immersion<1){ // instead of it: everything drawn later hides them
         auto camera=bf::originalRigidInverse(view);camera.columns[3].xyz=cameraWorldPosition;
         [self drawVolumetricClouds:enc camera:camera projection:projection width:width height:height];
+        if(cloudInside>.002f){ // inside a cloud the whole sky is cloud, past the reach of the march too
+            const float4 color={fogColor.x,fogColor.y,fogColor.z,cloudInside};
+            const HudVertex cloudFill[]={{{-1,-1,0,1},color},{{3,-1,0,1},color},{{-1,3,0,1},color}};
+            [enc setRenderPipelineState:crosshairPipeline];[enc setDepthStencilState:skyDepthState];
+            [enc setVertexBytes:cloudFill length:sizeof(cloudFill) atIndex:0];
+            [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        }
         [enc setRenderPipelineState:pipeline];[enc setDepthStencilState:depthState];
     }
 #endif

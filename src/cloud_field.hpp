@@ -43,6 +43,18 @@ inline void fillCloudNoiseSlice(std::vector<float>& noise,int n,int z){
     for(int y=0;y<n;++y)for(int x=0;x<n;++x)
         noise[(size_t(z)*n+y)*n+x]=clouds::cloudBillow(clouds::cloudVec3((x+.5f)/n*cells,(y+.5f)/n*cells,(z+.5f)/n*cells),cells);
 }
+// A picture larger than 256 pixels (an HD set's) is averaged down to 256 first: the 13-pixel blur
+// leaves no finer detail, the look was tuned at 256, and the blur's cost stays the same.
+inline std::vector<float> cloudPictureAt256(const std::vector<float>& alpha,int size){
+    if(size<=256)return alpha;
+    std::vector<float> out(256*256,0.f);
+    for(int y=0;y<256;++y)for(int x=0;x<256;++x){
+        const int x0=x*size/256,x1=std::max(x0+1,(x+1)*size/256),y0=y*size/256,y1=std::max(y0+1,(y+1)*size/256);
+        float sum=0;for(int j=y0;j<y1;++j)for(int i=x0;i<x1;++i)sum+=alpha[size_t(j)*size+i];
+        out[size_t(y)*256+x]=sum/float((x1-x0)*(y1-y0));
+    }
+    return out;
+}
 struct CloudField {
     int pictureSize=0,noiseSize=0;
     std::vector<float> hills,noise; // pictureSize^2 and noiseSize^3, both tiling
@@ -57,8 +69,8 @@ struct CloudField {
         f.height=layer.height;f.tile=Look::tileScale*12*layer.height/std::max(layer.tiling,1.f);
         f.driftX=layer.speed[0]*Look::driftPerSpeed;f.driftZ=layer.speed[1]*Look::driftPerSpeed;
         if(pictureSize<=0||alpha.size()!=size_t(pictureSize)*size_t(pictureSize)||noiseSize<=0)return f;
-        const float scale=pictureSize/256.f;
-        f.pictureSize=pictureSize;f.hills=cloudHills(alpha,pictureSize,Look::blur*scale,int(Look::grow*scale+.5f));
+        const int size=std::min(pictureSize,256);const float scale=size/256.f;
+        f.pictureSize=size;f.hills=cloudHills(cloudPictureAt256(alpha,pictureSize),size,Look::blur*scale,int(Look::grow*scale+.5f));
         f.noiseSize=noiseSize;f.noise.assign(size_t(noiseSize)*noiseSize*noiseSize,0.f);
         const std::function<void(int)> slice=[&](int z){fillCloudNoiseSlice(f.noise,noiseSize,z);};
         if(forEach)forEach(noiseSize,slice);else for(int z=0;z<noiseSize;++z)slice(z);

@@ -31,15 +31,20 @@ fragment float4 cloudMarchFragment(CloudScreenOut in [[stage_in]],constant Cloud
                                    texture2d<float> hills [[texture(0)]],texture3d<float> noise [[texture(1)]],
                                    texture2d<float> history [[texture(2)]]) {
     const float3 ray=normalize(in.ray),eye=f.eye.xyz;
-    const float2 span=cloudSlabSpan(eye.y,ray.y,f.slab.x,f.slab.y,f.slab.w);
+    const bool inside=eye.y>f.slab.x&&eye.y<f.slab.y;const float reach=cloudMarchReach(inside,f.slab.w);
+    const float2 span=cloudSlabSpan(eye.y,ray.y,f.slab.x,f.slab.y,reach);
     float3 light=float3(0);float transmittance=1;
     if(span.y>span.x){
-        const int steps=max(int(f.forward.w),1);const float dt=(span.y-span.x)/float(steps);
+        const int steps=max(int(f.forward.w),1);const float spanLength=span.y-span.x;
         const float jitter=cloudHash(in.position.x,in.position.y,f.sunColour.w,4096.0);
         const float phase=cloudPhase(dot(ray,f.sun.xyz)),ext=f.sun.w,lightStep=f.noise.w/10.0;
         for(int i=0;i<steps&&transmittance>.02;++i){
-            const float3 p=eye+ray*(span.x+(float(i)+jitter)*dt);
-            const float d=cloudFieldDensity(p,f,hills,noise,-1.0);if(d<=0)continue;
+            const float u=(float(i)+jitter)/float(steps); // inside: closer steps by the eye, and the far ones fade
+            const float t=inside?cloudMarchAt(u,span.x,span.y):span.x+u*spanLength;
+            const float dt=inside?max(spanLength*2*u/float(steps),1.0):spanLength/float(steps);
+            const float3 p=eye+ray*t;
+            float d=cloudFieldDensity(p,f,hills,noise,-1.0);if(d<=0)continue;
+            if(inside)d*=cloudHorizonFade(t,reach*.5,reach);
             float depth=0,along=0; // four growing steps towards the sun, reaching the slab's height
             for(int j=1;j<=4;++j){
                 const float seg=lightStep*float(j);const float3 q=p+f.sun.xyz*(along+seg*.5);along+=seg;
