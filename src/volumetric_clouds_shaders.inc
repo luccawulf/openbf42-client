@@ -25,7 +25,7 @@ float cloudFieldDensity(float3 p,constant CloudMarchFrame& f,texture2d<float> hi
     const float clear=noise.sample(cloudRepeat,float3(q.x/f.noise.z,.37,q.z/f.noise.z)).r;
     const float shape=noise.sample(cloudRepeat,q/f.noise.x).r;
     if(detail<0)detail=noise.sample(cloudRepeat,q/f.noise.y+float3(.31,.17,.53)).r;
-    return cloudPointDensity(hill,clear,f.coverage.w,shape,detail,h);
+    return cloudPointDensity(hill,0,0,clear,f.coverage.w,shape,detail,h);
 }
 fragment float4 cloudMarchFragment(CloudScreenOut in [[stage_in]],constant CloudMarchFrame& f [[buffer(0)]],
                                    texture2d<float> hills [[texture(0)]],texture3d<float> noise [[texture(1)]],

@@ -36,7 +36,20 @@ struct VolumetricCloudLook {
     static constexpr float driftPerSpeed=400;    // metres a second per unit of the map's cloud speed
     static constexpr float noiseCells=8;
     static constexpr int noiseSize=64;
+    // Under the flight ceiling (0.11.1): the layer from 40% to 70% of it, and every size above scaled
+    // by its thickness over 1,375 m, so the clouds look as approved from the ground. The picture's
+    // tile is worked out from the 3,500 m the look was chosen at, not the height the map names.
+    static constexpr float ceilingBase=.4f,ceilingTop=.7f,defaultCeiling=1000,referenceHeight=3500;
+    static constexpr float fillPeriod=9000; // the patches that fill in a cloudier sky (Clean sky, matched clouds)
 };
+// How much cloud, from how much of a map's painted sky is cloud. Wake's 45% is the look the user
+// chose: more cover clears less sky, grows the patches and, past Wake's, fills in between; less
+// clears more.
+struct CloudAmount {float clearShare=.3f,grow=10,fill=0;};
+inline CloudAmount cloudAmount(float cover){
+    constexpr float wake=.45f;
+    return {std::clamp(.3f+(wake-cover),0.f,.85f),std::clamp(10*(.5f+.5f*cover/wake),4.f,30.f),std::clamp((cover-wake)/.3f,0.f,1.f)};
+}
 // One z slice of the noise texture: cloudBillow at the texel centres of an n-wide tiling cube.
 inline void fillCloudNoiseSlice(std::vector<float>& noise,int n,int z){
     const float cells=VolumetricCloudLook::noiseCells;
@@ -58,19 +71,30 @@ inline std::vector<float> cloudPictureAt256(const std::vector<float>& alpha,int 
 struct CloudField {
     int pictureSize=0,noiseSize=0;
     std::vector<float> hills,noise; // pictureSize^2 and noiseSize^3, both tiling
-    float height=0,tile=1,driftX=0,driftZ=0,clearShare=VolumetricCloudLook::clearShare;
-    float bottom() const{return height-VolumetricCloudLook::below;}
-    float top() const{return bottom()+VolumetricCloudLook::thickness;}
+    float bottomHeight=0,topHeight=1,scale=1,tile=1,driftX=0,driftZ=0;
+    float shapePeriod=1,detailPeriod=1,clearPeriod=1,fillPeriod=1,extinction=0,fadeStart=0,fadeEnd=0;
+    float clearShare=VolumetricCloudLook::clearShare,fill=0;
+    float bottom() const{return bottomHeight;}
+    float top() const{return topHeight;}
+    float thickness() const{return topHeight-bottomHeight;}
     // A square picture's alpha becomes the hills; anything else leaves the field empty (no clouds).
-    // forEach(count, work) may run the noise slices in parallel; empty runs them in turn.
-    static CloudField make(const std::vector<float>& alpha,int pictureSize,const MapCloudLayer& layer,
+    // ceiling: the map's flight ceiling (nonsense means the game's 1,000 m). forEach(count, work) may
+    // run the noise slices in parallel; empty runs them in turn.
+    static CloudField make(const std::vector<float>& alpha,int pictureSize,const MapCloudLayer& layer,float ceiling,const CloudAmount& amount={},
                            int noiseSize=VolumetricCloudLook::noiseSize,const std::function<void(int,const std::function<void(int)>&)>& forEach={}){
         using Look=VolumetricCloudLook;CloudField f;
-        f.height=layer.height;f.tile=Look::tileScale*12*layer.height/std::max(layer.tiling,1.f);
-        f.driftX=layer.speed[0]*Look::driftPerSpeed;f.driftZ=layer.speed[1]*Look::driftPerSpeed;
+        if(!(ceiling>50))ceiling=Look::defaultCeiling;
+        f.bottomHeight=Look::ceilingBase*ceiling;f.topHeight=Look::ceilingTop*ceiling;
+        const float k=f.thickness()/Look::thickness;f.scale=k;
+        f.tile=Look::tileScale*12*Look::referenceHeight/std::max(layer.tiling,1.f)*k;
+        f.driftX=layer.speed[0]*Look::driftPerSpeed*k;f.driftZ=layer.speed[1]*Look::driftPerSpeed*k;
+        f.shapePeriod=Look::shapePeriod*k;f.detailPeriod=Look::detailPeriod*k;f.clearPeriod=Look::clearPeriod*k;f.fillPeriod=Look::fillPeriod*k;
+        f.extinction=Look::extinction/k;f.fadeStart=Look::fadeStart*k;f.fadeEnd=Look::fadeEnd*k;
+        f.clearShare=amount.clearShare;f.fill=amount.fill;
         if(pictureSize<=0||alpha.size()!=size_t(pictureSize)*size_t(pictureSize)||noiseSize<=0)return f;
-        const int size=std::min(pictureSize,256);const float scale=size/256.f;
-        f.pictureSize=size;f.hills=cloudHills(cloudPictureAt256(alpha,pictureSize),size,Look::blur*scale,int(Look::grow*scale+.5f));
+        const int size=std::min(pictureSize,256);const float pixels=size/256.f;
+        f.pictureSize=size; // grown by the amount, blurred by 8 + half of it (13 at the approved 10)
+        f.hills=cloudHills(cloudPictureAt256(alpha,pictureSize),size,(8+amount.grow*.5f)*pixels,int(amount.grow*pixels+.5f));
         f.noiseSize=noiseSize;f.noise.assign(size_t(noiseSize)*noiseSize*noiseSize,0.f);
         const std::function<void(int)> slice=[&](int z){fillCloudNoiseSlice(f.noise,noiseSize,z);};
         if(forEach)forEach(noiseSize,slice);else for(int z=0;z<noiseSize;++z)slice(z);
@@ -93,15 +117,15 @@ struct CloudField {
     }
     // The density at a world point (metres) at a game time: the whole field drifts with the map's wind.
     float densityAt(float x,float y,float z,float time) const{
-        using Look=VolumetricCloudLook;
         if(hills.empty()||noise.empty())return 0;
-        const float h=(y-bottom())/Look::thickness;if(h<=0||h>=1)return 0;
+        const float h=(y-bottom())/thickness();if(h<=0||h>=1)return 0;
         const float px=x-driftX*time,pz=z-driftZ*time;
-        const float hill=hillAt(px/tile,pz/tile);if(hill<=0)return 0;
-        const float clear=noiseAt(px/Look::clearPeriod,.37f,pz/Look::clearPeriod);
-        const float shape=noiseAt(px/Look::shapePeriod,y/Look::shapePeriod,pz/Look::shapePeriod);
-        const float detail=noiseAt(px/Look::detailPeriod+.31f,y/Look::detailPeriod+.17f,pz/Look::detailPeriod+.53f);
-        return clouds::cloudPointDensity(hill,clear,clearShare,shape,detail,h);
+        const float hill=hillAt(px/tile,pz/tile),fillNoise=fill>0?noiseAt(px/fillPeriod,.61f,pz/fillPeriod):0;
+        if(hill<=0&&clouds::cloudFill(fillNoise,fill)<=0)return 0;
+        const float clear=noiseAt(px/clearPeriod,.37f,pz/clearPeriod);
+        const float shape=noiseAt(px/shapePeriod,y/shapePeriod,pz/shapePeriod);
+        const float detail=noiseAt(px/detailPeriod+.31f,y/detailPeriod+.17f,pz/detailPeriod+.53f);
+        return clouds::cloudPointDensity(hill,fillNoise,fill,clear,clearShare,shape,detail,h);
     }
 };
 // The reduced-size buffer the clouds are drawn into, and the steps along each ray.

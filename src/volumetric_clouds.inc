@@ -86,15 +86,19 @@ inline float cloudDensity(float coverage,float shape,float detail,float h){
 // How far a ray is marched. From inside the slab a level ray would reach the horizon in steps wider
 // than a cloud, so it stays near; and where step u (0 to 1) falls along it there, closest together
 // by the eye, so the clouds around a plane flying through them are sampled finely.
-inline float cloudMarchReach(bool eyeInSlab,float fadeEnd){return eyeInSlab?cloudMin(fadeEnd,8000.f):fadeEnd;}
+inline float cloudMarchReach(bool eyeInSlab,float fadeEnd){return eyeInSlab?fadeEnd*.13333f:fadeEnd;}
 inline float cloudMarchAt(float u,float enter,float leave){return enter+(leave-enter)*u*u;}
 // Clear stretches of sky: where the large-scale noise is below the share, the hills are cleared,
 // with a soft edge, so about that share of the sky has no cloud.
 inline float cloudClearMask(float noise,float share){return cloudSmooth(cloudSaturate((noise-(share-.12f))/.24f));}
-// The density at a point from what was sampled there: the hill under it, the large-scale noise for
-// the clear stretches, and the shape and detail noise. The app's CPU and GPU both end here.
-inline float cloudPointDensity(float hill,float clearNoise,float share,float shape,float detail,float h){
-    return cloudDensity(hill*cloudClearMask(clearNoise,share),shape,detail,h);
+// A cloudier sky than the picture's (Clean sky, matched clouds): a field of cloud-sized patches where
+// the fill noise is high, as strong as `fill`.
+inline float cloudFill(float fillNoise,float fill){return fill*cloudSmooth(cloudSaturate((fillNoise-.55f)/.2f));}
+// The density at a point from what was sampled there: the hill under it, the fill noise, the
+// large-scale noise for the clear stretches, and the shape and detail noise. The app's CPU and GPU
+// both end here.
+inline float cloudPointDensity(float hill,float fillNoise,float fill,float clearNoise,float share,float shape,float detail,float h){
+    return cloudDensity(cloudMax(hill,cloudFill(fillNoise,fill))*cloudClearMask(clearNoise,share),shape,detail,h);
 }
 // Henyey–Greenstein phase: how much light leaves towards the viewer, cosAngle being the cosine
 // between the view ray and the light.
