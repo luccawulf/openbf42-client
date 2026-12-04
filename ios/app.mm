@@ -823,10 +823,12 @@ static GCController* gyroController(){
     return nil;
 }
 - (void)stopDeviceMotion { if(deviceMotion.deviceMotionActive)[deviceMotion stopDeviceMotionUpdates]; }
+// Polling stops behind dialogs: the motors and the device's gyro stop with it.
+- (void)quietDevices { rumbleMix=bf::ios::RumbleMix{};[rumble stop];[self stopDeviceMotion]; }
 - (void)pollGyro:(double)dt {
     const NSInteger source=savedChoice(@"iosGyro",0,3);
     Renderer* world=gameView.renderer;
-    if(source!=2)[self stopDeviceMotion];
+    if(source!=2||!world||[gameView wantsPointer]||[gameView wantsText])[self stopDeviceMotion]; // only while playing
     if(source==0||!world||[gameView wantsPointer]||[gameView wantsText]||dt<=0)return;
     GCExtendedGamepad* pad=GCController.current.extendedGamepad;
     if(!pad)for(GCController* controller in GCController.controllers)if((pad=controller.extendedGamepad))break;
@@ -881,7 +883,7 @@ static GCController* gyroController(){
     return modal;
 }
 - (void)pollDevices {
-    if(!link||[self updateModal])return;
+    if(!link||[self updateModal]){[self quietDevices];return;} // a dialog or a stopped game: nothing keeps rumbling
     const CFTimeInterval now=CACurrentMediaTime();const double dt=std::min(.1,now-lastPoll);lastPoll=now;
     __weak GameViewController* weakSelf=self;
     pending.push_back([weakSelf,dt]{[weakSelf finishTaps];[weakSelf repeatHeldKey];[weakSelf pollMouse];[weakSelf pollController:dt];[weakSelf pollRumble:dt];[weakSelf pollGyro:dt];[weakSelf updateScreenKeyboard];});
@@ -916,7 +918,7 @@ static GCController* gyroController(){
     }
 }
 - (void)stopWith:(NSString*)message {
-    [link invalidate];link=nil;stats.text=[@" Stopped: " stringByAppendingString:message];
+    [self quietDevices];[link invalidate];link=nil;stats.text=[@" Stopped: " stringByAppendingString:message];
     [self setNeedsUpdateOfPrefersPointerLocked];std::cerr<<"Stopped: "<<message.UTF8String<<std::endl;
     NSAlert* alert=[NSAlert new];alert.messageText=@"The game stopped";
     alert.informativeText=[message stringByAppendingString:@"\n\nClose the app and open it again."];[alert runModal];

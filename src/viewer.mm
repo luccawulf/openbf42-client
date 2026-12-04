@@ -864,6 +864,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     // Every part of the player's vehicle (turrets, guns, camera mounts) relative to its body, smoothed
     // like the body; outside views smooth their swing around it. docs/superpowers/specs/2026-12-04-ios-rumble-gyro-design.md
     std::vector<bf::ViewSmoother> partViews;std::vector<bf::ViewPose> shownParts;int64_t partModel;bool partsSmoothed;
+    std::vector<std::pair<float3,float>> feedbackBlasts; // where and how big, since rumble last asked (iOS)
     bf::ViewSmoother outsideView;bf::ViewPose shownOutside;
     bool gamePaused; // P in a local round, as in the original (c_GITogglePause)
     std::chrono::steady_clock::time_point pauseStarted;
@@ -2860,6 +2861,9 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
             switch(event.kind){
             case Kind::Blast:
                 if(night)night->flash(event.world.columns[3].xyz,std::clamp(event.blastRadius*2.f,12.f,88.f),surfaceState.x,true);
+#if TARGET_OS_IPHONE
+                if(r->feedbackBlasts.size()<64)r->feedbackBlasts.push_back({event.world.columns[3].xyz,event.blastRadius}); // the player's and the bots' blasts, for rumble
+#endif
                 break;
             case Kind::Muzzle: {
                 if(night&&!event.effect.empty())night->flash(event.world.columns[3].xyz,15.f,surfaceState.x,false);
@@ -4632,9 +4636,10 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         out.vehicleHealth=std::clamp(armor->hitpoints/armor->maxHitpoints,0.f,1.f);
     out.shots=physicsPreview->cameraShakeCount();out.shotKick=physicsPreview->cameraShakeKick();
     const float3 listener=jeepWorld->playerCamera(*physicsPreview).columns[3].xyz;
-    for(const auto& blast:jeepWorld->takeExplosions()){
-        out.explosionDistances.push_back(simd_distance(blast.position,listener));out.explosionRadii.push_back(blast.radius);
+    for(const auto& [position,radius]:feedbackBlasts){
+        out.explosionDistances.push_back(simd_distance(position,listener));out.explosionRadii.push_back(radius);
     }
+    feedbackBlasts.clear();
     if(jeepWorld->inLandOrWaterVehicle())if(auto model=jeepWorld->drivenModel())
         out.engine=std::clamp(simd_length(jeepWorld->dynamics(*model).body.linear.velocity)/25.f,0.f,1.f);
     return out;

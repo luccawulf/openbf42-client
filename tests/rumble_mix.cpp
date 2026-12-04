@@ -66,6 +66,12 @@ static void aFreshMixNeverRumblesForWhatCameBefore(){ // the app starts a fresh 
     RumbleMix mix;auto f=playing();f.shots=40;f.shotKick=5;f.soldierHealth=.3f;
     const auto m=mix.update(f,frame);CHECK(m.grips==0);CHECK(m.trigger==0);
 }
+// Review finding 6: blasts collected while no mix was running (a menu over the game) are old news.
+static void aFreshMixIgnoresOldBlasts(){
+    RumbleMix mix;auto f=playing();f.explosionDistances={3,5};f.explosionRadii={10,10};
+    CHECK(mix.update(f,frame).grips==0);
+    f.explosionDistances={3};f.explosionRadii={10};CHECK(mix.update(f,frame).grips>0); // a new one does rumble
+}
 static void motorsNeverExceedOne(){
     RumbleMix mix;auto f=playing();f.vehicleHealth=1;mix.update(f,frame);
     f.engine=1;f.soldierHealth=.1f;f.vehicleHealth=0;f.explosionDistances={1,2};f.explosionRadii={30,30};++f.shots;f.shotKick=40;
@@ -82,6 +88,7 @@ int main(){
     RUN(engineRumbleFollowsSpeedAndStaysLight);
     RUN(menusAndDeathSilenceEverything);
     RUN(aFreshMixNeverRumblesForWhatCameBefore);
+    RUN(aFreshMixIgnoresOldBlasts);
     RUN(motorsNeverExceedOne);
     std::cout<<"rumble mix tests passed"<<std::endl;
 }
