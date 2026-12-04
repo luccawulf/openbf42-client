@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include <cmath>
+#include <algorithm>
 #include "vfs.hpp"
 #include <simd/simd.h>
 #include <functional>
@@ -15,6 +17,12 @@ struct CameraShakeStage {
     CameraShakeAxis pitch,yaw,roll,upDown,leftRight,inOut;
     static CameraShakeStage fromProperties(const std::map<std::string,std::vector<float>>&);
 };
+// How hard a shake kicks: its largest turn, in degrees. Moving the view doesn't count.
+// Rumble follows it, so each weapon rumbles as hard as the game's files make it shake.
+inline float shakeKick(const CameraShakeStage& stage){
+    if(!stage.enabled)return 0;
+    return std::max({std::fabs(stage.pitch.amplitude),std::fabs(stage.yaw.amplitude),std::fabs(stage.roll.amplitude)});
+}
 // The separate firearm catalog remains limited to isolated timed stage zero.
 // Skeletal ASM instances consume their retained complete two-stage records.
 struct CameraShakeDefinition:CameraShakeStage {std::string name;};

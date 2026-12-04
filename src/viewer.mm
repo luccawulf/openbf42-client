@@ -18,6 +18,7 @@ static bf::SystemExactTime clientSystemClock(bf::nativeAiPerformanceCounter());
 #include "frame_buffers.hpp"
 #include "view_smoothing.hpp"
 #include "texture_budget.hpp"
+#include "player_feedback.hpp"
 #include "dds.hpp"
 #include "object_lightmaps.hpp"
 #include "sun_shadow.hpp"
@@ -1234,6 +1235,9 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
 - (void)stepVehicleParts:(const bf::ViewPose&)root;
 #endif
 - (bf::M4)partWorld:(size_t)model node:(size_t)node;
+#if TARGET_OS_IPHONE
+- (bf::PlayerFeedback)playerFeedback;
+#endif
 - (SoldierPartDraw)soldierBuffers:(const bf::Mesh&)mesh name:(const std::string&)name;
 - (void)updateSoldierBuffers:(SoldierPartDraw&)draw mesh:(const bf::Mesh&)mesh;
 - (void)updateSoldierBuffers:(SoldierPartDraw&)draw mesh:(const bf::Mesh&)mesh textureOffsetU:(float)offset;
@@ -4616,6 +4620,24 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
     float3 scale;
     for(size_t node=0;node<count;++node)
         partViews[node].step(shownParts[node],bf::poseRelativeTo(unscaledPose(jeepWorld->modelWorld(model,node),scale),root));
+}
+// What the player feels this frame, for rumble. Call once a frame: it collects the blasts since the last call.
+- (bf::PlayerFeedback)playerFeedback {
+    bf::PlayerFeedback out;
+    if(!jeepWorld||!physicsPreview)return out;
+    out.playing=jeepWorld->playerState().alive&&!physicsPreview->dead()&&!spawnMenu.visible&&!gamePaused;
+    if(auto* armor=physicsPreview->obstacleArmor();armor&&armor->maxHitpoints>0)
+        out.soldierHealth=std::clamp(armor->hitpoints/armor->maxHitpoints,0.f,1.f);
+    if(auto model=jeepWorld->drivenModel())if(auto* armor=jeepWorld->dynamics(*model).armorFor(0);armor&&armor->maxHitpoints>0)
+        out.vehicleHealth=std::clamp(armor->hitpoints/armor->maxHitpoints,0.f,1.f);
+    out.shots=physicsPreview->cameraShakeCount();out.shotKick=physicsPreview->cameraShakeKick();
+    const float3 listener=jeepWorld->playerCamera(*physicsPreview).columns[3].xyz;
+    for(const auto& blast:jeepWorld->takeExplosions()){
+        out.explosionDistances.push_back(simd_distance(blast.position,listener));out.explosionRadii.push_back(blast.radius);
+    }
+    if(jeepWorld->inLandOrWaterVehicle())if(auto model=jeepWorld->drivenModel())
+        out.engine=std::clamp(simd_length(jeepWorld->dynamics(*model).body.linear.velocity)/25.f,0.f,1.f);
+    return out;
 }
 // Where a part of a vehicle is drawn: blended between steps for the player's own vehicle.
 - (bf::M4)partWorld:(size_t)model node:(size_t)node {

@@ -157,6 +157,10 @@ public:
     // first-person instances advance here; visible first-person advances above.
     void finishAnimationFrame();
     void triggerCameraShake(const CameraShakeDefinition&);
+    // Every shake this soldier was given (one per shot of its weapon or its vehicle gun), and how
+    // hard the latest one kicks: read by rumble on iOS.
+    size_t cameraShakeCount() const;
+    float cameraShakeKick() const;
     void advanceCameraShake(float renderSeconds);
     M4 cameraShakeTransform() const;
     const CameraShakeInstance& cameraShakeState() const;

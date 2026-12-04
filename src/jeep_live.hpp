@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include <utility>
 #include "willy_ground_physics.hpp"
 #include "passive_vehicle_physics.hpp"
 #include "vehicle_seat.hpp"
@@ -230,6 +231,7 @@ public:
     // Standing on something that moves, such as a ship's deck.
     bool onMovingVehicle(const SoldierPreview&) const;
     bool driving() const{return driver.has_value()||pilot.has_value()||mounted.has_value();}
+    bool inLandOrWaterVehicle() const{return driver.has_value();} // not a plane, not a mounted gun
     // Called once on the local authority's copy of pilot input before equipment consumes it.
     // Low mask bits correspond to yaw, pitch, roll and throttle in original PlayerInput order.
     std::function<void(const VehicleDynamics&,VehicleTurretInput&,uint8_t,float)> aircraftControlExtension;
@@ -305,6 +307,8 @@ public:
     size_t vehiclePairContacts() const{return collisions.vehiclePairContacts();}
     size_t vehiclePairChecks() const{return collisions.vehiclePairChecks();}
     size_t vehicleExplosions() const{return explosions;}
+    // Every blast since the last call, oldest first (at most the last 64): read by rumble on iOS.
+    std::vector<ExplosionParameters> takeExplosions(){return std::exchange(recentExplosions,{});}
     size_t blastDamageDeliveries() const{return blastDeliveries;}
     size_t pendingBlastDamage() const{return blastQueue.pending();}
     void configureLifecycle(SoldierSpawnCatalog,int team=2,
@@ -611,6 +615,7 @@ private:
     const DamageMaterials* damageMaterials;
     ExplosionDamageQueue blastQueue;
     size_t explosions=0,blastDeliveries=0;
+    std::vector<ExplosionParameters> recentExplosions;
     VehicleStaticContacts scenery;
     std::vector<std::unique_ptr<PassiveVehiclePhysics>> passive;
     PassiveVehiclePhysics::PropellerFactory propellerFactory;

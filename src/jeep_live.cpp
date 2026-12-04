@@ -332,6 +332,8 @@ void JeepLiveWorld::explode(VehicleDynamics& source,size_t index) {
         {armor.lastHitPlayer,false,armor.lastHitCanTeamKill,{}});
 }
 void JeepLiveWorld::blast(const ExplosionParameters& explosion,uint32_t material,const ArmorState* excludedArmor,ObjectNode& excludedRoot,DamageAttribution attribution) {
+    if(recentExplosions.size()>=64)recentExplosions.erase(recentExplosions.begin()); // nobody reads them on the Mac
+    recentExplosions.push_back(explosion);
     if(weaponEvent&&explosion.radius>0){
         VehicleWeaponEvent event;
         event.kind=VehicleWeaponEvent::Kind::Blast;
