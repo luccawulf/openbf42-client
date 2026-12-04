@@ -1,6 +1,6 @@
 # Rumble, gyro aiming and smooth vehicle parts on iOS: design
 
-Date: 2026-12-04. Status: waiting for approval. Branch: `ios-rumble-gyro`, from `ios-port` 0.9.0.
+Date: 2026-12-04. Status: approved by the user ("I think this is fine"). Branch: `ios-rumble-gyro`, from `ios-port` 0.9.0.
 Version: 0.10.0.
 
 ## Why
@@ -75,7 +75,7 @@ Rumble stops in menus, when paused, when dead, and when the app goes to the back
 
 - Touch controls.
 - Online vehicle smoothing: online vehicles still aren't smoothed between steps, and this batch
-  doesn't change that.
+  doesn't change that. The user wants it later.
 - DualSense adaptive triggers.
 - Rumble for the Mac build. The Mac keeps everything as it is.
 
