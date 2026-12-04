@@ -19,6 +19,7 @@ static bf::SystemExactTime clientSystemClock(bf::nativeAiPerformanceCounter());
 #include "frame_buffers.hpp"
 #include "view_smoothing.hpp"
 #include "map_clouds.hpp"
+#include "cloud_field.hpp"
 #include "texture_budget.hpp"
 #include "player_feedback.hpp"
 #include "dds.hpp"
@@ -635,6 +636,13 @@ inline float4 waterVec4(float3 c,float w){return float4(c,w);}
 #include "enhanced_water.inc"
 #undef OPENBF42_ENHANCED_WATER
 R"METAL(
+inline float2 cloudVec2(float x,float y){return float2(x,y);}
+inline float3 cloudVec3(float x,float y,float z){return float3(x,y,z);}
+)METAL"
+#define OPENBF42_VOLUMETRIC_CLOUDS(...) #__VA_ARGS__
+#include "volumetric_clouds.inc"
+#undef OPENBF42_VOLUMETRIC_CLOUDS
+R"METAL(
 float3 surfacePoint(Vertex v,float4x4 world,float4 seaState){
     float3 p=v.position.xyz;
     if(seaState.y>0||seaState.z>0)
@@ -746,6 +754,7 @@ fragment float4 menuFragment(MenuOut in [[stage_in]],texture2d<float> tex [[text
 }
 )METAL"
 #include "mod_sky_shaders.inc"
+#include "volumetric_clouds_shaders.inc"
 #include "night_sky_shaders.inc"
 #include "bfv_forest_shaders.inc"
 ;
@@ -1105,6 +1114,11 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
 #if TARGET_OS_IPHONE
     // The map's own clouds (volumetric_clouds_draw.inc): who draws them, its layer, Original's picture.
     bf::CloudDrawing mapCloudDrawing;bf::MapCloudLayer mapCloudLayer;id<MTLTexture> mapCloudTexture;
+    // Volumetric: the field (kept for the camera's fog), its textures, the two buffers the pass
+    // takes turns writing (one is the history), and last frame's view for reprojection.
+    bf::CloudField cloudField;id<MTLTexture> cloudHillsTexture,cloudNoiseTexture,cloudTargets[2];
+    id<MTLRenderPipelineState> cloudMarchPipeline,cloudCompositePipeline;
+    int cloudTarget;bool cloudHistoryValid;uint32_t cloudFrame;simd::float4 cloudPrevBasis[3];float cloudInside;
 #endif
     struct SunQuery {id<MTLBuffer> buffer;id<MTLCommandBuffer> command;bf::V3 eye;uint64_t sequence;bool issued;bf::V3 forward;bool goggles;};
     std::array<SunQuery,3> sunQueries;
@@ -1495,6 +1509,22 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     descriptor.fragmentFunction=[lib newFunctionWithName:@"cloudFragment"];
     colorAttachment.destinationRGBBlendFactor=MTLBlendFactorOneMinusSourceAlpha;
     cloudPipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
+#if TARGET_OS_IPHONE
+    { // Volumetric clouds: the composite after the sky (light added, the sky kept where the cloud is thin)
+        descriptor.vertexFunction=[lib newFunctionWithName:@"cloudScreenVertex"];
+        descriptor.fragmentFunction=[lib newFunctionWithName:@"cloudCompositeFragment"];
+        colorAttachment.sourceRGBBlendFactor=MTLBlendFactorOne;colorAttachment.destinationRGBBlendFactor=MTLBlendFactorSourceAlpha;
+        colorAttachment.sourceAlphaBlendFactor=MTLBlendFactorZero;colorAttachment.destinationAlphaBlendFactor=MTLBlendFactorOne;
+        cloudCompositePipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
+        colorAttachment.sourceRGBBlendFactor=MTLBlendFactorSourceAlpha;colorAttachment.destinationRGBBlendFactor=MTLBlendFactorOneMinusSourceAlpha;
+        colorAttachment.sourceAlphaBlendFactor=MTLBlendFactorOne;colorAttachment.destinationAlphaBlendFactor=MTLBlendFactorOneMinusSourceAlpha;
+        auto march=[MTLRenderPipelineDescriptor new]; // and the reduced-size pass: its own buffer, no depth, no blending
+        march.vertexFunction=[lib newFunctionWithName:@"cloudScreenVertex"];march.fragmentFunction=[lib newFunctionWithName:@"cloudMarchFragment"];
+        march.colorAttachments[0].pixelFormat=MTLPixelFormatRGBA16Float;
+        cloudMarchPipeline=[device newRenderPipelineStateWithDescriptor:march error:&error];
+        if(!cloudCompositePipeline||!cloudMarchPipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
+    }
+#endif
     if(night){
         descriptor.fragmentFunction=[lib newFunctionWithName:@"nightSkyFragment"];
         nightSkyPipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
@@ -2065,7 +2095,12 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         const auto hue=bf::waterHue(average(waterAppearance.layer1),average(waterAppearance.layer2));
         if(hue.x+hue.y+hue.z>.03f)waterHue=hue; // a texture that comes out black keeps the default
     }catch(const std::exception& e){std::cerr<<"Enhanced water colour: "<<e.what()<<std::endl;}
-    if(enhancedWater&&!skyAppearance.mesh.parts.empty())try{ // the smallest mipmap is already an average
+#if TARGET_OS_IPHONE
+    const bool zenithWanted=enhancedWater||mapCloudDrawing==bf::CloudDrawing::Volumetric; // water reflects it, clouds are lit by it
+#else
+    const bool zenithWanted=enhancedWater;
+#endif
+    if(zenithWanted&&!skyAppearance.mesh.parts.empty())try{ // the smallest mipmap is already an average
         const auto& path=skyAppearance.mesh.parts.front().texture;
         skyZenith=path.size()>=4&&bf::canonical(path).substr(path.size()-4)==".tga"?bf::averageColour(bf::decodeMenuTGA(assets.read(path))):
             bf::averageColour(bf::decodeDDSMipmaps(assets.read(path),textureLimit).back());
@@ -4484,6 +4519,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
 #include "client_radio_wheel_world.inc"
 #include "mod_sky_draw.inc"
 #if TARGET_OS_IPHONE
+#include "device_graphics.hpp"
 #include "volumetric_clouds_draw.inc"
 #endif
 #include "night_lighting_draw.inc"
@@ -4847,6 +4883,11 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
     if(mapCloudDrawing==bf::CloudDrawing::Original&&immersion<1){ // the map's own flat layer
         auto camera=bf::originalRigidInverse(view);camera.columns[3].xyz=cameraWorldPosition;
         [self drawMapClouds:enc camera:camera projection:projection];
+        [enc setRenderPipelineState:pipeline];[enc setDepthStencilState:depthState];
+    }
+    if(mapCloudDrawing==bf::CloudDrawing::Volumetric&&gameplay&&immersion<1){ // instead of it: everything drawn later hides them
+        auto camera=bf::originalRigidInverse(view);camera.columns[3].xyz=cameraWorldPosition;
+        [self drawVolumetricClouds:enc camera:camera projection:projection width:width height:height];
         [enc setRenderPipelineState:pipeline];[enc setDepthStencilState:depthState];
     }
 #endif

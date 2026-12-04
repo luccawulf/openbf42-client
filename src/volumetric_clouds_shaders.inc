@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Volumetric clouds on the GPU: a reduced-size pass that marches each ray through the cloud slab
+// and builds on the last frame's result, and the composite that lays it over the sky. The density
+// is sampled exactly as CloudField::densityAt does it (src/cloud_field.hpp).
+// docs/superpowers/specs/2026-12-04-ios-volumetric-clouds-design.md
+R"METAL(
+// right/up: the camera's axes divided by the projection's scale; forward.w the steps; eye.w the
+// time; prevRight/prevUp: last frame's axes times the projection's scale, prevForward.w the weight
+// of this frame's sample (1 after a reset); sun.w extinction; sunColour.w the frame number;
+// slab (bottom, top, fade start, fade end); coverage (tile, drift x, drift z, clear share);
+// noise (puff period, wisp period, clear period, thickness).
+struct CloudMarchFrame {float4 right,up,forward,eye,prevRight,prevUp,prevForward,sun,sunColour,ambient,slab,coverage,noise;};
+struct CloudScreenOut {float4 position [[position]];float3 ray;float2 uv;};
+constexpr sampler cloudRepeat(coord::normalized,address::repeat,filter::linear);
+constexpr sampler cloudClamp(coord::normalized,address::clamp_to_edge,filter::linear);
+vertex CloudScreenOut cloudScreenVertex(uint id [[vertex_id]],constant CloudMarchFrame& f [[buffer(0)]]) {
+    float2 xy=float2((id==1)?3.0:-1.0,(id==2)?3.0:-1.0);
+    return {float4(xy,0,1),f.forward.xyz+xy.x*f.right.xyz+xy.y*f.up.xyz,float2(xy.x*.5+.5,.5-xy.y*.5)};
+}
+// detail below 0 samples the wisps; the light march passes 0.5 instead.
+float cloudFieldDensity(float3 p,constant CloudMarchFrame& f,texture2d<float> hills,texture3d<float> noise,float detail){
+    const float h=(p.y-f.slab.x)/f.noise.w;if(h<=0||h>=1)return 0;
+    const float3 q=float3(p.x-f.coverage.y*f.eye.w,p.y,p.z-f.coverage.z*f.eye.w);
+    const float hill=hills.sample(cloudRepeat,q.xz/f.coverage.x).r;if(hill<=0)return 0;
+    const float clear=noise.sample(cloudRepeat,float3(q.x/f.noise.z,.37,q.z/f.noise.z)).r;
+    const float shape=noise.sample(cloudRepeat,q/f.noise.x).r;
+    if(detail<0)detail=noise.sample(cloudRepeat,q/f.noise.y+float3(.31,.17,.53)).r;
+    return cloudPointDensity(hill,clear,f.coverage.w,shape,detail,h);
+}
+fragment float4 cloudMarchFragment(CloudScreenOut in [[stage_in]],constant CloudMarchFrame& f [[buffer(0)]],
+                                   texture2d<float> hills [[texture(0)]],texture3d<float> noise [[texture(1)]],
+                                   texture2d<float> history [[texture(2)]]) {
+    const float3 ray=normalize(in.ray),eye=f.eye.xyz;
+    const float2 span=cloudSlabSpan(eye.y,ray.y,f.slab.x,f.slab.y,f.slab.w);
+    float3 light=float3(0);float transmittance=1;
+    if(span.y>span.x){
+        const int steps=max(int(f.forward.w),1);const float dt=(span.y-span.x)/float(steps);
+        const float jitter=cloudHash(in.position.x,in.position.y,f.sunColour.w,4096.0);
+        const float phase=cloudPhase(dot(ray,f.sun.xyz)),ext=f.sun.w,lightStep=f.noise.w/10.0;
+        for(int i=0;i<steps&&transmittance>.02;++i){
+            const float3 p=eye+ray*(span.x+(float(i)+jitter)*dt);
+            const float d=cloudFieldDensity(p,f,hills,noise,-1.0);if(d<=0)continue;
+            float depth=0,along=0; // four growing steps towards the sun, reaching the slab's height
+            for(int j=1;j<=4;++j){
+                const float seg=lightStep*float(j);const float3 q=p+f.sun.xyz*(along+seg*.5);along+=seg;
+                if(q.y>f.slab.y)break;
+                depth+=cloudFieldDensity(q,f,hills,noise,.5)*seg;
+            }
+            const float h=cloudSaturate((p.y-f.slab.x)/f.noise.w);
+            const float3 s=f.sunColour.rgb*(cloudSunlight(depth*ext,d)*phase+cloudMultipleScatter(depth*ext))+f.ambient.rgb*(.7+.3*h);
+            const float keep=exp(-d*ext*dt);light+=s*(transmittance*(1-keep));transmittance*=keep;
+        }
+        const float covered=1-transmittance;
+        if(covered>1e-4)light=float3(cloudShoulder(light.r/covered),cloudShoulder(light.g/covered),cloudShoulder(light.b/covered))*covered;
+        const float fade=cloudHorizonFade(span.x,f.slab.z,f.slab.w);
+        light*=fade;transmittance=1-(1-transmittance)*fade;
+    }
+    const float4 now=float4(light,transmittance);
+    if(f.prevForward.w<1){ // build on where this ray pointed last frame, while that was on screen
+        const float z=dot(ray,f.prevForward.xyz);
+        if(z>1e-3){
+            const float2 ndc=float2(dot(ray,f.prevRight.xyz),dot(ray,f.prevUp.xyz))/z,uv=float2(ndc.x*.5+.5,.5-ndc.y*.5);
+            if(all(uv>=0)&&all(uv<=1))return mix(history.sample(cloudClamp,uv),now,f.prevForward.w);
+        }
+    }
+    return now;
+}
+// rgb is the cloud's light and a how much of the sky still shows: blended as src + dst x src.a.
+fragment float4 cloudCompositeFragment(CloudScreenOut in [[stage_in]],texture2d<float> clouds [[texture(0)]]) {
+    return clouds.sample(cloudClamp,in.uv);
+}
+)METAL"

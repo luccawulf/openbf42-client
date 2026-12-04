@@ -13,6 +13,7 @@ extern std::array<uint32_t,2> openbf42DisplayPixels;
 
 // Called on a Metal thread with the GPU time of each finished frame, in seconds.
 void openbf42GpuFrame(double seconds);
+void openbf42CloudGpu(double seconds); // the volumetric clouds' pass, in the [frame] line
 
 // The original menu's Video page. A display mode is a resolution and a frame rate.
 std::vector<std::string> openbf42DisplayModes();
