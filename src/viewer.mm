@@ -4733,7 +4733,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     farShadowMap=target(farShadowMap);if(!farShadowMap)return;
     const auto reach=bf::shadowReach(standardMeshLighting.sunDirection,shadowEye.y,bf::longShadowLowest,bf::longShadowHighest);
     farShadowSpan=reach.towardSun+reach.awayFromSun;
-    farShadowMatrix=bf::sunShadowMatrix(standardMeshLighting.sunDirection,shadowEye,bf::longShadowRadius,reach.towardSun,reach.awayFromSun,int(size));
+    farShadowMatrix=bf::sunShadowMatrixReaching(standardMeshLighting.sunDirection,shadowEye,bf::longShadowRadius,reach.towardSun,reach.awayFromSun,int(size));
     farShadowReady=draw(farShadowMap,farShadowMatrix,bf::shadowDepthOffset(1.2f,farShadowSpan),true);
 }
 // Local rounds only: online play already smooths its own view.
