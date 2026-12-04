@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The volumetric clouds' maths, as the shader runs it.
+// Needs <simd/simd.h>: clang++ -std=c++17 -Isrc tests/volumetric_clouds.cpp on a Mac.
+#include <simd/simd.h>
+#include <cmath>
+#include <cstdlib>
+#include <iostream>
+#include <vector>
+#include "cloud_coverage.hpp"
+
+namespace clouds {
+using simd::float2;using simd::float3;
+using std::floor;using std::sqrt;using std::pow;using std::exp;using std::abs;
+inline float2 cloudVec2(float x,float y){float2 v;v.x=x;v.y=y;return v;}
+inline float3 cloudVec3(float x,float y,float z){float3 v;v.x=x;v.y=y;v.z=z;return v;}
+#define OPENBF42_VOLUMETRIC_CLOUDS(...) __VA_ARGS__
+#include "volumetric_clouds.inc"
+#undef OPENBF42_VOLUMETRIC_CLOUDS
+}
+using namespace clouds;
+static const char* current="";
+#define CHECK(x) do{if(!(x)){std::cerr<<"FAILED "<<current<<": " #x " (line "<<__LINE__<<")\n";std::exit(1);}}while(0)
+static bool near(float a,float b,float by=1e-4f){return std::fabs(a-b)<by;}
+
+static void zeroCoverageGivesNoDensity(){
+    for(float h=.1f;h<1;h+=.2f)CHECK(cloudDensity(0,1,1,h)==0);
+    CHECK(cloudDensity(1,.9f,.9f,.5f)>0);
+}
+static void densityIsZeroOutsideTheSlab(){CHECK(cloudDensity(1,1,1,-.1f)==0);CHECK(cloudDensity(1,1,1,1.1f)==0);CHECK(cloudDensity(1,1,1,1)==0);}
+static void moreCoverageGivesMoreCloud(){CHECK(cloudDensity(.9f,.6f,.6f,.8f)>cloudDensity(.5f,.6f,.6f,.8f));} // near the top: deep inside, both are full
+static void theDriftMovesTheCoverage(){
+    const auto start=cloudCoverageUV(cloudVec2(100,200),0,cloudVec2(-.03f,.015f),2000);
+    const auto later=cloudCoverageUV(cloudVec2(100,200),10,cloudVec2(-.03f,.015f),2000);
+    CHECK(near(later.x-start.x,-.3f));CHECK(near(later.y-start.y,.15f));CHECK(near(start.x,.05f));
+}
+static void lightThroughMoreCloudIsDarker(){CHECK(cloudSunlight(2,1)<cloudSunlight(.5f,1));CHECK(cloudSunlight(0,1)>0);}
+static void thePhaseIsBrighterTowardsTheSun(){
+    CHECK(cloudPhase(1)>cloudPhase(0));CHECK(cloudPhase(-1)>0);CHECK(cloudPhase(1)>cloudPhase(-1));
+}
+static void theNoiseTilesAndStaysInRange(){
+    const float cells=8;
+    for(int i=0;i<40;++i){
+        const auto p=cloudVec3(.37f*i,.91f*i+.2f,1.3f*i+.5f);
+        const float n=cloudBillow(p,cells);CHECK(n>=0&&n<=1);
+        CHECK(near(n,cloudBillow(cloudVec3(p.x+cells,p.y,p.z-cells),cells),1e-3f));
+    }
+}
+static void theSlabIsFoundAlongARay(){
+    auto s=cloudSlabSpan(0,1,3000,4000,1e5f);CHECK(near(s.x,3000,.01f));CHECK(near(s.y,4000,.01f)); // straight up
+    s=cloudSlabSpan(3500,0,3000,4000,20000);CHECK(s.x==0);CHECK(near(s.y,20000)); // level, inside
+    s=cloudSlabSpan(5000,-.5f,3000,4000,1e5f);CHECK(near(s.x,2000,.01f));CHECK(near(s.y,4000,.01f)); // from above
+    s=cloudSlabSpan(0,-1,3000,4000,1e5f);CHECK(s.x==0&&s.y==0); // looking down from below
+    s=cloudSlabSpan(0,.1f,3000,4000,10000);CHECK(s.x==0&&s.y==0); // the slab is farther than the ray goes
+}
+static void farCloudsFade(){CHECK(cloudHorizonFade(1000,5000,20000)==1);CHECK(cloudHorizonFade(30000,5000,20000)==0);CHECK(near(cloudHorizonFade(12500,5000,20000),.5f));}
+static void theMiddleOfAPatchMakesATallHeap(){
+    CHECK(cloudDensity(1,.5f,.5f,.8f)>0);   // neutral noise: the heap rises most of the way up the slab
+    CHECK(cloudDensity(.3f,.5f,.5f,.5f)==0); // a weak patch stays a low heap
+}
+static void theShapeNoiseBillowsTheTop(){CHECK(cloudDensity(.7f,.8f,.5f,.6f)>0);CHECK(cloudDensity(.7f,.2f,.5f,.6f)==0);}
+static void deepCloudStillGetsSomeLight(){
+    CHECK(cloudMultipleScatter(10)>.05f);CHECK(cloudMultipleScatter(10)<cloudMultipleScatter(1));
+    CHECK(cloudMultipleScatter(10)>cloudSunlight(10,1)); // light bounced around inside outlasts the direct light
+}
+static std::vector<float> squarePatch(int size,int from,int to){
+    std::vector<float> a(size*size,0.f);for(int y=from;y<to;++y)for(int x=from;x<to;++x)a[y*size+x]=1;return a;
+}
+static void noPictureMakesNoHills(){for(float v:cloudHills(std::vector<float>(64*64,0.f),64,4))CHECK(v==0);}
+static void aPatchBecomesASmoothHill(){
+    const auto hills=cloudHills(squarePatch(64,20,44),64,4);
+    auto at=[&](int x,int y){return hills[y*64+x];};
+    CHECK(near(at(32,32),1,1e-3f));                            // highest, 1, in the middle
+    CHECK(at(32,32)>at(26,32)&&at(26,32)>at(20,32)&&at(20,32)>at(14,32)); // falling towards the edge and past it
+    CHECK(at(20,32)>.2f&&at(20,32)<.8f);                       // the patch's edge is a slope, not a step
+    for(int x=1;x<64;++x)CHECK(std::fabs(at(x,32)-at(x-1,32))<.15f); // nowhere a cliff
+}
+static void hillsWrapAroundLikeTheTiledPicture(){
+    const auto hills=cloudHills(squarePatch(64,0,6),64,3);
+    CHECK(hills[3*64+62]>.05f);CHECK(hills[62*64+3]>.05f); // spills over the far edges
+    CHECK(hills[32*64+32]<1e-3f);
+}
+static void theNoiseIsStretchedToTheFullRange(){
+    std::vector<float> v{.3f,.5f,.4f,.6f};cloudStretch(v);
+    CHECK(near(v[0],0));CHECK(near(v[3],1));CHECK(near(v[1],2.f/3));CHECK(v[2]<v[1]);
+    std::vector<float> flat(5,.4f);cloudStretch(flat);for(float x:flat)CHECK(x==0);
+}
+static void theBaseIsRoughened(){CHECK(cloudDensity(1,.2f,.5f,.05f)==0);CHECK(cloudDensity(1,.9f,.5f,.05f)>0);} // the noise lifts parts of the flat base
+int main(){
+#define RUN(test) current=#test;test()
+    RUN(zeroCoverageGivesNoDensity);
+    RUN(densityIsZeroOutsideTheSlab);
+    RUN(moreCoverageGivesMoreCloud);
+    RUN(theDriftMovesTheCoverage);
+    RUN(lightThroughMoreCloudIsDarker);
+    RUN(thePhaseIsBrighterTowardsTheSun);
+    RUN(theNoiseTilesAndStaysInRange);
+    RUN(theSlabIsFoundAlongARay);
+    RUN(farCloudsFade);
+    RUN(theMiddleOfAPatchMakesATallHeap);
+    RUN(theShapeNoiseBillowsTheTop);
+    RUN(deepCloudStillGetsSomeLight);
+    RUN(noPictureMakesNoHills);
+    RUN(aPatchBecomesASmoothHill);
+    RUN(hillsWrapAroundLikeTheTiledPicture);
+    RUN(theNoiseIsStretchedToTheFullRange);
+    RUN(theBaseIsRoughened);
+    std::cout<<"volumetric cloud tests passed"<<std::endl;
+}

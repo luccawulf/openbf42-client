@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Volumetric clouds' maths: where the cloud is, how dense, and how it is lit. Written for this
+// client. Compiled into the Metal shader text and, as plain C++, into tests/volumetric_clouds.cpp,
+// the noise texture made when a map loads, and the PC preview tool. Each side supplies cloudVec2 and
+// cloudVec3, so nothing in here needs a vector constructor.
+// docs/superpowers/specs/2026-12-04-ios-volumetric-clouds-design.md
+OPENBF42_VOLUMETRIC_CLOUDS(
+inline float cloudSaturate(float x){return x<0.f?0.f:(x>1.f?1.f:x);}
+inline float cloudMin(float a,float b){return a<b?a:b;}
+inline float cloudMax(float a,float b){return a>b?a:b;}
+inline float cloudFract(float x){return x-floor(x);}
+inline float cloudMix(float a,float b,float t){return a+(b-a)*t;}
+inline float cloudSmooth(float t){return t*t*(3.f-2.f*t);}
+inline float cloudWrap(float x,float period){return x-period*floor(x/period);}
+
+// A repeatable random number from 0 to 1 for a lattice point, without sine. The lattice wraps every
+// `period` cells, so the noise made from it tiles.
+inline float cloudHash(float x,float y,float z,float period){
+    x=cloudWrap(x,period);y=cloudWrap(y,period);z=cloudWrap(z,period);
+    float a=cloudFract(x*.1031f),b=cloudFract(y*.1030f),c=cloudFract(z*.0973f);
+    float d=a*(c+33.33f)+b*(a+33.33f)+c*(b+33.33f);
+    a+=d;b+=d;c+=d;
+    return cloudFract((a+b)*c);
+}
+// Smooth value noise from 0 to 1, tiling every `period` cells.
+inline float cloudValueNoise(float3 p,float period){
+    float ix=floor(p.x),iy=floor(p.y),iz=floor(p.z);
+    float fx=cloudSmooth(p.x-ix),fy=cloudSmooth(p.y-iy),fz=cloudSmooth(p.z-iz);
+    float n000=cloudHash(ix,iy,iz,period),n100=cloudHash(ix+1.f,iy,iz,period);
+    float n010=cloudHash(ix,iy+1.f,iz,period),n110=cloudHash(ix+1.f,iy+1.f,iz,period);
+    float n001=cloudHash(ix,iy,iz+1.f,period),n101=cloudHash(ix+1.f,iy,iz+1.f,period);
+    float n011=cloudHash(ix,iy+1.f,iz+1.f,period),n111=cloudHash(ix+1.f,iy+1.f,iz+1.f,period);
+    float x00=cloudMix(n000,n100,fx),x10=cloudMix(n010,n110,fx),x01=cloudMix(n001,n101,fx),x11=cloudMix(n011,n111,fx);
+    return cloudMix(cloudMix(x00,x10,fy),cloudMix(x01,x11,fy),fz);
+}
+// Cellular noise: 1 near a cell's random point, falling to 0 between points. It gives the puffs.
+inline float cloudCells(float3 p,float period){
+    float ix=floor(p.x),iy=floor(p.y),iz=floor(p.z),nearest=9.f;
+    for(int k=-1;k<=1;++k)for(int j=-1;j<=1;++j)for(int i=-1;i<=1;++i){
+        float cx=ix+float(i),cy=iy+float(j),cz=iz+float(k);
+        float dx=cx+cloudHash(cx,cy,cz,period)-p.x;
+        float dy=cy+cloudHash(cx+17.f,cy,cz,period)-p.y;
+        float dz=cz+cloudHash(cx,cy+31.f,cz,period)-p.z;
+        nearest=cloudMin(nearest,dx*dx+dy*dy+dz*dz);
+    }
+    return cloudSaturate(1.f-sqrt(nearest));
+}
+// The noise stored in the 3D texture, for one point of a cube `cells` wide (it tiles): billowing
+// value noise for the shapes, worn down by cellular puffs.
+inline float cloudBillow(float3 p,float cells){
+    float shape=cloudValueNoise(p,cells)*.55f+cloudValueNoise(cloudVec3(p.x*2.f,p.y*2.f,p.z*2.f),cells*2.f)*.3f
+        +cloudValueNoise(cloudVec3(p.x*4.f,p.y*4.f,p.z*4.f),cells*4.f)*.15f;
+    float puffs=cloudCells(cloudVec3(p.x*.5f,p.y*.5f,p.z*.5f),cells*.5f)*.6f+cloudCells(p,cells)*.4f;
+    return cloudSaturate(shape*.55f+puffs*.45f);
+}
+
+// Where along a ray the slab of cloud is: the entry and exit distances, both 0 when it misses.
+inline float2 cloudSlabSpan(float originY,float directionY,float bottom,float top,float farthest){
+    if(abs(directionY)<1e-5f)return originY>=bottom&&originY<=top?cloudVec2(0.f,farthest):cloudVec2(0.f,0.f);
+    float a=(bottom-originY)/directionY,b=(top-originY)/directionY;
+    float enter=cloudMax(cloudMin(a,b),0.f),leave=cloudMin(cloudMax(a,b),farthest);
+    return leave>enter?cloudVec2(enter,leave):cloudVec2(0.f,0.f);
+}
+// Where the map's cloud picture is sampled: tiled `tile` metres wide, drifting `drift` tiles a second.
+inline float2 cloudCoverageUV(float2 xz,float time,float2 drift,float tile){
+    return cloudVec2(xz.x/tile+drift.x*time,xz.y/tile+drift.y*time);
+}
+// The map's picture as coverage: the same soft edge the client gives its flat cloud layer.
+inline float cloudCoverage(float alpha){float t=cloudSaturate((alpha-.07f)/(.84f-.07f));return cloudSmooth(t);}
+// The density at a point, h being the height through the slab (0 at the base, 1 at the top).
+// `coverage` is the map's picture made into smooth hills (cloud_coverage.hpp): each patch becomes a
+// heap whose top follows its hill, so it is tallest in the middle and rounded down to its edge, on a
+// flat base. The shape noise billows that top in and out, the detail noise frays the surface, and the
+// hill's foot is cut so no thin haze spreads around a heap.
+inline float cloudDensity(float coverage,float shape,float detail,float h){
+    if(coverage<=0.f||h<=0.f||h>=1.f)return 0.f;
+    float heap=pow(cloudSaturate((coverage-.08f)/.92f),.6f); // a dome, not a cone
+    float surface=heap*(.35f+1.3f*shape)-h-(1.f-detail)*.18f;
+    return cloudSaturate(surface/.1f)*cloudSaturate((h-(1.f-shape)*.07f)/.04f); // a base that is flat, but not ruled
+}
+// Henyey–Greenstein phase: how much light leaves towards the viewer, cosAngle being the cosine
+// between the view ray and the light.
+inline float cloudHenyeyGreenstein(float cosAngle,float g){
+    float g2=g*g;return (1.f-g2)/(12.566371f*pow(cloudMax(1.f+g2-2.f*g*cosAngle,1e-4f),1.5f));
+}
+// Two lobes: a bright silver edge towards the sun, a soft glow away from it. Scaled so light scattered
+// evenly in every direction counts 1, the brightness of a white surface in the sun.
+inline float cloudPhase(float cosAngle){
+    return 12.566371f*cloudMix(cloudHenyeyGreenstein(cosAngle,-.2f),cloudHenyeyGreenstein(cosAngle,.6f),.4f);
+}
+// Light reaching a point through `depth` of cloud towards the sun (Beer–Lambert), with the dark rim
+// that thin edges facing away from the sun show (the "powder" term).
+inline float cloudSunlight(float depth,float density){
+    return exp(-depth)*cloudMix(1.f,1.f-exp(-density*4.f),.5f);
+}
+// Sunlight that has bounced around inside the cloud: it fades far more slowly with depth than the
+// direct light, so the shaded sides and the inside are grey rather than black.
+inline float cloudMultipleScatter(float depth){return .45f*exp(-depth*.2f);}
+// Far clouds fade out towards the horizon instead of ending in a hard line.
+inline float cloudHorizonFade(float distance,float start,float end){return cloudSaturate((end-distance)/cloudMax(end-start,1.f));}
+)
