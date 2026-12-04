@@ -27,6 +27,7 @@ void openbf42ApplyTextureSet();
     UISegmentedControl* stats;
     UISegmentedControl* shadows;
     UISegmentedControl* water;
+    UISegmentedControl* clouds;
     UISegmentedControl* mode;           // Automatic or Custom graphics
     UISegmentedControl* textureSet;     // Original or HD, outside Automatic
     UISegmentedControl* textureSize;    // 1K, 2K or Full, part of Automatic
@@ -74,13 +75,13 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
     if(control==textureSet){openbf42ApplyTextureSet();return;} // content, not speed: Automatic stays
     if(control==gyro){[self refreshGyroChoices];return;}
     if(control==metalHud){openbf42ApplyMetalHud();return;}
-    if(control==graphics||control==resolutions||control==rates||control==shadows||control==water||control==textureSize){
+    if(control==graphics||control==resolutions||control==rates||control==shadows||control==water||control==clouds||control==textureSize){
         openbf42UseAutomaticGraphics(false);mode.selectedSegmentIndex=1;
     }
 }
 - (void)showSavedGraphics {
     NSUserDefaults* defaults=NSUserDefaults.standardUserDefaults;
-    for(UISegmentedControl* control in @[graphics,resolutions,shadows,water])
+    for(UISegmentedControl* control in @[graphics,resolutions,shadows,water,clouds])
         control.selectedSegmentIndex=[defaults integerForKey:control.accessibilityIdentifier];
     if(rates)rates.selectedSegmentIndex=[defaults integerForKey:rates.accessibilityIdentifier];
     textureSize.selectedSegmentIndex=[defaults integerForKey:textureSize.accessibilityIdentifier];
@@ -134,6 +135,7 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
     inversion=[self choice:@[@"Normal",@"Inverted"] key:@"iosInvertLook" fallback:0];
     shadows=[self choice:@[@"Off",@"On"] key:@"iosShadows" fallback:1];
     water=[self choice:@[@"Original",@"Enhanced"] key:@"iosWater" fallback:0];
+    clouds=[self choice:@[@"Original",@"Volumetric"] key:@"iosClouds" fallback:0];
     textureSet=[self choice:@[@"Original",@"HD"] key:@"iosTextureSet" fallback:0];
     textureSize=[self choice:@[@"1K",@"2K",@"Full"] key:@"iosTextureSize" fallback:openbf42LargestTextureSize()];
     stats=[self choice:@[@"Hide",@"Show"] key:@"iosStats" fallback:0];
@@ -157,6 +159,7 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
     if(rates)[settings addObject:[self setting:@"Frame rate" control:rates]];
     [settings addObject:[self setting:@"Shadows" control:shadows]];
     [settings addObject:[self setting:@"Water (from the next map)" control:water]];
+    [settings addObject:[self setting:@"Clouds (from the next map)" control:clouds]];
     [settings addObject:[self setting:@"Textures (from the next map)" control:textureSet]];
     [settings addObject:[self setting:@"Texture size (from the next map)" control:textureSize]];
     [self refreshTextureChoices];

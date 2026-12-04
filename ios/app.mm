@@ -87,6 +87,7 @@ void openbf42SetLight(bool lightmaps,bool shadows){
     loadLightChoices();markCustomGraphics();
 }
 bool openbf42EnhancedWater(){return savedChoice(@"iosWater",0,2)==1;}
+bool openbf42VolumetricClouds(){return savedChoice(@"iosClouds",0,2)==1;}
 void openbf42SetGraphicsQuality(int quality){[NSUserDefaults.standardUserDefaults setInteger:quality-1 forKey:@"iosGraphicsQuality"];markCustomGraphics();}
 
 // Automatic: the device's own settings, written over the saved ones at every launch, so an
@@ -126,6 +127,7 @@ static void applyAutomaticGraphics(){
     [defaults setInteger:choices.quality forKey:@"iosGraphicsQuality"];[defaults setInteger:choices.resolution forKey:@"iosResolution"];
     [defaults setInteger:choices.frameRate forKey:@"iosFrameRate"];[defaults setInteger:choices.shadows forKey:@"iosShadows"];
     [defaults setInteger:choices.lightmaps forKey:@"iosLightmaps"];[defaults setInteger:choices.enhancedWater forKey:@"iosWater"];
+    [defaults setInteger:choices.volumetricClouds forKey:@"iosClouds"];
     [defaults setInteger:NSInteger(choices.largestTextures) forKey:@"iosTextureSize"];
     loadLightChoices();
     const char* names[]={"older","middle","strong"};

@@ -11,7 +11,7 @@ struct DeviceFacts {uint64_t memoryBytes=0;int appleGpuFamily=0;bool fastScreen=
 enum class DeviceClass {Older,Middle,Strong};
 enum class TextureSize {K1,K2,Full};
 // quality and resolution are the first screen's indices: 2 is High and 100%.
-struct GraphicsChoices {int quality=2;int resolution=2;int frameRate=0;bool shadows=true,lightmaps=true,enhancedWater=false;TextureSize largestTextures=TextureSize::K2;};
+struct GraphicsChoices {int quality=2;int resolution=2;int frameRate=0;bool shadows=true,lightmaps=true,enhancedWater=false,volumetricClouds=false;TextureSize largestTextures=TextureSize::K2;};
 
 // Installed memory reads a little below the size on the box, so the classes start lower.
 inline constexpr uint64_t sixGigabytes=uint64_t(5.5*double(1ull<<30));
@@ -35,6 +35,7 @@ inline GraphicsChoices automaticGraphics(const DeviceFacts& device){
     GraphicsChoices choices;
     choices.frameRate=device.fastScreen?1:0;
     choices.enhancedWater=deviceClass(device)==DeviceClass::Strong;
+    choices.volumetricClouds=deviceClass(device)==DeviceClass::Strong; // selectable by hand everywhere
     choices.largestTextures=largestAllowedTextures(device);
     return choices;
 }
