@@ -52,7 +52,7 @@ static void shadowsAreAsDarkAsTheMapsShade(){
 // flight ceiling, so a plane overhead throws its shadow onto the ground around the player.
 static void theLongMapReachesPlanesOverhead(){
     const float3 sunVector{.4f,.8f,-.3f},sun=bf::shadowSun(sunVector),ground{812,60,-377};
-    const auto reach=bf::shadowReach(sunVector,ground.y,-100,1500);
+    const auto reach=bf::shadowReach(sunVector,ground.y,-100,1500,250);
     const auto m=bf::sunShadowMatrixReaching(sunVector,ground,250,reach.towardSun,reach.awayFromSun,2048);
     const auto plane=clip(m,ground+sun*((1450-ground.y)/sun.y)),below=clip(m,float3{ground.x,-90.f,ground.z});
     CHECK(plane.z>0&&plane.z<1);CHECK(below.z>0&&below.z<1);
@@ -60,11 +60,36 @@ static void theLongMapReachesPlanesOverhead(){
     CHECK(clip(m,ground).z>plane.z); // nearer the sun is nearer 0
 }
 static void aReachIsNeverNegative(){ // a player above the highest caster still has the ground below
-    const auto reach=bf::shadowReach(float3{0,1,0},2000,-100,1500);CHECK(reach.towardSun>0);CHECK(reach.awayFromSun>=2100);
+    const auto reach=bf::shadowReach(float3{0,1,0},2000,-100,1500,250);CHECK(reach.towardSun>0);CHECK(reach.awayFromSun>=2100);
 }
 static void theEvenMatrixIsTheOldOne(){
     const float3 sun{.4f,.8f,-.3f};const auto a=bf::sunShadowMatrix(sun,eye,45,150,2048),b=bf::sunShadowMatrixReaching(sun,eye,45,150,150,2048);
     for(int c=0;c<4;++c)for(int r=0;r<4;++r)CHECK(near(a.columns[c][r],b.columns[c][r],1e-6f));
+}
+// The ground across the whole long square stays inside the map's depth, a low sun's too: the
+// square's far corners sit much higher or lower along the sun than the player does.
+static void theLongMapHoldsAllOfItsGround(){
+    for(const float3 sunVector:{float3{.95f,.3f,0},float3{.5f,.7f,.5f},float3{0,1,0}}){
+        const float3 ground{812,20,-377};const auto reach=bf::shadowReach(sunVector,ground.y,0,1500,250);
+        const auto m=bf::sunShadowMatrixReaching(sunVector,ground,250,reach.towardSun,reach.awayFromSun,1024);
+        int inSquare=0;
+        for(float x=-1500;x<=1500;x+=25)for(float z=-1500;z<=1500;z+=25){
+            const auto c=clip(m,float3{ground.x+x,0.f,ground.z+z});
+            if(std::fabs(c.x)>=1||std::fabs(c.y)>=1)continue;
+            ++inSquare;CHECK(c.z>0&&c.z<1);
+        }
+        CHECK(inSquare>100);
+        const float3 sun=bf::shadowSun(sunVector);const float3 corner=ground+sun*((1450-ground.y)/sun.y); // a plane up high, its shadow at a corner
+        CHECK(clip(m,corner).z>0);
+    }
+}
+// With long shadows on, the near map takes only what casts wholly inside it (its middle and its
+// depth); the long map takes the rest, planes overhead too, so nothing is drawn twice.
+static void theNearMapTakesOnlyWhatFitsInIt(){
+    const float3 sunVector{.4f,.8f,-.3f},sun=bf::shadowSun(sunVector);
+    CHECK(bf::castsIntoNearShadow(sunVector,eye,eye+float3{10,0,-8},30,140));
+    CHECK(!bf::castsIntoNearShadow(sunVector,eye,eye+sun*400.f,30,140)); // a plane overhead: too high for the near map
+    CHECK(!bf::castsIntoNearShadow(sunVector,eye,eye+float3{60,0,0},30,140));
 }
 // Which drawn things go into the long map: those whose shadow lands in its square, however high.
 static void aPlaneOverheadCastsIntoTheLongSquare(){
@@ -92,5 +117,7 @@ int main(){
     RUN(theEvenMatrixIsTheOldOne);
     RUN(aPlaneOverheadCastsIntoTheLongSquare);
     RUN(theDepthOffsetIsInMetres);
-    std::cout<<"12 shadow tests passed"<<std::endl;
+    RUN(theLongMapHoldsAllOfItsGround);
+    RUN(theNearMapTakesOnlyWhatFitsInIt);
+    std::cout<<"14 shadow tests passed"<<std::endl;
 }

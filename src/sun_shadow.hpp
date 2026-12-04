@@ -37,17 +37,23 @@ inline simd::float4x4 sunShadowMatrix(simd::float3 sunVector,simd::float3 eye,fl
 }
 // Long shadows: how far the map reaches along the sun from an eye `eyeHeight` up, so that things up
 // to `highest` (planes near the flight ceiling) cast into it and the ground down to `lowest`
-// receives. 50 m spare at both ends.
+// receives, across the whole square `radius` either side: its far corners sit higher or lower
+// along the sun than the eye, by radius x cos / sin of the sun's height. 50 m spare at both ends.
 struct ShadowReach {float towardSun,awayFromSun;};
-inline ShadowReach shadowReach(simd::float3 sunVector,float eyeHeight,float lowest,float highest){
-    const float up=shadowSun(sunVector).y; // at least .3, so at most about 3.3 times the height
-    return {std::max(highest-eyeHeight,0.f)/up+50,std::max(eyeHeight-lowest,0.f)/up+50};
+inline ShadowReach shadowReach(simd::float3 sunVector,float eyeHeight,float lowest,float highest,float radius){
+    const float up=shadowSun(sunVector).y,slope=radius*std::sqrt(std::max(1-up*up,0.f))/up; // up is at least .3
+    return {std::max(highest-eyeHeight,0.f)/up+slope+50,std::max(eyeHeight-lowest,0.f)/up+slope+50};
 }
 // Whether something at `position` throws its shadow into the square `radius` either side of the
 // eye, as the sun sees it, however high it is.
 inline bool castsIntoShadowSquare(simd::float3 sunVector,simd::float3 eye,simd::float3 position,float radius){
     simd::float3 x,y;shadowAxes(shadowSun(sunVector),x,y);const simd::float3 d=position-eye;
     return std::fabs(simd::dot(d,x))<=radius&&std::fabs(simd::dot(d,y))<=radius;
+}
+// With long shadows on, whether something casts wholly inside the near map: within `radius` of its
+// middle as the sun sees it, and within `depth` of the eye along the sun.
+inline bool castsIntoNearShadow(simd::float3 sunVector,simd::float3 eye,simd::float3 position,float radius,float depth){
+    return castsIntoShadowSquare(sunVector,eye,position,radius)&&std::fabs(simd::dot(position-eye,shadowSun(sunVector)))<=depth;
 }
 // Long shadows reach this far either side of the player (half the square), for things as high as
 // planes near the flight ceiling, onto ground as low as the sea floor.
