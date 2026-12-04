@@ -15,4 +15,5 @@ typedef NS_ENUM(NSInteger,SetupAction) {SetupActionPlay,SetupActionAdd,SetupActi
 @property(nonatomic,readonly) BOOL showStats,invertLook;
 @property(nonatomic,readonly) float lookSpeed;
 - (void)refreshTextureChoices; // after HD textures are added or removed
+- (void)refreshGyroChoices;    // when a controller connects or disconnects
 @end
