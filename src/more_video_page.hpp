@@ -10,6 +10,7 @@
 #include "retail_front_menu.hpp"
 #include <algorithm>
 #include <array>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -49,6 +50,7 @@ inline bool addButton(RetailFrontFrame& f,const std::string& action,const std::s
     for(const auto& d:f.draws)if(at(r,d.rectangle[0],d.rectangle[1])){
         auto copy=d;copy.rectangle[0]+=along;
         if(copy.kind==SpawnMenuDraw::Kind::Text){copy.text=label;copy.localized=false;}
+        if(const auto lit=copy.texture.find("_MC.");lit!=std::string::npos)copy.texture.replace(lit,4,"_N."); // as SAVE looks unlit
         copies.push_back(std::move(copy));
     }
     std::vector<RetailFrontFrame::AudioEvent> sounds;
@@ -82,7 +84,15 @@ inline bool makeMoreVideoPage(RetailFrontFrame& f,const std::vector<MoreVideoRow
     auto cleared=[&](const std::array<float,4>& r){
         const float x=r[0],y=r[1];return at(left,x,y)||at(right,x,y)||(reset&&at(resetAt,x,y));
     };
-    f.draws.erase(std::remove_if(f.draws.begin(),f.draws.end(),[&](const SpawnMenuDraw& d){return cleared(d.rectangle);}),f.draws.end());
+    { // the pictures that stay, and the movies that play on them by their place in the list
+        std::vector<SpawnMenuDraw> kept;std::map<size_t,std::string> movies;
+        for(size_t i=0;i<f.draws.size();++i){
+            if(cleared(f.draws[i].rectangle))continue;
+            if(const auto movie=f.movies.find(i);movie!=f.movies.end())movies[kept.size()]=movie->second;
+            kept.push_back(std::move(f.draws[i]));
+        }
+        f.draws=std::move(kept);f.movies=std::move(movies);
+    }
     f.buttons.erase(std::remove_if(f.buttons.begin(),f.buttons.end(),[&](const SpawnMenuButton& b){return cleared(b.rectangle);}),f.buttons.end());
     f.widgets.erase(std::remove_if(f.widgets.begin(),f.widgets.end(),[&](const RetailFrontWidget& w){return cleared(w.rectangle);}),f.widgets.end());
     f.audioEvents.erase(std::remove_if(f.audioEvents.begin(),f.audioEvents.end(),[&](const auto& e){return cleared(e.rectangle);}),f.audioEvents.end());
@@ -92,18 +102,21 @@ inline bool makeMoreVideoPage(RetailFrontFrame& f,const std::vector<MoreVideoRow
     for(size_t i=0;i<rows.size();++i){
         const auto& row=rows[i];const float y=firstY+30*float(i),alpha=row.enabled?1.f:.6f;later|=row.nextMap;
         f.draws.push_back(words(labelX,y,160,row.label+(row.nextMap?" *":""),false,alpha));
-        const int last=std::max(int(row.choices.size())-1,1),value=std::clamp(row.value,0,last);
-        if(row.choices.size()<=2){ // a box, ticked for the second choice
+        const int last=std::max(int(row.choices.size())-1,1),value=std::clamp(row.value,0,std::max(int(row.choices.size())-1,0));
+        if(!row.slider&&row.choices.size()<=2){ // a box, ticked for the second choice, that clicks as the Video page's do
             const float bx=box[0],by=y-4;
             f.draws.push_back(rectangle(bx-1,by-1,box[2]+2,box[3]+2,frameGrey,alpha));f.draws.push_back(rectangle(bx,by,box[2],box[3],field,alpha));
             if(value==1)f.draws.push_back(rectangle(bx+4,y,9,9,tick,alpha));
-            if(row.enabled){SpawnMenuButton b;b.action=row.binding;b.rectangle={bx,by,box[2],box[3]};b.numericWrites={{row.binding,float(1-value)}};f.buttons.push_back(b);}
+            if(row.enabled){
+                SpawnMenuButton b;b.action=row.binding;b.rectangle={bx,by,box[2],box[3]};b.numericWrites={{row.binding,float(1-value)}};f.buttons.push_back(b);
+                f.audioEvents.push_back({RetailFrontFrame::AudioEvent::Kind::Press,b.rectangle,value==1?"Sound/PlayMenuUnCheck":"Sound/PlayMenuCheck"});
+            }
         }else{ // a slider, and the chosen value's name beside it
             const float sx=track[0],sw=track[2],sy=y+1;
             f.draws.push_back(rectangle(sx-2,y-1,sw+8,11,frameGrey,alpha));f.draws.push_back(rectangle(sx-1,y,sw+6,9,field,alpha));
             f.draws.push_back(rectangle(sx-1+(sw+6-7)*float(value)/float(last),y+1,7,7,thumb,alpha));
             f.draws.push_back(rectangle(sx+79,y-5,55,19,frameGrey,alpha));f.draws.push_back(rectangle(sx+80,y-4,53,17,field,alpha));
-            f.draws.push_back(words(sx+83,y,48,row.choices[size_t(value)],true,alpha));
+            if(!row.choices.empty())f.draws.push_back(words(sx+83,y,48,row.choices[size_t(value)],true,alpha));
             if(row.enabled){auto w=model;w.binding=row.binding;w.action.clear();w.minimum=0;w.maximum=float(last);w.rectangle[1]=sy;w.integerValue=true;f.widgets.push_back(w);}
         }
     }
