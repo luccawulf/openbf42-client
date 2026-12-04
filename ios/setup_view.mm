@@ -4,6 +4,10 @@
 // From platform.h, which this file can't include: the app's Automatic graphics.
 bool openbf42AutomaticGraphics();
 void openbf42UseAutomaticGraphics(bool automatic);
+// And the HD textures: docs/superpowers/specs/2026-12-03-ios-hd-textures-design.md
+int openbf42LargestTextureSize();
+void openbf42TextureSets(bool* original,bool* hd);
+void openbf42ApplyTextureSet();
 
 @implementation SetupView {
     UILabel* statusLabel;
@@ -20,6 +24,8 @@ void openbf42UseAutomaticGraphics(bool automatic);
     UISegmentedControl* shadows;
     UISegmentedControl* water;
     UISegmentedControl* mode;           // Automatic or Custom graphics
+    UISegmentedControl* textureSet;     // Original or HD, outside Automatic
+    UISegmentedControl* textureSize;    // 1K, 2K or Full, part of Automatic
 }
 static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alpha:1];}
 
@@ -56,7 +62,8 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
         openbf42UseAutomaticGraphics(control.selectedSegmentIndex==0);[self showSavedGraphics];return;
     }
     [NSUserDefaults.standardUserDefaults setInteger:control.selectedSegmentIndex forKey:control.accessibilityIdentifier];
-    if(control==graphics||control==resolutions||control==rates||control==shadows||control==water){
+    if(control==textureSet){openbf42ApplyTextureSet();return;} // content, not speed: Automatic stays
+    if(control==graphics||control==resolutions||control==rates||control==shadows||control==water||control==textureSize){
         openbf42UseAutomaticGraphics(false);mode.selectedSegmentIndex=1;
     }
 }
@@ -65,7 +72,22 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
     for(UISegmentedControl* control in @[graphics,resolutions,shadows,water])
         control.selectedSegmentIndex=[defaults integerForKey:control.accessibilityIdentifier];
     if(rates)rates.selectedSegmentIndex=[defaults integerForKey:rates.accessibilityIdentifier];
+    textureSize.selectedSegmentIndex=[defaults integerForKey:textureSize.accessibilityIdentifier];
     mode.selectedSegmentIndex=openbf42AutomaticGraphics()?0:1;
+    [self refreshTextureChoices];
+}
+// A set that isn't on the device is greyed out, and so are sizes the device can't hold. The game
+// falls back to whichever set exists, so that is the one shown.
+- (void)refreshTextureChoices {
+    bool original=false,hd=false;openbf42TextureSets(&original,&hd);
+    [textureSet setEnabled:original forSegmentAtIndex:0];[textureSet setEnabled:hd forSegmentAtIndex:1];
+    NSInteger set=[NSUserDefaults.standardUserDefaults integerForKey:textureSet.accessibilityIdentifier]==1?1:0;
+    if(set==1&&!hd)set=0;
+    if(set==0&&!original&&hd)set=1;
+    textureSet.selectedSegmentIndex=set;
+    const NSInteger largest=openbf42LargestTextureSize();
+    for(NSInteger size=0;size<3;++size)[textureSize setEnabled:size<=largest forSegmentAtIndex:size];
+    if(textureSize.selectedSegmentIndex>largest)textureSize.selectedSegmentIndex=largest;
 }
 - (UIView*)setting:(NSString*)name control:(UISegmentedControl*)control {
     control.accessibilityLabel=name;
@@ -93,6 +115,8 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
     inversion=[self choice:@[@"Normal",@"Inverted"] key:@"iosInvertLook" fallback:0];
     shadows=[self choice:@[@"Off",@"On"] key:@"iosShadows" fallback:1];
     water=[self choice:@[@"Original",@"Enhanced"] key:@"iosWater" fallback:0];
+    textureSet=[self choice:@[@"Original",@"HD"] key:@"iosTextureSet" fallback:0];
+    textureSize=[self choice:@[@"1K",@"2K",@"Full"] key:@"iosTextureSize" fallback:openbf42LargestTextureSize()];
     stats=[self choice:@[@"Hide",@"Show"] key:@"iosStats" fallback:0];
     NSString* version=[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"]?:@"";
     NSString* client=[NSBundle.mainBundle objectForInfoDictionaryKey:@"OpenBF42ClientBuild"]?:@"";
@@ -108,6 +132,9 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
     if(rates)[settings addObject:[self setting:@"Frame rate" control:rates]];
     [settings addObject:[self setting:@"Shadows" control:shadows]];
     [settings addObject:[self setting:@"Water (from the next map)" control:water]];
+    [settings addObject:[self setting:@"Textures (from the next map)" control:textureSet]];
+    [settings addObject:[self setting:@"Texture size (from the next map)" control:textureSize]];
+    [self refreshTextureChoices];
     [settings addObjectsFromArray:@[
         [self setting:@"Controller look speed" control:speeds],[self setting:@"Controller look up and down" control:inversion],
         [self setting:@"Performance numbers" control:stats],devicesLabel,

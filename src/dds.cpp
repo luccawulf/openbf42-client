@@ -3,6 +3,7 @@
 #include "binary.hpp"
 #include <array>
 #include <algorithm>
+#include <tuple>
 namespace bf {
 Image decodeDDS(const Bytes& bytes) {
     Reader r{bytes};demand(r.u32()==0x20534444 && r.u32()==124,"Not a DDS texture");
@@ -53,29 +54,99 @@ Image decodeDDS(const Bytes& bytes) {
     }
     return image;
 }
-std::vector<Image> decodeDDSMipmaps(const Bytes& bytes) {
-    std::vector<Image> images{decodeDDS(bytes)};
-    auto u32=[&](size_t at){Reader r{bytes};r.skip(at);return r.u32();};
-    uint32_t flags=u32(8),count=flags&0x20000?u32(28):1;
+namespace {
+uint32_t at32(const Bytes& bytes,size_t at){Reader r{bytes};r.skip(at);return r.u32();}
+// Where each mip level sits in the file, and its size.
+struct Layout {
+    bool compressed=false;uint32_t code=0,bits=0;
+    std::vector<size_t> offsets,lengths;std::vector<std::pair<uint32_t,uint32_t>> sizes;
+};
+Layout layoutOf(const Bytes& bytes){
+    demand(at32(bytes,0)==0x20534444&&at32(bytes,4)==124,"Not a DDS texture");
+    const uint32_t flags=at32(bytes,8),count=flags&0x20000?at32(bytes,28):1;
     demand(count>=1&&count<=14,"Invalid DDS mip count");
-    uint32_t w=images[0].width,h=images[0].height;
-    bool compressed=u32(80)&4;uint32_t code=u32(84),bits=u32(88);
+    uint32_t w=at32(bytes,16),h=at32(bytes,12);
+    demand(w>0&&h>0&&w<=8192&&h<=8192&&uint64_t(w)*h<=16777216,"DDS dimensions exceed limit");
+    Layout layout;layout.compressed=at32(bytes,80)&4;layout.code=at32(bytes,84);layout.bits=at32(bytes,88);
     auto size=[&](uint32_t width,uint32_t height,bool base) -> size_t {
-        if(compressed)return size_t((width+3)/4)*((height+3)/4)*(code==0x31545844?8:16);
-        size_t stride=base&&(flags&8)&&u32(20)?u32(20):size_t(width)*(bits/8);
+        if(layout.compressed)return size_t((width+3)/4)*((height+3)/4)*(layout.code==0x31545844?8:16);
+        size_t stride=base&&(flags&8)&&at32(bytes,20)?at32(bytes,20):size_t(width)*(layout.bits/8);
         return stride*height;
     };
-    size_t offset=128+size(w,h,true);
-    for(uint32_t level=1;level<count;++level) {
-        demand(w>1||h>1,"DDS mip chain extends beyond one pixel");
-        w=std::max(w/2,1u);h=std::max(h/2,1u);size_t length=size(w,h,false);
-        demand(offset<=bytes.size()&&length<=bytes.size()-offset,"Truncated DDS mip level");
-        Bytes image(bytes.begin(),bytes.begin()+128);
-        auto put=[&](size_t at,uint32_t value){for(unsigned i=0;i<4;++i)image[at+i]=uint8_t(value>>(8*i));};
-        put(12,h);put(16,w);put(20,compressed?uint32_t(length):w*(bits/8));put(28,1);
-        image.insert(image.end(),bytes.begin()+offset,bytes.begin()+offset+length);
-        images.push_back(decodeDDS(image));offset+=length;
+    size_t offset=128;
+    for(uint32_t level=0;level<count;++level) {
+        if(level){demand(w>1||h>1,"DDS mip chain extends beyond one pixel");w=std::max(w/2,1u);h=std::max(h/2,1u);}
+        const size_t length=size(w,h,level==0);
+        layout.offsets.push_back(offset);layout.lengths.push_back(length);layout.sizes.push_back({w,h});offset+=length;
     }
+    return layout;
+}
+// One level as a DDS file of its own; level 0 is the file itself.
+Image decodeLevel(const Bytes& bytes,const Layout& layout,size_t level){
+    if(level==0)return decodeDDS(bytes);
+    const size_t offset=layout.offsets[level],length=layout.lengths[level];const auto [w,h]=layout.sizes[level];
+    demand(offset<=bytes.size()&&length<=bytes.size()-offset,"Truncated DDS mip level");
+    Bytes image(bytes.begin(),bytes.begin()+128);
+    auto put=[&](size_t at,uint32_t value){for(unsigned i=0;i<4;++i)image[at+i]=uint8_t(value>>(8*i));};
+    put(12,h);put(16,w);put(20,layout.compressed?uint32_t(length):w*(layout.bits/8));put(28,1);
+    image.insert(image.end(),bytes.begin()+offset,bytes.begin()+offset+length);
+    return decodeDDS(image);
+}
+// The first level whose longer side is within the limit, or the last level.
+size_t firstWithin(const Layout& layout,uint32_t largestSide){
+    size_t first=0;
+    while(largestSide&&first+1<layout.sizes.size()&&std::max(layout.sizes[first].first,layout.sizes[first].second)>largestSide)++first;
+    return first;
+}
+// 2x2 box filter; an odd last row or column is averaged with itself.
+Image halved(const Image& image){
+    Image half{std::max(image.width/2,1u),std::max(image.height/2,1u),{}};half.rgba.resize(size_t(half.width)*half.height*4);
+    for(uint32_t y=0;y<half.height;++y)for(uint32_t x=0;x<half.width;++x)for(int c=0;c<4;++c){
+        const uint32_t x0=std::min(2*x,image.width-1),x1=std::min(2*x+1,image.width-1),y0=std::min(2*y,image.height-1),y1=std::min(2*y+1,image.height-1);
+        auto at=[&](uint32_t px,uint32_t py){return unsigned(image.rgba[(size_t(py)*image.width+px)*4+c]);};
+        half.rgba[(size_t(y)*half.width+x)*4+c]=uint8_t((at(x0,y0)+at(x1,y0)+at(x0,y1)+at(x1,y1)+2)/4);
+    }
+    return half;
+}
+Image fitted(Image image,uint32_t largestSide){
+    while(largestSide&&std::max(image.width,image.height)>largestSide)image=halved(image);
+    return image;
+}
+}
+std::vector<Image> decodeDDSMipmaps(const Bytes& bytes) {return decodeDDSMipmaps(bytes,0);}
+std::vector<Image> decodeDDSMipmaps(const Bytes& bytes,uint32_t largestSide) {
+    const auto layout=layoutOf(bytes);std::vector<Image> images;
+    for(size_t level=firstWithin(layout,largestSide);level<layout.sizes.size();++level)images.push_back(decodeLevel(bytes,layout,level));
+    images.front()=fitted(std::move(images.front()),largestSide); // only a chain that stops above the limit needs this
     return images;
+}
+Image decodeDDS(const Bytes& bytes,uint32_t largestSide) {
+    if(!largestSide)return decodeDDS(bytes);
+    try{
+        const auto layout=layoutOf(bytes);
+        return fitted(decodeLevel(bytes,layout,firstWithin(layout,largestSide)),largestSide);
+    }catch(const std::exception&){ // a mip chain the old path never read: decode the first level, as before
+        return fitted(decodeDDS(bytes),largestSide);
+    }
+}
+std::optional<CompressedImage> compressedDDS(const Bytes& bytes,uint32_t largestSide) {
+    Layout layout;
+    try{layout=layoutOf(bytes);}catch(const std::exception&){return std::nullopt;} // the decoding path reports it
+    if(!layout.compressed||layout.sizes.size()<2)return std::nullopt;
+    CompressedImage image;
+    if(layout.code==0x31545844)image.format=BlockFormat::BC1;
+    else if(layout.code==0x33545844)image.format=BlockFormat::BC2;
+    else if(layout.code==0x35545844)image.format=BlockFormat::BC3;
+    else return std::nullopt;
+    const size_t first=firstWithin(layout,largestSide);
+    std::tie(image.width,image.height)=layout.sizes[first];
+    if(image.width%4||image.height%4)return std::nullopt;
+    if(largestSide&&std::max(image.width,image.height)>largestSide)return std::nullopt; // a short chain: decoded and halved instead
+    for(size_t level=first;level<layout.sizes.size();++level){
+        const size_t offset=layout.offsets[level],length=layout.lengths[level];
+        if(offset>bytes.size()||length>bytes.size()-offset)return std::nullopt; // cut short: decoded instead
+        image.levels.emplace_back(bytes.begin()+offset,bytes.begin()+offset+length);
+    }
+    return image;
 }
 }

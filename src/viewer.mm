@@ -17,6 +17,8 @@ static bf::SystemExactTime clientSystemClock(bf::nativeAiPerformanceCounter());
 #include "client_data.hpp"
 #include "frame_buffers.hpp"
 #include "view_smoothing.hpp"
+#include "texture_budget.hpp"
+#include "dds.hpp"
 #include "object_lightmaps.hpp"
 #include "sun_shadow.hpp"
 #include "front_device_settings.hpp"
@@ -887,6 +889,10 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     bf::Vfs* modelAssets;
     std::string selectedLevelScript;
     std::map<std::string,id<MTLTexture>> vehicleTextures;
+    // World textures within the device's size limit, compressed where the GPU samples DXT directly.
+    // Set on iOS when a map loads; the Mac keeps no limit. docs/superpowers/specs/2026-12-03-ios-hd-textures-design.md
+    uint32_t textureLimit;bool compressedTextures;std::optional<bf::TextureBudget> textureBudget;
+    uint64_t textureBytes;size_t worldTextureCount;
     bf::V3 defaultModelColor;
     bool samplingSoldierVisual;
     float soldierVisualSeconds;
@@ -1217,6 +1223,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
 - (bf::CrosshairState)remoteCrosshairState;
 - (void)prepareSoldierBody;
 - (void)loadMeshBatches:(const std::map<std::string,bf::Mesh>&)meshes;
+- (id<MTLTexture>)worldTexture:(const bf::Bytes&)bytes fileMipmaps:(BOOL)fileMipmaps;
 - (SoldierPartDraw)soldierBuffers:(const bf::Mesh&)mesh name:(const std::string&)name;
 - (void)updateSoldierBuffers:(SoldierPartDraw&)draw mesh:(const bf::Mesh&)mesh;
 - (void)updateSoldierBuffers:(SoldierPartDraw&)draw mesh:(const bf::Mesh&)mesh textureOffsetU:(float)offset;
@@ -1538,6 +1545,10 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
 - (instancetype)initWithTerrain:(const bf::Terrain&)t assets:(bf::Vfs&)assets rosterMode:(BOOL)hosted singleplayer:(BOOL)singleplayer levelScript:(const std::string&)levelScript remoteJoin:(BOOL)remote activeGame:(const bf::GameModActivation&)mod {
     selectedLevelScript=levelScript;
     self=[super init]; if (!self) return nil;
+#if TARGET_OS_IPHONE
+    textureLimit=openbf42TextureLimit();compressedTextures=openbf42CompressedTextures();
+    if(textureLimit)textureBudget.emplace(textureLimit);
+#endif
     soldierVariantOrdinal=bf::originalInitialBundleVariantOrdinal;
     vehicleView=seatView=bf::ViewSmoother(bf::ViewSmoother::vehicleReach);vehicleViewSeat=-1;
     modelAssets=&assets;rosterMode=hosted;remoteWorld=remote;wakeBotCount=defaultWakeBotCount;
@@ -1646,7 +1657,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     effectSounds=bf::VehicleEffectSounds::load(assets,presentationModels,bank,projectileMaterials,weaponEffects);
     for(auto material:projectileMaterials){auto names=effectSounds.collisionTemplateNames(material);weaponEffects.insert(weaponEffects.end(),names.begin(),names.end());}
     weaponEffects.insert(weaponEffects.end(),vehicleModels.vehicleEffectResources.begin(),vehicleModels.vehicleEffectResources.end());
-    particleEffects=bf::ParticleEffects::load(assets,presentationModels,weaponEffects);
+    particleEffects=bf::ParticleEffects::load(assets,presentationModels,weaponEffects,textureLimit);
     for(const auto& issue:particleEffects.issues)std::cout<<"Particle import: "<<issue<<'\n';
     particles=std::make_unique<bf::ParticleScene>(particleEffects,effectRandom);particles->setWaterLevel(t.waterLevel);
     if(t.finiteWater)particles->setWaterSurface([water=t.finiteWater](bf::V3 p){return water->height(p.x,p.z).value_or(-1.f);});
@@ -1732,11 +1743,13 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     };
     auto retailTexture=[&](const std::string& path) {
         if(path.size()>=4&&bf::canonical(path).substr(path.size()-4)==".tga")return texture(bf::decodeMenuTGA(assets.read(path)));
-        auto levels=bf::decodeDDSMipmaps(assets.read(path));const auto& first=levels.front();
+        // Sky, water, growth and effect textures: the same size limit as the world's (iOS; none on the Mac).
+        auto levels=bf::decodeDDSMipmaps(assets.read(path),textureLimit);const auto& first=levels.front();
         auto td=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:first.width height:first.height mipmapped:levels.size()>1];
         td.mipmapLevelCount=levels.size();td.storageMode=MTLStorageModeShared;td.usage=MTLTextureUsageShaderRead;
         id<MTLTexture> tex=[device newTextureWithDescriptor:td];if(!tex)throw std::runtime_error("Cannot allocate retail environment texture");
         for(size_t i=0;i<levels.size();++i){const auto& level=levels[i];[tex replaceRegion:MTLRegionMake2D(0,0,level.width,level.height) mipmapLevel:i withBytes:level.rgba.data() bytesPerRow:level.width*4];}
+        textureBytes+=tex.allocatedSize;
         return tex;
     };
     if(assets.contains(t.prefix+"/growth/undergrowth.wst")){
@@ -1998,7 +2011,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         modSky.alignSunToSky(assets,skyAppearance);
         if(!modSky.cloudImage.empty()){
             const auto& art=modExtensions->hudImages();
-            auto i=art.find(modSky.cloudImage);if(i!=art.end())cloudTexture=texture(bf::decodeDDS(i->second));
+            auto i=art.find(modSky.cloudImage);if(i!=art.end())cloudTexture=texture(bf::decodeDDS(i->second,textureLimit));
         }
         auto atlas=modHudImages.find(modSky.flareImage);if(atlas!=modHudImages.end())opticsTexture=atlas->second;
     }
@@ -2015,7 +2028,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     if(enhancedWater)try{ // the colour of the map's water without its pattern
         auto average=[&](const std::string& path){
             return path.size()>=4&&bf::canonical(path).substr(path.size()-4)==".tga"?bf::averageColour(bf::decodeMenuTGA(assets.read(path))):
-                bf::averageColour(bf::decodeDDSMipmaps(assets.read(path)).back());
+                bf::averageColour(bf::decodeDDSMipmaps(assets.read(path),textureLimit).back());
         };
         const auto hue=bf::waterHue(average(waterAppearance.layer1),average(waterAppearance.layer2));
         if(hue.x+hue.y+hue.z>.03f)waterHue=hue; // a texture that comes out black keeps the default
@@ -2023,7 +2036,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     if(enhancedWater&&!skyAppearance.mesh.parts.empty())try{ // the smallest mipmap is already an average
         const auto& path=skyAppearance.mesh.parts.front().texture;
         skyZenith=path.size()>=4&&bf::canonical(path).substr(path.size()-4)==".tga"?bf::averageColour(bf::decodeMenuTGA(assets.read(path))):
-            bf::averageColour(bf::decodeDDSMipmaps(assets.read(path)).back());
+            bf::averageColour(bf::decodeDDSMipmaps(assets.read(path),textureLimit).back());
     }catch(const std::exception& e){skyZenith=fog.color;std::cerr<<"Enhanced water sky: "<<e.what()<<std::endl;}
     std::cout<<"Sky: "<<skyAppearance.meshPath<<" ("<<skyBatches.size()<<" textured faces); water: "<<waterAppearance.layer1<<" + "<<waterAppearance.layer2<<"; alpha depth="<<waterAppearance.alphaDepth<<"m\n";
     environmentStart=std::chrono::steady_clock::now();
@@ -2087,7 +2100,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         id<MTLTexture> tex=whiteTexture;
         if(auto found=sceneryTextures.find(name);found!=sceneryTextures.end())tex=found->second;
         else {
-            if(!name.empty())try {tex=texture(bf::decodeDDS(assets.read(name)));++texturesLoaded;}catch(const std::exception& e){std::cout<<"Texture fallback "<<name<<": "<<e.what()<<'\n';}
+            if(!name.empty())try {tex=[self worldTexture:assets.read(name) fileMipmaps:NO];++texturesLoaded;}catch(const std::exception& e){std::cout<<"Texture fallback "<<name<<": "<<e.what()<<'\n';}
             if(tex!=whiteTexture)tex.label=[NSString stringWithUTF8String:name.c_str()];
             sceneryTextures.emplace(name,tex);
         }
@@ -2113,7 +2126,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
             if(!part.texture.empty()){
                 auto found=sceneryTextures.find(part.texture);
                 if(found!=sceneryTextures.end())draw.texture=found->second;
-                else {draw.texture=texture(bf::decodeDDS(assets.read(part.texture)));sceneryTextures.emplace(part.texture,draw.texture);++texturesLoaded;}
+                else {draw.texture=[self worldTexture:assets.read(part.texture) fileMipmaps:NO];sceneryTextures.emplace(part.texture,draw.texture);++texturesLoaded;}
             }
             draw.vertices=[device newBufferWithBytes:sceneryData.data() length:sceneryData.size()*sizeof(Vertex) options:MTLResourceStorageModeShared];
             draw.indices=[device newBufferWithBytes:part.indices.data() length:part.indices.size()*sizeof(uint32_t) options:MTLResourceStorageModeShared];
@@ -2124,6 +2137,13 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     }
     std::cout<<"Animated scenery components="<<sceneAnimation->componentCount()<<" moving meshes="<<movingScenery.size()<<'\n';
     std::cout<<"Static triangles="<<objectTriangles<<" loaded textures="<<texturesLoaded<<"\n";
+#if TARGET_OS_IPHONE
+    std::cout<<"[textures] "<<worldTextureCount<<" world textures, "<<(textureBytes>>20)<<" MB with sky and water, limit "
+        <<(textureLimit?std::to_string(textureLimit):std::string("none"))<<", compressed "<<(compressedTextures?"yes":"no")
+        <<", safety steps "<<(textureBudget?textureBudget->steps():0);
+    if(textureBudget&&textureBudget->steps())std::cout<<" (now "<<textureBudget->limit()<<")";
+    std::cout<<std::endl;
+#endif
     extent=t.worldSize; sea=t.waterLevel; yaw=bf::mapOverviewYaw; pitch=0.95f; distance=extent*1.1f;
     if(!t.landscape){
     std::vector<Vertex> verts; std::vector<uint32_t> inds;
@@ -3754,6 +3774,46 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     } else {yaw=bf::mapOverviewYaw;pitch=0.95f;distance=extent*1.1f;}
     [self updateStatus];
 }
+// A DDS texture of the world (objects, scenery, vehicles, soldiers) within the device's size limit,
+// handed to the GPU as BC blocks where it samples them directly. Unpacked, fileMipmaps keeps each
+// caller's old behaviour: the file's own mip levels, or the GPU's from the first level.
+- (id<MTLTexture>)worldTexture:(const bf::Bytes&)bytes fileMipmaps:(BOOL)fileMipmaps {
+    uint32_t limit=textureLimit;
+#if TARGET_OS_IPHONE
+    if(textureBudget)limit=textureBudget->limitFor(openbf42MemoryLeft());
+#endif
+    id<MTLTexture> texture=nil;
+    if(compressedTextures)if(const auto blocks=bf::compressedDDS(bytes,limit)) {
+        const MTLPixelFormat formats[]={MTLPixelFormatBC1_RGBA,MTLPixelFormatBC2_RGBA,MTLPixelFormatBC3_RGBA};
+        const uint32_t blockBytes=blocks->format==bf::BlockFormat::BC1?8:16;
+        auto td=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:formats[int(blocks->format)] width:blocks->width height:blocks->height mipmapped:YES];
+        td.mipmapLevelCount=blocks->levels.size();td.storageMode=MTLStorageModeShared;td.usage=MTLTextureUsageShaderRead;
+        texture=[device newTextureWithDescriptor:td];bf::demand(texture!=nil,"Cannot allocate compressed texture");
+        uint32_t w=blocks->width,h=blocks->height;
+        for(size_t level=0;level<blocks->levels.size();++level,w=std::max(w/2,1u),h=std::max(h/2,1u))
+            [texture replaceRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:level withBytes:blocks->levels[level].data() bytesPerRow:std::max(1u,(w+3)/4)*blockBytes];
+    }
+    if(!texture&&fileMipmaps) {
+        const auto levels=bf::decodeDDSMipmaps(bytes,limit);const auto& first=levels.front();
+        auto td=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:first.width height:first.height mipmapped:levels.size()>1];
+        td.mipmapLevelCount=levels.size();td.storageMode=MTLStorageModeShared;td.usage=MTLTextureUsageShaderRead;
+        texture=[device newTextureWithDescriptor:td];bf::demand(texture!=nil,"Cannot allocate original model texture");
+        for(size_t level=0;level<levels.size();++level)
+            [texture replaceRegion:MTLRegionMake2D(0,0,levels[level].width,levels[level].height) mipmapLevel:level withBytes:levels[level].rgba.data() bytesPerRow:levels[level].width*4];
+    }
+    if(!texture) {
+        const auto image=bf::decodeDDS(bytes,limit);
+        auto td=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:image.width height:image.height mipmapped:YES];
+        td.storageMode=MTLStorageModeShared;td.usage=MTLTextureUsageShaderRead;
+        texture=[device newTextureWithDescriptor:td];if(!texture)throw std::runtime_error("Cannot allocate texture");
+        [texture replaceRegion:MTLRegionMake2D(0,0,image.width,image.height) mipmapLevel:0 withBytes:image.rgba.data() bytesPerRow:image.width*4];
+        auto command=[queue commandBuffer];auto blit=[command blitCommandEncoder];
+        [blit generateMipmapsForTexture:texture];[blit endEncoding];[command commit];[command waitUntilCompleted];
+        if(command.status==MTLCommandBufferStatusError)throw std::runtime_error("Texture mip generation failed");
+    }
+    textureBytes+=texture.allocatedSize;++worldTextureCount;
+    return texture;
+}
 - (void)loadMeshBatches:(const std::map<std::string,bf::Mesh>&)meshes {
     for(const auto& [name,mesh]:meshes) {
         if(vehicleBatches.count(name))continue;
@@ -3778,23 +3838,19 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
             if(!part.defaultShader&&!part.texture.empty()&&!vehicleTextures.count(part.texture)) {
                 const auto bytes=modelAssets->read(part.texture);
                 const bool tga=std::filesystem::path(bf::canonical(part.texture)).extension()==".tga";
-                auto levels=tga?std::vector<bf::Image>{bf::decodeMenuTGA(bytes)}:bf::decodeDDSMipmaps(bytes);
-                const auto& first=levels.front();
-                auto td=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:first.width height:first.height mipmapped:tga||levels.size()>1];
-                if(!tga)td.mipmapLevelCount=levels.size();
-                td.storageMode=MTLStorageModeShared;td.usage=MTLTextureUsageShaderRead;
-                auto texture=[device newTextureWithDescriptor:td];
-                bf::demand(texture!=nil,"Cannot allocate original model texture");
-                for(size_t level=0;level<levels.size();++level) {
-                    const auto& image=levels[level];
-                    [texture replaceRegion:MTLRegionMake2D(0,0,image.width,image.height) mipmapLevel:level withBytes:image.rgba.data() bytesPerRow:image.width*4];
-                }
-                if(tga) {
+                if(!tga)vehicleTextures[part.texture]=[self worldTexture:bytes fileMipmaps:YES];
+                else {
+                    const auto image=bf::decodeMenuTGA(bytes);
+                    auto td=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:image.width height:image.height mipmapped:YES];
+                    td.storageMode=MTLStorageModeShared;td.usage=MTLTextureUsageShaderRead;
+                    auto texture=[device newTextureWithDescriptor:td];
+                    bf::demand(texture!=nil,"Cannot allocate original model texture");
+                    [texture replaceRegion:MTLRegionMake2D(0,0,image.width,image.height) mipmapLevel:0 withBytes:image.rgba.data() bytesPerRow:image.width*4];
                     auto command=[queue commandBuffer];auto blit=[command blitCommandEncoder];
                     [blit generateMipmapsForTexture:texture];[blit endEncoding];[command commit];[command waitUntilCompleted];
                     bf::demand(command.status!=MTLCommandBufferStatusError,"Model texture mip generation failed");
+                    vehicleTextures[part.texture]=texture;
                 }
-                vehicleTextures[part.texture]=texture;
             }
             DrawBatch draw;draw.rigidBounds=rigidBounds;
             const auto paint=bf::canonical(part.texture);

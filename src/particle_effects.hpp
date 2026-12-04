@@ -65,7 +65,8 @@ public:
     // Per StandardMesh material-part order; the base MeshPart supplies texture,
     // two-sided/depth/lighting states. Water streaks use destination One.
     std::map<std::string,std::vector<ParticleMeshMaterial>> meshMaterials;
-    static ParticleEffects load(Vfs&,const VehicleModels&,const std::vector<std::string>& additionalRoots={});
+    // textureLimit: the longest texture side kept (0 keeps full size); iOS passes its Texture size.
+    static ParticleEffects load(Vfs&,const VehicleModels&,const std::vector<std::string>& additionalRoots={},uint32_t textureLimit=0);
     ArmorParticleSelection select(const VehicleNode&,float hp,int material=-1,bool water=false) const;
     // Authored direct underwater and Spring EffectBundle children. Spring
     // effects start/stop through the original contact-material messages.
