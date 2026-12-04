@@ -86,32 +86,55 @@ inline float waterAlpha(float depth,float alphaDepth,float shallowAlpha){
     if(alphaDepth<=0.f)return depth>0.f?1.f:0.f;
     return waterSaturate(depth/alphaDepth);
 }
+// The water's normal where it is drawn (xyz), and how rough the sea is there (w): rougher and calmer
+// stretches, calmer in the shallows.
+inline float4 waterNormalAndSea(float depth,float4 surface,float2 weather,float strength){
+    float wet=waterMax(depth,0.f);
+    float sea=strength*(.55f+.9f*weather.x)*(.35f+.65f*waterSaturate(wet/6.f));
+    float2 slope=waterVec2(surface.y,surface.z)*sea;
+    return waterVec4(normalize(waterVec3(-slope.x,1.f,-slope.y)),sea);
+}
+// Where the water reflects the sky from (xyz): the eye's view mirrored in the surface, never below
+// the horizon. w is how much the waves too small to draw blur the reflection: they tilt the water
+// this way and that within the pixel. Ripples a few centimetres long, never drawn, are always there.
+inline float4 waterReflection(float4 normalSea,float4 surface,float3 view){
+    float3 normal=normalSea.xyz;float sea=normalSea.w;float facing=dot(normal,view);
+    float unseen=.012f+surface.w*sea*sea;
+    float spread=sqrt(unseen*.5f*waterSaturate(1.f-view.y*view.y));
+    float3 mirrored=normal*(2.f*facing)-view;
+    mirrored.y=mirrored.y<0.f?-mirrored.y:mirrored.y;
+    return waterVec4(mirrored,spread);
+}
+// Where a direction above the horizon falls on the sky's picture (water_sky.hpp): x round the
+// horizon from +z through +x, y from overhead (0) down to the horizon (1).
+inline float2 waterSkyPictureUV(float3 d){
+    float flat=sqrt(d.x*d.x+d.z*d.z);
+    return waterVec2(atan2(d.x,d.z)*.15915494f+.5f,1.f-atan2(waterMax(d.y,0.f),flat)*.63661977f);
+}
 // The whole surface. surface is the waves from waterSurfaceFrom; weather the slow random fields
 // (x rougher or calmer, y darker or lighter patches); pattern where foam gathers. view points from
 // the water to the eye; sun towards the sun. Colours are the map's: glint its water highlight,
-// light and ambient its sunlight, horizon its fog, zenith its sky.
+// light and ambient its sunlight, horizon its fog, zenith its sky. skyPicture, when w is above 0,
+// is what the water reflects in place of the blend from horizon to zenith: the map's own sky (and
+// clouds) where the mirrored view points.
 inline float4 waterShade(float3 hue,float3 shallowTint,float3 deepTint,float colorDepth,float alphaDepth,float shallowAlpha,
     float depth,float shore,float4 surface,float2 weather,float pattern,float3 view,float footprint,float time,float strength,
-    float3 sun,float3 glint,float3 light,float3 ambient,float3 horizon,float3 zenith){
+    float3 sun,float3 glint,float3 light,float3 ambient,float3 horizon,float3 zenith,float4 skyPicture){
     float wet=waterMax(depth,0.f);
     float calm=waterSaturate(footprint/1.5f); // far away the water settles into a mirror
-    float sea=strength*(.55f+.9f*weather.x)*(.35f+.65f*waterSaturate(wet/6.f)); // rougher and calmer stretches, calmer in the shallows
-    float2 slope=waterVec2(surface.y,surface.z)*sea;
-    float3 normal=normalize(waterVec3(-slope.x,1.f,-slope.y));
+    float4 normalSea=waterNormalAndSea(depth,surface,weather,strength);
+    float sea=normalSea.w;float2 slope=waterVec2(surface.y,surface.z)*sea;float3 normal=normalSea.xyz;
     float facing=dot(normal,view);
-    // The waves too small to draw still tilt the water this way and that within the pixel, so
-    // they blur its reflection: half the pixel tilted towards the eye by their spread, half away.
-    // Ripples a few centimetres long, never drawn, are always there. Far out over the sea, the
-    // longer waves that are drawn then show as soft swell, not bright stripes.
-    float unseen=.012f+surface.w*sea*sea;
-    float spread=sqrt(unseen*.5f*waterSaturate(1.f-view.y*view.y));
+    // The waves too small to draw blur the reflection: half the pixel tilted towards the eye by their
+    // spread, half away. Far out over the sea, the longer waves that are drawn then show as soft
+    // swell, not bright stripes.
+    float4 reflection=waterReflection(normalSea,surface,view);
+    float spread=reflection.w;float3 mirrored=reflection.xyz;
     float fresnel=.5f*(waterFresnel(facing+spread)+waterFresnel(facing-spread));
-    float3 mirrored=normal*(2.f*facing)-view;
-    mirrored.y=mirrored.y<0.f?-mirrored.y:mirrored.y;
     float towardSun=waterSaturate(dot(mirrored,sun));
     float toward2=towardSun*towardSun,toward4=toward2*toward2;
     float skyUp=.5f*(sqrt(waterSaturate(mirrored.y+2.f*spread))+sqrt(waterSaturate(mirrored.y-2.f*spread)));
-    float3 sky=horizon+(zenith-horizon)*skyUp+glint*(toward4*toward4*.2f);
+    float3 sky=(skyPicture.w>0.f?skyPicture.xyz:horizon+(zenith-horizon)*skyUp)+glint*(toward4*toward4*.2f);
     float3 body=waterBodyColour(hue,shallowTint,deepTint,colorDepth,wet)*(.9f+.2f*weather.y);
     // The original water ignores the map's light, so only the change across the waves is applied.
     float3 daylight=ambient+light*waterSaturate(sun.y);

@@ -21,6 +21,7 @@ static bf::SystemExactTime clientSystemClock(bf::nativeAiPerformanceCounter());
 #include "map_clouds.hpp"
 #include "cloud_field.hpp"
 #include "sky_reading.hpp"
+#include "water_sky.hpp"
 #include "texture_budget.hpp"
 #include "player_feedback.hpp"
 #include "dds.hpp"
@@ -166,7 +167,10 @@ struct Vertex { float4 position, color, uv, sprite; };
 #include "bfv_undergrowth_render.inc"
 // What the Enhanced water reads (iOS): the map's sun, light, sky and water colours.
 // depths: colour depth, alpha depth, alpha above dry ground. wind: direction, wave strength.
-struct WaterLook { float4 sunDirection,glint,light,ambient,horizon,zenith,hue,shallowTint,deepTint,depths,wind; };
+// reflect: x 1 with the sky's picture, y 1 with the 3D clouds' last picture, z the sky picture's width;
+// prevRight/prevUp/prevForward: the camera the clouds' last picture was drawn from (axes times the
+// projection's scale).
+struct WaterLook { float4 sunDirection,glint,light,ambient,horizon,zenith,hue,shallowTint,deepTint,depths,wind,reflect,prevRight,prevUp,prevForward; };
 struct HudVertex { float4 position,color; };
 static const HudVertex depthClearTriangle[]={
     {{-1,-1,bf::metalDepthClearValue,1},{0,0,0,0}},
@@ -708,10 +712,30 @@ fragment float4 waterFragment(WaterOut in [[stage_in]], texture2d<float> layer1 
 // Enhanced water, coloured by waterShade (enhanced_water.inc) from the map's palette instead of
 // its water textures. The waves are four reads of the wave tile (water_tile.hpp), the rough and
 // calm stretches one read of the weather tile. The original highlight pass is left out.
-struct WaterLook { float4 sunDirection,glint,light,ambient,horizon,zenith,hue,shallowTint,deepTint,depths,wind; };
+struct WaterLook { float4 sunDirection,glint,light,ambient,horizon,zenith,hue,shallowTint,deepTint,depths,wind,reflect,prevRight,prevUp,prevForward; };
+// The sky the water reflects (0.12.0): the map's own sky from its picture (water_sky.hpp) where the
+// mirrored view points, blurred as much as the unseen ripples blur it, and the 3D clouds' last
+// picture over it where that view was on the screen (clouds are far enough away to be taken as
+// endlessly far); near the screen's edges they fade out to the sky alone.
+float4 waterSkyReflection(float3 mirrored,float spread,constant WaterLook& look,texture2d<float> skyPicture,texture2d<float> clouds) {
+    if(look.reflect.x<=0)return float4(0);
+    constexpr sampler around(s_address::repeat,t_address::clamp_to_edge,filter::linear,mip_filter::linear);
+    float3 sky=skyPicture.sample(around,waterSkyPictureUV(mirrored),level(log2(max(spread*look.reflect.z*.15915494f,1.f)))).rgb;
+    const float z=dot(mirrored,look.prevForward.xyz);
+    if(look.reflect.y>0&&z>1e-3){
+        const float2 ndc=float2(dot(mirrored,look.prevRight.xyz),dot(mirrored,look.prevUp.xyz))/z,uv=float2(ndc.x*.5f+.5f,.5f-ndc.y*.5f);
+        const float edge=saturate(min(min(uv.x,1-uv.x),min(uv.y,1-uv.y))*10);
+        if(edge>0){
+            constexpr sampler clamped(address::clamp_to_edge,filter::linear);
+            const float4 cloud=clouds.sample(clamped,uv);sky=mix(sky,cloud.rgb+sky*cloud.a,edge);
+        }
+    }
+    return float4(sky,1);
+}
 fragment float4 enhancedWaterFragment(WaterOut in [[stage_in]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],
     constant float4& eyeTime [[buffer(6)]],constant WaterLook& look [[buffer(16)]],
-    texture2d<float> waveTile [[texture(2)]],texture2d<float> weatherTile [[texture(3)]]) {
+    texture2d<float> waveTile [[texture(2)]],texture2d<float> weatherTile [[texture(3)]],
+    texture2d<float> skyPicture [[texture(6)]],texture2d<float> clouds [[texture(7)]]) {
     constexpr sampler tileSampler(address::repeat,filter::linear,mip_filter::linear);
     const float2 xz=in.world.xz,wind=look.wind.xy;
     const float footprint=max(max(length(dfdx(xz)),length(dfdy(xz))),.001f);
@@ -720,9 +744,12 @@ fragment float4 enhancedWaterFragment(WaterOut in [[stage_in]],constant float4& 
     const float4 t2=waveTile.sample(tileSampler,waterLayerUV(xz,eyeTime.w,wind,2),bias(waterTileBias()));
     const float4 t3=waveTile.sample(tileSampler,waterLayerUV(xz,eyeTime.w,wind,3),bias(waterTileBias()));
     const float2 weather=weatherTile.sample(tileSampler,waterWeatherUV(xz)).xy;
+    const float4 surface=waterSurfaceFrom(t0,t1,t2,t3,wind);const float3 view=normalize(eyeTime.xyz-in.world);
+    const float4 mirror=waterReflection(waterNormalAndSea(in.uv.w,surface,weather,look.wind.z),surface,view);
     const float4 colour=waterShade(look.hue.rgb,look.shallowTint.rgb,look.deepTint.rgb,look.depths.x,look.depths.y,look.depths.z,
-        in.uv.w,in.uv.z,waterSurfaceFrom(t0,t1,t2,t3,wind),weather,waterFoamPattern(t2,t3),normalize(eyeTime.xyz-in.world),footprint,eyeTime.w,look.wind.z,
-        look.sunDirection.xyz,look.glint.rgb,look.light.rgb,look.ambient.rgb,look.horizon.rgb,look.zenith.rgb);
+        in.uv.w,in.uv.z,surface,weather,waterFoamPattern(t2,t3),view,footprint,eyeTime.w,look.wind.z,
+        look.sunDirection.xyz,look.glint.rgb,look.light.rgb,look.ambient.rgb,look.horizon.rgb,look.zenith.rgb,
+        waterSkyReflection(mirror.xyz,mirror.w,look,skyPicture,clouds));
     return worldFog(colour,in.fogDepth,fogRange,fogColor);
 }
 struct WaterHighlight { float4 position [[position]]; float4 color; float2 uv; float3 lookup; float fogDepth; };
@@ -1177,6 +1204,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     id<MTLRenderPipelineState> enhancedWaterPipeline; // iOS, when chosen on the first screen
     bool enhancedWater; // read when the map loaded
     id<MTLTexture> waterWaveTexture,waterWeatherTexture; // the Enhanced water's tiles, made once when first needed
+    id<MTLTexture> waterSkyTexture; // the map's sky all round, which the Enhanced water reflects (water_sky.hpp)
     float3 skyZenith;   // the sky texture's average colour, which the water reflects overhead
     float3 waterHue;    // the map's water textures' average colour, made richer
     id<MTLRenderPipelineState> particlePipeline,particleAdditivePipeline,particleInversePipeline,particleInverseAdditivePipeline;
@@ -2155,6 +2183,9 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         skyZenith=path.size()>=4&&bf::canonical(path).substr(path.size()-4)==".tga"?bf::averageColour(bf::decodeMenuTGA(assets.read(path))):
             bf::averageColour(bf::decodeDDSMipmaps(assets.read(path),textureLimit).back());
     }catch(const std::exception& e){skyZenith=fog.color;std::cerr<<"Enhanced water sky: "<<e.what()<<std::endl;}
+#if TARGET_OS_IPHONE
+    [self makeWaterSky:assets level:t.name];
+#endif
     std::cout<<"Sky: "<<skyAppearance.meshPath<<" ("<<skyBatches.size()<<" textured faces); water: "<<waterAppearance.layer1<<" + "<<waterAppearance.layer2<<"; alpha depth="<<waterAppearance.alphaDepth<<"m\n";
     environmentStart=std::chrono::steady_clock::now();
     if(t.landscape){
@@ -5780,12 +5811,23 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         const auto wind=bf::waterWind(waterAppearance.direction1);
         const auto sunlight=standardMeshLighting.diffuse,ambient=standardMeshLighting.globalAmbient+standardMeshLighting.ambient;
         const auto shallow=waterAppearance.shallow,deep=waterAppearance.deep;
-        const WaterLook look{{sun.x,sun.y,sun.z,0},{glint.x,glint.y,glint.z,1},{sunlight.x,sunlight.y,sunlight.z,1},{ambient.x,ambient.y,ambient.z,1},
+        WaterLook look{{sun.x,sun.y,sun.z,0},{glint.x,glint.y,glint.z,1},{sunlight.x,sunlight.y,sunlight.z,1},{ambient.x,ambient.y,ambient.z,1},
             {fog.color.x,fog.color.y,fog.color.z,1},{skyZenith.x,skyZenith.y,skyZenith.z,1},{waterHue.x,waterHue.y,waterHue.z,1},
             {shallow.x,shallow.y,shallow.z,1},{deep.x,deep.y,deep.z,1},
-            {waterAppearance.colorDepth,waterAppearance.alphaDepth,waterAppearance.shallowAlpha,0},{wind.x,wind.y,1,0}};
+            {waterAppearance.colorDepth,waterAppearance.alphaDepth,waterAppearance.shallowAlpha,0},{wind.x,wind.y,1,0},
+            {0,0,float(bf::waterSkyWidth),0},{},{},{}};
+        id<MTLTexture> skyPicture=waterWaveTexture,cloudPicture=waterWaveTexture; // stand-ins where there is none
+#if TARGET_OS_IPHONE
+        if(waterSkyTexture){look.reflect.x=1;skyPicture=waterSkyTexture;}
+        if(waterSkyTexture&&mapCloudDrawing==bf::CloudDrawing::Volumetric&&cloudHistoryValid&&cloudTargets[cloudTarget]){
+            // The clouds' last picture, from the camera it was drawn from: this frame's comes after the water.
+            look.reflect.y=1;cloudPicture=cloudTargets[cloudTarget];
+            look.prevRight=cloudPrevBasis[0];look.prevUp=cloudPrevBasis[1];look.prevForward=cloudPrevBasis[2];
+        }
+#endif
         [enc setFragmentBytes:&look length:sizeof(look) atIndex:16];
         [enc setFragmentTexture:waterWaveTexture atIndex:2];[enc setFragmentTexture:waterWeatherTexture atIndex:3];
+        [enc setFragmentTexture:skyPicture atIndex:6];[enc setFragmentTexture:cloudPicture atIndex:7];
     }
     [enc setFragmentTexture:waterTexture1 atIndex:0];[enc setFragmentTexture:waterTexture2 atIndex:1];
     float4 settings={waterAppearance.tile1,waterAppearance.tile2,0,0};
