@@ -155,13 +155,13 @@ std::vector<bf::MoreVideoRow> openbf42MoreVideoRows(){
     // looked up again at most every two seconds.
     static bool original=false,hd=false;static NSInteger largest=0;static CFTimeInterval checked=-10;
     if(const CFTimeInterval now=CACurrentMediaTime();now-checked>2){openbf42TextureSets(&original,&hd);largest=openbf42LargestTextureSize();checked=now;}
-    const bool volumetric=savedChoice(@"iosClouds",0,2)==1;
+    const bool volumetric=savedChoice(@"iosClouds",0,3)==1;
     std::vector<std::string> sizes{"1K","2K","FULL"};sizes.resize(size_t(std::clamp<NSInteger>(largest,0,2)+1)); // only what the device can hold
     return {
         {"OpenBF42/Video/TextureSize","TEXTURE SIZE:",sizes,int(std::min(savedChoice(@"iosTextureSize",largest,3),largest)),largest>0,true,true},
         {"OpenBF42/Video/HDTextures","HD TEXTURES:",{"OFF","ON"},int(hd&&(savedChoice(@"iosTextureSet",0,2)==1||!original)),hd&&original,true},
         {"OpenBF42/Video/Water","ENHANCED WATER:",{"OFF","ON"},int(savedChoice(@"iosWater",0,2)),true,true},
-        {"OpenBF42/Video/Clouds","VOLUMETRIC CLOUDS:",{"OFF","ON"},int(volumetric),true,true},
+        {"OpenBF42/Video/Clouds","CLOUDS:",{"ORIGINAL","3D","OFF"},int(savedChoice(@"iosClouds",0,3)),true,true,true},
         {"OpenBF42/Video/CleanSky","CLEAN SKY:",{"OFF","ON"},int(savedChoice(@"iosCloudSky",0,2)),volumetric,true},
         {"OpenBF42/Video/EveryMap","CLOUDS ON EVERY MAP:",{"OFF","ON"},int(savedChoice(@"iosCloudMaps",0,2)),volumetric,true},
         {"OpenBF42/Video/LongShadows","LONG SHADOWS:",{"OFF","ON"},int(savedChoice(@"iosLongShadows",0,2)),openbf42Shadows(),false},
@@ -176,7 +176,7 @@ void openbf42SetMoreVideo(const std::string& binding,float value){
         [defaults setInteger:std::clamp<NSInteger>(NSInteger(std::lround(value)),0,openbf42LargestTextureSize()) forKey:@"iosTextureSize"];markCustomGraphics();
     }else if(binding=="OpenBF42/Video/HDTextures"){[defaults setInteger:on forKey:@"iosTextureSet"];openbf42ApplyTextureSet();}
     else if(binding=="OpenBF42/Video/Water"){[defaults setInteger:on forKey:@"iosWater"];markCustomGraphics();}
-    else if(binding=="OpenBF42/Video/Clouds"){[defaults setInteger:on forKey:@"iosClouds"];markCustomGraphics();}
+    else if(binding=="OpenBF42/Video/Clouds"){[defaults setInteger:std::clamp<NSInteger>(NSInteger(std::lround(value)),0,2) forKey:@"iosClouds"];markCustomGraphics();} // 0 Original, 1 Volumetric, 2 Off
     else if(binding=="OpenBF42/Video/CleanSky")[defaults setInteger:on forKey:@"iosCloudSky"];
     else if(binding=="OpenBF42/Video/EveryMap")[defaults setInteger:on forKey:@"iosCloudMaps"];
     else if(binding=="OpenBF42/Video/Weather")[defaults setInteger:std::clamp<NSInteger>(NSInteger(std::lround(value)),0,3) forKey:@"iosWeather"]; // the look, not speed
@@ -185,7 +185,8 @@ void openbf42SetMoreVideo(const std::string& binding,float value){
     else if(binding=="OpenBF42/Video/SunRays"){[defaults setInteger:on forKey:@"iosSunRays"];loadLightChoices();markCustomGraphics();}
     else if(binding=="OpenBF42/Video/LongShadows"){[defaults setInteger:on forKey:@"iosLongShadows"];loadLightChoices();markCustomGraphics();}
 }
-bool openbf42VolumetricClouds(){return savedChoice(@"iosClouds",0,2)==1;}
+bool openbf42VolumetricClouds(){return savedChoice(@"iosClouds",0,3)==1;}
+bool openbf42CloudsOff(){return savedChoice(@"iosClouds",0,3)==2;}
 bool openbf42CleanCloudSky(){return savedChoice(@"iosCloudSky",0,2)==1;}
 bool openbf42CloudsOnEveryMap(){return savedChoice(@"iosCloudMaps",0,2)==1;}
 void openbf42SetGraphicsQuality(int quality){[NSUserDefaults.standardUserDefaults setInteger:quality-1 forKey:@"iosGraphicsQuality"];markCustomGraphics();}
