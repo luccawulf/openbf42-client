@@ -363,7 +363,7 @@ float4 worldFog(float4 color,float depth,float4 range,float4 fogColor) {
     if(range.w>0){
         float brightest=max(max(fogColor.r,fogColor.g),max(fogColor.b,.001f));
         color.rgb*=fogColor.w*mix(float3(1),fogColor.rgb/brightest,.36f*range.w);
-    }
+    }else color.rgb*=fogColor.w; // the weather's dimming (1 on a clear day)
     color.rgb=mix(fogColor.rgb,color.rgb,visibility);return color;
 }
 // CE.EXE 0x45db76..0x45dbcc and 0x45ec9c..0x45ed1c. The legacy
@@ -390,7 +390,7 @@ fragment float4 landscapeFragment(Out in [[stage_in]],texture2d<float> tex [[tex
     if(in.uv.w>0)base=saturate(base+detail.sample(filter,in.uv.xy*in.uv.z).rgb);
     float4 color=float4(base,c.a*in.color.a);
     color=nightShade(color,in.position,in.fogDepth,night);
-    return fogRange.w>0 ? worldFog(color,in.fogDepth,fogRange,fogColor) : color;
+    return fogRange.w>0 ? worldFog(color,in.fogDepth,fogRange,fogColor) : float4(color.rgb*fogColor.w,color.a); // the weather's dimming too
 }
 vertex Out terrainVertex(uint id [[vertex_id]], const device Vertex* vertices [[buffer(0)]],
                         constant float4x4& mvp [[buffer(1)]], constant float4& cameraRight [[buffer(2)]],
@@ -468,7 +468,8 @@ float3 bakedLight(Out in,texture2d_array<float> lightmaps,texture2d<float> palet
 // (against speckles on surfaces that also cast), and 1 when there are long shadows.
 // cloudFromScreen: the screen to where the volumetric clouds' picture is over each point, looking up
 // towards the sun through the middle of their layer; cloud: how much sun a full cloud takes (0: no
-// cloud shadows), the picture's period over the clear stretches' noise period, the clear share.
+// cloud shadows), the picture's period over the clear stretches' noise period, the clear share, the fill;
+// offsets.w: the picture's period over the fill's.
 struct ShadowView { float4x4 fromScreen,farFromScreen,cloudFromScreen; float4 screen,viewRay,sunView,offsets,cloud; };
 // How lit a point is on one map: four taps a texel apart, each compared over 2 x 2 texels.
 float shadowTaps(float4 p,depth2d<float> map,float offset) {
@@ -497,11 +498,15 @@ float sunlight(float4 at,float depth,constant ShadowView& view,depth2d<float> ma
     if(view.cloud.x>0){
         constexpr sampler around(coord::normalized,address::repeat,filter::linear);
         float4 c=view.cloudFromScreen*screen;c/=c.w;
-        const float hill=cloudHills.sample(around,c.xy).r;
-        if(hill>0){
+        float cover=cloudHills.sample(around,c.xy).r;
+        if(view.cloud.w>0){ // a cloudier sky's fill too (cloudFill): its noise every fill period
+            const float2 r=c.xy*view.offsets.w;const float n=cloudNoise.sample(around,float3(r.x,.61f,r.y)).r;
+            cover=max(cover,view.cloud.w*smoothstep(0.f,1.f,saturate((n-.55f)/.2f)));
+        }
+        if(cover>0){
             const float2 q=c.xy*view.cloud.y;const float noise=cloudNoise.sample(around,float3(q.x,.37f,q.y)).r;
             const float clearing=smoothstep(0.f,1.f,saturate((noise-(view.cloud.z-.12f))/.24f)); // as cloudClearMask
-            overhead=1-view.cloud.x*smoothstep(.08f,.35f,hill*clearing);
+            overhead=1-view.cloud.x*smoothstep(.08f,.35f,cover*clearing);
         }
     }
     return mix(view.screen.z,1.f,min(lit,beyond)*overhead);
@@ -5027,6 +5032,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
             fogRange={f.start,f.end,1,fogRange.w};fogColor.xyz=simd::float3{f.r,f.g,f.b};
         }
     }else{cloudInside=0;cloudFogClock=0;}
+    if(gameplay)fogColor.w*=bf::weatherDim(weatherLook); // the whole world dimmer under rain and storm (worldFog)
 #endif
     [enc setFragmentBytes:&fogRange length:sizeof(fogRange) atIndex:3];[enc setFragmentBytes:&fogColor length:sizeof(fogColor) atIndex:4];
     [enc setVertexBytes:&view length:sizeof(view) atIndex:6];
@@ -5115,8 +5121,9 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
             {1/width,1/height,bf::shadowStrength(standardMeshLighting.globalAmbient+standardMeshLighting.ambient,standardMeshLighting.diffuse),0},
             {2/(width*projection.columns[0].x),-2/(height*projection.columns[1].y),-1/projection.columns[0].x,1/projection.columns[1].y},
             {sunView.x,sunView.y,sunView.z,0},
-            {bf::shadowDepthOffset(.12f,300),longShaded?bf::shadowDepthOffset(1.5f*longTexel,farShadowSpan):0.f,longShaded?1.f:0.f,0},
-            {cloudShadows?.85f:0.f,cloudField.hillsPeriod/std::max(cloudField.clearPeriod,1.f),cloudField.clearShare,0}};
+            {bf::shadowDepthOffset(.12f,300),longShaded?bf::shadowDepthOffset(1.5f*longTexel,farShadowSpan):0.f,longShaded?1.f:0.f,
+             cloudField.hillsPeriod/std::max(cloudField.fillPeriod,1.f)},
+            {cloudShadows?.85f:0.f,cloudField.hillsPeriod/std::max(cloudField.clearPeriod,1.f),cloudField.clearShare,cloudField.fill}};
         [enc setFragmentBytes:&shadowView length:sizeof(shadowView) atIndex:15];[enc setFragmentTexture:shadowMap atIndex:4];
         [enc setFragmentTexture:longShaded?farShadowMap:shadowMap atIndex:5]; // a map is always bound; the near one stands in when off
         [enc setFragmentTexture:cloudShadows?cloudHillsTexture:whiteTexture atIndex:8];[enc setFragmentTexture:cloudShadows?cloudNoiseTexture:emptyVolume atIndex:9];

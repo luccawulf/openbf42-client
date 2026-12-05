@@ -25,7 +25,9 @@ vertex RainOut rainVertex(uint vid [[vertex_id]],uint iid [[instance_id]],consta
     const bool right=(vid&1u)!=0,top=vid>=2;
     const float3 at=(top?p-f.fall.xyz*f.fall.w:p)+(right?side:-side);
     out.position=f.viewProjection*float4(at,1);out.across=right?1:-1;
-    const float near=saturate((distance-f.box.w)/1.5f),far=saturate((f.box.x-distance)/(f.box.x*.4f));
+    // Fading in near the eye, and towards the box's sides, top and bottom alike, so none pops in as it wraps.
+    const float edge=max(length(toEye.xz)/f.box.x,abs(toEye.y)/f.box.y);
+    const float near=saturate((distance-f.box.w)/1.5f),far=saturate((1-edge)/.4f);
     out.alpha=f.colour.a*near*far*(top?.15f:1.f); // the head brightest, the tail fading up
     return out;
 }

@@ -346,6 +346,9 @@
             std::cout<<"Remote tree sway bindings="<<bound<<'\n';
     }
     renderer->remoteLevel->renderSettings().applyTo(renderer->fog,renderer->standardMeshLighting);
+#if TARGET_OS_IPHONE
+    [renderer applyWeatherFog]; // the level's own fog was laid over the weather's
+#endif
     renderer->remoteView->setViewDistance(renderer->fog.viewDistance);
 }
 - (void)loadFrontRemoteModResources:(const bf::GameModActivation&)activation {
