@@ -103,6 +103,30 @@ static void theLayoutKeepsTheAmountOfCloud(){
     a/=plain.size();b/=field.hills.size();
     CHECK(b>a*.8&&b<a*1.2);
 }
+// Planes through the clouds: each plane's path kept every half second, and the pieces of it in the
+// cloud layer handed to the march to carve holes, nearest the eye first.
+static void aPlanesPathThroughTheLayerCarvesAHole(){
+    bf::CloudWakes wakes;
+    for(int i=0;i<=40;++i)wakes.add(7,simd::float3{float(i)*20,550,0},i*.25); // 10 s at 80 m/s through the layer
+    const auto pieces=wakes.segments(10,400,700,simd::float3{0,500,0},16);
+    CHECK(!pieces.empty()&&pieces.size()<=16);
+    for(const auto& p:pieces){CHECK(p.a.y==550&&p.b.y==550);CHECK(p.radius>=12&&p.strength>0&&p.strength<=1);}
+    CHECK(simd::length(pieces.front().a)<=simd::length(pieces.back().a)); // nearest first
+    const auto none=wakes.segments(10,800,900,simd::float3{0,500,0},16);CHECK(none.empty()); // not in that layer
+}
+static void aHoleWidensThenCloses(){
+    CHECK(bf::cloudWakeRadius(0)==12);CHECK(bf::cloudWakeRadius(10)>bf::cloudWakeRadius(1));
+    CHECK(bf::cloudWakeStrength(5)==1);CHECK(bf::cloudWakeStrength(30)>0&&bf::cloudWakeStrength(30)<1);CHECK(bf::cloudWakeStrength(46)==0);
+    bf::CloudWakes wakes;wakes.add(1,simd::float3{0,550,0},0);wakes.add(1,simd::float3{40,550,0},.5);
+    CHECK(wakes.segments(60,400,700,simd::float3{0,500,0},16).empty()); // closed after 45 s
+    wakes.forget(60);CHECK(wakes.trails()==0);
+}
+static void manyPlanesKeepTheNearest(){
+    bf::CloudWakes wakes;
+    for(uint64_t plane=0;plane<6;++plane)for(int i=0;i<=20;++i)wakes.add(plane,simd::float3{float(i)*20,550,float(plane)*500},i*.5);
+    const auto pieces=wakes.segments(10,400,700,simd::float3{0,550,0},16);
+    CHECK(pieces.size()==16);for(const auto& p:pieces)CHECK(p.a.z<1);   // all from the plane nearest the eye
+}
 // The running picture keeps most of the last frames, inside the layer too: the clouds are found
 // where the last camera saw them, so moving near them no longer means throwing the picture away.
 static void theRunningPictureKeepsMostOfTheLastFrames(){
@@ -155,6 +179,9 @@ int main(){
     RUN(fogInsideACloud);
     RUN(aLargePictureIsShrunkFirst);
     RUN(theRunningPictureKeepsMostOfTheLastFrames);
+    RUN(aPlanesPathThroughTheLayerCarvesAHole);
+    RUN(aHoleWidensThenCloses);
+    RUN(manyPlanesKeepTheNearest);
     RUN(theRaysMoveAcrossTheirPixelEvenly);
     RUN(theCloudsDontLineUpPictureAfterPicture);
     RUN(theLayoutTilesWithoutASeam);

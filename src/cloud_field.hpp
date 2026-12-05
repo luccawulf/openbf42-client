@@ -174,6 +174,44 @@ inline std::array<float,2> cloudSubPixelOffset(uint32_t frame){
     auto halton=[](uint32_t index,uint32_t base){float f=1,r=0;while(index>0){f/=float(base);r+=f*float(index%base);index/=base;}return r;};
     const uint32_t i=frame%8+1;return {halton(i,2)-.5f,halton(i,3)-.5f};
 }
+// Planes through the clouds (0.14.0, after Battlefield 1943 Reborn's D234 by ZaliaS): each plane's path
+// kept as a point every half second for 45 seconds. A piece of it in the cloud layer carves a hole
+// round it, 12 m wide either side growing 0.6 m a second, held for 15 seconds and closed by 45.
+inline float cloudWakeRadius(double age){return 12.f+.6f*float(std::max(age,0.));}
+inline float cloudWakeStrength(double age){return age<=15?1.f:float(std::clamp((45-age)/30,0.,1.));}
+struct CloudWakeSegment{simd::float3 a,b;float radius,strength;};
+class CloudWakes{
+    struct Trail{uint64_t id;std::vector<std::pair<double,simd::float3>> points;};
+    std::vector<Trail> list;
+public:
+    // A plane's place now: the newest point follows it, a new one starts every half second.
+    void add(uint64_t id,simd::float3 at,double time){
+        auto it=std::find_if(list.begin(),list.end(),[&](const Trail& t){return t.id==id;});
+        if(it==list.end()){list.push_back({id,{}});it=list.end()-1;}
+        auto& p=it->points;
+        if(p.size()>=2&&time-p[p.size()-2].first<.5)p.back()={time,at};else p.push_back({time,at});
+        while(!p.empty()&&time-p.front().first>45)p.erase(p.begin());
+    }
+    // Planes not seen for 45 seconds are let go.
+    void forget(double time){
+        list.erase(std::remove_if(list.begin(),list.end(),[&](const Trail& t){return t.points.empty()||time-t.points.back().first>45;}),list.end());
+    }
+    size_t trails() const{return list.size();}
+    // The pieces still open, within 30 m of the layer from `bottom` to `top`, nearest `eye` first, at most `most`.
+    std::vector<CloudWakeSegment> segments(double time,float bottom,float top,simd::float3 eye,size_t most) const{
+        std::vector<std::pair<float,CloudWakeSegment>> found;
+        for(const auto& t:list)for(size_t i=0;i+1<t.points.size();++i){
+            const auto& [ta,a]=t.points[i];const auto& [tb,b]=t.points[i+1];(void)ta;
+            const double age=time-tb;const float strength=cloudWakeStrength(age);if(strength<=0)continue;
+            if((a.y<bottom-30&&b.y<bottom-30)||(a.y>top+30&&b.y>top+30))continue;
+            found.push_back({clouds::cloudSegmentDistance(eye,a,b),{a,b,cloudWakeRadius(age),strength}});
+        }
+        std::sort(found.begin(),found.end(),[](const auto& x,const auto& y){return x.first<y.first;});
+        std::vector<CloudWakeSegment> out;
+        for(size_t i=0;i<found.size()&&out.size()<most;++i)out.push_back(found[i].second);
+        return out;
+    }
+};
 // A respawn or a new view puts the camera somewhere else: the clouds start afresh.
 inline bool cloudCameraJumped(float moved){return moved>VolumetricCloudLook::jump;}
 // The room around the camera the clouds are never drawn in front of: the cockpit and anything

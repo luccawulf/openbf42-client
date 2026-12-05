@@ -185,6 +185,23 @@ static void aSavedDistanceIsMovedToThisCamera(){
 static void theClipKeepsALittleRoom(){
     CHECK(near(cloudClipSpread(0),.08f));CHECK(near(cloudClipSpread(.2f),.25f));
 }
+// The march's tests for the planes' holes: how far a point is from a piece of path, and how close a
+// ray's stretch through the layer comes to one, so a ray only looks at the pieces it passes.
+static void aPointsDistanceFromAPieceOfPath(){
+    const float3 a=cloudVec3(0,0,0),b=cloudVec3(10,0,0);
+    CHECK(near(cloudSegmentDistance(cloudVec3(5,3,0),a,b),3));CHECK(near(cloudSegmentDistance(cloudVec3(-4,3,0),a,b),5));
+    CHECK(near(cloudSegmentDistance(cloudVec3(10,0,0),a,b),0));
+}
+static void aRaysClosestPassToAPieceOfPath(){
+    const float3 a=cloudVec3(-10,5,20),b=cloudVec3(10,5,20); // across the ray, 5 above it, 20 ahead
+    CHECK(near(cloudSegmentsDistance(cloudVec3(0,0,0),cloudVec3(0,0,100),a,b),5,1e-3f));
+    CHECK(near(cloudSegmentsDistance(cloudVec3(0,0,30),cloudVec3(0,0,100),a,b),cloudSegmentDistance(cloudVec3(0,0,30),a,b),1e-3f)); // it starts past it
+    CHECK(near(cloudSegmentsDistance(cloudVec3(0,0,0),cloudVec3(0,0,100),cloudVec3(0,0,50),cloudVec3(0,0,60)),0,1e-3f)); // along the ray
+}
+static void aHoleClearsTheCloudAlongThePath(){
+    CHECK(near(cloudWakeCut(0,20,1),0));CHECK(near(cloudWakeCut(25,20,1),1));CHECK(near(cloudWakeCut(0,20,0),1));
+    CHECK(cloudWakeCut(15,20,1)>0&&cloudWakeCut(15,20,1)<1);
+}
 int main(){
 #define RUN(test) current=#test;test()
     RUN(zeroCoverageGivesNoDensity);
@@ -220,6 +237,9 @@ int main(){
     RUN(farCloudsFadeLikeAVeil);
     RUN(aSavedDistanceIsMovedToThisCamera);
     RUN(theClipKeepsALittleRoom);
+    RUN(aPointsDistanceFromAPieceOfPath);
+    RUN(aRaysClosestPassToAPieceOfPath);
+    RUN(aHoleClearsTheCloudAlongThePath);
     RUN(whatTheLastFrameSawElsewhereDoesNotTrail);
     std::cout<<"volumetric cloud tests passed"<<std::endl;
 }

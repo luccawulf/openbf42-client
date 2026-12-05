@@ -173,6 +173,37 @@ inline float cloudHistoryShare(float share,float expected,float before){
     float ratio=cloudMax(expected,before)/cloudMax(cloudMin(expected,before),1.f);
     return cloudMix(share,1.f,cloudSaturate((ratio-2.f)/2.f));
 }
+// Planes through the clouds (0.14.0, after Battlefield 1943 Reborn's D234 by ZaliaS): a plane's path
+// carves a hole. How far a point is from a piece of path; how close a ray's stretch through the layer
+// comes to one (the closest points of two segments), so a ray only looks at the pieces it passes; and
+// how much cloud a hole leaves at a distance from its path: none in its middle, all at its edge, and
+// all again as `strength` falls while it closes.
+inline float cloudDot(float3 a,float3 b){return a.x*b.x+a.y*b.y+a.z*b.z;}
+inline float cloudSegmentDistance(float3 p,float3 a,float3 b){
+    float3 ab=b-a,ap=p-a;float len2=cloudDot(ab,ab);float t=len2>0.f?cloudSaturate(cloudDot(ap,ab)/len2):0.f;
+    float3 d=ap-ab*t;return sqrt(cloudDot(d,d));
+}
+inline float cloudSegmentsDistance(float3 p0,float3 p1,float3 a,float3 b){
+    float3 d1=p1-p0,d2=b-a,r=p0-a;
+    float A=cloudDot(d1,d1),E=cloudDot(d2,d2),F=cloudDot(d2,r),s=0.f,t=0.f;
+    if(A<=1e-6f&&E>1e-6f)t=cloudSaturate(F/E);
+    else if(A>1e-6f){
+        float C=cloudDot(d1,r);
+        if(E<=1e-6f)s=cloudSaturate(-C/A);
+        else{
+            float B=cloudDot(d1,d2),denom=A*E-B*B;
+            s=denom>1e-9f?cloudSaturate((B*F-C*E)/denom):0.f;
+            t=(B*s+F)/E;
+            if(t<0.f){t=0.f;s=cloudSaturate(-C/A);}
+            else if(t>1.f){t=1.f;s=cloudSaturate((B-C)/A);}
+        }
+    }
+    float3 d=(p0+d1*s)-(a+d2*t);return sqrt(cloudDot(d,d));
+}
+inline float cloudWakeCut(float distance,float radius,float strength){
+    float keep=cloudSmooth(cloudSaturate((distance-radius*.6f)/cloudMax(radius*.4f,1e-3f)));
+    return 1.f-(1.f-keep)*cloudSaturate(strength);
+}
 // Far clouds fade out towards the horizon instead of ending in a hard line.
 inline float cloudHorizonFade(float distance,float start,float end){return cloudSaturate((end-distance)/cloudMax(end-start,1.f));}
 )

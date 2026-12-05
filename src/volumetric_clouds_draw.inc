@@ -226,6 +226,19 @@
     [march setRenderPipelineState:cloudMarchPipeline];
     [march setVertexBytes:frame length:sizeof(frame) atIndex:0];[march setFragmentBytes:frame length:sizeof(frame) atIndex:0];
     [march setFragmentTexture:cloudHillsTexture atIndex:0];[march setFragmentTexture:cloudNoiseTexture atIndex:1];
+    { // the planes' holes: every aircraft's path (bots' and the player's), the pieces nearest the eye
+        const double now=CACurrentMediaTime();
+        if(jeepWorld)for(size_t model=0;model<jeepWorld->modelCount();++model)
+            if(!jeepWorld->modelRemoved(model)&&jeepWorld->modelIsAircraft(model))cloudWakes.add(model,jeepWorld->modelWorld(model,0).columns[3].xyz,now);
+        cloudWakes.forget(now);
+        struct {simd::float4 count,a[16],b[16];} wakes{};
+        const auto pieces=cloudWakes.segments(now,cloudField.bottom(),cloudField.top(),eye,16);
+        wakes.count.x=float(pieces.size());
+        for(size_t i=0;i<pieces.size();++i){
+            const auto& w=pieces[i];wakes.a[i]={w.a.x,w.a.y,w.a.z,w.radius};wakes.b[i]={w.b.x,w.b.y,w.b.z,w.strength};
+        }
+        [march setFragmentBytes:&wakes length:sizeof(wakes) atIndex:1];
+    }
     [march drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];[march endEncoding];
     auto resolve=[command renderCommandEncoderWithDescriptor:into(cloudTargets[write],cloudDistances[write])]; // over the last frames', steadied
     [resolve setRenderPipelineState:cloudResolvePipeline];

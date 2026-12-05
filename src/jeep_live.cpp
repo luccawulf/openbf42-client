@@ -716,6 +716,10 @@ bool JeepLiveWorld::modelIsShip(size_t model) const {
     for(const auto& mount:mounts)if(mount->modelIndex==model)return mount->physics.ship();
     return false;
 }
+bool JeepLiveWorld::modelIsAircraft(size_t model) const {
+    for(const auto& mount:mounts)if(mount->modelIndex==model)return mount->physics.aircraft();
+    return false;
+}
 M4 JeepLiveWorld::playerCamera(SoldierPreview& soldier) {
     if(deathCamera.active)return deathCamera.transformation(terrain.waterLevel,[&](float x,float z){return terrain.facetedCollisionSurfaceAt(x,z).height;});
     return driving()?cameraWorld():soldier.cameraWorld();

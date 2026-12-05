@@ -233,6 +233,7 @@ public:
     std::optional<size_t> standingOnModel(const SoldierPreview&) const;
     // A ship: soldiers walk about on its deck.
     bool modelIsShip(size_t model) const;
+    bool modelIsAircraft(size_t model) const; // planes and helicopters (the clouds' holes)
     bool driving() const{return driver.has_value()||pilot.has_value()||mounted.has_value();}
     bool inLandOrWaterVehicle() const{return driver.has_value();} // not a plane, not a mounted gun
     // Called once on the local authority's copy of pilot input before equipment consumes it.
