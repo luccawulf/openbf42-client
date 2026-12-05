@@ -5,10 +5,11 @@
 // When the map loads: which weather, and its fog.
 - (void)chooseWeatherFor:(const std::string&)level {
     weather=bf::chooseWeather(openbf42WeatherChoice(),arc4random());weatherLook=bf::weatherLook(weather);
+    timeOfDay=bf::chooseTimeOfDay(openbf42TimeOfDayChoice(),arc4random());airLook=bf::atmosphereLook(timeOfDay,weatherLook);mistFloor=NAN;
     weatherStart=CACurrentMediaTime();weatherFlash=0;thunderAnnounced=-1;boltSeed=0;boltPoints={};
     cloudWakes={}; // a new map's planes
     [self applyWeatherFog];
-    std::cout<<"[weather] "<<level<<": "<<bf::weatherName(weather)<<std::endl;
+    std::cout<<"[weather] "<<level<<": "<<bf::weatherName(weather)<<", "<<bf::timeOfDayName(timeOfDay)<<std::endl;
 }
 // The map's fog under the weather: nearer and greyer. Again after an online level's own settings are
 // laid over the renderer's (client_remote_join.inc). The rest of the world is dimmed as it is drawn
@@ -16,6 +17,11 @@
 - (void)applyWeatherFog {
     const auto light=bf::weatherLight(weatherLook);
     fog.start*=light.fogStart;fog.end*=light.fogEnd;fog.color=bf::greyed(fog.color,light.fogGrey);
+    if(airLook.fogTintAmount>0){ // dawn: nearer, and warm as bright as the map's
+        fog.start*=airLook.fogNear;fog.end*=airLook.fogNear;
+        const float bright=std::max({fog.color.x,fog.color.y,fog.color.z,.3f});
+        fog.color=simd_mix(fog.color,airLook.fogTint*bright,simd::float3(airLook.fogTintAmount));
+    }
 }
 - (void)drawWeather:(id<MTLRenderCommandEncoder>)enc view:(const float4x4&)view projection:(const float4x4&)projection eye:(simd::float3)eye active:(bool)active {
     const double clock=CACurrentMediaTime()-weatherStart;

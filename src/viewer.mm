@@ -23,6 +23,7 @@ static bf::SystemExactTime clientSystemClock(bf::nativeAiPerformanceCounter());
 #include "sky_reading.hpp"
 #include "water_sky.hpp"
 #include "weather.hpp"
+#include "time_of_day.hpp"
 #include "texture_budget.hpp"
 #include "player_feedback.hpp"
 #include "dds.hpp"
@@ -359,14 +360,49 @@ struct Vertex { float4 position; float4 color; float4 uv; float4 sprite; };
 #include "night_world_shaders.inc"
 R"METAL(
 struct Out { float4 position [[position]]; float4 color; float4 uv; float fogDepth; };
-float4 worldFog(float4 color,float depth,float4 range,float4 fogColor) {
+)METAL"
+#define OPENBF42_ATMOSPHERE(...) #__VA_ARGS__
+#include "atmosphere.inc"
+#undef OPENBF42_ATMOSPHERE
+R"METAL(
+// The air this frame (0.15.0, time_of_day.hpp), bound once at buffer 17 for the world's shaders.
+// screen: from the pixel to its place in view space (as the night's lights have it); up: the world's
+// up in view space, w the eye's height; mist: its lowest height, density per metre, falloff, 0;
+// mistColour; wet: how wet, how much sky the upward faces show; sky: the sky they show; tint: the lit
+// world's colour (dawn's warmth). All neutral on a dry day.
+struct AtmosphereFrame {float4 screen,up,mist,mistColour,wet,sky,tint;};
+float3 airPlace(float4 pixel,float depth,constant AtmosphereFrame& air){return float3(pixel.xy*air.screen.xy+air.screen.zw,1)*depth;}
+// The surface's own change: dawn's light, and in rain darker, the faces turned up showing the sky.
+float3 airSurface(float3 c,float4 pixel,float depth,constant AtmosphereFrame& air,bool wet){
+    c*=air.tint.rgb;
+    if(wet&&air.wet.x>0){
+        const float3 p=airPlace(pixel,depth,air);float3 n=cross(dfdx(p),dfdy(p));
+        n*=rsqrt(max(dot(n,n),1e-12f));if(dot(n,p)>0)n=-n;
+        const float facing=saturate(dot(n,-p*rsqrt(max(dot(p,p),1e-6f))));
+        c=mix(c*airDarken(air.wet.x),air.sky.rgb,airSheen(dot(n,air.up.xyz),facing,air.wet.x,air.wet.y));
+    }
+    return c;
+}
+// The ground mist between the eye and the pixel.
+float3 airMist(float3 c,float4 pixel,float depth,constant AtmosphereFrame& air){
+    if(air.mist.y<=0)return c;
+    const float3 p=airPlace(pixel,depth,air);
+    const float through=airMistDepth(air.up.w,air.up.w+dot(p,air.up.xyz),length(p),air.mist.x,air.mist.y,air.mist.z);
+    return mix(air.mistColour.rgb,c,exp(-through));
+}
+float4 worldFogWith(float4 color,float4 pixel,float depth,float4 range,float4 fogColor,constant AtmosphereFrame& air,bool wet) {
+    color.rgb=airSurface(color.rgb,pixel,depth,air,wet);
     float visibility=range.z>0?saturate((range.y-abs(depth))/(range.y-range.x)):1.0f;
     if(range.w>0){
         float brightest=max(max(fogColor.r,fogColor.g),max(fogColor.b,.001f));
         color.rgb*=fogColor.w*mix(float3(1),fogColor.rgb/brightest,.36f*range.w);
     }else color.rgb*=fogColor.w; // the weather's dimming (1 on a clear day)
-    color.rgb=mix(fogColor.rgb,color.rgb,visibility);return color;
+    color.rgb=mix(fogColor.rgb,color.rgb,visibility);
+    color.rgb=airMist(color.rgb,pixel,depth,air);return color;
 }
+float4 worldFog(float4 color,float4 pixel,float depth,float4 range,float4 fogColor,constant AtmosphereFrame& air){return worldFogWith(color,pixel,depth,range,fogColor,air,true);}
+// Water has its own shine: the air's light and mist, but not the wet ground's.
+float4 worldFogDry(float4 color,float4 pixel,float depth,float4 range,float4 fogColor,constant AtmosphereFrame& air){return worldFogWith(color,pixel,depth,range,fogColor,air,false);}
 // CE.EXE 0x45db76..0x45dbcc and 0x45ec9c..0x45ed1c. The legacy
 // hardware renderer interpolates a byte of visibility at each vertex.
 float landscapeVisibility(float3 eye,float viewDistance) {
@@ -384,14 +420,14 @@ vertex Out landscapeVertex(uint id [[vertex_id]],const device Vertex* vertices [
 }
 fragment float4 landscapeFragment(Out in [[stage_in]],texture2d<float> tex [[texture(0)]],texture2d<float> detail [[texture(1)]],
     constant float& reference [[buffer(5)]],constant float4& fogRange [[buffer(3)]],
-    constant float4& fogColor [[buffer(4)]],sampler filter [[sampler(0)]],device const NightFrame& night [[buffer(12)]]) {
+    constant float4& fogColor [[buffer(4)]],sampler filter [[sampler(0)]],device const NightFrame& night [[buffer(12)]],constant AtmosphereFrame& air [[buffer(17)]]) {
     float4 c=tex.sample(filter,in.uv.xy);
     if(c.a<=reference||in.color.a<=0)discard_fragment();
     float3 base=c.rgb*in.color.rgb;
     if(in.uv.w>0)base=saturate(base+detail.sample(filter,in.uv.xy*in.uv.z).rgb);
     float4 color=float4(base,c.a*in.color.a);
     color=nightShade(color,in.position,in.fogDepth,night);
-    return fogRange.w>0 ? worldFog(color,in.fogDepth,fogRange,fogColor) : float4(color.rgb*fogColor.w,color.a); // the weather's dimming too
+    return fogRange.w>0 ? worldFog(color,in.position,in.fogDepth,fogRange,fogColor,air) : float4(airMist(airSurface(color.rgb,in.position,in.fogDepth,air,true)*fogColor.w,in.position,in.fogDepth,air),color.a); // the weather's dimming and the air too
 }
 vertex Out terrainVertex(uint id [[vertex_id]], const device Vertex* vertices [[buffer(0)]],
                         constant float4x4& mvp [[buffer(1)]], constant float4& cameraRight [[buffer(2)]],
@@ -414,12 +450,12 @@ vertex Out treeSceneryVertex(uint id [[vertex_id]],const device Vertex* vertices
     if(landscapeDistance>0)o.color.a=landscapeVisibility(eye,landscapeDistance);
     return o;
 }
-fragment float4 terrainFragment(Out in [[stage_in]], texture2d<float> tex [[texture(0)]], texture2d<float> detail [[texture(1)]], constant float& objectOpacity [[buffer(2)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]], sampler sampleFilter [[sampler(0)]],device const NightFrame& night [[buffer(12)]]) {
+fragment float4 terrainFragment(Out in [[stage_in]], texture2d<float> tex [[texture(0)]], texture2d<float> detail [[texture(1)]], constant float& objectOpacity [[buffer(2)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]], sampler sampleFilter [[sampler(0)]],device const NightFrame& night [[buffer(12)]],constant AtmosphereFrame& air [[buffer(17)]]) {
 
     float4 color=tex.sample(sampleFilter,in.uv.xy)*in.color;
     if(in.uv.z>0.5)color.rgb*=detail.sample(sampleFilter,in.uv.xy*in.uv.w).rgb*2;
     if(color.a<0.45) discard_fragment();
-    color.a*=objectOpacity;return worldFog(nightShade(color,in.position,in.fogDepth,night),in.fogDepth,fogRange,fogColor);
+    color.a*=objectOpacity;return worldFog(nightShade(color,in.position,in.fogDepth,night),in.position,in.fogDepth,fogRange,fogColor,air);
 }
 // The active BFV undergrowth pass uses the terrain color map in a Modulate4x
 // stage. Its opacity and alpha-test reference both come from the patch.
@@ -435,7 +471,7 @@ vertex Out residentGrassVertex(uint id [[vertex_id]],uint instance [[instance_id
 }
 fragment float4 undergrowthFragment(Out in [[stage_in]],texture2d<float> atlas [[texture(0)]],
     texture2d<float> terrain [[texture(1)]],constant float2& coverage [[buffer(2)]],
-    constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],device const NightFrame& night [[buffer(12)]]) {
+    constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],device const NightFrame& night [[buffer(12)]],constant AtmosphereFrame& air [[buffer(17)]]) {
     constexpr sampler leaves(coord::normalized,s_address::clamp_to_edge,t_address::repeat,
                              min_filter::linear,mag_filter::linear,mip_filter::linear);
     constexpr sampler ground(coord::normalized,address::clamp_to_edge,min_filter::nearest,
@@ -444,15 +480,15 @@ fragment float4 undergrowthFragment(Out in [[stage_in]],texture2d<float> atlas [
     c.a*=coverage.x;
     if(c.a<=coverage.y)discard_fragment();
     c.rgb=saturate(c.rgb*terrain.sample(ground,in.uv.zw).rgb*4.f);
-    return worldFog(nightShade(c,in.position,in.fogDepth,night),in.fogDepth,fogRange,fogColor);
+    return worldFog(nightShade(c,in.position,in.fogDepth,night),in.position,in.fogDepth,fogRange,fogColor,air);
 }
-fragment float4 solidSceneryFragment(Out in [[stage_in]], texture2d<float> tex [[texture(0)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]], sampler sampleFilter [[sampler(0)]],device const NightFrame& night [[buffer(12)]]) {
+fragment float4 solidSceneryFragment(Out in [[stage_in]], texture2d<float> tex [[texture(0)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]], sampler sampleFilter [[sampler(0)]],device const NightFrame& night [[buffer(12)]],constant AtmosphereFrame& air [[buffer(17)]]) {
 
     // TreeMesh's solid group has no texture-alpha coverage test or blending.
     // PALMSHORT uses the same DDS for cutout fronds and an opaque trunk.
     float4 color=tex.sample(sampleFilter,in.uv.xy)*in.color;
     color.a=1; // Opaque coverage, including the offscreen PNG target.
-    return worldFog(nightShade(color,in.position,in.fogDepth,night),in.fogDepth,fogRange,fogColor);
+    return worldFog(nightShade(color,in.position,in.fogDepth,night),in.position,in.fogDepth,fogRange,fogColor,air);
 }
 // Buildings with baked light: uv.z holds the layer and the horizontal coordinate
 // (packLightmap), uv.w the vertical one. Everything else keeps its vertex colour.
@@ -519,44 +555,44 @@ float sunlight(float4 at,float depth,constant ShadowView& view,depth2d<float> ma
 }
 fragment float4 lightmapFragment(Out in [[stage_in]], texture2d<float> tex [[texture(0)]],texture2d_array<float> lightmaps [[texture(2)]],
     texture2d<float> palette [[texture(3)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],
-    constant float& alphaReference [[buffer(5)]], sampler sampleFilter [[sampler(0)]]) {
+    constant float& alphaReference [[buffer(5)]], sampler sampleFilter [[sampler(0)]],constant AtmosphereFrame& air [[buffer(17)]]) {
     float4 color=tex.sample(sampleFilter,in.uv.xy);
     if(color.a<=alphaReference)discard_fragment();
-    return worldFog(float4(color.rgb*bakedLight(in,lightmaps,palette),1),in.fogDepth,fogRange,fogColor);
+    return worldFog(float4(color.rgb*bakedLight(in,lightmaps,palette),1),in.position,in.fogDepth,fogRange,fogColor,air);
 }
 fragment float4 lightmapShadowFragment(Out in [[stage_in]], texture2d<float> tex [[texture(0)]],texture2d_array<float> lightmaps [[texture(2)]],
     texture2d<float> palette [[texture(3)]],depth2d<float> shadows [[texture(4)]],depth2d<float> farShadows [[texture(5)]],
     texture2d<float> cloudHills [[texture(8)]],texture3d<float> cloudNoise [[texture(9)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],
-    constant float& alphaReference [[buffer(5)]],constant ShadowView& shadowView [[buffer(15)]], sampler sampleFilter [[sampler(0)]]) {
+    constant float& alphaReference [[buffer(5)]],constant ShadowView& shadowView [[buffer(15)]], sampler sampleFilter [[sampler(0)]],constant AtmosphereFrame& air [[buffer(17)]]) {
     float4 color=tex.sample(sampleFilter,in.uv.xy);
     if(color.a<=alphaReference)discard_fragment();
-    return worldFog(float4(color.rgb*bakedLight(in,lightmaps,palette)*sunlight(in.position,in.fogDepth,shadowView,shadows,farShadows,cloudHills,cloudNoise),1),in.fogDepth,fogRange,fogColor);
+    return worldFog(float4(color.rgb*bakedLight(in,lightmaps,palette)*sunlight(in.position,in.fogDepth,shadowView,shadows,farShadows,cloudHills,cloudNoise),1),in.position,in.fogDepth,fogRange,fogColor,air);
 }
 fragment float4 terrainShadowFragment(Out in [[stage_in]], texture2d<float> tex [[texture(0)]], texture2d<float> detail [[texture(1)]],depth2d<float> shadows [[texture(4)]],depth2d<float> farShadows [[texture(5)]],
     texture2d<float> cloudHills [[texture(8)]],texture3d<float> cloudNoise [[texture(9)]],
-    constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],constant ShadowView& shadowView [[buffer(15)]], sampler sampleFilter [[sampler(0)]]) {
+    constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],constant ShadowView& shadowView [[buffer(15)]], sampler sampleFilter [[sampler(0)]],constant AtmosphereFrame& air [[buffer(17)]]) {
     float4 color=tex.sample(sampleFilter,in.uv.xy)*in.color;
     if(in.uv.z>0.5)color.rgb*=detail.sample(sampleFilter,in.uv.xy*in.uv.w).rgb*2;
     color.rgb*=sunlight(in.position,in.fogDepth,shadowView,shadows,farShadows,cloudHills,cloudNoise);
-    return worldFog(float4(color.rgb,1),in.fogDepth,fogRange,fogColor);
+    return worldFog(float4(color.rgb,1),in.position,in.fogDepth,fogRange,fogColor,air);
 }
 fragment float4 solidShadowFragment(Out in [[stage_in]], texture2d<float> tex [[texture(0)]],depth2d<float> shadows [[texture(4)]],depth2d<float> farShadows [[texture(5)]],
     texture2d<float> cloudHills [[texture(8)]],texture3d<float> cloudNoise [[texture(9)]],
     constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],constant float& alphaReference [[buffer(5)]],
-    constant ShadowView& shadowView [[buffer(15)]], sampler sampleFilter [[sampler(0)]]) {
+    constant ShadowView& shadowView [[buffer(15)]], sampler sampleFilter [[sampler(0)]],constant AtmosphereFrame& air [[buffer(17)]]) {
     float4 color=tex.sample(sampleFilter,in.uv.xy)*in.color;
     if(color.a<=alphaReference)discard_fragment();
-    return worldFog(float4(color.rgb*sunlight(in.position,in.fogDepth,shadowView,shadows,farShadows,cloudHills,cloudNoise),1),in.fogDepth,fogRange,fogColor);
+    return worldFog(float4(color.rgb*sunlight(in.position,in.fogDepth,shadowView,shadows,farShadows,cloudHills,cloudNoise),1),in.position,in.fogDepth,fogRange,fogColor,air);
 }
 vertex float4 shadowVertex(uint id [[vertex_id]],const device Vertex* vertices [[buffer(0)]],constant float4x4& mvp [[buffer(1)]]) {
     return mvp*float4(vertices[id].position.xyz,1);
 }
-fragment float4 vehicleTransparentFragment(Out in [[stage_in]], texture2d<float> tex [[texture(0)]],constant float& objectOpacity [[buffer(2)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]], sampler filter [[sampler(0)]],device const NightFrame& night [[buffer(12)]]) {
+fragment float4 vehicleTransparentFragment(Out in [[stage_in]], texture2d<float> tex [[texture(0)]],constant float& objectOpacity [[buffer(2)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]], sampler filter [[sampler(0)]],device const NightFrame& night [[buffer(12)]],constant AtmosphereFrame& air [[buffer(17)]]) {
 
     float4 color=tex.sample(filter,in.uv.xy)*in.color;
     // StandardMesh/Default transparent pass uses the original texture alpha,
     // source-alpha blending and alpha reference zero (including propeller blur).
-    if(color.a<=0)discard_fragment();color.a*=objectOpacity;return worldFog(nightShade(color,in.position,in.fogDepth,night),in.fogDepth,fogRange,fogColor);
+    if(color.a<=0)discard_fragment();color.a*=objectOpacity;return worldFog(nightShade(color,in.position,in.fogDepth,night),in.position,in.fogDepth,fogRange,fogColor,air);
 }
 struct EnvironmentOut { float4 position [[position]];float4 color;float2 uv;float fogDepth;float3 reflection;float lit; };
 vertex EnvironmentOut environmentVertex(uint id [[vertex_id]],const device Vertex* vertices [[buffer(0)]],
@@ -586,39 +622,39 @@ vertex EnvironmentOut environmentVertex(uint id [[vertex_id]],const device Verte
     // removes the view rotation and applies its authored 180-degree Y turn.
     o.reflection=(environmentRotation*float4(reflect(eyeDirection,normal),0)).xyz;return o;
 }
-float4 environmentColor(EnvironmentOut in,float4 base,float3 reflection,float objectOpacity,float4 fogRange,float4 fogColor,float alphaReference,device const NightFrame& night) {
+float4 environmentColor(EnvironmentOut in,float4 base,float3 reflection,float objectOpacity,float4 fogRange,float4 fogColor,float alphaReference,device const NightFrame& night,constant AtmosphereFrame& air) {
     float4 color=base*in.color;
     if(in.lit>0)color.rgb=saturate(color.rgb*2); // Original stage0 MODULATE2X.
     color.rgb=saturate(color.rgb+reflection*(1-color.a));
     if(color.a<=alphaReference)discard_fragment();color.a*=objectOpacity;
-    return worldFog(nightShade(color,in.position,in.fogDepth,night),in.fogDepth,fogRange,fogColor);
+    return worldFog(nightShade(color,in.position,in.fogDepth,night),in.position,in.fogDepth,fogRange,fogColor,air);
 }
 fragment float4 environmentFragment(EnvironmentOut in [[stage_in]],texture2d<float> tex [[texture(0)]],texturecube<float> environment [[texture(2)]],
-    constant float& objectOpacity [[buffer(2)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],constant float& alphaReference [[buffer(5)]],sampler filter [[sampler(0)]],device const NightFrame& night [[buffer(12)]]) {
+    constant float& objectOpacity [[buffer(2)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],constant float& alphaReference [[buffer(5)]],sampler filter [[sampler(0)]],device const NightFrame& night [[buffer(12)]],constant AtmosphereFrame& air [[buffer(17)]]) {
     constexpr sampler cubeFilter(coord::normalized,address::clamp_to_edge,filter::linear);
-    return environmentColor(in,tex.sample(filter,in.uv),environment.sample(cubeFilter,in.reflection).rgb,objectOpacity,fogRange,fogColor,alphaReference,night);
+    return environmentColor(in,tex.sample(filter,in.uv),environment.sample(cubeFilter,in.reflection).rgb,objectOpacity,fogRange,fogColor,alphaReference,night,air);
 }
 fragment float4 environment2DFragment(EnvironmentOut in [[stage_in]],texture2d<float> tex [[texture(0)]],texture2d<float> environment [[texture(2)]],
-    constant float& objectOpacity [[buffer(2)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],constant float& alphaReference [[buffer(5)]],sampler filter [[sampler(0)]],device const NightFrame& night [[buffer(12)]]) {
-    return environmentColor(in,tex.sample(filter,in.uv),environment.sample(filter,in.reflection.xy).rgb,objectOpacity,fogRange,fogColor,alphaReference,night);
+    constant float& objectOpacity [[buffer(2)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],constant float& alphaReference [[buffer(5)]],sampler filter [[sampler(0)]],device const NightFrame& night [[buffer(12)]],constant AtmosphereFrame& air [[buffer(17)]]) {
+    return environmentColor(in,tex.sample(filter,in.uv),environment.sample(filter,in.reflection.xy).rgb,objectOpacity,fogRange,fogColor,alphaReference,night,air);
 }
 fragment float4 directionalMeshFragment(EnvironmentOut in [[stage_in]],texture2d<float> tex [[texture(0)]],
     constant float& opacity [[buffer(2)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],
-    constant float& alphaReference [[buffer(5)]],sampler filter [[sampler(0)]],device const NightFrame& night [[buffer(12)]]) {
+    constant float& alphaReference [[buffer(5)]],sampler filter [[sampler(0)]],device const NightFrame& night [[buffer(12)]],constant AtmosphereFrame& air [[buffer(17)]]) {
     float4 color=tex.sample(filter,in.uv);
     if(color.a<=alphaReference||in.color.a<=0)discard_fragment();
     color.rgb*=in.color.rgb;color.a=opacity*in.color.a;
-    return worldFog(nightShade(color,in.position,in.fogDepth,night),in.fogDepth,fogRange,fogColor);
+    return worldFog(nightShade(color,in.position,in.fogDepth,night),in.position,in.fogDepth,fogRange,fogColor,air);
 }
 fragment float4 litTransparentFragment(EnvironmentOut in [[stage_in]],texture2d<float> tex [[texture(0)]],
-    constant float& objectOpacity [[buffer(2)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],sampler filter [[sampler(0)]],device const NightFrame& night [[buffer(12)]]) {
+    constant float& objectOpacity [[buffer(2)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],sampler filter [[sampler(0)]],device const NightFrame& night [[buffer(12)]],constant AtmosphereFrame& air [[buffer(17)]]) {
     float4 color=tex.sample(filter,in.uv)*in.color;color.rgb=saturate(color.rgb*2);
-    if(color.a<=0)discard_fragment();color.a*=objectOpacity;return worldFog(nightShade(color,in.position,in.fogDepth,night),in.fogDepth,fogRange,fogColor);
+    if(color.a<=0)discard_fragment();color.a*=objectOpacity;return worldFog(nightShade(color,in.position,in.fogDepth,night),in.position,in.fogDepth,fogRange,fogColor,air);
 }
-fragment float4 meshParticleFragment(Out in [[stage_in]],texture2d<float> tex [[texture(0)]],constant float& objectOpacity [[buffer(2)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],constant float& alphaReference [[buffer(5)]], sampler filter [[sampler(0)]],device const NightFrame& night [[buffer(12)]]) {
+fragment float4 meshParticleFragment(Out in [[stage_in]],texture2d<float> tex [[texture(0)]],constant float& objectOpacity [[buffer(2)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],constant float& alphaReference [[buffer(5)]], sampler filter [[sampler(0)]],device const NightFrame& night [[buffer(12)]],constant AtmosphereFrame& air [[buffer(17)]]) {
 
     float4 color=tex.sample(filter,in.uv.xy)*in.color;color.a*=objectOpacity;
-    if(color.a<=alphaReference)discard_fragment();return worldFog(nightShade(color,in.position,in.fogDepth,night),in.fogDepth,fogRange,fogColor);
+    if(color.a<=alphaReference)discard_fragment();return worldFog(nightShade(color,in.position,in.fogDepth,night),in.position,in.fogDepth,fogRange,fogColor,air);
 }
 fragment float4 skyFragment(Out in [[stage_in]], texture2d<float> tex [[texture(0)]], sampler skySampler [[sampler(0)]]) {
 
@@ -667,9 +703,9 @@ float4 waterUnderside(float4 surface,float4 fogColor,float immersion,float3 posi
 }
 fragment float4 finiteWaterFragment(WaterOut in [[stage_in]],texture2d<float> base [[texture(0)]],
     texture2d<float> detail [[texture(1)]],constant float4& fogRange [[buffer(3)]],
-    constant float4& fogColor [[buffer(4)]],constant float4& eyeTime [[buffer(6)]],sampler filter [[sampler(0)]]) {
+    constant float4& fogColor [[buffer(4)]],constant float4& eyeTime [[buffer(6)]],sampler filter [[sampler(0)]],constant AtmosphereFrame& air [[buffer(17)]]) {
     float3 color=base.sample(filter,in.uv.xy).rgb*in.color.rgb+detail.sample(filter,in.uv.xy*16.f).rgb;
-    return worldFog(waterUnderside(float4(saturate(color),140.f/255.f),fogColor,fogRange.w,in.world,eyeTime),in.fogDepth,fogRange,fogColor);
+    return worldFogDry(waterUnderside(float4(saturate(color),140.f/255.f),fogColor,fogRange.w,in.world,eyeTime),in.position,in.fogDepth,fogRange,fogColor,air);
 }
 )METAL"
 #define OPENBF42_WATER_WAVES(...) #__VA_ARGS__
@@ -705,7 +741,7 @@ vertex WaterOut waterVertex(uint id [[vertex_id]],const device Vertex* vertices 
 }
 fragment float4 waterFragment(WaterOut in [[stage_in]], texture2d<float> layer1 [[texture(0)]], texture2d<float> layer2 [[texture(1)]],
     constant float4& settings [[buffer(0)]], constant float4& offset [[buffer(1)]],constant float4& seaState [[buffer(2)]],
-    constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],constant float4& eyeTime [[buffer(6)]],constant float4& waterOptics [[buffer(7)]],device const NightFrame& night [[buffer(12)]], sampler waterSampler [[sampler(0)]]) {
+    constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],constant float4& eyeTime [[buffer(6)]],constant float4& waterOptics [[buffer(7)]],device const NightFrame& night [[buffer(12)]], sampler waterSampler [[sampler(0)]],constant AtmosphereFrame& air [[buffer(17)]]) {
     float2 uv=in.uv.xy;
     float ripples=0;
     if(seaState.y>0){
@@ -734,10 +770,10 @@ fragment float4 waterFragment(WaterOut in [[stage_in]], texture2d<float> layer1 
         if(wet>fogRange.w){
             float4 medium=mix(waterOptics,fogColor,fogRange.w);
             c=waterUnderside(c,medium,wet,in.world,eyeTime);
-            return worldFog(c,in.fogDepth,fogRange,fogColor);
+            return worldFogDry(c,in.position,in.fogDepth,fogRange,fogColor,air);
         }
     }
-    return worldFog(waterUnderside(c,fogColor,fogRange.w,in.world,eyeTime),in.fogDepth,fogRange,fogColor);
+    return worldFogDry(waterUnderside(c,fogColor,fogRange.w,in.world,eyeTime),in.position,in.fogDepth,fogRange,fogColor,air);
 }
 // Enhanced water, coloured by waterShade (enhanced_water.inc) from the map's palette instead of
 // its water textures. The waves are four reads of the wave tile (water_tile.hpp), the rough and
@@ -765,7 +801,7 @@ float4 waterSkyReflection(float3 mirrored,float spread,constant WaterLook& look,
 fragment float4 enhancedWaterFragment(WaterOut in [[stage_in]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],
     constant float4& eyeTime [[buffer(6)]],constant WaterLook& look [[buffer(16)]],
     texture2d<float> waveTile [[texture(2)]],texture2d<float> weatherTile [[texture(3)]],
-    texture2d<float> skyPicture [[texture(6)]],texture2d<float> clouds [[texture(7)]]) {
+    texture2d<float> skyPicture [[texture(6)]],texture2d<float> clouds [[texture(7)]],constant AtmosphereFrame& air [[buffer(17)]]) {
     constexpr sampler tileSampler(address::repeat,filter::linear,mip_filter::linear);
     const float2 xz=in.world.xz,wind=look.wind.xy;
     const float footprint=max(max(length(dfdx(xz)),length(dfdy(xz))),.001f);
@@ -784,7 +820,7 @@ fragment float4 enhancedWaterFragment(WaterOut in [[stage_in]],constant float4& 
         in.uv.w,in.uv.z,surface,weather,waterFoamPattern(t2,t3),view,footprint,eyeTime.w,look.wind.z,
         look.sunDirection.xyz,look.glint.rgb,look.light.rgb,look.ambient.rgb,look.horizon.rgb,look.zenith.rgb,
         waterSkyReflection(mirror.xyz,mirror.w,look,skyPicture,clouds));
-    return worldFog(colour,in.fogDepth,fogRange,fogColor);
+    return worldFogDry(colour,in.position,in.fogDepth,fogRange,fogColor,air);
 }
 struct WaterHighlight { float4 position [[position]]; float4 color; float2 uv; float3 lookup; float fogDepth; };
 vertex WaterHighlight waterHighlightVertex(uint id [[vertex_id]], const device Vertex* vertices [[buffer(0)]],
@@ -798,7 +834,7 @@ vertex WaterHighlight waterHighlightVertex(uint id [[vertex_id]], const device V
     return out;
 }
 fragment float4 waterHighlightFragment(WaterHighlight in [[stage_in]], texturecube<float> halfVectors [[texture(0)]],
-    texture2d<float> normalMap [[texture(1)]], constant float4& settings [[buffer(0)]], constant float4& color [[buffer(1)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]], sampler normalSampler [[sampler(0)]]) {
+    texture2d<float> normalMap [[texture(1)]], constant float4& settings [[buffer(0)]], constant float4& color [[buffer(1)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]], sampler normalSampler [[sampler(0)]],constant AtmosphereFrame& air [[buffer(17)]]) {
     constexpr sampler cubeSampler(coord::normalized,address::clamp_to_edge,filter::linear);
 
     float3 halfVector=halfVectors.sample(cubeSampler,in.lookup).rgb;
@@ -806,7 +842,7 @@ fragment float4 waterHighlightFragment(WaterHighlight in [[stage_in]], texturecu
     // SELECT texture; DOTPRODUCT3(texture,current); MODULATE(factor,current).
     // Each alpha stage selects the original diffuse alpha, not normal-map alpha.
     float shine=saturate(4.0f*dot(halfVector-0.5f,normal-0.5f));
-    return worldFog(float4(color.rgb*shine,in.color.a),in.fogDepth,fogRange,fogColor);
+    return worldFogDry(float4(color.rgb*shine,in.color.a),in.position,in.fogDepth,fogRange,fogColor,air);
 }
 struct HudVertex { float4 position; float4 color; };
 struct HudOut { float4 position [[position]]; float4 color; };
@@ -1213,6 +1249,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     // The weather (weather.hpp, weather_draw.inc), chosen when the map loads; the lightning's flash this
     // frame, the strike whose thunder was sent, and the bolt drawn.
     bf::Weather weather;bf::WeatherLook weatherLook;double weatherStart,thunderAnnounced;float weatherFlash;
+    bf::TimeOfDay timeOfDay;bf::AtmosphereLook airLook;float mistFloor;id<MTLRenderPipelineState> dawnSkyPipeline; // dawn and the wet (0.15.0)
     uint32_t boltSeed;bf::BoltPath boltPoints;id<MTLRenderPipelineState> rainPipeline;id<MTLDepthStencilState> flashDepthState;
     id<MTLTexture> emptyVolume; // stands in for the clouds' noise where there are no cloud shadows
     // The queue of the command buffer this renderer is drawn into, when that isn't its own (as the
@@ -1610,6 +1647,9 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     descriptor.fragmentFunction=[lib newFunctionWithName:@"cloudFragment"];
     colorAttachment.destinationRGBBlendFactor=MTLBlendFactorOneMinusSourceAlpha;
     cloudPipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
+    descriptor.fragmentFunction=[lib newFunctionWithName:@"dawnSkyFragment"]; // the same blending, over the painted sky
+    dawnSkyPipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
+    if(!dawnSkyPipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
 #if TARGET_OS_IPHONE
     { // Volumetric clouds: the composite after the sky (light added, the sky kept where the cloud is thin)
         descriptor.vertexFunction=[lib newFunctionWithName:@"cloudScreenVertex"];
@@ -5059,6 +5099,26 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
     if(gameplay)fogColor.w*=bf::weatherDim(weatherLook); // the whole world dimmer under rain and storm (worldFog)
 #endif
     [enc setFragmentBytes:&fogRange length:sizeof(fogRange) atIndex:3];[enc setFragmentBytes:&fogColor length:sizeof(fogColor) atIndex:4];
+    { // the air (worldFog's buffer 17): dawn's light and mist, the wet look of rain; neutral otherwise
+        struct {float4 screen,up,mist,mistColour,wet,sky,tint;} air={};
+        air.screen={2/(width*projection.columns[0].x),-2/(height*projection.columns[1].y),-1/projection.columns[0].x,1/projection.columns[1].y};
+        air.up={view.columns[1].x,view.columns[1].y,view.columns[1].z,cameraWorldPosition.y};air.tint={1,1,1,1};
+#if TARGET_OS_IPHONE
+        if(gameplay){
+            air.tint={airLook.tint.x,airLook.tint.y,airLook.tint.z,1};
+            if(airLook.wet>0&&immersion<=0){air.wet={airLook.wet,airLook.sheen,0,0};air.sky={fogColor.x,fogColor.y,fogColor.z,1};}
+            if(airLook.mistDensity>0&&immersion<=0){
+                if(!(mistFloor==mistFloor)){ // the lowest ground, once a map
+                    float lowest=terrain.waterLevel;if(!terrain.heights.empty())lowest=*std::min_element(terrain.heights.begin(),terrain.heights.end());
+                    mistFloor=bf::mistBase(terrain.waterLevel,lowest);
+                }
+                air.mist={mistFloor,airLook.mistDensity,airLook.mistFalloff,0};
+                const auto mist=simd_min(fogColor.xyz*airLook.mistTint,simd::float3{1,1,1});air.mistColour={mist.x,mist.y,mist.z,1};
+            }
+        }
+#endif
+        [enc setFragmentBytes:&air length:sizeof(air) atIndex:17];
+    }
     [enc setVertexBytes:&view length:sizeof(view) atIndex:6];
     float objectOpacity=1;[enc setFragmentBytes:&objectOpacity length:sizeof(objectOpacity) atIndex:2];
     [enc setRenderPipelineState:pipeline]; [enc setDepthStencilState:depthState];
@@ -5100,6 +5160,16 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
     }
     if(gameplay&&immersion<1){ // the clouds themselves come after the world, below
         // The weather's grey veil over the sky, and inside a cloud the whole sky is cloud, past the reach of the march too.
+        if(airLook.skyAmount>0&&dawnSkyPipeline){ // dawn over the painted sky, before the weather's grey
+            auto camera=bf::originalRigidInverse(view);
+            const simd::float4 frame[]={camera.columns[0]/projection.columns[0].x,camera.columns[1]/projection.columns[1].y,camera.columns[2],{0,0,0,0}};
+            simd::float3 sun=standardMeshLighting.sunDirection;sun=simd_length(sun)>1e-4f?simd_normalize(sun):simd::float3{0,1,0};if(sun.y<0)sun=-sun;
+            const struct {simd::float4 horizon,zenith,sun;} dawn={{airLook.skyHorizon.x,airLook.skyHorizon.y,airLook.skyHorizon.z,airLook.skyAmount},
+                {airLook.skyZenith.x,airLook.skyZenith.y,airLook.skyZenith.z,0},{sun.x,sun.y,sun.z,.8f}};
+            [enc setRenderPipelineState:dawnSkyPipeline];[enc setDepthStencilState:skyDepthState];
+            [enc setVertexBytes:frame length:sizeof(frame) atIndex:0];[enc setFragmentBytes:&dawn length:sizeof(dawn) atIndex:1];
+            [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        }
         const float veil=std::max(bf::weatherSkyVeil(weatherLook),mapCloudDrawing==bf::CloudDrawing::Volumetric?cloudInside:0.f);
         if(veil>.002f){
             const float4 color={fogColor.x,fogColor.y,fogColor.z,veil};

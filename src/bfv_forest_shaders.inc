@@ -25,10 +25,10 @@ vertex Out bfvForestVertex(uint id [[vertex_id]],uint instance [[instance_id]],d
     return out;
 }
 fragment float4 bfvForestFragment(Out in [[stage_in]],texture2d<float> tex [[texture(0)]],sampler filter [[sampler(0)]],
-    constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],constant float& alphaRef [[buffer(5)]],device const NightFrame& night [[buffer(12)]]) {
+    constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],constant float& alphaRef [[buffer(5)]],device const NightFrame& night [[buffer(12)]],constant AtmosphereFrame& air [[buffer(17)]]) {
     float4 color=tex.sample(filter,in.uv.xy);
     color.a*=in.color.a;
     if(color.a<=max(0.f,alphaRef))discard_fragment();
-    return worldFog(nightShade(float4(color.rgb*in.color.rgb,color.a),in.position,in.fogDepth,night),in.fogDepth,fogRange,fogColor);
+    return worldFog(nightShade(float4(color.rgb*in.color.rgb,color.a),in.position,in.fogDepth,night),in.position,in.fogDepth,fogRange,fogColor,air);
 }
 )METAL"
