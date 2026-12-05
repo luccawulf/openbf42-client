@@ -81,6 +81,23 @@ static void stormsBendTheTrees(){
     const auto clear=weatherLook(Weather::Clear),storm=weatherLook(Weather::Storm);
     CHECK(weatherSwayRange(2,clear)==2);CHECK(weatherSwayRange(2,storm)>3);CHECK(weatherGust(storm)>weatherGust(weatherLook(Weather::Rain)));
 }
+// Close thunder shakes the view (0.15.0, after Reborn's storm shake): when the sound arrives, from
+// strikes within 1.5 km, dying away over 0.8 s; none without a storm, none from far off.
+static void closeThunderShakesTheView(){
+    CHECK(thunderShake(100,0)==0);
+    LightningStrike close,far;
+    for(int64_t slot=0;slot<4000&&(!close.any||!far.any);++slot){
+        const auto s=lightningInSlot(slot,1);if(!s.any)continue;
+        if(s.bolt&&s.distance<700&&!close.any)close=s;
+        if(s.distance>3000&&!far.any)far=s;
+    }
+    CHECK(close.any&&far.any);
+    const double arrives=close.start+thunderDelay(close.distance);
+    CHECK(thunderShake(arrives+.05,1)>.4f);CHECK(thunderShake(arrives+.6,1)<thunderShake(arrives+.05,1));
+    CHECK(thunderShake(far.start+thunderDelay(far.distance)+.05,1)==0||thunderShake(far.start+thunderDelay(far.distance)+.05,1)<.05f);
+    const auto still=thunderShakeAngles(0,12.3);CHECK(still.x==0&&still.y==0);
+    for(double t=0;t<2;t+=.01){const auto a=thunderShakeAngles(1,t);CHECK(std::fabs(a.x)<=.021f&&std::fabs(a.y)<=.021f);}
+}
 int main(){
 #define RUN(test) current=#test;test()
     RUN(theSettingChoosesTheWeather);
@@ -95,5 +112,6 @@ int main(){
     RUN(thunderComesAtTheSpeedOfSound);
     RUN(aBoltRunsFromTheCloudsToTheGround);
     RUN(stormsBendTheTrees);
+    RUN(closeThunderShakesTheView);
     std::cout<<"weather tests passed"<<std::endl;
 }
