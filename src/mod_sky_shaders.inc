@@ -24,12 +24,14 @@ fragment float4 dawnSkyFragment(CloudOut in [[stage_in]],constant DawnSky& d [[b
     const float glow=pow(saturate(dot(ray,d.sun.xyz)),6.0f)*d.sun.w;
     return float4(c+d.horizon.rgb*glow,saturate(d.horizon.w*(1-.35f*smoothstep(0.0f,.7f,up))+.25f*glow));
 }
-struct OpticsSample {float2 cloudUV;float cloudOpacity;float unused;};
+// volumetric: 1 when the volumetric clouds' light is bound (texture 2), its transmittance read at the sun.
+struct OpticsSample {float2 cloudUV;float cloudOpacity,volumetric;float2 sunUV,unused;};
 fragment float4 opticsFragment(MenuOut in [[stage_in]],texture2d<float> atlas [[texture(0)]],
-                               texture2d<float> clouds [[texture(1)]],constant OpticsSample& s [[buffer(0)]]) {
+                               texture2d<float> clouds [[texture(1)]],texture2d<float> volumetric [[texture(2)]],constant OpticsSample& s [[buffer(0)]]) {
     constexpr sampler clamped(coord::normalized,address::clamp_to_edge,filter::linear);
     constexpr sampler repeated(coord::normalized,address::repeat,filter::linear);
     float cover=s.cloudOpacity*smoothstep(.07,.84,clouds.sample(repeated,s.cloudUV).a);
-    return float4(in.color.rgb,in.color.a*atlas.sample(clamped,in.uv).a*(1-cover));
+    const float seen=s.volumetric>0?mix(1.0f,volumetric.sample(clamped,s.sunUV).a,s.volumetric):1.0f;
+    return float4(in.color.rgb,in.color.a*atlas.sample(clamped,in.uv).a*(1-cover)*seen);
 }
 )METAL"
