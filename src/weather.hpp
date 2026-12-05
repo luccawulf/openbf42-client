@@ -100,6 +100,24 @@ inline float lightningFlash(const LightningStrike& s,double clock){
 enum class Thunder {Close,Distant,Cloud};
 inline double thunderDelay(float distance){return double(distance)/343.0;}
 inline Thunder thunderKind(const LightningStrike& s){return !s.bolt?Thunder::Cloud:s.distance<700?Thunder::Close:Thunder::Distant;}
+// Close thunder shakes the view (0.15.0, after the storm shake of ZaliaS's Battlefield 1943 Reborn):
+// when a strike's sound arrives, from within 1.5 km, stronger the nearer (a flash in the clouds half as
+// much), dying away over 0.8 s. 0 to 1. A strike's thunder arrives within the slot after its own.
+inline float thunderShake(double clock,float lightning){
+    if(lightning<=0)return 0;
+    const int64_t slot=int64_t(std::floor(clock/lightningSlot));float most=0;
+    for(int64_t at:{slot,slot-1}){
+        const auto s=lightningInSlot(at,lightning);if(!s.any||s.distance>=1500)continue;
+        const double since=clock-s.start-thunderDelay(s.distance);if(since<0||since>.8)continue;
+        most=std::max(most,(1-s.distance/1500)*(s.bolt?1.f:.5f)*float(1-since/.8));
+    }
+    return most;
+}
+// The shake: small uneven turns of the view, pitch and yaw in radians, at most about 1.2 degrees.
+inline simd::float2 thunderShakeAngles(float shake,double clock){
+    const float a=.02f*std::clamp(shake,0.f,1.f)*std::clamp(shake,0.f,1.f);
+    simd::float2 r;r.x=a*float(.6*std::sin(clock*47)+.4*std::sin(clock*83+1.3));r.y=a*float(.6*std::sin(clock*39+.7)+.4*std::sin(clock*71+2.1));return r;
+}
 
 // A bolt's channel from the cloud base to the ground: 129 points jagged by midpoint displacement,
 // and three to five branches that fork off downwards and end in the air. segments join points;

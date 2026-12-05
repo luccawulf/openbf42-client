@@ -5003,6 +5003,15 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         auto pose=bf::originalRigidInverse(view);pose.columns[3].xyz=cameraWorldPosition;
         camera->setRootAbsoluteTransformation(pose);
     }
+#if TARGET_OS_IPHONE
+    if(gameplay&&!snapshotCamera){ // close thunder shakes the view (only the picture: the game's camera stays put)
+        const double now=CACurrentMediaTime();const float shake=bf::thunderShake(now-weatherStart,weatherLook.lightning);
+        if(shake>0){
+            const auto turn=bf::thunderShakeAngles(shake,now);
+            view=simd_matrix4x4(simd_quaternion(turn.x,simd::float3{1,0,0}))*simd_matrix4x4(simd_quaternion(turn.y,simd::float3{0,1,0}))*view;
+        }
+    }
+#endif
     auto projection=bf::metalReversedProjectionMatrix(width/height,fieldOfView,.05f,gameplay?fog.viewDistance:30000.f);
     float4x4 mvp=projection*view;
     std::vector<NightGlowDraw> nightGlows;
