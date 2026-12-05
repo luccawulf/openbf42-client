@@ -112,7 +112,7 @@ inline float2 waterSkyPictureUV(float3 d){
     return waterVec2(atan2(d.x,d.z)*.15915494f+.5f,1.f-atan2(waterMax(d.y,0.f),flat)*.63661977f);
 }
 // Rain on the water (0.14.0): rings spreading where drops land, in 0.6 m squares, a drop in as many of
-// them as the rain is strong, each ring growing to 0.3 m in 0.9 s and fading: the slope it adds.
+// them as the rain is strong, each ring growing to 0.14 m in 0.9 s (inside its square) and fading.
 inline float waterFract(float x){return x-floor(x);}
 inline float waterRingHash(float x,float y,float z){
     float a=waterFract(x*.1031f+z*.0977f),b=waterFract(y*.1030f+z*.1099f),c=waterFract((x+y)*.0973f+z*.13f);
@@ -124,7 +124,7 @@ inline float2 waterRainRings(float2 xz,float time,float rain){
     float period=.9f,start=waterRingHash(cx,cz,1.f),cycle=floor(time/period+start),phase=time/period+start-cycle;
     if(waterRingHash(cx,cz,cycle+5.f)>rain*.6f)return waterVec2(0.f,0.f);
     float ox=(cx+.25f+.5f*waterRingHash(cx,cz,cycle+2.f))*.6f,oz=(cz+.25f+.5f*waterRingHash(cx,cz,cycle+3.f))*.6f;
-    float dx=xz.x-ox,dz=xz.y-oz,d=sqrt(dx*dx+dz*dz),off=(d-phase*.3f)/.03f;
+    float dx=xz.x-ox,dz=xz.y-oz,d=sqrt(dx*dx+dz*dz),off=(d-phase*.14f)/.025f;
     float ring=exp(-off*off)*(1.f-phase)*.25f;
     return d>1e-4f?waterVec2(dx/d*ring,dz/d*ring):waterVec2(0.f,0.f);
 }

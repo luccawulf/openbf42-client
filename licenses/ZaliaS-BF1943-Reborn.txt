@@ -67,4 +67,4 @@ Their licences
    Public License version 3 or later (LICENSE).
 
 Battlefield and Battlefield 1943 are trademarks of Electronic Arts Inc. Nothing of
-EA's games is in OpenBF42 or in Battlefield 1943 Reborn.
+EA's games is in OpenBF42: it uses the player's own game files.

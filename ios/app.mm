@@ -622,12 +622,11 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
     [question addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:question animated:YES completion:nil];
 }
-// The app's two logs and the record of server connections. None of them holds CD keys.
 // The credits and licences in the app: ZaliaS's work (the weather and its sounds), the third-party
-// notices and the GPL, as bundled with it.
+// notices, the movie decoder's (FFmpeg, LGPL) and the GPL, as bundled with it.
 - (void)showCredits {
     NSMutableString* text=[NSMutableString new];
-    for(NSString* name in @[@"ZaliaS-BF1943-Reborn.txt",@"weather-sounds-LICENSE.txt",@"THIRD_PARTY.md",@"LICENSE"]){
+    for(NSString* name in @[@"ZaliaS-BF1943-Reborn.txt",@"weather-sounds-LICENSE.txt",@"THIRD_PARTY.md",@"NOTICE.txt",@"COPYING.LGPLv2.1",@"LICENSE"]){
         NSString* path=[NSBundle.mainBundle pathForResource:name ofType:nil];
         NSString* body=path?[NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil]:nil;
         if(body.length)[text appendFormat:@"%@\n\n――――――――――――――――――――――――――――――――\n\n",body];
@@ -642,6 +641,7 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
     sheet.modalPresentationStyle=UIModalPresentationPageSheet;sheet.overrideUserInterfaceStyle=UIUserInterfaceStyleDark;
     [self presentViewController:sheet animated:YES completion:nil];
 }
+// The app's two logs and the record of server connections. None of them holds CD keys.
 - (void)shareLogsFrom:(UIView*)button {
     std::cout.flush();std::fflush(stdout);
     NSURL* library=[NSFileManager.defaultManager URLsForDirectory:NSLibraryDirectory inDomains:NSUserDomainMask].firstObject;

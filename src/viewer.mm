@@ -23,6 +23,7 @@ static bf::SystemExactTime clientSystemClock(bf::nativeAiPerformanceCounter());
 #include "sky_reading.hpp"
 #include "water_sky.hpp"
 #include "weather.hpp"
+#include "weather_lens.hpp"
 #include "texture_budget.hpp"
 #include "player_feedback.hpp"
 #include "dds.hpp"
@@ -777,7 +778,8 @@ fragment float4 enhancedWaterFragment(WaterOut in [[stage_in]],constant float4& 
     const float2 weather=weatherTile.sample(tileSampler,waterWeatherUV(xz)).xy;
     float4 surface=waterSurfaceFrom(t0,t1,t2,t3,wind);const float3 view=normalize(eyeTime.xyz-in.world);
     if(look.reflect.w>0){ // rain: rings where the drops land, near enough to see
-        const float2 rings=waterRainRings(xz,eyeTime.w,look.reflect.w)*(1-saturate(footprint/.15f));surface.y+=rings.x;surface.z+=rings.y;
+        const float2 rings=waterRainRings(xz,eyeTime.w,look.reflect.w)*(1-smoothstep(.006f,.015f,footprint)); // gone before they would shimmer
+        surface.y+=rings.x;surface.z+=rings.y;
     }
     const float4 mirror=waterReflection(waterNormalAndSea(in.uv.w,surface,weather,look.wind.z),surface,view);
     const float4 colour=waterShade(look.hue.rgb,look.shallowTint.rgb,look.deepTint.rgb,look.depths.x,look.depths.y,look.depths.z,
@@ -1214,7 +1216,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     // frame, the strike whose thunder was sent, and the bolt drawn.
     bf::Weather weather;bf::WeatherLook weatherLook;double weatherStart,thunderAnnounced;float weatherFlash;
     uint32_t boltSeed;bf::BoltPath boltPoints;id<MTLRenderPipelineState> rainPipeline,lensPipeline;id<MTLDepthStencilState> flashDepthState;
-    bool lensWet; // out in the rain this frame: drops on the lens
+    bool lensWet;double lensWetSince; // out in the rain this frame, and since when: drops on the lens
     id<MTLTexture> emptyVolume; // stands in for the clouds' noise where there are no cloud shadows
     // The queue of the command buffer this renderer is drawn into, when that isn't its own (as the
     // briefing screen's backdrop): the cloud pass must run on it, before that buffer.
@@ -3132,6 +3134,9 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     if(vehicleAudio)try{vehicleAudio->reset();}catch(const std::exception& e){audioProblem=e.what();vehicleAudio.reset();}
 }
 - (void)unloadLocalRound {
+#if TARGET_OS_IPHONE
+    cloudWakes={}; // the round's planes' paths: model numbers start again in the next
+#endif
     vehicleMusic.updateVehicle({});
     [self clearWakeRoster];
     [self resetVehicleAudio];
@@ -5210,7 +5215,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         const bf::WeatherLook gusts{};
 #endif
         const bool enabled=(remoteLevel?remoteLevel->renderSettings().treeSwayEnabled:scene.treeSwayEnabled)||bf::weatherGust(gusts)>.5f;
-        const float seconds=bf::weatherSwayTime(auditTreeSwayTime.value_or(float(surfaceState.x)),gusts);
+        const float seconds=auditTreeSwayTime.value_or(float(surfaceState.x));
         const float viewLodScale=fieldOfView==startupWorldFieldOfView?1.f:bf::originalRenderViewFovModifier(fieldOfView,startupWorldFieldOfView);
         for(size_t slot=0;slot<treeSwayInstances.size();++slot){
             const auto& tree=scene.instances[treeSwayInstances[slot]];
