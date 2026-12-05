@@ -15,6 +15,15 @@ fragment float4 cloudFragment(CloudOut in [[stage_in]],constant CloudFrame& f [[
     float alpha=f.layer.w*smoothstep(.12,.38,abs(ray.y))*smoothstep(.07,.84,thickness);
     return float4(mix(float3(.89,.91,.94),float3(.99,.99,1),thickness),alpha);
 }
+// Dawn over the painted sky (0.15.0): warm at the horizon, darker blue up high, brightest toward the
+// sun. horizon.w how much of it; sun.xyz the sun's direction, w its glow.
+struct DawnSky {float4 horizon,zenith,sun;};
+fragment float4 dawnSkyFragment(CloudOut in [[stage_in]],constant DawnSky& d [[buffer(1)]]) {
+    const float3 ray=normalize(in.ray);const float up=saturate(ray.y);
+    float3 c=mix(d.horizon.rgb,d.zenith.rgb,smoothstep(0.0f,.45f,up));
+    const float glow=pow(saturate(dot(ray,d.sun.xyz)),6.0f)*d.sun.w;
+    return float4(c+d.horizon.rgb*glow,saturate(d.horizon.w*(1-.35f*smoothstep(0.0f,.7f,up))+.25f*glow));
+}
 struct OpticsSample {float2 cloudUV;float cloudOpacity;float unused;};
 fragment float4 opticsFragment(MenuOut in [[stage_in]],texture2d<float> atlas [[texture(0)]],
                                texture2d<float> clouds [[texture(1)]],constant OpticsSample& s [[buffer(0)]]) {

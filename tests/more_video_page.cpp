@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
+#include <string>
 
 using namespace bf;
 static const char* current="";
@@ -122,6 +123,17 @@ static void aPageWithoutTheVideoRowsIsLeftAlone(){
     CHECK(!addMoreVideoButton(f));CHECK(!makeMoreVideoPage(f,rows()));CHECK(f.draws.size()==1&&f.buttons.empty());
 }
 
+// More rows than the panel holds 30 apart (0.15.0: eleven) close up evenly, the last and the note
+// still where eight leave them.
+static void manyRowsCloseUp(){
+    std::vector<MoreVideoRow> many;for(int i=0;i<11;++i)many.push_back({"OpenBF42/Video/Row"+std::to_string(i),"ROW "+std::to_string(i)+":",{"OFF","ON"},0,true,i==0});
+    auto f=videoPage();CHECK(makeMoreVideoPage(f,many));
+    const auto* first=textNamed(f,"ROW 0: *");const auto* second=textNamed(f,"ROW 1:");const auto* last=textNamed(f,"ROW 10:");
+    CHECK(first&&second&&last);
+    const float pitch=second->rectangle[1]-first->rectangle[1];CHECK(pitch>=21&&pitch<30);
+    CHECK(last->rectangle[1]-first->rectangle[1]<=7*30+1);
+    const auto* note=textNamed(f,"* FROM THE NEXT MAP");CHECK(note&&note->rectangle[1]<=first->rectangle[1]+8*30+6+1);
+}
 int main(){
 #define RUN(test) current=#test;test()
     RUN(theVideoPageGetsAMoreButtonBesideSave);
@@ -131,5 +143,6 @@ int main(){
     RUN(twoChoicesCanBeASlider);
     RUN(aMovieKeepsItsPicture);
     RUN(moreLooksLikeAnUnlitButton);
+    RUN(manyRowsCloseUp);
     std::cout<<"more video page tests passed"<<std::endl;
 }

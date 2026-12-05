@@ -6,6 +6,7 @@
 // Everything is laid out from the Video page's own Shadows box, Graphics quality slider and SAVE
 // button, so a mod's page without them is left as it is.
 #pragma once
+#include <cmath>
 #include "more_video_rows.hpp"
 #include "retail_front_menu.hpp"
 #include <algorithm>
@@ -97,10 +98,12 @@ inline bool makeMoreVideoPage(RetailFrontFrame& f,const std::vector<MoreVideoRow
     f.widgets.erase(std::remove_if(f.widgets.begin(),f.widgets.end(),[&](const RetailFrontWidget& w){return cleared(w.rectangle);}),f.widgets.end());
     f.audioEvents.erase(std::remove_if(f.audioEvents.begin(),f.audioEvents.end(),[&](const auto& e){return cleared(e.rectangle);}),f.audioEvents.end());
     for(auto& d:f.draws)if(d.kind==SpawnMenuDraw::Kind::Text&&d.text=="VIDEO_OPTIONS"){d.text="MORE VIDEO OPTIONS";d.localized=false;}
-    // The rows, 30 apart from the first slider's place: the same offsets as the Video page's own.
+    // The rows, 30 apart from the first slider's place: the same offsets as the Video page's own. More than
+    // eight close up evenly, so the last and the note stay where eight leave them.
+    const float pitch=rows.size()>8?std::floor(240.f/float(rows.size())):30.f;
     bool later=false;
     for(size_t i=0;i<rows.size();++i){
-        const auto& row=rows[i];const float y=firstY+30*float(i),alpha=row.enabled?1.f:.6f;later|=row.nextMap;
+        const auto& row=rows[i];const float y=firstY+pitch*float(i),alpha=row.enabled?1.f:.6f;later|=row.nextMap;
         f.draws.push_back(words(labelX,y,160,row.label+(row.nextMap?" *":""),false,alpha));
         const int last=std::max(int(row.choices.size())-1,1),value=std::clamp(row.value,0,std::max(int(row.choices.size())-1,0));
         if(!row.slider&&row.choices.size()<=2){ // a box, ticked for the second choice, that clicks as the Video page's do
@@ -120,7 +123,7 @@ inline bool makeMoreVideoPage(RetailFrontFrame& f,const std::vector<MoreVideoRow
             if(row.enabled){auto w=model;w.binding=row.binding;w.action.clear();w.minimum=0;w.maximum=float(last);w.rectangle[1]=sy;w.integerValue=true;f.widgets.push_back(w);}
         }
     }
-    if(later)f.draws.push_back(words(labelX,firstY+30*float(rows.size())+6,300,"* FROM THE NEXT MAP",false,.8f));
+    if(later)f.draws.push_back(words(labelX,firstY+pitch*float(rows.size())+6,300,"* FROM THE NEXT MAP",false,.8f));
     return addButton(f,moreVideoBackAction,"BACK");
 }
 }

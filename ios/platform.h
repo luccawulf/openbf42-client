@@ -29,6 +29,11 @@ bool openbf42LongShadows();                  // long shadows (planes overhead to
 // and wind loops at these strengths (0 to 1; all 0 falls silent); and a thunder of kind 0 close, 1
 // distant, 2 in the clouds, heard after `delay` seconds, at `volume`, panned -1 left to 1 right.
 int openbf42WeatherChoice();
+// 0.15.0: the time of day (0 Day, the map's own; 1 Dawn; 2 Random), read when a map loads; the lens
+// flare and the sun rays, read every frame.
+int openbf42TimeOfDayChoice();
+bool openbf42LensFlare();
+bool openbf42SunRays();
 void openbf42WeatherAudio(float rain,float storm,float wind,float covered); // covered: 1 in a cockpit or a tank
 void openbf42Thunder(int kind,double delay,float volume,float pan);
 // The in-game Video page's More page: the iPad's own settings as rows, and a change made there.

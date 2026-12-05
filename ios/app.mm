@@ -78,10 +78,13 @@ static NSInteger savedChoice(NSString* key,NSInteger fallback,NSInteger count){
 static float savedResolution(){const float choices[]={.5f,.75f,1.f};return choices[savedChoice(@"iosResolution",2,3)];}
 int openbf42GraphicsQuality(){return int(savedChoice(@"iosGraphicsQuality",2,3))+1;}
 // Read every frame, so kept here instead of asking the defaults each time.
-static bool lightmapsOn=true,shadowsOn=true,longShadowsOn=false;
+static bool lightmapsOn=true,shadowsOn=true,longShadowsOn=false,lensFlareOn=true,sunRaysOn=true;
 static void loadLightChoices(){
     lightmapsOn=savedChoice(@"iosLightmaps",1,2)==1;shadowsOn=savedChoice(@"iosShadows",1,2)==1;longShadowsOn=savedChoice(@"iosLongShadows",0,2)==1;
+    lensFlareOn=savedChoice(@"iosLensFlare",1,2)==1;sunRaysOn=savedChoice(@"iosSunRays",1,2)==1;
 }
+bool openbf42LensFlare(){return lensFlareOn;}
+bool openbf42SunRays(){return sunRaysOn;}
 bool openbf42ObjectLightmaps(){return lightmapsOn;}
 bool openbf42Shadows(){return shadowsOn;}
 bool openbf42LongShadows(){return shadowsOn&&longShadowsOn;}
@@ -93,6 +96,7 @@ void openbf42SetLight(bool lightmaps,bool shadows){
 }
 bool openbf42EnhancedWater(){return savedChoice(@"iosWater",0,2)==1;}
 int openbf42WeatherChoice(){return int(savedChoice(@"iosWeather",0,4));}
+int openbf42TimeOfDayChoice(){return int(savedChoice(@"iosTimeOfDay",0,3));}
 // The weather's sounds: ThatZaliaSGuy's (ZaliaS's) recordings for Battlefield 1943 Reborn (CC0), in the
 // app as weather_*.m4a, each loop's end faded into its start (ios/weather/LICENSE.txt). The loops
 // follow the weather; a thunder plays once, after the time its sound takes, panned to its strike. All
@@ -161,7 +165,10 @@ std::vector<bf::MoreVideoRow> openbf42MoreVideoRows(){
         {"OpenBF42/Video/CleanSky","CLEAN SKY:",{"OFF","ON"},int(savedChoice(@"iosCloudSky",0,2)),volumetric,true},
         {"OpenBF42/Video/EveryMap","CLOUDS ON EVERY MAP:",{"OFF","ON"},int(savedChoice(@"iosCloudMaps",0,2)),volumetric,true},
         {"OpenBF42/Video/LongShadows","LONG SHADOWS:",{"OFF","ON"},int(savedChoice(@"iosLongShadows",0,2)),openbf42Shadows(),false},
-        {"OpenBF42/Video/Weather","WEATHER:",{"CLEAR","RAIN","STORM","RANDOM"},int(savedChoice(@"iosWeather",0,4)),true,true,true}};
+        {"OpenBF42/Video/Weather","WEATHER:",{"CLEAR","RAIN","STORM","RANDOM"},int(savedChoice(@"iosWeather",0,4)),true,true,true},
+        {"OpenBF42/Video/TimeOfDay","TIME OF DAY:",{"DAY","DAWN","RANDOM"},int(savedChoice(@"iosTimeOfDay",0,3)),true,true,true},
+        {"OpenBF42/Video/LensFlare","LENS FLARE:",{"OFF","ON"},int(savedChoice(@"iosLensFlare",1,2)),true,false},
+        {"OpenBF42/Video/SunRays","SUN RAYS:",{"OFF","ON"},int(savedChoice(@"iosSunRays",1,2)),true,false}};
 }
 void openbf42SetMoreVideo(const std::string& binding,float value){
     NSUserDefaults* defaults=NSUserDefaults.standardUserDefaults;const NSInteger on=value>.5f?1:0;
@@ -173,6 +180,9 @@ void openbf42SetMoreVideo(const std::string& binding,float value){
     else if(binding=="OpenBF42/Video/CleanSky")[defaults setInteger:on forKey:@"iosCloudSky"];
     else if(binding=="OpenBF42/Video/EveryMap")[defaults setInteger:on forKey:@"iosCloudMaps"];
     else if(binding=="OpenBF42/Video/Weather")[defaults setInteger:std::clamp<NSInteger>(NSInteger(std::lround(value)),0,3) forKey:@"iosWeather"]; // the look, not speed
+    else if(binding=="OpenBF42/Video/TimeOfDay")[defaults setInteger:std::clamp<NSInteger>(NSInteger(std::lround(value)),0,2) forKey:@"iosTimeOfDay"]; // the look
+    else if(binding=="OpenBF42/Video/LensFlare"){[defaults setInteger:on forKey:@"iosLensFlare"];loadLightChoices();} // the look
+    else if(binding=="OpenBF42/Video/SunRays"){[defaults setInteger:on forKey:@"iosSunRays"];loadLightChoices();markCustomGraphics();}
     else if(binding=="OpenBF42/Video/LongShadows"){[defaults setInteger:on forKey:@"iosLongShadows"];loadLightChoices();markCustomGraphics();}
 }
 bool openbf42VolumetricClouds(){return savedChoice(@"iosClouds",0,2)==1;}
