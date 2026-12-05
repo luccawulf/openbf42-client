@@ -176,9 +176,15 @@ inline std::array<float,2> cloudSubPixelOffset(uint32_t frame){
 }
 // Planes through the clouds (0.14.0, after Battlefield 1943 Reborn's D234 by ZaliaS): each plane's path
 // kept as a point every half second for 45 seconds. A piece of it in the cloud layer carves a hole
-// round it, 12 m wide either side growing 0.6 m a second, held for 15 seconds and closed by 45.
+// round it, 12 m wide either side growing 0.6 m a second, held for 15 seconds and closed by 45. It
+// opens half a second behind the plane, over a quarter of a second (0.16.0).
+inline constexpr double cloudWakeDelay=.5;
 inline float cloudWakeRadius(double age){return 12.f+.6f*float(std::max(age,0.));}
-inline float cloudWakeStrength(double age){return age<=15?1.f:float(std::clamp((45-age)/30,0.,1.));}
+inline float cloudWakeStrength(double age){
+    if(age<=cloudWakeDelay)return 0;
+    if(age<cloudWakeDelay+.25){const float t=float((age-cloudWakeDelay)/.25);return t*t*(3-2*t);}
+    return age<=15?1.f:float(std::clamp((45-age)/30,0.,1.));
+}
 struct CloudWakeSegment{simd::float3 a,b;float radius,strength;};
 class CloudWakes{
     struct Trail{uint64_t id;std::vector<std::pair<double,simd::float3>> points;};
@@ -202,7 +208,7 @@ public:
     float cutAt(simd::float3 p,double time) const{
         float keep=1;
         for(const auto& t:list)for(size_t i=0;i+1<t.points.size();++i){
-            const double age=time-t.points[i+1].first;if(age<1.5)continue;
+            const double age=time-t.points[i+1].first;if(age<=cloudWakeDelay)continue;
             const float strength=cloudWakeStrength(age);if(strength<=0)continue;
             keep*=clouds::cloudWakeCut(clouds::cloudSegmentDistance(p,t.points[i].second,t.points[i+1].second),cloudWakeRadius(age),strength);
         }
@@ -213,7 +219,7 @@ public:
         std::vector<std::pair<float,CloudWakeSegment>> found;
         for(const auto& t:list)for(size_t i=0;i+1<t.points.size();++i){
             const auto& [ta,a]=t.points[i];const auto& [tb,b]=t.points[i+1];(void)ta;
-            const double age=time-tb;if(age<1.5)continue; // the piece a plane flies along now: its hole opens a moment behind it
+            const double age=time-tb;if(age<=cloudWakeDelay)continue; // the piece a plane flies along now: its hole opens just behind it
             const float strength=cloudWakeStrength(age);if(strength<=0)continue;
             if((a.y<bottom-30&&b.y<bottom-30)||(a.y>top+30&&b.y>top+30))continue;
             found.push_back({clouds::cloudSegmentDistance(eye,a,b),{a,b,cloudWakeRadius(age),strength}});

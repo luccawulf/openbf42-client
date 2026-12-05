@@ -123,9 +123,15 @@ static void aHoleWidensThenCloses(){
 }
 // The piece a plane is flying along now isn't cut yet: the plane's own camera would see every ray
 // pass it, and the hole opens a moment behind it anyway.
+// The hole opens half a second behind the plane (0.16.0, the user: "delayed by half a second"), over a
+// quarter of a second rather than all at once.
 static void theNewestPieceWaits(){
     bf::CloudWakes wakes;wakes.add(3,simd::float3{0,550,0},0);wakes.add(3,simd::float3{40,550,0},.5);
-    CHECK(wakes.segments(.6,400,700,simd::float3{0,550,0},16).empty());CHECK(wakes.segments(2.5,400,700,simd::float3{0,550,0},16).size()==1);
+    CHECK(wakes.segments(.9,400,700,simd::float3{0,550,0},16).empty()); // 0.4 s behind: not yet
+    const auto opening=wakes.segments(1.1,400,700,simd::float3{0,550,0},16);CHECK(opening.size()==1);
+    CHECK(opening.front().strength>0&&opening.front().strength<1);
+    const auto open=wakes.segments(1.5,400,700,simd::float3{0,550,0},16);CHECK(open.size()==1&&open.front().strength==1);
+    CHECK(bf::cloudWakeStrength(.4)==0&&bf::cloudWakeStrength(.6)>0&&bf::cloudWakeStrength(.6)<1&&bf::cloudWakeStrength(.8)==1);
 }
 static void manyPlanesKeepTheNearest(){
     bf::CloudWakes wakes;
@@ -174,7 +180,7 @@ static void theCloudsKeepClearOfYourOwnVehicle(){
 static void aHoleClearsTheCloudAroundYou(){
     bf::CloudWakes wakes;wakes.add(3,simd::float3{0,550,0},0);wakes.add(3,simd::float3{40,550,0},.5);wakes.add(3,simd::float3{80,550,0},1);
     CHECK(wakes.cutAt(simd::float3{20,550,0},3)<.01f);CHECK(wakes.cutAt(simd::float3{20,550,200},3)==1);
-    CHECK(wakes.cutAt(simd::float3{20,550,0},1.2)==1);
+    CHECK(wakes.cutAt(simd::float3{20,550,0},.9)==1); // nothing yet half a second behind
 }
 int main(){
 #define RUN(test) current=#test;test()

@@ -200,6 +200,13 @@ inline float cloudSegmentsDistance(float3 p0,float3 p1,float3 a,float3 b){
     }
     float3 d=(p0+d1*s)-(a+d2*t);return sqrt(cloudDot(d,d));
 }
+// The stretch of a ray (from `eye` along the unit `ray`) a hole of `radius` round the piece a to b can
+// touch: the piece's ends projected onto the ray, widened by the radius. Beyond it every point of the
+// ray is further than the radius from every point of the piece (0.16.0: steps outside skip the hole).
+inline float2 cloudWakeWindow(float3 eye,float3 ray,float3 a,float3 b,float radius){
+    float ta=cloudDot(a-eye,ray),tb=cloudDot(b-eye,ray);
+    return cloudVec2(cloudMin(ta,tb)-radius,cloudMax(ta,tb)+radius);
+}
 inline float cloudWakeCut(float distance,float radius,float strength){
     float keep=cloudSmooth(cloudSaturate((distance-radius*.6f)/cloudMax(radius*.4f,1e-3f)));
     return 1.f-(1.f-keep)*cloudSaturate(strength);

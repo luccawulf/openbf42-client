@@ -53,17 +53,22 @@ fragment CloudMarchOut cloudMarchFragment(CloudScreenOut in [[stage_in]],constan
         const int steps=cloudMarchSteps(spanLength,f.noise.w,fewest,fewest*3);
         const float jitter=cloudJitter(in.position.x,in.position.y,f.sunColour.w);
         const float phase=cloudPhase(dot(ray,f.sun.xyz)),ext=f.sun.w,lightStep=f.noise.w/10.0;
-        uint passes=0u;const int pieces=min(int(wakes.count.x),16); // the planes' holes this ray passes through
+        // The planes' holes this ray passes through (at most the 8 nearest), and the stretch of it each can touch.
+        uint passes=0u;const int pieces=min(int(wakes.count.x),8);float2 reach[8];
         for(int k=0;k<pieces;++k)
-            if(cloudSegmentsDistance(eye+ray*span.x,eye+ray*span.y,wakes.a[k].xyz,wakes.b[k].xyz)<wakes.a[k].w)passes|=1u<<uint(k);
+            if(cloudSegmentsDistance(eye+ray*span.x,eye+ray*span.y,wakes.a[k].xyz,wakes.b[k].xyz)<wakes.a[k].w){
+                passes|=1u<<uint(k);reach[k]=cloudWakeWindow(eye,ray,wakes.a[k].xyz,wakes.b[k].xyz,wakes.a[k].w);
+            }
         for(int i=0;i<steps&&a.transmittance>.02;++i){ // the steps closest together at the near end, from any height
             const float u=(float(i)+jitter)/float(steps);
             const float t=cloudMarchAt(u,span.x,span.y),dt=max(spanLength*2*u/float(steps),1.0);
             const float3 p=eye+ray*t;
             float d=cloudFieldDensity(p,f,hills,noise,-1.0);if(d<=0)continue;
+            float cut=1; // how much cloud the holes leave here; only those whose stretch this step is in look
             if(passes!=0u){
-                for(int k=0;k<pieces;++k)if((passes>>uint(k))&1u)d*=cloudWakeCut(cloudSegmentDistance(p,wakes.a[k].xyz,wakes.b[k].xyz),wakes.a[k].w,wakes.b[k].w);
-                if(d<=0)continue;
+                for(int k=0;k<pieces;++k)if(((passes>>uint(k))&1u)&&t>=reach[k].x&&t<=reach[k].y)
+                    cut*=cloudWakeCut(cloudSegmentDistance(p,wakes.a[k].xyz,wakes.b[k].xyz),wakes.a[k].w,wakes.b[k].w);
+                d*=cut;if(d<=0)continue;
             }
             if(firstHit==0)firstHit=t;
             const float keep=exp(-d*ext*dt),fade=cloudHorizonFade(t,f.slab.z,f.slab.w); // far clouds fade by their own distance
@@ -74,9 +79,7 @@ fragment CloudMarchOut cloudMarchFragment(CloudScreenOut in [[stage_in]],constan
                 if(q.y>f.slab.y)break;
                 depth+=cloudFieldDensity(q,f,hills,noise,.5)*seg;
             }
-            if(passes!=0u) // a hole on the way to the sun lets it in: each piece once, along the whole light ray
-                for(int k=0;k<pieces;++k)if((passes>>uint(k))&1u)
-                    depth*=cloudWakeCut(cloudSegmentsDistance(p,p+f.sun.xyz*(lightStep*10),wakes.a[k].xyz,wakes.b[k].xyz),wakes.a[k].w,wakes.b[k].w);
+            depth*=cut; // in a hole, the way to the sun is as open as the hole is here
             const float h=cloudSaturate((p.y-f.slab.x)/f.noise.w);
             const float3 s=f.sunColour.rgb*(cloudSunlight(depth*ext,d)*phase+cloudMultipleScatter(depth*ext))+f.ambient.rgb*(.7+.3*h);
             a=cloudAddStep(a,s,keep,fade);

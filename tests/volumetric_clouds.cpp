@@ -202,6 +202,19 @@ static void aHoleClearsTheCloudAlongThePath(){
     CHECK(near(cloudWakeCut(0,20,1),0));CHECK(near(cloudWakeCut(25,20,1),1));CHECK(near(cloudWakeCut(0,20,0),1));
     CHECK(cloudWakeCut(15,20,1)>0&&cloudWakeCut(15,20,1)<1);
 }
+// Where along a ray a hole can touch it (0.16.0): outside that stretch the ray is always further than
+// the hole's radius from its piece of path, so a step there needn't look; the closest pass is inside.
+static void aHoleOnlyMattersAlongItsStretchOfTheRay(){
+    const float3 eye=cloudVec3(3,-2,1),ray=cloudVec3(0,0,1);
+    const float3 a=cloudVec3(-10,5,40),b=cloudVec3(10,8,70);const float r=12;
+    const auto w=cloudWakeWindow(eye,ray,a,b,r);CHECK(w.x<w.y);
+    for(float t=-50;t<200;t+=.5f){
+        const float d=cloudSegmentDistance(cloudVec3(eye.x+ray.x*t,eye.y+ray.y*t,eye.z+ray.z*t),a,b);
+        if(t<w.x||t>w.y)CHECK(d>r);
+    }
+    float best=1e9f,at=0;for(float t=0;t<200;t+=.25f){const float d=cloudSegmentDistance(cloudVec3(eye.x,eye.y,eye.z+t),a,b);if(d<best){best=d;at=t;}}
+    CHECK(at>=w.x&&at<=w.y);
+}
 int main(){
 #define RUN(test) current=#test;test()
     RUN(zeroCoverageGivesNoDensity);
@@ -240,6 +253,7 @@ int main(){
     RUN(aPointsDistanceFromAPieceOfPath);
     RUN(aRaysClosestPassToAPieceOfPath);
     RUN(aHoleClearsTheCloudAlongThePath);
+    RUN(aHoleOnlyMattersAlongItsStretchOfTheRay);
     RUN(whatTheLastFrameSawElsewhereDoesNotTrail);
     std::cout<<"volumetric cloud tests passed"<<std::endl;
 }
