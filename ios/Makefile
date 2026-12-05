@@ -3,13 +3,14 @@
 # Run from the repository root: `make -f ios/Makefile -k all ipa`.
 # Output goes to build/ios. Game files are never part of the build.
 SDK := $(shell xcrun --sdk iphoneos --show-sdk-path)
-IOS_MIN ?= 16.4
+IOS_MIN ?= 15.0
 OUT = build/ios
 CXX = xcrun --sdk iphoneos clang++
 CC = xcrun --sdk iphoneos clang
 TARGET = -target arm64-apple-ios$(IOS_MIN) -isysroot $(SDK)
 CPPFLAGS = -Isrc -Iios -Ivendor/minilzo
-CXXFLAGS = $(TARGET) -std=c++17 -O2 -ferror-limit=200
+# iOS 15 (0.17.0): anything newer must be checked with @available, or the build stops.
+CXXFLAGS = $(TARGET) -std=c++17 -O2 -ferror-limit=200 -Werror=unguarded-availability -Werror=unguarded-availability-new
 
 # Same split as the macOS Makefile: the engine, then the Apple-framework adapters.
 CORE_SRC = $(filter-out src/main.cpp src/front_feedback.cpp src/front_movie.cpp src/front_music.cpp src/mod_extension.cpp src/native_vehicle_audio.cpp,$(wildcard src/*.cpp))

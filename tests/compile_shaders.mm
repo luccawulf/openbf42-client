@@ -19,8 +19,10 @@ int main(int argc, char** argv) {
         NSError* error = nil;
         MTLCompileOptions* day = [MTLCompileOptions new]; // as the client compiles them for all but night maps
         day.preprocessorMacros = @{ @"OPENBF42_DAY" : @1 };
+        day.languageVersion = MTLLanguageVersion2_4; // as the client: the newest iOS 15 knows (0.17.0)
+        MTLCompileOptions* nightOptions = [MTLCompileOptions new];nightOptions.languageVersion = MTLLanguageVersion2_4;
         if (![device newLibraryWithSource:shaders options:day error:&error]) { std::fprintf(stderr, "day: %s\n", error.localizedDescription.UTF8String); return 1; }
-        id<MTLLibrary> library = [device newLibraryWithSource:shaders options:nil error:&error];
+        id<MTLLibrary> library = [device newLibraryWithSource:shaders options:nightOptions error:&error];
         if (!library) { std::fprintf(stderr, "%s\n", error.localizedDescription.UTF8String); return 1; }
         for (NSString* name in @[ @"lightmapFragment", @"lightmapShadowFragment", @"terrainShadowFragment", @"shadowVertex", @"treeSceneryVertex", @"goggleFragment", @"solidShadowFragment", @"enhancedWaterFragment", @"cloudScreenVertex", @"cloudMarchFragment", @"cloudResolveFragment", @"cloudCompositeFragment", @"rainVertex", @"rainFragment", @"dawnSkyFragment", @"groundFragment", @"meshParticleAdditiveFragment", @"sunRayVertex", @"sunRayMaskFragment", @"sunRayFragment", @"sunRayCompositeFragment", @"cleanSkyFragment" ])
             if (![library newFunctionWithName:name]) { std::fprintf(stderr, "Missing function %s\n", name.UTF8String); return 1; }

@@ -29,6 +29,9 @@ inline TextureSize largestAllowedTextures(const DeviceFacts& device){
     if(device.bcTextures)return big?TextureSize::Full:TextureSize::K2;
     return big?TextureSize::K2:TextureSize::K1;
 }
+// iOS 15's iPads (0.17.0: iPad Air 2, iPad mini 4): an A8-class GPU (Apple family 2) or under 2.5 GB.
+inline constexpr uint64_t lowMemoryBelow=uint64_t(2.5*double(1ull<<30));
+inline bool lowMemory(const DeviceFacts& device){return device.memoryBytes<lowMemoryBelow||device.appleGpuFamily<=2;}
 inline uint32_t textureLimit(TextureSize size){return size==TextureSize::K1?1024:size==TextureSize::K2?2048:4096;}
 // Every class keeps High, 100% and the screen's own frame rate: the old iPad's logs show 90 to 120 fps there.
 inline GraphicsChoices automaticGraphics(const DeviceFacts& device){
@@ -37,6 +40,7 @@ inline GraphicsChoices automaticGraphics(const DeviceFacts& device){
     choices.enhancedWater=deviceClass(device)==DeviceClass::Strong;
     choices.volumetricClouds=deviceClass(device)==DeviceClass::Strong; // selectable by hand everywhere
     choices.largestTextures=largestAllowedTextures(device);
+    if(lowMemory(device)){choices.quality=1;choices.resolution=1;choices.shadows=false;choices.largestTextures=TextureSize::K1;} // Medium, 75%
     return choices;
 }
 }

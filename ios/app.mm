@@ -399,7 +399,8 @@ void openbf42ApplyMetalHud(){
     if(!gameController)return;
     CAMetalLayer* layer=[gameController gameLayer];if(!layer)return;
     const bool on=savedChoice(@"iosMetalHud",0,2)==1;
-    layer.developerHUDProperties=on?@{@"mode":@"default",@"logging":@"default"}:nil;
+    if(@available(iOS 16.0,*))layer.developerHUDProperties=on?@{@"mode":@"default",@"logging":@"default"}:nil;
+    else{std::cout<<"[graphics] Metal HUD needs iOS 16"<<std::endl;return;} // iOS 15 (0.17.0): only the system's own switch
     std::cout<<"[graphics] Metal HUD "<<(on?"on":"off")<<std::endl;
 }
 std::vector<std::string> openbf42DisplayModes(){return gameController?[gameController displayModes]:std::vector<std::string>{};}

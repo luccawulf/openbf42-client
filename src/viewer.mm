@@ -1557,6 +1557,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     if(!worldSampler)throw std::runtime_error("Cannot create world texture sampler");
     NSError* error=nil;
     auto compile=[MTLCompileOptions new];if(!night)compile.preprocessorMacros=@{@"OPENBF42_DAY":@1};
+    compile.languageVersion=MTLLanguageVersion2_4; // the newest iOS 15 knows, on every device alike
     id<MTLLibrary> lib=[device newLibraryWithSource:[NSString stringWithUTF8String:shader] options:compile error:&error];
     if (!lib) throw std::runtime_error(error.localizedDescription.UTF8String);
     auto descriptor=[MTLRenderPipelineDescriptor new];

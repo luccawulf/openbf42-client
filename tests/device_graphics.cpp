@@ -43,6 +43,16 @@ static void aBigOlderChipStaysAtTwoK(){ // iPad Pro 2018: A12X, 6 GB, no BC text
 static void limitsInPixels(){
     CHECK(textureLimit(TextureSize::K1)==1024);CHECK(textureLimit(TextureSize::K2)==2048);CHECK(textureLimit(TextureSize::Full)==4096);
 }
+// iOS 15's iPads (0.17.0): iPad Air 2 and iPad mini 4, A8X and A8, 2 GB, 60 Hz. Lighter by default:
+// Medium, 75%, no sun shadows, the smallest textures, so they keep their frame rate and their memory.
+static void aTwoGigabyteIPadGetsLighterSettings(){
+    const DeviceFacts air2{uint64_t(1.9*GiB),2,false,false};CHECK(deviceClass(air2)==DeviceClass::Older);CHECK(lowMemory(air2));
+    const auto g=automaticGraphics(air2);
+    CHECK(g.quality==1);CHECK(g.resolution==1);CHECK(!g.shadows);CHECK(g.lightmaps);CHECK(!g.enhancedWater);CHECK(!g.volumetricClouds);
+    CHECK(g.largestTextures==TextureSize::K1);CHECK(g.frameRate==0);
+    CHECK(lowMemory({4*GiB,2,false,false})); // an A8 with more memory still has the A8's GPU
+    CHECK(!lowMemory({4*GiB,3,true,false})); // the iPad Pro 10.5 keeps its settings
+}
 int main(){
 #define RUN(test) current=#test;test()
     RUN(theOldIPadKeepsFullResolution);
@@ -53,5 +63,6 @@ int main(){
     RUN(fullNeedsBcAndSixGigabytes);
     RUN(aBigOlderChipStaysAtTwoK);
     RUN(limitsInPixels);
+    RUN(aTwoGigabyteIPadGetsLighterSettings);
     std::cout<<"8 device graphics tests passed"<<std::endl;
 }
