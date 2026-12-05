@@ -8,6 +8,7 @@
 namespace bf {
 static std::atomic<float> outputLevel{1.f};
 void NativeVehicleAudio::setOutputLevel(float level){outputLevel=std::clamp(level,0.f,2.f);}
+float NativeVehicleAudio::outputLevelNow(){return outputLevel;}
 NativeVehicleAudio::NativeVehicleAudio(VehicleEngineSounds catalog,const AnimationRandom& random,VehicleRotationSounds rotationCatalog):
     engines(std::move(catalog)),rotations(std::move(rotationCatalog)),scene(engines.definitions(),random),rotationScene(rotations.definitions(),random),soundRandom(random) {
     initialEngines=engines.bindings.size();initialRotations=rotations.bindings.size();

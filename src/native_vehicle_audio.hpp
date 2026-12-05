@@ -70,6 +70,7 @@ public:
     void moveSounds(uint64_t owner,M4 pose);
     void enable(bool);
     static void setOutputLevel(float level); // every instance, at once; above 1 is louder than the original default
+    static float outputLevelNow();           // the level set, for sounds played outside the game's mix (the weather's)
     void setMenuMuted(bool);
     float outputGain() const;
     // Optional local diagnostic; writes only source activation/removal changes.

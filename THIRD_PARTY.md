@@ -13,6 +13,14 @@ distributed under GPL-3.0-or-later; see LICENSE.
 
 No Battlefield executable, game archive, or extracted game asset is bundled.
 
+The weather (src/weather.hpp, src/weather_draw.inc, src/weather_shaders.inc) follows
+ThatZaliaSGuy's (ZaliaS's) weather for Battlefield 1943 Reborn, used with his permission:
+https://github.com/TekRantGaming/Battlefield-1943-Reborn
+Its lightning timed by the clock alone, its bolts and its rain were studied from
+NativeXRenderer's sky.cpp there (MIT, Gustavo Garcia and contributors) and newly written
+for Metal. The weather's sounds in ios/weather are ZaliaS's recordings, released there
+under CC0 1.0 (ios/weather/LICENSE.txt).
+
 The community server browser in `src/server_discovery.cpp` adapts the GSMSALG
 challenge and encshare stream algorithms by Luigi Auriemma, copyright
 2004–2008, under GPL-2.0-or-later. The native implementation uses bounded C++

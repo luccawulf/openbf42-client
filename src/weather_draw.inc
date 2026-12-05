@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The weather each frame (weather.hpp), after the clouds and before the see-through world: the rain
+// round the eye, a lightning bolt and its flash, and the sounds. Part of @implementation Renderer.
+// After ThatZaliaSGuy's (ZaliaS's) weather for Battlefield 1943 Reborn, used with his permission.
+// When the map loads: which weather, and its light and fog (the map's own, dimmed and greyed).
+- (void)chooseWeatherFor:(const std::string&)level {
+    weather=bf::chooseWeather(openbf42WeatherChoice(),arc4random());weatherLook=bf::weatherLook(weather);
+    weatherStart=CACurrentMediaTime();weatherFlash=0;thunderAnnounced=-1;boltSeed=0;boltPoints={};
+    const auto light=bf::weatherLight(weatherLook);
+    standardMeshLighting.diffuse*=light.sun;standardMeshLighting.ambient*=light.shade;standardMeshLighting.globalAmbient*=light.shade;
+    fog.start*=light.fogStart;fog.end*=light.fogEnd;fog.color=bf::greyed(fog.color,light.fogGrey);
+    std::cout<<"[weather] "<<level<<": "<<bf::weatherName(weather)<<std::endl;
+}
+- (void)drawWeather:(id<MTLRenderCommandEncoder>)enc view:(const float4x4&)view projection:(const float4x4&)projection eye:(simd::float3)eye active:(bool)active {
+    const double clock=CACurrentMediaTime()-weatherStart;
+    const auto strike=active?bf::lightningNear(clock,weatherLook.lightning):bf::LightningStrike{};
+    weatherFlash=bf::lightningFlash(strike,clock); // the clouds take it next frame
+    const auto camera=bf::originalRigidInverse(view);const simd::float3 right=simd_normalize(camera.columns[0].xyz);
+    const simd::float3 toStrike={std::sin(strike.bearing),0,std::cos(strike.bearing)};
+    if(strike.any&&strike.start!=thunderAnnounced){ // its thunder, once, after the time the sound takes to come
+        thunderAnnounced=strike.start;
+        const float far=std::clamp((strike.distance-1000)/6000,0.f,1.f),volume=strike.bolt?1-.55f*far:.6f-.25f*far;
+        openbf42Thunder(int(bf::thunderKind(strike)),std::max(0.,bf::thunderDelay(strike.distance)-(clock-strike.start)),volume,simd_dot(toStrike,right));
+    }
+    openbf42WeatherAudio(active?weatherLook.rain:0,active?weatherLook.lightning:0,active?weatherLook.wind:0);
+    if(!active)return;
+    const float base=mapCloudDrawing==bf::CloudDrawing::Volumetric?cloudField.bottom():400.f; // no rain above the clouds
+    const float4x4 viewProjection=projection*view;
+    if(weatherLook.rain>0&&rainPipeline&&eye.y<base){
+        simd::float2 wind={cloudField.driftX,cloudField.driftZ};wind=simd_length(wind)>1e-4f?simd_normalize(wind):simd::float2{.8f,.6f};
+        const float lean=.1f+.45f*weatherLook.wind;
+        const simd::float3 fall=simd_normalize(simd::float3{wind.x*lean,-1,wind.y*lean});
+        const simd::float3 lit=(simd::float3{.55f,.57f,.6f}+fog.color*.45f)*(.55f+.45f*bf::weatherLight(weatherLook).sun)+simd::float3{.6f,.65f,.8f}*weatherFlash;
+        struct {float4x4 viewProjection;simd::float4 eye,fall,colour,box;} frame={viewProjection,{eye.x,eye.y,eye.z,float(clock)},
+            {fall.x,fall.y,fall.z,.5f},{lit.x,lit.y,lit.z,.2f+.2f*weatherLook.rain},{18,12,weatherLook.rain,1.2f}};
+        [enc setRenderPipelineState:rainPipeline];[enc setDepthStencilState:transparentDepthState];[enc setCullMode:MTLCullModeNone];
+        [enc setVertexBytes:&frame length:sizeof(frame) atIndex:0];[enc setFragmentBytes:&frame length:sizeof(frame) atIndex:0];
+        [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:6000];
+    }
+    if(strike.any&&strike.bolt&&weatherFlash>.02f){ // the bolt: a white core in a blue glow, from the cloud base into the ground
+        if(boltSeed!=strike.seed){
+            boltSeed=strike.seed;const simd::float3 at=eye+toStrike*strike.distance;
+            const float lean=(float(strike.seed&255)/255-.5f)*120;
+            boltPoints=bf::boltPath({at.x,base+30,at.z},{at.x+lean,terrain.waterLevel-60,at.z-lean*.5f},strike.seed);
+        }
+        std::vector<HudVertex> ribbon;ribbon.reserve(boltPoints.segments.size()*12);
+        const float reach=std::max(1.f,strike.distance);
+        auto band=[&](float wide,simd::float4 colour){
+            for(size_t i=0;i<boltPoints.segments.size();++i){
+                const auto [ia,ib]=boltPoints.segments[i];const simd::float3 a=boltPoints.points[ia],b=boltPoints.points[ib];
+                simd::float3 side=simd_cross(b-a,eye-a);const float l=simd_length(side);if(l<1e-4f)continue;
+                side*=wide*boltPoints.widths[i]/l;
+                auto clip=[&](simd::float3 p){return viewProjection*simd::float4{p.x,p.y,p.z,1};};
+                const simd::float4 c=colour*simd::float4{1,1,1,boltPoints.widths[i]>.9f?1.f:.7f};
+                const HudVertex q[6]={{clip(a-side),c},{clip(a+side),c},{clip(b+side),c},{clip(a-side),c},{clip(b+side),c},{clip(b-side),c}};
+                ribbon.insert(ribbon.end(),q,q+6);
+            }
+        };
+        band(std::max(3.f,reach*.004f),{.62f,.72f,1,.35f*weatherFlash});band(std::max(.8f,reach*.0012f),{1,1,1,.95f*weatherFlash});
+        if(!ribbon.empty()){
+            id<MTLBuffer> buffer=[device newBufferWithBytes:ribbon.data() length:ribbon.size()*sizeof(HudVertex) options:MTLResourceStorageModeShared];
+            [enc setRenderPipelineState:crosshairPipeline];[enc setDepthStencilState:transparentDepthState];[enc setCullMode:MTLCullModeNone];
+            [enc setVertexBuffer:buffer offset:0 atIndex:0];[enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:ribbon.size()];
+        }
+    }
+    if(weatherFlash>.01f){ // the flash lights everything a little, blue-white
+        const float4 colour={.78f,.84f,1,.3f*weatherFlash};
+        const HudVertex flash[]={{{-1,-1,0,1},colour},{{3,-1,0,1},colour},{{-1,3,0,1},colour}};
+        [enc setRenderPipelineState:crosshairPipeline];[enc setDepthStencilState:flashDepthState];
+        [enc setVertexBytes:flash length:sizeof(flash) atIndex:0];[enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    }
+}

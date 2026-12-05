@@ -31,6 +31,7 @@ void openbf42ApplyTextureSet();
     UISegmentedControl* clouds;
     UISegmentedControl* cloudSky;
     UISegmentedControl* cloudMaps;
+    UISegmentedControl* weather;
     UISegmentedControl* mode;           // Automatic or Custom graphics
     UISegmentedControl* textureSet;     // Original or HD, outside Automatic
     UISegmentedControl* textureSize;    // 1K, 2K or Full, part of Automatic
@@ -77,7 +78,7 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
     [NSUserDefaults.standardUserDefaults setInteger:control.selectedSegmentIndex forKey:control.accessibilityIdentifier];
     if(control==textureSet){openbf42ApplyTextureSet();return;} // content, not speed: Automatic stays
     if(control==gyro){[self refreshGyroChoices];return;}
-    if(control==cloudSky||control==cloudMaps)return; // the look, not speed: Automatic stays
+    if(control==cloudSky||control==cloudMaps||control==weather)return; // the look, not speed: Automatic stays
     if(control==clouds)[self refreshCloudChoices];
     if(control==shadows)[self refreshShadowChoices];
     if(control==metalHud){openbf42ApplyMetalHud();return;}
@@ -149,6 +150,7 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
     clouds=[self choice:@[@"Original",@"Volumetric"] key:@"iosClouds" fallback:0];
     cloudSky=[self choice:@[@"Painted",@"Clean"] key:@"iosCloudSky" fallback:0];
     cloudMaps=[self choice:@[@"Cloud maps",@"Every map"] key:@"iosCloudMaps" fallback:0];
+    weather=[self choice:@[@"Clear",@"Rain",@"Storm",@"Random"] key:@"iosWeather" fallback:0];
     textureSet=[self choice:@[@"Original",@"HD"] key:@"iosTextureSet" fallback:0];
     textureSize=[self choice:@[@"1K",@"2K",@"Full"] key:@"iosTextureSize" fallback:openbf42LargestTextureSize()];
     stats=[self choice:@[@"Hide",@"Show"] key:@"iosStats" fallback:0];
@@ -176,6 +178,7 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
     [settings addObject:[self setting:@"Clouds (from the next map)" control:clouds]];
     [settings addObject:[self setting:@"Volumetric sky" control:cloudSky]];
     [settings addObject:[self setting:@"Volumetric clouds on" control:cloudMaps]];
+    [settings addObject:[self setting:@"Weather (from the next map)" control:weather]];
     [settings addObject:[self setting:@"Textures (from the next map)" control:textureSet]];
     [settings addObject:[self setting:@"Texture size (from the next map)" control:textureSize]];
     [self refreshTextureChoices];[self refreshCloudChoices];[self refreshShadowChoices];

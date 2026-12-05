@@ -25,6 +25,12 @@ void openbf42SetGraphicsQuality(int quality); // from the next launch on
 bool openbf42ObjectLightmaps();              // read when a map loads
 bool openbf42Shadows();                      // read every frame
 bool openbf42LongShadows();                  // long shadows (planes overhead too), read every frame
+// The weather (weather.hpp): the Weather choice (0 Clear, 1 Rain, 2 Storm, 3 Random); its rain, storm
+// and wind loops at these strengths (0 to 1; all 0 falls silent); and a thunder of kind 0 close, 1
+// distant, 2 in the clouds, heard after `delay` seconds, at `volume`, panned -1 left to 1 right.
+int openbf42WeatherChoice();
+void openbf42WeatherAudio(float rain,float storm,float wind);
+void openbf42Thunder(int kind,double delay,float volume,float pan);
 // The in-game Video page's More page: the iPad's own settings as rows, and a change made there.
 std::vector<bf::MoreVideoRow> openbf42MoreVideoRows();
 void openbf42SetMoreVideo(const std::string& binding,float value);

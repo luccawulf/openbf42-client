@@ -92,6 +92,39 @@ void openbf42SetLight(bool lightmaps,bool shadows){
     loadLightChoices();markCustomGraphics();
 }
 bool openbf42EnhancedWater(){return savedChoice(@"iosWater",0,2)==1;}
+int openbf42WeatherChoice(){return int(savedChoice(@"iosWeather",0,4));}
+// The weather's sounds: ThatZaliaSGuy's (ZaliaS's) recordings for Battlefield 1943 Reborn (CC0), in the
+// app as weather_*.m4a, each loop's end faded into its start (ios/weather/LICENSE.txt). The loops
+// follow the weather; a thunder plays once, after the time its sound takes, panned to its strike. All
+// at the game's effects volume, beside the game's own mix.
+static AVAudioPlayer* weatherPlayer(NSString* name,bool loop){
+    NSURL* url=[NSBundle.mainBundle URLForResource:name withExtension:@"m4a"];if(!url)return nil;
+    AVAudioPlayer* player=[[AVAudioPlayer alloc] initWithContentsOfURL:url error:nil];if(!player)return nil;
+    if(loop){player.numberOfLoops=-1;player.volume=0;[player play];}else [player prepareToPlay];
+    return player;
+}
+static float weatherGain(){return std::clamp(bf::NativeVehicleAudio::outputLevelNow()*.75f,0.f,1.f);} // the effects volume
+void openbf42WeatherAudio(float rain,float storm,float wind){
+    static AVAudioPlayer *rainLoop,*stormLoop,*windLoop,*rumbleLoop;static float sent[4]={-1,-1,-1,-1};
+    const bool wanted=rain>0||storm>0||wind>0;
+    if(!rainLoop){
+        if(!wanted)return; // a clear map loads nothing
+        rainLoop=weatherPlayer(@"weather_rain",true);stormLoop=weatherPlayer(@"weather_rain_storm",true);
+        windLoop=weatherPlayer(@"weather_wind",true);rumbleLoop=weatherPlayer(@"weather_thunder_rumble",true);
+    }
+    const float gain=weatherGain();
+    const float target[4]={rain*(1-storm)*.7f*gain,rain*storm*.8f*gain,wind*(.12f+.25f*storm)*gain,storm*.3f*gain};
+    AVAudioPlayer* loops[4]={rainLoop,stormLoop,windLoop,rumbleLoop};
+    for(int i=0;i<4;++i)if(loops[i]&&std::fabs(target[i]-sent[i])>.01f){[loops[i] setVolume:target[i] fadeDuration:1.5];sent[i]=target[i];}
+}
+void openbf42Thunder(int kind,double delay,float volume,float pan){
+    static NSMutableArray<AVAudioPlayer*>* sounding=[NSMutableArray new]; // kept until they have played
+    [sounding filterUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(AVAudioPlayer* player,NSDictionary*){return player.playing;}]];
+    AVAudioPlayer* player=weatherPlayer(kind==0?@"weather_strike_close":kind==1?@"weather_strike_distant":@"weather_strike_clouds",false);
+    if(!player)return;
+    player.volume=std::clamp(volume,0.f,1.f)*weatherGain();player.pan=std::clamp(pan,-1.f,1.f);
+    [player playAtTime:player.deviceCurrentTime+std::max(0.,delay)];[sounding addObject:player];
+}
 // The in-game Video page's More page (more_video_page.hpp): the first screen's settings that the
 // original Video page has no rows for. All but Long shadows take effect from the next map.
 std::vector<bf::MoreVideoRow> openbf42MoreVideoRows(){
@@ -108,7 +141,8 @@ std::vector<bf::MoreVideoRow> openbf42MoreVideoRows(){
         {"OpenBF42/Video/Clouds","VOLUMETRIC CLOUDS:",{"OFF","ON"},int(volumetric),true,true},
         {"OpenBF42/Video/CleanSky","CLEAN SKY:",{"OFF","ON"},int(savedChoice(@"iosCloudSky",0,2)),volumetric,true},
         {"OpenBF42/Video/EveryMap","CLOUDS ON EVERY MAP:",{"OFF","ON"},int(savedChoice(@"iosCloudMaps",0,2)),volumetric,true},
-        {"OpenBF42/Video/LongShadows","LONG SHADOWS:",{"OFF","ON"},int(savedChoice(@"iosLongShadows",0,2)),openbf42Shadows(),false}};
+        {"OpenBF42/Video/LongShadows","LONG SHADOWS:",{"OFF","ON"},int(savedChoice(@"iosLongShadows",0,2)),openbf42Shadows(),false},
+        {"OpenBF42/Video/Weather","WEATHER:",{"CLEAR","RAIN","STORM","RANDOM"},int(savedChoice(@"iosWeather",0,4)),true,true,true}};
 }
 void openbf42SetMoreVideo(const std::string& binding,float value){
     NSUserDefaults* defaults=NSUserDefaults.standardUserDefaults;const NSInteger on=value>.5f?1:0;
@@ -119,6 +153,7 @@ void openbf42SetMoreVideo(const std::string& binding,float value){
     else if(binding=="OpenBF42/Video/Clouds"){[defaults setInteger:on forKey:@"iosClouds"];markCustomGraphics();}
     else if(binding=="OpenBF42/Video/CleanSky")[defaults setInteger:on forKey:@"iosCloudSky"];
     else if(binding=="OpenBF42/Video/EveryMap")[defaults setInteger:on forKey:@"iosCloudMaps"];
+    else if(binding=="OpenBF42/Video/Weather")[defaults setInteger:std::clamp<NSInteger>(NSInteger(std::lround(value)),0,3) forKey:@"iosWeather"]; // the look, not speed
     else if(binding=="OpenBF42/Video/LongShadows"){[defaults setInteger:on forKey:@"iosLongShadows"];loadLightChoices();markCustomGraphics();}
 }
 bool openbf42VolumetricClouds(){return savedChoice(@"iosClouds",0,2)==1;}
