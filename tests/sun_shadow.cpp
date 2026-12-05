@@ -103,6 +103,16 @@ static void theDepthOffsetIsInMetres(){
     CHECK(near(bf::shadowDepthOffset(.12f,300),.0004f,1e-6f));CHECK(near(bf::shadowDepthOffset(.5f,5000),1e-4f,1e-7f));
 }
 
+// Under a cloud's shadow a slope turned away from the sun is no brighter than one facing it (0.15.0:
+// skipping the turned-away faces left them bright in the triangles' shapes). Things' shadows still
+// skip them: their own shade is already there.
+static void aCloudShadowsEveryFace(){
+    const float shade=.5f,cloud=.15f;
+    CHECK(near(bf::shadowLightShare(false,1,cloud,shade),bf::shadowLightShare(true,1,cloud,shade)));
+    CHECK(bf::shadowLightShare(false,1,cloud,shade)<1);
+    CHECK(near(bf::shadowLightShare(false,0,1,shade),1)); // a thing's shadow on a turned-away face
+    CHECK(near(bf::shadowLightShare(true,0,1,shade),shade));CHECK(near(bf::shadowLightShare(true,1,1,shade),1));
+}
 int main(){
 #define RUN(test) current=#test;test()
     RUN(theViewerIsInTheMiddle);
@@ -119,5 +129,6 @@ int main(){
     RUN(theDepthOffsetIsInMetres);
     RUN(theLongMapHoldsAllOfItsGround);
     RUN(theNearMapTakesOnlyWhatFitsInIt);
+    RUN(aCloudShadowsEveryFace);
     std::cout<<"14 shadow tests passed"<<std::endl;
 }

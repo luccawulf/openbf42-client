@@ -479,22 +479,14 @@ float shadowTaps(float4 p,depth2d<float> map,float offset) {
     return .25f*(map.sample_compare(nearer,uv+float2(-texel,-texel),z)+map.sample_compare(nearer,uv+float2(texel,-texel),z)
         +map.sample_compare(nearer,uv+float2(-texel,texel),z)+map.sample_compare(nearer,uv+float2(texel,texel),z));
 }
+)METAL"
+#define OPENBF42_SHADOW_LIGHT(...) #__VA_ARGS__
+#include "shadow_light.inc"
+#undef OPENBF42_SHADOW_LIGHT
+R"METAL(
 float sunlight(float4 at,float depth,constant ShadowView& view,depth2d<float> map,depth2d<float> farMap,
                texture2d<float> cloudHills,texture3d<float> cloudNoise) {
-    // A face turned away from the sun already has its shade: a shadow on it would darken it twice.
-    const float3 q=float3(at.xy*view.viewRay.xy+view.viewRay.zw,1)*depth;float3 normal=cross(dfdx(q),dfdy(q));
-    if(dot(normal,q)>0)normal=-normal;
-    if(dot(normal,view.sunView.xyz)<=0)return 1;
     const float4 screen=float4(at.x*view.screen.x*2-1,1-at.y*view.screen.y*2,at.z,1);
-    float4 p=view.fromScreen*screen;p/=p.w;
-    const float rim=max(abs(p.x),abs(p.y));
-    const float nearShare=rim<1&&p.z>0&&p.z<1?saturate((1-rim)*8):0.f; // the near map, fading out at its edge
-    const float lit=nearShare>0?mix(1.f,shadowTaps(p,map,view.offsets.x),nearShare):1.f;
-    float beyond=1; // the long shadows' map (when on): all that isn't in the near one, planes overhead too, under it as well
-    if(view.offsets.z>0){
-        float4 f=view.farFromScreen*screen;f/=f.w;const float farRim=max(abs(f.x),abs(f.y));
-        if(farRim<1&&f.z>0&&f.z<1)beyond=mix(1.f,shadowTaps(f,farMap,view.offsets.y),saturate((1-farRim)*8));
-    }
     float overhead=1; // the volumetric clouds' shadows: their picture where the sun's ray to here crosses their layer
     if(view.cloud.x>0){
         constexpr sampler around(coord::normalized,address::repeat,filter::linear);
@@ -510,7 +502,20 @@ float sunlight(float4 at,float depth,constant ShadowView& view,depth2d<float> ma
             overhead=1-view.cloud.x*smoothstep(.08f,.35f,cover*clearing);
         }
     }
-    return mix(view.screen.z,1.f,min(lit,beyond)*overhead);
+    // A face turned away from the sun already has its shade: things' shadows skip it, the clouds' don't (shadowLightShare).
+    const float3 q=float3(at.xy*view.viewRay.xy+view.viewRay.zw,1)*depth;float3 normal=cross(dfdx(q),dfdy(q));
+    if(dot(normal,q)>0)normal=-normal;
+    if(dot(normal,view.sunView.xyz)<=0)return shadowLightShare(false,1,overhead,view.screen.z);
+    float4 p=view.fromScreen*screen;p/=p.w;
+    const float rim=max(abs(p.x),abs(p.y));
+    const float nearShare=rim<1&&p.z>0&&p.z<1?saturate((1-rim)*8):0.f; // the near map, fading out at its edge
+    const float lit=nearShare>0?mix(1.f,shadowTaps(p,map,view.offsets.x),nearShare):1.f;
+    float beyond=1; // the long shadows' map (when on): all that isn't in the near one, planes overhead too, under it as well
+    if(view.offsets.z>0){
+        float4 f=view.farFromScreen*screen;f/=f.w;const float farRim=max(abs(f.x),abs(f.y));
+        if(farRim<1&&f.z>0&&f.z<1)beyond=mix(1.f,shadowTaps(f,farMap,view.offsets.y),saturate((1-farRim)*8));
+    }
+    return shadowLightShare(true,min(lit,beyond),overhead,view.screen.z);
 }
 fragment float4 lightmapFragment(Out in [[stage_in]], texture2d<float> tex [[texture(0)]],texture2d_array<float> lightmaps [[texture(2)]],
     texture2d<float> palette [[texture(3)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],
