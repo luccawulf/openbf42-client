@@ -2233,6 +2233,15 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         }
         auto atlas=modHudImages.find(modSky.flareImage);if(atlas!=modHudImages.end())opticsTexture=atlas->second;
     }
+#if TARGET_OS_IPHONE
+    else{ // every other map (0.15.0): its own sun flare in the client's picture of the parts
+        modSky=bf::ModSkyEffects::standard(assets,t.prefix);modSky.alignSunToSky(assets,skyAppearance);
+        if(!modSky.flareImage.empty()){
+            const auto atlas=bf::makeFlareAtlas();opticsTexture=[self uiTexture:bf::Image{atlas.width,atlas.height,atlas.rgba}];
+            std::cout<<"[flare] "<<t.name<<": "<<modSky.elements.size()<<" parts"<<std::endl;
+        }
+    }
+#endif
     for(auto& part:skyAppearance.mesh.parts) {
         std::vector<Vertex> skyVertices;
         for(auto& v:part.vertices)skyVertices.push_back({{v.position.x,v.position.y,v.position.z,1},{1,1,1,1},{v.uv.x,v.uv.y,0,0},{0,0,0,0}});
@@ -6063,7 +6072,12 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
             [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:verts.size()];
         }
     }
-    if(!night&&opticsTexture&&immersion<1)[self drawModFlare:enc camera:particleCamera projection:projection width:width height:height opacity:1.f-immersion];
+#if TARGET_OS_IPHONE
+    const bool flareOn=openbf42LensFlare();
+#else
+    const bool flareOn=true;
+#endif
+    if(!night&&opticsTexture&&immersion<1&&flareOn)[self drawModFlare:enc camera:particleCamera projection:projection width:width height:height opacity:1.f-immersion];
     if(goggles)[self probeNightLights:enc camera:particleCamera width:width height:height];
     if(!hud){if(goggles)[self drawGoggles:enc width:width height:height];return;}
     radioCamera=particleCamera;radioProjectionY=std::abs(projection.columns[1].y);

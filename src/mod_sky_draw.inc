@@ -76,15 +76,25 @@
     }
     if(sunVisible<=0||!completedSunSequence||simd_distance_squared(eye,lastSunEye)>625)return;
     const auto layer=[self skyLayerAt:eye];
-    simd::float4 sample={0,0,0,0};
+    struct {simd::float2 cloudUV;float cloudOpacity,volumetric;simd::float2 sunUV,unused;} sample={};
     if(cloudTexture&&layer.z>0){
-        sample.xy=layer.xy+modSky.sun.xz*(layer.z/modSky.sun.y);
-        sample.z=layer.w*simd_smoothstep(.12f,.38f,modSky.sun.y);
+        sample.cloudUV=layer.xy+modSky.sun.xz*(layer.z/modSky.sun.y);
+        sample.cloudOpacity=layer.w*simd_smoothstep(.12f,.38f,modSky.sun.y);
     }
+    id<MTLTexture> volumetric=whiteTexture;simd::float3 tint={1,1,1};float clearSky=1;
+#if TARGET_OS_IPHONE
+    // 0.15.0: behind the volumetric clouds (their light's transmittance where the sun is), none in rain
+    // or storms (their grey sky), warm at dawn.
+    if(mapCloudDrawing==bf::CloudDrawing::Volumetric&&cloudHistoryValid&&cloudTargets[cloudTarget]){
+        volumetric=cloudTargets[cloudTarget];sample.volumetric=1;sample.sunUV={sun.x*.5f+.5f,.5f-sun.y*.5f};
+    }
+    clearSky=1-std::clamp(weatherLook.overcast,0.f,1.f);tint=airLook.sunTint;
+#endif
+    if(clearSky<=0)return;
     [enc setRenderPipelineState:opticsPipeline];[enc setDepthStencilState:skyDepthState];[enc setCullMode:MTLCullModeNone];
     [enc setFragmentBytes:&sample length:sizeof(sample) atIndex:0];
-    [enc setFragmentTexture:opticsTexture atIndex:0];[enc setFragmentTexture:(cloudTexture?:whiteTexture) atIndex:1];
-    const float alpha=opacity*modSky.intensity*sunVisible*std::min(1.f,(1-edge)/.15f);
+    [enc setFragmentTexture:opticsTexture atIndex:0];[enc setFragmentTexture:(cloudTexture?:whiteTexture) atIndex:1];[enc setFragmentTexture:volumetric atIndex:2];
+    const float alpha=opacity*modSky.intensity*sunVisible*std::min(1.f,(1-edge)/.15f)*clearSky;
     for(const auto& element:modSky.elements){
         // Radii are proportions of viewport height. The same circular image
         // stays round in narrow and ultrawide windows.
@@ -94,7 +104,7 @@
         MenuVertex vertices[6];unsigned ix=0;
         for(const auto corner:{bf::V2{0,0},bf::V2{1,0},bf::V2{1,1},bf::V2{0,0},bf::V2{1,1},bf::V2{0,1}}){
             auto& vert=vertices[ix++];const auto p=center+radius*bf::V2{corner.x*2-1,1-corner.y*2};
-            vert.position={p.x,p.y,0,1};vert.color=element.color;vert.color.w*=alpha;
+            vert.position={p.x,p.y,0,1};vert.color=element.color;vert.color.xyz*=tint;vert.color.w*=alpha;
             vert.uv={(u+corner.x)/modSky.columns,(v+corner.y)/modSky.rows,0,0};
         }
         [enc setVertexBytes:vertices length:sizeof(vertices) atIndex:0];

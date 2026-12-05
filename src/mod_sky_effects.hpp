@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "lens_flare.hpp"
+#include "sun_flare.hpp"
 #include "environment.hpp"
 #include "menu_font.hpp"
 #include <algorithm>
@@ -65,6 +66,39 @@ struct ModSkyEffects {
         if(total>0&&darkest<225)sun=simd_normalize(weighted);
     }
 
+    // Every map without a mod's own (0.15.0): its sun LensFlare drawn with the client's picture of the
+    // parts (sun_flare.hpp), or the standard flare where it has none; on the painted sun.
+    static ModSkyEffects standard(Vfs& assets,const std::string& prefix){
+        ModSkyEffects out;std::map<std::pair<std::string,int>,float> scales;
+        auto observe=[&](const AiStartupCommand& c,const LensFlareDefinition* tmpl){
+            const auto& a=c.args;
+            if(!tmpl||canonical(c.name)!="objecttemplate.setflarescale"||a.size()!=2)return;
+            std::istringstream index(a[1]),value(a[0]);int i;float v;
+            if(index>>i&&index.eof()&&i>=0&&i<tmpl->flareCount&&value>>v&&value.eof()&&std::isfinite(v))scales[{tmpl->name,i}]=v;
+        };
+        std::vector<FlarePart> parts;
+        try{
+            const auto scene=readLensFlareScene([&](const std::string& requested)->std::optional<std::string>{
+                const auto path=resolveLevelFile(assets,prefix,requested);
+                if(assets.contains(path))return assets.text(path);
+                return {};
+            },canonical(prefix)+"/init.con",[](const std::string& name){return name;},observe);
+            if(simd_length_squared(scene.sunDirection)>0)out.sun=simd_normalize(scene.sunDirection);
+            for(const auto& sun:scene.instances){
+                if(scene.sunName.empty()||canonical(sun.name)!=canonical(scene.sunName))continue;
+                const auto& d=*sun.definition;
+                for(size_t i=0;i<d.parts.size();++i){
+                    const auto& p=d.parts[i];const auto s=scales.find({d.name,int(i)});
+                    parts.push_back({p.authoredTexture,p.corona,p.size,p.color,s==scales.end()?1.f:s->second,s!=scales.end()});
+                }
+                break;
+            }
+        }catch(const std::exception&){parts.clear();} // a sky this can't read: the standard flare, if there is a sun
+        for(const auto& e:sunFlareElements(parts))out.elements.push_back({e.size,e.color,e.position,e.cell});
+        out.flareImage="openbf42:sun-flare";out.columns=4;out.rows=2;out.intensity=1;out.alignToSky=true;
+        if(out.sun.y<=0)out.flareImage.clear();
+        return out;
+    }
     static ModSkyEffects load(Vfs& assets,const std::string& prefix,const std::vector<ModExtensionEvent>& commands){
         ModSkyEffects out;
         if(commands.empty())return out;
