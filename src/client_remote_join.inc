@@ -345,9 +345,12 @@
         if(std::getenv("OPENBF42_AUDIT_TREE_SWAY"))
             std::cout<<"Remote tree sway bindings="<<bound<<'\n';
     }
+#if TARGET_OS_IPHONE
+    renderer->fog=renderer->weatherBaseFog; // the level's own over the map's own, then the weather's over both
+#endif
     renderer->remoteLevel->renderSettings().applyTo(renderer->fog,renderer->standardMeshLighting);
 #if TARGET_OS_IPHONE
-    [renderer applyWeatherFog]; // the level's own fog was laid over the weather's
+    renderer->weatherBaseFog=renderer->fog;[renderer applyWeatherFog];
 #endif
     renderer->remoteView->setViewDistance(renderer->fog.viewDistance);
 }

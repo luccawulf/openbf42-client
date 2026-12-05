@@ -72,11 +72,11 @@ fragment CloudMarchOut cloudMarchFragment(CloudScreenOut in [[stage_in]],constan
             for(int j=1;j<=4;++j){
                 const float seg=lightStep*float(j);const float3 q=p+f.sun.xyz*(along+seg*.5);along+=seg;
                 if(q.y>f.slab.y)break;
-                float dq=cloudFieldDensity(q,f,hills,noise,.5);
-                if(passes!=0u&&dq>0) // a hole lets the sun in too
-                    for(int k=0;k<pieces;++k)if((passes>>uint(k))&1u)dq*=cloudWakeCut(cloudSegmentDistance(q,wakes.a[k].xyz,wakes.b[k].xyz),wakes.a[k].w,wakes.b[k].w);
-                depth+=dq*seg;
+                depth+=cloudFieldDensity(q,f,hills,noise,.5)*seg;
             }
+            if(passes!=0u) // a hole on the way to the sun lets it in: each piece once, along the whole light ray
+                for(int k=0;k<pieces;++k)if((passes>>uint(k))&1u)
+                    depth*=cloudWakeCut(cloudSegmentsDistance(p,p+f.sun.xyz*(lightStep*10),wakes.a[k].xyz,wakes.b[k].xyz),wakes.a[k].w,wakes.b[k].w);
             const float h=cloudSaturate((p.y-f.slab.x)/f.noise.w);
             const float3 s=f.sunColour.rgb*(cloudSunlight(depth*ext,d)*phase+cloudMultipleScatter(depth*ext))+f.ambient.rgb*(.7+.3*h);
             a=cloudAddStep(a,s,keep,fade);

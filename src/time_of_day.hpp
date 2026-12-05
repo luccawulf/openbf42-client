@@ -19,8 +19,10 @@ using std::exp;using std::fabs;
 
 enum class TimeOfDay {Day,Dawn};
 inline const char* timeOfDayName(TimeOfDay t){return t==TimeOfDay::Dawn?"dawn":"day";}
-// The setting (0 Day, 1 Dawn, 2 Random) for a map: Random gives a dawn one map in three.
-inline TimeOfDay chooseTimeOfDay(int setting,uint32_t seed){
+// The setting (0 Day, 1 Dawn, 2 Random) for a map: Random gives a dawn one map in three. A night map
+// keeps its night.
+inline TimeOfDay chooseTimeOfDay(int setting,uint32_t seed,bool nightMap=false){
+    if(nightMap)return TimeOfDay::Day;
     if(setting==1)return TimeOfDay::Dawn;
     if(setting==2)return weatherHash(seed^0x51ed270bu)%3==0?TimeOfDay::Dawn:TimeOfDay::Day;
     return TimeOfDay::Day;

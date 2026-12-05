@@ -16,6 +16,8 @@ static void theSettingChoosesTheTimeOfDay(){
     CHECK(chooseTimeOfDay(9,7)==TimeOfDay::Day); // nonsense: the map's own day
     int dawns=0;for(uint32_t seed=0;seed<3000;++seed)dawns+=chooseTimeOfDay(2,seed)==TimeOfDay::Dawn;
     CHECK(dawns>850&&dawns<1150); // Random: one map in three
+    CHECK(chooseTimeOfDay(1,7,true)==TimeOfDay::Day); // a night map keeps its night
+    for(uint32_t seed=0;seed<300;++seed)CHECK(chooseTimeOfDay(2,seed,true)==TimeOfDay::Day);
 }
 static void aDryDayChangesNothing(){
     const auto a=atmosphereLook(TimeOfDay::Day,weatherLook(Weather::Clear));

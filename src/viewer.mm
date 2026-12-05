@@ -387,8 +387,9 @@ float3 airSurface(float3 c,float4 pixel,float depth,constant AtmosphereFrame& ai
 // The ground mist between the eye and the pixel.
 float3 airMist(float3 c,float4 pixel,float depth,constant AtmosphereFrame& air){
     if(air.mist.y<=0)return c;
-    const float3 p=airPlace(pixel,depth,air);
-    const float through=airMistDepth(air.up.w,air.up.w+dot(p,air.up.xyz),length(p),air.mist.x,air.mist.y,air.mist.z);
+    const float3 p=airPlace(pixel,depth,air);const float height=air.up.w+dot(p,air.up.xyz);
+    if(min(air.up.w,height)>air.mist.x+8*air.mist.z)return c; // high above it: under a percent even over kilometres
+    const float through=airMistDepth(air.up.w,height,length(p),air.mist.x,air.mist.y,air.mist.z);
     return mix(air.mistColour.rgb,c,exp(-through));
 }
 float4 worldFogWith(float4 color,float4 pixel,float depth,float4 range,float4 fogColor,constant AtmosphereFrame& air,bool wet) {
@@ -402,6 +403,17 @@ float4 worldFogWith(float4 color,float4 pixel,float depth,float4 range,float4 fo
     color.rgb=airMist(color.rgb,pixel,depth,air);return color;
 }
 float4 worldFog(float4 color,float4 pixel,float depth,float4 range,float4 fogColor,constant AtmosphereFrame& air){return worldFogWith(color,pixel,depth,range,fogColor,air,true);}
+// Light added onto the picture (a water highlight, a glowing particle): the mist only dims it.
+float4 worldFogAdditive(float4 color,float4 pixel,float depth,float4 range,float4 fogColor,constant AtmosphereFrame& air){
+    color.rgb*=air.tint.rgb;
+    float visibility=range.z>0?saturate((range.y-abs(depth))/(range.y-range.x)):1.0f;
+    color.rgb=mix(fogColor.rgb,color.rgb*fogColor.w,visibility);
+    if(air.mist.y>0){
+        const float3 p=airPlace(pixel,depth,air);
+        color.rgb*=exp(-airMistDepth(air.up.w,air.up.w+dot(p,air.up.xyz),length(p),air.mist.x,air.mist.y,air.mist.z));
+    }
+    return color;
+}
 // Water has its own shine: the air's light and mist, but not the wet ground's.
 float4 worldFogDry(float4 color,float4 pixel,float depth,float4 range,float4 fogColor,constant AtmosphereFrame& air){return worldFogWith(color,pixel,depth,range,fogColor,air,false);}
 // CE.EXE 0x45db76..0x45dbcc and 0x45ec9c..0x45ed1c. The legacy
@@ -657,6 +669,12 @@ fragment float4 meshParticleFragment(Out in [[stage_in]],texture2d<float> tex [[
     float4 color=tex.sample(filter,in.uv.xy)*in.color;color.a*=objectOpacity;
     if(color.a<=alphaReference)discard_fragment();return worldFog(nightShade(color,in.position,in.fogDepth,night),in.position,in.fogDepth,fogRange,fogColor,air);
 }
+// The same, added onto the picture: the mist dims it.
+fragment float4 meshParticleAdditiveFragment(Out in [[stage_in]],texture2d<float> tex [[texture(0)]],constant float& objectOpacity [[buffer(2)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],constant float& alphaReference [[buffer(5)]], sampler filter [[sampler(0)]],device const NightFrame& night [[buffer(12)]],constant AtmosphereFrame& air [[buffer(17)]]) {
+
+    float4 color=tex.sample(filter,in.uv.xy)*in.color;color.a*=objectOpacity;
+    if(color.a<=alphaReference)discard_fragment();return worldFogAdditive(nightShade(color,in.position,in.fogDepth,night),in.position,in.fogDepth,fogRange,fogColor,air);
+}
 fragment float4 skyFragment(Out in [[stage_in]], texture2d<float> tex [[texture(0)]], sampler skySampler [[sampler(0)]]) {
 
     return tex.sample(skySampler,in.uv.xy);
@@ -843,7 +861,7 @@ fragment float4 waterHighlightFragment(WaterHighlight in [[stage_in]], texturecu
     // SELECT texture; DOTPRODUCT3(texture,current); MODULATE(factor,current).
     // Each alpha stage selects the original diffuse alpha, not normal-map alpha.
     float shine=saturate(4.0f*dot(halfVector-0.5f,normal-0.5f));
-    return worldFogDry(float4(color.rgb*shine,in.color.a),in.position,in.fogDepth,fogRange,fogColor,air);
+    return worldFogAdditive(float4(color.rgb*shine,in.color.a),in.position,in.fogDepth,fogRange,fogColor,air);
 }
 struct HudVertex { float4 position; float4 color; };
 struct HudOut { float4 position [[position]]; float4 color; };
@@ -1251,7 +1269,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     // The weather (weather.hpp, weather_draw.inc), chosen when the map loads; the lightning's flash this
     // frame, the strike whose thunder was sent, and the bolt drawn.
     bf::Weather weather;bf::WeatherLook weatherLook;double weatherStart,thunderAnnounced;float weatherFlash;
-    bf::TimeOfDay timeOfDay;bf::AtmosphereLook airLook;float mistFloor;id<MTLRenderPipelineState> dawnSkyPipeline; // dawn and the wet (0.15.0)
+    bf::TimeOfDay timeOfDay;bf::AtmosphereLook airLook;float mistFloor;bf::WorldFog weatherBaseFog;id<MTLRenderPipelineState> dawnSkyPipeline; // dawn and the wet (0.15.0)
     // Sun rays (0.15.0, sun_rays_draw.inc): the pipelines, the sky's mark and the rays, this frame's state.
     id<MTLRenderPipelineState> sunRayMaskPipeline,sunRayPipeline,sunRayCompositePipeline;id<MTLDepthStencilState> sunRayMaskDepthState;
     id<MTLTexture> sunRayMask,sunRayLight;bool sunRaysWanted,sunRaysMasking,sunRaysMasked,sunRaysReady;float sunRayShow,sunRayAspect;simd::float2 sunRayNow,sunRayThen;
@@ -1603,7 +1621,10 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         descriptor.fragmentFunction=[lib newFunctionWithName:@"meshParticleFragment"];
     }
     colorAttachment.destinationRGBBlendFactor=MTLBlendFactorOne;colorAttachment.destinationAlphaBlendFactor=MTLBlendFactorOne;
+    id<MTLFunction> particleFragment=descriptor.fragmentFunction; // the additive one: the mist dims, never adds
+    descriptor.fragmentFunction=[lib newFunctionWithName:@"meshParticleAdditiveFragment"];
     meshParticleAdditivePipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
+    descriptor.fragmentFunction=particleFragment;
     colorAttachment.blendingEnabled=NO;
     meshParticleOpaquePipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
     treeCutoutPipeline=treeVariant();

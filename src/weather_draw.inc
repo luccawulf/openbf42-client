@@ -5,16 +5,17 @@
 // When the map loads: which weather, and its fog.
 - (void)chooseWeatherFor:(const std::string&)level {
     weather=bf::chooseWeather(openbf42WeatherChoice(),arc4random());weatherLook=bf::weatherLook(weather);
-    timeOfDay=bf::chooseTimeOfDay(openbf42TimeOfDayChoice(),arc4random());airLook=bf::atmosphereLook(timeOfDay,weatherLook);mistFloor=NAN;
+    timeOfDay=bf::chooseTimeOfDay(openbf42TimeOfDayChoice(),arc4random(),bool(night));airLook=bf::atmosphereLook(timeOfDay,weatherLook);mistFloor=NAN;
     weatherStart=CACurrentMediaTime();weatherFlash=0;thunderAnnounced=-1;boltSeed=0;boltPoints={};
     cloudWakes={}; // a new map's planes
-    [self applyWeatherFog];
+    weatherBaseFog=fog;[self applyWeatherFog];
     std::cout<<"[weather] "<<level<<": "<<bf::weatherName(weather)<<", "<<bf::timeOfDayName(timeOfDay)<<std::endl;
 }
-// The map's fog under the weather: nearer and greyer. Again after an online level's own settings are
-// laid over the renderer's (client_remote_join.inc). The rest of the world is dimmed as it is drawn
+// The map's fog under the weather: nearer and greyer, from weatherBaseFog, the map's own. Again after an
+// online level's own settings are laid over that (client_remote_join.inc). The rest of the world is dimmed as it is drawn
 // (weatherDim, in worldFog), so lightmaps, the terrain's own light and soldiers darken too.
 - (void)applyWeatherFog {
+    fog=weatherBaseFog; // from the map's own each time: applied twice it would scale twice
     const auto light=bf::weatherLight(weatherLook);
     fog.start*=light.fogStart;fog.end*=light.fogEnd;fog.color=bf::greyed(fog.color,light.fogGrey);
     if(airLook.fogTintAmount>0){ // dawn: nearer, and warm as bright as the map's
