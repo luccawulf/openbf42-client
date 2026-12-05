@@ -68,6 +68,8 @@ public:
     bool retainExternalConstantNames=false;
     // Registered property getters used by scripts which redirect the console output.
     std::function<std::optional<std::string>(const std::string& lowerName)> readProperty;
+    // Where echo's text goes when it isn't redirected (the in-game console prints it; scripts drop it).
+    std::function<void(const std::string&)> echoed;
     // The original owns this map on OldConsole, outside run/include scopes.
     std::map<std::string,std::string> aliases;
     std::vector<AiStartupDiagnostic> diagnostics;

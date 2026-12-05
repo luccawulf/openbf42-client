@@ -79,3 +79,14 @@ chose, from a list of ideas: a lens flare like Desert Combat Neo's, sun rays, a 
 - **Finishing touches.** Planes' holes in the clouds now work: aircraft were never found (they are kept apart from
   the other vehicles). The holes also clear the clouds' light toward the sun and the in-cloud fog, and planes cut
   them online too. The rain is muffled only in the game's closed seats (its "seat is outside" flag), online as well.
+- **The in-game console** (asked for during this batch: "I just want the same functionality from the game
+  ported over"). ~ (or the key left of 1) opens it in a round, as the original's; a typed line runs through the
+  game's own console language (`AiStartupConsole`: run, include, alias, var, const, if, echo); Tab completes, twice
+  lists (the objects on an empty line); Up and Down the history; Page Up and Down the output; Escape or ~ closes it.
+  The engine had no live commands (its consoles all read a map's scripts while it loads), so the ones the original's
+  players use are written for it: `console.showFPS` (`fps`), `console.showStats`, `renderer.fieldOfView`,
+  `game.setViewDistance`, the map's light and fog (`renderer.*Color`, `fogStart`, `fogEnd`, `vertexFogEnable`), the
+  mouse (`game.set{Inf,Air,LandSea}Mouse{Sensitivity,Invert}`), `admin.restartMap`, `admin.changeMap`,
+  `admin.runNextLevel` (local games). Given no value, a command shows its own. A map's building commands
+  (ObjectTemplate.*, Object.* and the like) say they work while a map loads; anything else, as the original:
+  "Unknown object or method".

@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The in-game console (0.15.0, game_console.hpp): ~ opens and closes it, as the original's. Included
+// within TerrainView's implementation, beside the chat. Its commands act on the running game: the ones
+// the original's players reach for (the frame rate, the field of view, the view distance, the light
+// and fog, the mouse, restarting and changing the map), each showing its value when given none.
+- (void)setUpConsole {
+    static bool done=false;if(done)return;done=true;
+    __weak TerrainView* weakSelf=self;
+    bf::gameConsoleFiles()=[weakSelf](const std::string& name)->std::optional<std::string>{ // run and include: the active mod's files
+        TerrainView* view=weakSelf;auto* r=view?view.renderer:nil;
+        if(!r||!r->gameMod)return {};
+        for(const auto& path:{name,name+".con"}){
+            const auto file=r->gameMod->resolveFile(path);if(file.empty())continue;
+            std::ifstream input(file);if(input)return std::string(std::istreambuf_iterator<char>(input),{});
+        }
+        return {};
+    };
+    using Args=std::vector<std::string>;using Result=bf::AiStartupCommandResult;
+    auto ok=[](std::string shown){return Result{bf::AiStartupCommandStatus::Applied,std::move(shown)};};
+    auto bad=[](std::string why){return Result{bf::AiStartupCommandStatus::Rejected,std::move(why)};};
+    auto number=[](const std::string& text,float& out){
+        std::istringstream input(text);float value;std::string extra;
+        if(!(input>>value)||(input>>extra)||!std::isfinite(value))return false;
+        out=value;return true;
+    };
+    auto value=[](float v){char text[32];std::snprintf(text,sizeof(text),"%g",double(v));return std::string(text);};
+    auto& c=bf::theGameConsole();
+    // The frame rate in the corner, and the frame timings' graph.
+    c.add({"console.showFPS","<0|1>",[ok,bad](const Args& a)->Result{
+        auto& console=bf::theGameConsole();
+        if(a.empty())return ok("console.showFPS "+std::string(console.showFps?"1":"0"));
+        if(a[0]!="0"&&a[0]!="1")return bad("console.showFPS takes 0 or 1");
+        console.showFps=a[0]=="1";return ok({});
+    }});
+    c.alias("fps","console.showFPS");
+    c.add({"console.showStats","<0|1>",[weakSelf,ok,bad](const Args& a)->Result{
+        TerrainView* view=weakSelf;auto* r=view?view.renderer:nil;if(!r)return bad("No game running");
+        if(a.empty())return ok("console.showStats "+std::string(r->frameMonitor?"1":"0"));
+        if(a[0]!="0"&&a[0]!="1")return bad("console.showStats takes 0 or 1");
+        if(a[0]=="0")r->frameMonitor=nullptr;else if(!r->frameMonitor)r->frameMonitor=std::make_shared<bf::FrameMonitor>();
+        return ok({});
+    }});
+    // The view: its width (radians, as renderer.fieldOfView in the game's scripts) and how far it reaches.
+    c.add({"renderer.fieldOfView","<radians>",[weakSelf,ok,bad,number,value](const Args& a)->Result{
+        TerrainView* view=weakSelf;auto* r=view?view.renderer:nil;if(!r)return bad("No game running");
+        if(a.empty())return ok("renderer.fieldOfView "+value(r->startupWorldFieldOfView));
+        float v=0;if(a.size()!=1||!number(a[0],v)||v<.2f||v>2.8f)return bad("renderer.fieldOfView takes radians, 0.2 to 2.8");
+        r->startupWorldFieldOfView=v;r->vehicleViewSettings.fieldOfView=v;
+        if(r->jeepWorld)r->jeepWorld->configureSoldierView(v);
+        return ok({});
+    }});
+    c.add({"game.setViewDistance","<metres>",[weakSelf,ok,bad,number,value](const Args& a)->Result{
+        TerrainView* view=weakSelf;auto* r=view?view.renderer:nil;if(!r)return bad("No game running");
+        if(a.empty())return ok("game.setViewDistance "+value(r->fog.viewDistance));
+        float v=0;if(a.size()!=1||!number(a[0],v)||v<10||v>5000)return bad("game.setViewDistance takes metres, 10 to 5000");
+#if TARGET_OS_IPHONE
+        r->weatherBaseFog.setViewDistance(v);[r applyWeatherFog]; // the weather's and the dawn's over it again
+#else
+        r->fog.setViewDistance(v);
+#endif
+        if(r->remoteView)r->remoteView->setViewDistance(r->fog.viewDistance);
+        return ok({});
+    }});
+    // The map's light and fog, as its Init.con sets them (LevelRenderSettings). Lightmapped buildings keep
+    // what they were lit with when the map loaded.
+    for(const char* name:{"renderer.globalAmbientColor","renderer.ambientColor","renderer.diffuseColor","renderer.specularColor",
+                          "renderer.fogColorVec","renderer.fogStart","renderer.fogEnd","renderer.vertexFogEnable"}){
+        const std::string command=name;const bool colour=command.find("Color")!=std::string::npos;
+        c.add({command,colour?"<r/g/b>":"<value>",[weakSelf,bad,command](const Args& a)->Result{
+            TerrainView* view=weakSelf;auto* r=view?view.renderer:nil;if(!r)return bad("No game running");
+#if TARGET_OS_IPHONE
+            bf::WorldFog& base=r->weatherBaseFog;
+#else
+            bf::WorldFog& base=r->fog;
+#endif
+            bf::LevelRenderSettings settings;settings.fog=base;settings.lighting=r->standardMeshLighting;
+            const auto result=settings.command({{"console",0},command,a},false);
+            if(result.status!=bf::AiStartupCommandStatus::Applied)return result;
+            settings.applyTo(base,r->standardMeshLighting);
+#if TARGET_OS_IPHONE
+            [r applyWeatherFog];
+#endif
+            return Result{bf::AiStartupCommandStatus::Applied,{}};
+        }});
+    }
+    // The mouse, as the Controls profiles set it.
+    struct Mouse {const char* sensitivity;const char* invert;int which;};
+    for(const Mouse m:{Mouse{"game.setInfMouseSensitivity","game.setInfMouseInvert",0},Mouse{"game.setAirMouseSensitivity","game.setAirMouseInvert",1},
+                       Mouse{"game.setLandSeaMouseSensitivity","game.setLandSeaMouseInvert",2}}){
+        const int which=m.which;const std::string sensitivityName=m.sensitivity,invertName=m.invert;
+        c.add({sensitivityName,"<value>",[weakSelf,ok,bad,number,value,which,sensitivityName](const Args& a)->Result{
+            TerrainView* view=weakSelf;auto* r=view?view.renderer:nil;if(!r)return bad("No game running");
+            float& s=which==0?r->mouseSettings.sensitivity:which==1?r->airViewSettings.mouseSensitivity:r->vehicleViewSettings.mouseSensitivity;
+            if(a.empty())return ok(sensitivityName+" "+value(s));
+            float v=0;if(a.size()!=1||!number(a[0],v)||v<0||v>100)return bad(sensitivityName+" takes a value from 0 to 100");
+            s=v;return ok({});
+        }});
+        c.add({invertName,"<0|1>",[weakSelf,ok,bad,which,invertName](const Args& a)->Result{
+            TerrainView* view=weakSelf;auto* r=view?view.renderer:nil;if(!r)return bad("No game running");
+            bool& i=which==0?r->mouseSettings.invert:which==1?r->airViewSettings.invert:r->vehicleViewSettings.invert;
+            if(a.empty())return ok(invertName+" "+std::string(i?"1":"0"));
+            if(a.size()!=1||(a[0]!="0"&&a[0]!="1"))return bad(invertName+" takes 0 or 1");
+            i=a[0]=="1";return ok({});
+        }});
+    }
+    // The map: restart it, change it, or go on to the next.
+    c.add({"admin.restartMap","",[weakSelf,ok,bad](const Args&)->Result{
+        TerrainView* view=weakSelf;auto* r=view?view.renderer:nil;if(!r)return bad("No game running");
+        if(!r->jeepWorld)return bad("Online, only the server restarts the map");
+        r->pendingRoundAction=bf::ConquestRoundAction::Replay;bf::theGameConsole().open=false;return ok("Restarting the map");
+    }});
+    c.add({"admin.changeMap","<map> [gameMode] [mod]",[weakSelf,bad](const Args& a)->Result{
+        TerrainView* view=weakSelf;if(!view)return bad("No game running");
+        if(a.empty())return bad("admin.changeMap takes a map's name, as admin.changeMap El_Alamein");
+        return [view consoleLoadMap:a[0] next:NO];
+    }});
+    c.add({"admin.runNextLevel","",[weakSelf,bad](const Args&)->Result{
+        TerrainView* view=weakSelf;if(!view)return bad("No game running");
+        return [view consoleLoadMap:std::string() next:YES];
+    }});
+    c.print("OpenBF42 console. Tab completes a command, Tab twice lists them; ~ or Escape closes it.");
+}
+// A local game's map changed from the console, as Instant Battle starts one, with as many bots.
+- (bf::AiStartupCommandResult)consoleLoadMap:(const std::string&)wanted next:(BOOL)next {
+    using Result=bf::AiStartupCommandResult;
+    auto* r=self.renderer;
+    if(!r||!r->jeepWorld)return Result{bf::AiStartupCommandStatus::Rejected,"Online, only the server changes the map"};
+    if(frontLevels.empty()||!frontSettings)return Result{bf::AiStartupCommandStatus::Rejected,"No map list here: start a game from Instant Battle first"};
+    auto key=[](std::string s){for(auto& ch:s)ch=ch==' '?'_':char(std::tolower(static_cast<unsigned char>(ch)));return s;};
+    size_t found=frontLevels.size();
+    if(next){
+        found=0;
+        for(size_t i=0;i<frontLevels.size();++i)if(frontLevels[i].archive==r->levelArchive){found=(i+1)%frontLevels.size();break;}
+    }else for(size_t i=0;i<frontLevels.size();++i)if(key(frontLevels[i].name)==key(wanted)){found=i;break;}
+    if(found>=frontLevels.size()){
+        std::string names;for(const auto& level:frontLevels)names+=" "+level.name;
+        return Result{bf::AiStartupCommandStatus::Rejected,"No map called "+wanted+". The maps:"+names};
+    }
+    const auto& level=frontLevels[found];
+    if(!level.playerLimit[frontTeam])return Result{bf::AiStartupCommandStatus::Rejected,level.name+" has no singleplayer setup"};
+    const unsigned bots=frontSettings->match(*level.playerLimit[frontTeam],frontTeam).players-1;
+    const std::string name=level.name;
+    bf::theGameConsole().open=false;
+    dispatch_async(dispatch_get_main_queue(),^{ // after this key's handling: the round it came from is let go
+        [self showFrontMenu:nil];[self goFront:bf::RetailFrontPage::InstantBattle];
+        if(found<frontLevels.size()){frontSelection=found;[self beginFrontLoadWithBots:bots];}
+    });
+    return Result{bf::AiStartupCommandStatus::Applied,"Loading "+name};
+}
+// The console's keys: ~ (or the key left of 1 on other keyboards) opens it in a round; while it's
+// open it takes every key, so nothing reaches the game.
+- (BOOL)handleConsoleKey:(NSEvent*)e {
+    auto* r=self.renderer;if(!r)return NO;
+    auto& c=bf::theGameConsole();
+    const bool consoleKey=e.keyCode==50||e.keyCode==10;
+    if(!c.open){
+        if(!consoleKey||e.isARepeat||(e.modifierFlags&(NSEventModifierFlagCommand|NSEventModifierFlagControl|NSEventModifierFlagOption)))return NO;
+        if(!r->jeepWorld&&!r->remoteLevel)return NO;
+        [self setUpConsole];c.toggle();
+        r->keys.clear();r->radioKeys.clear();r->pendingSeat=0;r->pendingItemScroll=0;r->pendingReload=false;r->jumpRequested=false;
+        r->primaryMouseHeld=false;r->alternateMouseHeld=false;r->pendingControls.jump=false;r->pendingControls.prone=false;
+        r->pendingControls.parachute=false;r->scoreboardHeld=false;heldBindings.clear(); // the player stops, as for chat
+        return YES;
+    }
+    switch(e.keyCode){
+    case 50:case 10:if(!e.isARepeat)c.toggle();return YES;
+    case 53:c.toggle();return YES; // Escape: closed, without the game's menu
+    case 36:case 76:c.submit();return YES;
+    case 48:c.complete();return YES;
+    case 51:c.backspace();return YES;
+    case 117:c.erase();return YES;
+    case 123:c.left();return YES;
+    case 124:c.right();return YES;
+    case 126:c.previous();return YES;
+    case 125:c.next();return YES;
+    case 115:c.home();return YES;
+    case 119:c.end();return YES;
+    case 116:c.scroll(8);return YES;
+    case 121:c.scroll(-8);return YES;
+    default:break;
+    }
+    NSString* text=e.characters;
+    if(e.modifierFlags&NSEventModifierFlagCommand){
+        if([[e.charactersIgnoringModifiers lowercaseString] isEqualToString:@"v"])text=[NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString];
+        else return YES;
+    }
+    if(text.length)c.insert(text.UTF8String);
+    return YES;
+}

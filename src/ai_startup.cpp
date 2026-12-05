@@ -209,6 +209,7 @@ void AiStartupConsole::line(AiStartupSource source,const std::string& text){
                 if(!value)throw std::runtime_error("No result provider for redirected console property "+command);
                 output=*value;
             }
+            if(!target&&echoed)echoed(output);
             if(target&&!setVariable(*target,output))current.variables.emplace(*target,std::move(output));
             return;
         }
