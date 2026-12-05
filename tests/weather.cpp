@@ -2,8 +2,6 @@
 // The weather: which one a map gets, how it changes the light and fog, and the lightning's timing.
 // Needs <simd/simd.h>: clang++ -std=c++17 -Isrc tests/weather.cpp on a Mac.
 #include "weather.hpp"
-#include "weather_lens.hpp"
-namespace lens=bf::lens;
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
@@ -77,46 +75,11 @@ static void aBoltRunsFromTheCloudsToTheGround(){
     const auto again=boltPath(top,bottom,42);CHECK(again.points.size()==bolt.points.size()&&near(again.points[60].x,bolt.points[60].x));
 }
 
-// Drops on the lens: none without rain; in rain some squares hold a drop that swells over half a second,
-// sits, and dries; more of them, and more running drops, in heavier rain.
-static void noRainNoDropsOnTheLens(){
-    // (with no rain the lens isn't drawn at all: drawWeather asks only while it rains)
-    int wet=0,storm=0;
-    for(int x=0;x<40;++x)for(int y=0;y<20;++y){wet+=lens::lensDropLife(float(x),float(y),30,.3f)>0;storm+=lens::lensDropLife(float(x),float(y),30,1)>0;}
-    CHECK(storm>wet&&wet>0);
-    int runners=0,stormRunners=0;for(int c=0;c<200;++c){runners+=lens::lensRunnerAt(float(c),10,.2f)>=0;stormRunners+=lens::lensRunnerAt(float(c),10,1)>=0;}
-    CHECK(stormRunners>runners);
-}
-static void aDropSwellsSitsAndDries(){
-    float most=0;int changes=0;float last=0;
-    for(float t=0;t<120;t+=.05f){const float life=lens::lensDropLife(4,9,t,1);CHECK(life>=0&&life<=1);most=std::max(most,life);if((life>0)!=(last>0))++changes;last=life;}
-    CHECK(near(most,1));CHECK(changes>=2); // it came and went
-    const auto at=lens::lensDropPlace(4,9,33);CHECK(at.x>=.25f&&at.x<=.75f&&at.y>=.25f&&at.y<=.75f);
-    const float size=lens::lensDropSize(4,9,33);CHECK(size>=.15f&&size<=.32f);
-}
-static void aRunnerRunsDownTheView(){
-    float column=-1;for(int c=0;c<50&&column<0;++c)if(lens::lensRunnerAt(float(c),0,1)>=0||lens::lensRunnerAt(float(c),20,1)>=0)column=float(c);
-    CHECK(column>=0);float lastY=-1;int down=0;
-    for(float t=0;t<40;t+=.1f){const float y=lens::lensRunnerAt(column,t,1);if(y>=0&&lastY>=0&&y>lastY)++down;CHECK(y<=1);lastY=y;}
-    CHECK(down>10);
-}
 // Storms bend the trees further (at the map's own pace: faster would reach the game's sway clamp
 // sooner and leave them frozen bent); a clear day leaves them as the map has them.
 static void stormsBendTheTrees(){
     const auto clear=weatherLook(Weather::Clear),storm=weatherLook(Weather::Storm);
     CHECK(weatherSwayRange(2,clear)==2);CHECK(weatherSwayRange(2,storm)>3);CHECK(weatherGust(storm)>weatherGust(weatherLook(Weather::Rain)));
-}
-// The drops worked out once a frame: inside the view, their own size, more in heavier rain, and the
-// running drops by their column.
-static void theLensDropsAreWorkedOutOnceAFrame(){
-    const auto light=bf::lensDropsNow(1.333f,30,.3f),heavy=bf::lensDropsNow(1.333f,30,1);
-    CHECK(heavy.size()>light.size()&&!light.empty());
-    int runners=0;
-    for(const auto& d:heavy){
-        if(d.z<0){++runners;CHECK(d.y>=0&&d.y<=1&&d.x>0&&d.x<1.34f);continue;}
-        CHECK(d.x>=0&&d.x<=1.36f&&d.y>=0&&d.y<=1.05f);CHECK(d.z>0&&d.z<=.32f*bf::lensBigSquare+1e-4f);CHECK(d.w>0&&d.w<=1);
-    }
-    CHECK(runners>0);
 }
 int main(){
 #define RUN(test) current=#test;test()
@@ -131,10 +94,6 @@ int main(){
     RUN(aFlashIsSharpAndDiesAway);
     RUN(thunderComesAtTheSpeedOfSound);
     RUN(aBoltRunsFromTheCloudsToTheGround);
-    RUN(noRainNoDropsOnTheLens);
-    RUN(aDropSwellsSitsAndDries);
-    RUN(aRunnerRunsDownTheView);
     RUN(stormsBendTheTrees);
-    RUN(theLensDropsAreWorkedOutOnceAFrame);
     std::cout<<"weather tests passed"<<std::endl;
 }

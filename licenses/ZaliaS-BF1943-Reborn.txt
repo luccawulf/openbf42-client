@@ -17,8 +17,7 @@ What in OpenBF42 comes from his work
   lights the view and the clouds, thunder heard after the time sound takes, and the
   clouds' shadows on the ground.
 - The planes' holes through the volumetric clouds (src/cloud_field.hpp CloudWakes,
-  src/volumetric_clouds.inc), and the drops on the lens and the rain's rings on the
-  water (from 0.14.0).
+  src/volumetric_clouds.inc), and the rain's rings on the water (from 0.14.0).
   These were newly written for Metal and the iPad, after his sky, cloud, weather,
   lightning, rain and lens passes in Battlefield 1943 Reborn's
   bf/third_party/native-x-renderer/src/sky.cpp, sky.h and storm.h, and the decisions
