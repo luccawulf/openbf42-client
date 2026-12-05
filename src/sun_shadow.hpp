@@ -7,6 +7,9 @@
 #include <simd/simd.h>
 
 namespace bf {
+#define OPENBF42_SHADOW_LIGHT(...) __VA_ARGS__
+#include "shadow_light.inc"
+#undef OPENBF42_SHADOW_LIGHT
 // Unit vector towards the sun. A very low one would stretch shadows out of the square.
 inline simd::float3 shadowSun(simd::float3 sun){
     constexpr float lowest=.3f;const float length=simd::length(sun);
