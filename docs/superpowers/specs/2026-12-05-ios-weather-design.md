@@ -41,10 +41,8 @@ After the user's 0.13.0 test ("It looks amazing! Performance is good too, lets k
 - **Planes punch holes through the clouds** (after Reborn's D234): each aircraft's path kept every half second for
   45 s (`CloudWakes`); the 16 pieces in the layer nearest the eye carve holes, 12 m either side growing 0.6 m a
   second, held 15 s and closed by 45. A ray tests the pieces once; its samples only those it passes.
-- **Drops on the lens** while out in the rain (`weather_lens.inc`): squares with drops that swell, sit 7 to 20 s and
-  dry, two sizes, and running drops in columns; a darker rim, a little light and a glint, over the world and the gun
-  and under the crosshair; the middle kept clear; gathering over the first 12 s. Not refracted: the frame is drawn
-  straight to the screen, and keeping a copy to bend would cost too much on the A10X.
+- **Drops on the lens** (in 0.14.0 only): squares with drops that swelled, sat and dried, and running drops. Taken
+  out again after the user's 0.14.0 test ("I dont like the raindrops that appear on the screen").
 - **Storm wind**: the trees sway further and faster (about 2.3 and 1.5 times in a storm), and sway in a storm even on
   maps that keep them still.
 - **Rain rings on the Enhanced water** (`waterRainRings`), near enough to see.

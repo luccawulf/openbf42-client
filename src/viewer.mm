@@ -23,7 +23,6 @@ static bf::SystemExactTime clientSystemClock(bf::nativeAiPerformanceCounter());
 #include "sky_reading.hpp"
 #include "water_sky.hpp"
 #include "weather.hpp"
-#include "weather_lens.hpp"
 #include "texture_budget.hpp"
 #include "player_feedback.hpp"
 #include "dds.hpp"
@@ -687,12 +686,6 @@ inline float3 cloudVec3(float x,float y,float z){return float3(x,y,z);}
 #include "volumetric_clouds.inc"
 #undef OPENBF42_VOLUMETRIC_CLOUDS
 R"METAL(
-inline float2 lensVec2(float x,float y){return float2(x,y);}
-)METAL"
-#define OPENBF42_WEATHER_LENS(...) #__VA_ARGS__
-#include "weather_lens.inc"
-#undef OPENBF42_WEATHER_LENS
-R"METAL(
 float3 surfacePoint(Vertex v,float4x4 world,float4 seaState){
     float3 p=v.position.xyz;
     if(seaState.y>0||seaState.z>0)
@@ -1215,8 +1208,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     // The weather (weather.hpp, weather_draw.inc), chosen when the map loads; the lightning's flash this
     // frame, the strike whose thunder was sent, and the bolt drawn.
     bf::Weather weather;bf::WeatherLook weatherLook;double weatherStart,thunderAnnounced;float weatherFlash;
-    uint32_t boltSeed;bf::BoltPath boltPoints;id<MTLRenderPipelineState> rainPipeline,lensPipeline;id<MTLDepthStencilState> flashDepthState;
-    bool lensWet;double lensWetSince; // out in the rain this frame, and since when: drops on the lens
+    uint32_t boltSeed;bf::BoltPath boltPoints;id<MTLRenderPipelineState> rainPipeline;id<MTLDepthStencilState> flashDepthState;
     id<MTLTexture> emptyVolume; // stands in for the clouds' noise where there are no cloud shadows
     // The queue of the command buffer this renderer is drawn into, when that isn't its own (as the
     // briefing screen's backdrop): the cloud pass must run on it, before that buffer.
@@ -1632,11 +1624,6 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         descriptor.vertexFunction=[lib newFunctionWithName:@"rainVertex"];descriptor.fragmentFunction=[lib newFunctionWithName:@"rainFragment"]; // the weather's rain
         rainPipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
         if(!rainPipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
-        descriptor.vertexFunction=[lib newFunctionWithName:@"lensVertex"];descriptor.fragmentFunction=[lib newFunctionWithName:@"lensFragment"]; // drops on the lens, premultiplied
-        colorAttachment.sourceRGBBlendFactor=MTLBlendFactorOne;colorAttachment.sourceAlphaBlendFactor=MTLBlendFactorOne;
-        lensPipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
-        colorAttachment.sourceRGBBlendFactor=MTLBlendFactorSourceAlpha;colorAttachment.sourceAlphaBlendFactor=MTLBlendFactorOne;
-        if(!lensPipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
         auto always=[MTLDepthStencilDescriptor new];always.depthCompareFunction=MTLCompareFunctionAlways;always.depthWriteEnabled=NO;
         flashDepthState=[device newDepthStencilStateWithDescriptor:always]; // the lightning's flash over everything
         auto volume=[MTLTextureDescriptor new];volume.textureType=MTLTextureType3D;volume.pixelFormat=MTLPixelFormatR8Unorm;volume.width=volume.height=volume.depth=1;
@@ -6048,9 +6035,6 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
             [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:12];
         }
     }
-#if TARGET_OS_IPHONE
-    [self drawLens:enc width:width height:height]; // over the world and the gun, under the crosshair
-#endif
     const bool encounterHuman=infantryEncounter&&infantryEncounter->humanControlled();
     if(infantryEncounter&&(!encounterHuman||infantryEncounter->actor(0).soldier()->dead()))return;
     renderStage="crosshairs";
