@@ -24,6 +24,7 @@ static bf::SystemExactTime clientSystemClock(bf::nativeAiPerformanceCounter());
 #include "water_sky.hpp"
 #include "weather.hpp"
 #include "time_of_day.hpp"
+#include "sun_rays.hpp"
 #include "texture_budget.hpp"
 #include "player_feedback.hpp"
 #include "dds.hpp"
@@ -876,6 +877,7 @@ fragment float4 menuFragment(MenuOut in [[stage_in]],texture2d<float> tex [[text
 #include "mod_sky_shaders.inc"
 #include "volumetric_clouds_shaders.inc"
 #include "weather_shaders.inc"
+#include "sun_rays_shaders.inc"
 #include "night_sky_shaders.inc"
 #include "bfv_forest_shaders.inc"
 ;
@@ -1250,6 +1252,9 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     // frame, the strike whose thunder was sent, and the bolt drawn.
     bf::Weather weather;bf::WeatherLook weatherLook;double weatherStart,thunderAnnounced;float weatherFlash;
     bf::TimeOfDay timeOfDay;bf::AtmosphereLook airLook;float mistFloor;id<MTLRenderPipelineState> dawnSkyPipeline; // dawn and the wet (0.15.0)
+    // Sun rays (0.15.0, sun_rays_draw.inc): the pipelines, the sky's mark and the rays, this frame's state.
+    id<MTLRenderPipelineState> sunRayMaskPipeline,sunRayPipeline,sunRayCompositePipeline;id<MTLDepthStencilState> sunRayMaskDepthState;
+    id<MTLTexture> sunRayMask,sunRayLight;bool sunRaysWanted,sunRaysMasking,sunRaysMasked,sunRaysReady;float sunRayShow,sunRayAspect;simd::float2 sunRayNow,sunRayThen;
     uint32_t boltSeed;bf::BoltPath boltPoints;id<MTLRenderPipelineState> rainPipeline;id<MTLDepthStencilState> flashDepthState;
     id<MTLTexture> emptyVolume; // stands in for the clouds' noise where there are no cloud shadows
     // The queue of the command buffer this renderer is drawn into, when that isn't its own (as the
@@ -1647,9 +1652,12 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     descriptor.fragmentFunction=[lib newFunctionWithName:@"cloudFragment"];
     colorAttachment.destinationRGBBlendFactor=MTLBlendFactorOneMinusSourceAlpha;
     cloudPipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
+#if TARGET_OS_IPHONE
     descriptor.fragmentFunction=[lib newFunctionWithName:@"dawnSkyFragment"]; // the same blending, over the painted sky
     dawnSkyPipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
     if(!dawnSkyPipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
+    [self makeSunRayPipelines:lib]; // not fatal: without them, no rays
+#endif
 #if TARGET_OS_IPHONE
     { // Volumetric clouds: the composite after the sky (light added, the sky kept where the cloud is thin)
         descriptor.vertexFunction=[lib newFunctionWithName:@"cloudScreenVertex"];
@@ -4709,6 +4717,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
 #include "device_graphics.hpp"
 #include "volumetric_clouds_draw.inc"
 #include "weather_draw.inc"
+#include "sun_rays_draw.inc"
 #endif
 #include "night_lighting_draw.inc"
 - (void)dispatchRadio:(const bf::RadioCommand&)command context:(const bf::RadioContext&)context {
@@ -6030,11 +6039,14 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         }
     }
 #if TARGET_OS_IPHONE
+    // The sky's pixels marked for the sun rays (the solid world and the water drawn, the clouds not yet).
+    [self markSunRaySky:enc camera:bf::originalRigidInverse(view) projection:projection active:gameplay&&hud&&!night&&immersion<=0];
     if(mapCloudDrawing==bf::CloudDrawing::Volumetric&&gameplay&&immersion<1){ // after the solid world and the water: depth-tested
         auto camera=bf::originalRigidInverse(view);camera.columns[3].xyz=cameraWorldPosition;
         [self drawVolumetricClouds:enc camera:camera projection:projection width:width height:height];
     }
     [self drawWeather:enc view:view projection:projection eye:eye active:gameplay&&immersion<=0]; // rain, lightning, the weather's sounds
+    [self laySunRays:enc]; // last frame's, moved with the sun
 #endif
     // StandardMeshRenderer's transparent world phase follows water for static
     // scenery as well as vehicles. Material state remains authored per batch.
@@ -6280,6 +6292,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
     auto command=[queue commandBuffer];
 #if TARGET_OS_IPHONE
     [self encodeShadowMap:command];if(frontBackdrop)[frontBackdrop encodeShadowMap:command];
+    [frameWorld prepareSunRays:command width:NSUInteger(view.drawableSize.width) height:NSUInteger(view.drawableSize.height)];
 #endif
     [frameWorld prepareSunQuery:pass command:command];
     auto encoder=[command renderCommandEncoderWithDescriptor:pass];
@@ -6288,6 +6301,9 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         [self finishMenuFrame];
     }catch(...){[encoder endEncoding];throw;}
     [encoder endEncoding];
+#if TARGET_OS_IPHONE
+    [frameWorld finishSunRays:command]; // the sun rays for the next frame
+#endif
     if(auto history=frameMonitor){
         history->submit(CACurrentMediaTime());
         [drawable addPresentedHandler:^(id<MTLDrawable> shown){history->present(shown.presentedTime);}];
