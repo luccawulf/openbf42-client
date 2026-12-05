@@ -717,8 +717,14 @@ bool JeepLiveWorld::modelIsShip(size_t model) const {
     return false;
 }
 bool JeepLiveWorld::modelIsAircraft(size_t model) const {
+    for(const auto& plane:planes)if(plane->modelIndex==model)return true; // every plane and helicopter is one
     for(const auto& mount:mounts)if(mount->modelIndex==model)return mount->physics.aircraft();
     return false;
+}
+bool JeepLiveWorld::closedSeat() const {
+    if(!currentSoldier||deathCamera.active||!driving())return false;
+    const auto& seat=occupiedPosition().definition;
+    return !seat.seatless&&(occupiedDynamics().graph.model.nodes.at(seat.seat).seatFlags&8)==0;
 }
 M4 JeepLiveWorld::playerCamera(SoldierPreview& soldier) {
     if(deathCamera.active)return deathCamera.transformation(terrain.waterLevel,[&](float x,float z){return terrain.facetedCollisionSurfaceAt(x,z).height;});

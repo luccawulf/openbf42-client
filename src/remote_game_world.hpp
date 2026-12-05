@@ -145,6 +145,9 @@ public:
     void filterLocalInfantryInput(AiPlayerInput&);
     void applyLocalInfantryInput(const AiPlayerInput&,float seconds);
     std::optional<bool> environmentSoundEnabled()const;
+    bool closedSeat()const; // as JeepLiveWorld::closedSeat: the rain is muffled there
+    // Every aircraft in the world now (the player's own too), by its registry number: the clouds' holes.
+    std::vector<std::pair<uint32_t,simd::float3>> aircraftPositions()const;
     void finishLocalInfantryFrame(float seconds);
     bool bindLocalHud(HudView&,const KitMenuProfile* kits=nullptr)const;
     PlayerConstruction* localPlayer()const;

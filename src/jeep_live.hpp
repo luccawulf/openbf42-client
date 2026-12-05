@@ -234,6 +234,9 @@ public:
     // A ship: soldiers walk about on its deck.
     bool modelIsShip(size_t model) const;
     bool modelIsAircraft(size_t model) const; // planes and helicopters (the clouds' holes)
+    // In a seat the game marks as inside (not its "seat is outside" flag, nor a gun with no seat): a
+    // cockpit, a tank's inside. The rain is muffled there.
+    bool closedSeat() const;
     bool driving() const{return driver.has_value()||pilot.has_value()||mounted.has_value();}
     bool inLandOrWaterVehicle() const{return driver.has_value();} // not a plane, not a mounted gun
     // Called once on the local authority's copy of pilot input before equipment consumes it.

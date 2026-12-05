@@ -1200,7 +1200,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     // takes turns writing (one is the history), and last frame's view for reprojection.
     bf::CloudField cloudField;id<MTLTexture> cloudHillsTexture,cloudNoiseTexture,cloudTargets[2],cloudDistances[2],cloudCurrent,cloudCurrentDistance;simd::float3 cloudPrevEye;
     id<MTLRenderPipelineState> cloudMarchPipeline,cloudResolvePipeline,cloudCompositePipeline;
-    int cloudTarget;bool cloudHistoryValid;uint32_t cloudFrame;simd::float4 cloudPrevBasis[3];float cloudInside;double cloudFogClock;
+    int cloudTarget;bool cloudHistoryValid;uint32_t cloudFrame;simd::float4 cloudPrevBasis[3];float cloudInside;double cloudFogClock;size_t cloudWakeTrailsLogged;
     bf::CloudWakes cloudWakes; // the planes' paths through the clouds
     // Volumetric sky: Clean: the clean sky's colour per degree above the horizon, read from the sky
     // box when the map loads, drawn instead of it; and its colour overhead, which lights the clouds.
@@ -5028,7 +5028,8 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
     }
 #if TARGET_OS_IPHONE
     if(mapCloudDrawing==bf::CloudDrawing::Volumetric&&gameplay&&immersion<=0){ // flying into a cloud fills the view with it
-        const float target=std::clamp(cloudField.densityAt(cameraWorldPosition.x,cameraWorldPosition.y,cameraWorldPosition.z,surfaceState.x)*2,0.f,1.f);
+        const float target=std::clamp(cloudField.densityAt(cameraWorldPosition.x,cameraWorldPosition.y,cameraWorldPosition.z,surfaceState.x)*2,0.f,1.f)
+            *cloudWakes.cutAt(cameraWorldPosition,CACurrentMediaTime()); // a plane's hole is clear inside too
         const double now=CACurrentMediaTime();const float seconds=cloudFogClock>0?float(std::min(now-cloudFogClock,.25)):0;cloudFogClock=now; // online too
         cloudInside+=(target-cloudInside)*(1-std::exp(-seconds/.2f));
         if(cloudInside>.002f){

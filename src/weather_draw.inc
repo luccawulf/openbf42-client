@@ -28,7 +28,10 @@
         const float far=std::clamp((strike.distance-1000)/6000,0.f,1.f),volume=strike.bolt?1-.55f*far:.6f-.25f*far;
         openbf42Thunder(int(bf::thunderKind(strike)),std::max(0.,bf::thunderDelay(strike.distance)-(clock-strike.start)),volume,simd_dot(toStrike,right));
     }
-    const bool covered=jeepWorld&&jeepWorld->driving()&&jeepWorld->firstPersonVehicleCamera(); // in a cockpit or a tank: the rain muffled
+    // In a seat the game marks as inside (a cockpit, a tank's inside), seen from it: the rain muffled.
+    const auto* remote=remoteLevel?remoteLevel->remoteWorld():nullptr;
+    const bool covered=jeepWorld?jeepWorld->closedSeat()&&jeepWorld->firstPersonVehicleCamera()
+                               :remote&&remote->closedSeat()&&remote->localCrosshairCameraMode()==3;
     openbf42WeatherAudio(active?weatherLook.rain:0,active?weatherLook.lightning:0,active?weatherLook.wind:0,covered?1.f:0.f);
     const float base=mapCloudDrawing==bf::CloudDrawing::Volumetric?cloudField.bottom():400.f; // no rain above the clouds
     if(!active)return;
