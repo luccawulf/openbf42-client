@@ -5,7 +5,8 @@
 // When the map loads: which weather, and its fog.
 - (void)chooseWeatherFor:(const std::string&)level {
     weather=bf::chooseWeather(openbf42WeatherChoice(),arc4random());weatherLook=bf::weatherLook(weather);
-    weatherStart=CACurrentMediaTime();weatherFlash=0;thunderAnnounced=-1;boltSeed=0;boltPoints={};
+    weatherStart=CACurrentMediaTime();weatherFlash=0;thunderAnnounced=-1;boltSeed=0;boltPoints={};lensWet=false;
+    cloudWakes={}; // a new map's planes
     [self applyWeatherFog];
     std::cout<<"[weather] "<<level<<": "<<bf::weatherName(weather)<<std::endl;
 }
@@ -16,13 +17,18 @@
     const auto light=bf::weatherLight(weatherLook);
     fog.start*=light.fogStart;fog.end*=light.fogEnd;fog.color=bf::greyed(fog.color,light.fogGrey);
 }
-// The drops on the lens while out in the rain (weather_lens.inc), gathering over the first 12 seconds.
+// The drops on the lens while out in the rain (weather_lens.hpp), gathering over 12 seconds from
+// stepping out into it (out of the water, down through the clouds, a new life).
 - (void)drawLens:(id<MTLRenderCommandEncoder>)enc width:(float)width height:(float)height {
     if(!lensPipeline||!lensWet)return;
-    const double clock=CACurrentMediaTime()-weatherStart;
-    const struct {simd::float4 size;} frame={{width/std::max(height,1.f),float(clock),weatherLook.rain,std::clamp(float(clock/12),0.f,1.f)}};
+    const double now=CACurrentMediaTime();const float aspect=width/std::max(height,1.f);
+    const auto drops=bf::lensDropsNow(aspect,float(now-weatherStart),weatherLook.rain);if(drops.empty())return;
+    const struct {simd::float4 size;} frame={{aspect,std::clamp(float((now-lensWetSince)/12),0.f,1.f),0,0}};
+    id<MTLBuffer> buffer=[device newBufferWithBytes:drops.data() length:drops.size()*sizeof(simd::float4) options:MTLResourceStorageModeShared];
     [enc setRenderPipelineState:lensPipeline];[enc setDepthStencilState:flashDepthState];[enc setCullMode:MTLCullModeNone];
-    [enc setFragmentBytes:&frame length:sizeof(frame) atIndex:0];[enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    [enc setVertexBytes:&frame length:sizeof(frame) atIndex:0];[enc setFragmentBytes:&frame length:sizeof(frame) atIndex:0];
+    [enc setVertexBuffer:buffer offset:0 atIndex:1];
+    [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:drops.size()];
 }
 - (void)drawWeather:(id<MTLRenderCommandEncoder>)enc view:(const float4x4&)view projection:(const float4x4&)projection eye:(simd::float3)eye active:(bool)active {
     const double clock=CACurrentMediaTime()-weatherStart;
@@ -38,7 +44,9 @@
     const bool covered=jeepWorld&&jeepWorld->driving()&&jeepWorld->firstPersonVehicleCamera(); // in a cockpit or a tank: the rain muffled
     openbf42WeatherAudio(active?weatherLook.rain:0,active?weatherLook.lightning:0,active?weatherLook.wind:0,covered?1.f:0.f);
     const float base=mapCloudDrawing==bf::CloudDrawing::Volumetric?cloudField.bottom():400.f; // no rain above the clouds
-    lensWet=active&&weatherLook.rain>0&&eye.y<base;
+    const bool wet=active&&weatherLook.rain>0&&eye.y<base;
+    if(wet&&!lensWet)lensWetSince=CACurrentMediaTime(); // the lens starts dry each time
+    lensWet=wet;
     if(!active)return;
     const float4x4 viewProjection=projection*view;
     if(weatherLook.rain>0&&rainPipeline&&eye.y<base){

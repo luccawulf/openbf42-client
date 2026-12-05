@@ -2,13 +2,8 @@
 // The weather: which one a map gets, how it changes the light and fog, and the lightning's timing.
 // Needs <simd/simd.h>: clang++ -std=c++17 -Isrc tests/weather.cpp on a Mac.
 #include "weather.hpp"
-namespace lens {
-using simd::float2;using std::floor;
-inline float2 lensVec2(float x,float y){float2 v;v.x=x;v.y=y;return v;}
-#define OPENBF42_WEATHER_LENS(...) __VA_ARGS__
-#include "weather_lens.inc"
-#undef OPENBF42_WEATHER_LENS
-}
+#include "weather_lens.hpp"
+namespace lens=bf::lens;
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
@@ -105,11 +100,23 @@ static void aRunnerRunsDownTheView(){
     for(float t=0;t<40;t+=.1f){const float y=lens::lensRunnerAt(column,t,1);if(y>=0&&lastY>=0&&y>lastY)++down;CHECK(y<=1);lastY=y;}
     CHECK(down>10);
 }
-// Storms bend the trees further and faster; a clear day leaves them as the map has them.
+// Storms bend the trees further (at the map's own pace: faster would reach the game's sway clamp
+// sooner and leave them frozen bent); a clear day leaves them as the map has them.
 static void stormsBendTheTrees(){
     const auto clear=weatherLook(Weather::Clear),storm=weatherLook(Weather::Storm);
-    CHECK(weatherSwayRange(2,clear)==2&&weatherSwayTime(10,clear)==10);
-    CHECK(weatherSwayRange(2,storm)>3&&weatherSwayTime(10,storm)>12);CHECK(weatherGust(storm)>weatherGust(weatherLook(Weather::Rain)));
+    CHECK(weatherSwayRange(2,clear)==2);CHECK(weatherSwayRange(2,storm)>3);CHECK(weatherGust(storm)>weatherGust(weatherLook(Weather::Rain)));
+}
+// The drops worked out once a frame: inside the view, their own size, more in heavier rain, and the
+// running drops by their column.
+static void theLensDropsAreWorkedOutOnceAFrame(){
+    const auto light=bf::lensDropsNow(1.333f,30,.3f),heavy=bf::lensDropsNow(1.333f,30,1);
+    CHECK(heavy.size()>light.size()&&!light.empty());
+    int runners=0;
+    for(const auto& d:heavy){
+        if(d.z<0){++runners;CHECK(d.y>=0&&d.y<=1&&d.x>0&&d.x<1.34f);continue;}
+        CHECK(d.x>=0&&d.x<=1.36f&&d.y>=0&&d.y<=1.05f);CHECK(d.z>0&&d.z<=.32f*bf::lensBigSquare+1e-4f);CHECK(d.w>0&&d.w<=1);
+    }
+    CHECK(runners>0);
 }
 int main(){
 #define RUN(test) current=#test;test()
@@ -128,5 +135,6 @@ int main(){
     RUN(aDropSwellsSitsAndDries);
     RUN(aRunnerRunsDownTheView);
     RUN(stormsBendTheTrees);
+    RUN(theLensDropsAreWorkedOutOnceAFrame);
     std::cout<<"weather tests passed"<<std::endl;
 }

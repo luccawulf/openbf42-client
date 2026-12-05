@@ -121,6 +121,12 @@ static void aHoleWidensThenCloses(){
     CHECK(wakes.segments(60,400,700,simd::float3{0,500,0},16).empty()); // closed after 45 s
     wakes.forget(60);CHECK(wakes.trails()==0);
 }
+// The piece a plane is flying along now isn't cut yet: the plane's own camera would see every ray
+// pass it, and the hole opens a moment behind it anyway.
+static void theNewestPieceWaits(){
+    bf::CloudWakes wakes;wakes.add(3,simd::float3{0,550,0},0);wakes.add(3,simd::float3{40,550,0},.5);
+    CHECK(wakes.segments(.6,400,700,simd::float3{0,550,0},16).empty());CHECK(wakes.segments(2.5,400,700,simd::float3{0,550,0},16).size()==1);
+}
 static void manyPlanesKeepTheNearest(){
     bf::CloudWakes wakes;
     for(uint64_t plane=0;plane<6;++plane)for(int i=0;i<=20;++i)wakes.add(plane,simd::float3{float(i)*20,550,float(plane)*500},i*.5);
@@ -182,6 +188,7 @@ int main(){
     RUN(aPlanesPathThroughTheLayerCarvesAHole);
     RUN(aHoleWidensThenCloses);
     RUN(manyPlanesKeepTheNearest);
+    RUN(theNewestPieceWaits);
     RUN(theRaysMoveAcrossTheirPixelEvenly);
     RUN(theCloudsDontLineUpPictureAfterPicture);
     RUN(theLayoutTilesWithoutASeam);

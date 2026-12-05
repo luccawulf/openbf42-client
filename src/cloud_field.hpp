@@ -202,7 +202,8 @@ public:
         std::vector<std::pair<float,CloudWakeSegment>> found;
         for(const auto& t:list)for(size_t i=0;i+1<t.points.size();++i){
             const auto& [ta,a]=t.points[i];const auto& [tb,b]=t.points[i+1];(void)ta;
-            const double age=time-tb;const float strength=cloudWakeStrength(age);if(strength<=0)continue;
+            const double age=time-tb;if(age<1.5)continue; // the piece a plane flies along now: its hole opens a moment behind it
+            const float strength=cloudWakeStrength(age);if(strength<=0)continue;
             if((a.y<bottom-30&&b.y<bottom-30)||(a.y>top+30&&b.y>top+30))continue;
             found.push_back({clouds::cloudSegmentDistance(eye,a,b),{a,b,cloudWakeRadius(age),strength}});
         }
