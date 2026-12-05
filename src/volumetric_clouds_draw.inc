@@ -16,8 +16,10 @@
     const bool volumetric=openbf42VolumetricClouds(),everyMap=openbf42CloudsOnEveryMap()||weatherLook.cloudCover>=0;
     mapCloudLayer=layer?layers.front():bf::defaultCloudLayer();
     const auto picture=layer||everyMap?bf::cloudPicturePath(mapCloudLayer,[&](const std::string& path){return assets.contains(path);}):std::string();
-    mapCloudDrawing=bf::cloudDrawing(volumetric,everyMap,layer,!picture.empty(),night.has_value(),cloudTexture!=nil);
-    const char* why=cloudTexture?"the mod's own":night?"none (night map)":!layer&&!(volumetric&&everyMap)?"none (no cloud layer)":picture.empty()?"none (no cloud picture)":nullptr;
+    const bool off=openbf42CloudsOff();
+    mapCloudDrawing=bf::cloudDrawing(volumetric,everyMap,layer,!picture.empty(),night.has_value(),cloudTexture!=nil,off);
+    if(off)cloudTexture=nil; // a mod's own layer too
+    const char* why=off?"none (Clouds: Off)":cloudTexture?"the mod's own":night?"none (night map)":!layer&&!(volumetric&&everyMap)?"none (no cloud layer)":picture.empty()?"none (no cloud picture)":nullptr;
     if(mapCloudDrawing==bf::CloudDrawing::Original){
         try{mapCloudTexture=upload(picture);}
         catch(const std::exception& e){mapCloudDrawing=bf::CloudDrawing::None;std::cerr<<"[clouds] "<<level<<": "<<picture<<": "<<e.what()<<std::endl;return;}

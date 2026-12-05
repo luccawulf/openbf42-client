@@ -49,8 +49,9 @@ inline std::string cloudPicturePath(const MapCloudLayer& layer,const std::functi
 enum class CloudDrawing {None, Original, Volumetric, ModOwn};
 // Desert Combat Neo draws its own clouds in both modes; otherwise a map with a cloud layer and a
 // picture for it gets clouds, never at night. With "Every map", Volumetric also comes to maps
-// without a cloud layer (Original stays the game's own layer, so it doesn't).
-inline CloudDrawing cloudDrawing(bool volumetricChosen,bool everyMap,bool mapHasLayer,bool pictureFound,bool night,bool modOwnsClouds){
+// without a cloud layer (Original stays the game's own layer, so it doesn't). Off (0.15.0): none at all.
+inline CloudDrawing cloudDrawing(bool volumetricChosen,bool everyMap,bool mapHasLayer,bool pictureFound,bool night,bool modOwnsClouds,bool off=false){
+    if(off)return CloudDrawing::None;
     if(modOwnsClouds)return CloudDrawing::ModOwn;
     if(!pictureFound||night)return CloudDrawing::None;
     if(!mapHasLayer)return volumetricChosen&&everyMap?CloudDrawing::Volumetric:CloudDrawing::None;

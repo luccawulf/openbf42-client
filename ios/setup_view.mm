@@ -150,7 +150,7 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
     shadows=[self choice:@[@"Off",@"On"] key:@"iosShadows" fallback:1];
     longShadows=[self choice:@[@"Off",@"On"] key:@"iosLongShadows" fallback:0];
     water=[self choice:@[@"Original",@"Enhanced"] key:@"iosWater" fallback:0];
-    clouds=[self choice:@[@"Original",@"Volumetric"] key:@"iosClouds" fallback:0];
+    clouds=[self choice:@[@"Original",@"Volumetric",@"Off"] key:@"iosClouds" fallback:0]; // saved 0, 1, 2: Off came later (0.15.0)
     cloudSky=[self choice:@[@"Painted",@"Clean"] key:@"iosCloudSky" fallback:0];
     cloudMaps=[self choice:@[@"Cloud maps",@"Every map"] key:@"iosCloudMaps" fallback:0];
     weather=[self choice:@[@"Clear",@"Rain",@"Storm",@"Random"] key:@"iosWeather" fallback:0];

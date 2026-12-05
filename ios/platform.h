@@ -44,6 +44,7 @@ bool openbf42AutomaticGraphics();               // the device chooses the graphi
 void openbf42UseAutomaticGraphics(bool automatic); // true writes the device's settings now; false marks Custom
 bool openbf42EnhancedWater();               // read when a map loads
 bool openbf42VolumetricClouds();            // read when a map loads
+bool openbf42CloudsOff();                   // Clouds: Off (0.15.0), none at all; read when a map loads
 bool openbf42CleanCloudSky();               // Volumetric sky: Clean (else Painted), read when a map loads
 bool openbf42CloudsOnEveryMap();            // Volumetric clouds on: Every map (else Cloud maps)
 // World textures (docs/superpowers/specs/2026-12-03-ios-hd-textures-design.md), read when a map loads:

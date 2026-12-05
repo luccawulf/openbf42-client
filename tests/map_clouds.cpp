@@ -61,6 +61,15 @@ static void theDefaultLayerIsWakes(){
     const auto l=bf::defaultCloudLayer();
     CHECK(l.height==3500&&l.tiling==8&&near(l.speed[0],-.03f)&&near(l.speed[1],.015f)&&l.texture=="texture/cloud1.dds");
 }
+// Clouds: Off (0.15.0, the user's lowest settings): none at all, not the map's flat layer, nor the
+// volumetric ones, nor a mod's own.
+static void offDrawsNoClouds(){
+    using D=bf::CloudDrawing;
+    CHECK(bf::cloudDrawing(false,false,true,true,false,false,true)==D::None);  // El Alamein's flat layer
+    CHECK(bf::cloudDrawing(true,true,true,true,false,false,true)==D::None);
+    CHECK(bf::cloudDrawing(false,false,true,true,false,true,true)==D::None);   // a mod's own too
+    CHECK(bf::cloudDrawing(false,false,true,true,false,false,false)==D::Original); // as before when not off
+}
 int main(){
 #define RUN(test) current=#test;test()
     RUN(readsWakesLayer);
@@ -75,5 +84,6 @@ int main(){
     RUN(everyMapNeedsAPicture);
     RUN(originalStaysWithCloudMaps);
     RUN(theDefaultLayerIsWakes);
+    RUN(offDrawsNoClouds);
     std::cout<<"map cloud tests passed"<<std::endl;
 }
