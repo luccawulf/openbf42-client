@@ -168,7 +168,8 @@ struct Vertex { float4 position, color, uv, sprite; };
 #include "bfv_undergrowth_render.inc"
 // What the Enhanced water reads (iOS): the map's sun, light, sky and water colours.
 // depths: colour depth, alpha depth, alpha above dry ground. wind: direction, wave strength.
-// reflect: x 1 with the sky's picture, y 1 with the 3D clouds' last picture, z the sky picture's width;
+// reflect: x 1 with the sky's picture, y 1 with the 3D clouds' last picture, z the sky picture's width,
+// w the rain (rings on the water);
 // prevRight/prevUp/prevForward: the camera the clouds' last picture was drawn from (axes times the
 // projection's scale).
 struct WaterLook { float4 sunDirection,glint,light,ambient,horizon,zenith,hue,shallowTint,deepTint,depths,wind,reflect,prevRight,prevUp,prevForward; };
@@ -685,6 +686,12 @@ inline float3 cloudVec3(float x,float y,float z){return float3(x,y,z);}
 #include "volumetric_clouds.inc"
 #undef OPENBF42_VOLUMETRIC_CLOUDS
 R"METAL(
+inline float2 lensVec2(float x,float y){return float2(x,y);}
+)METAL"
+#define OPENBF42_WEATHER_LENS(...) #__VA_ARGS__
+#include "weather_lens.inc"
+#undef OPENBF42_WEATHER_LENS
+R"METAL(
 float3 surfacePoint(Vertex v,float4x4 world,float4 seaState){
     float3 p=v.position.xyz;
     if(seaState.y>0||seaState.z>0)
@@ -768,7 +775,10 @@ fragment float4 enhancedWaterFragment(WaterOut in [[stage_in]],constant float4& 
     const float4 t2=waveTile.sample(tileSampler,waterLayerUV(xz,eyeTime.w,wind,2),bias(waterTileBias()));
     const float4 t3=waveTile.sample(tileSampler,waterLayerUV(xz,eyeTime.w,wind,3),bias(waterTileBias()));
     const float2 weather=weatherTile.sample(tileSampler,waterWeatherUV(xz)).xy;
-    const float4 surface=waterSurfaceFrom(t0,t1,t2,t3,wind);const float3 view=normalize(eyeTime.xyz-in.world);
+    float4 surface=waterSurfaceFrom(t0,t1,t2,t3,wind);const float3 view=normalize(eyeTime.xyz-in.world);
+    if(look.reflect.w>0){ // rain: rings where the drops land, near enough to see
+        const float2 rings=waterRainRings(xz,eyeTime.w,look.reflect.w)*(1-saturate(footprint/.15f));surface.y+=rings.x;surface.z+=rings.y;
+    }
     const float4 mirror=waterReflection(waterNormalAndSea(in.uv.w,surface,weather,look.wind.z),surface,view);
     const float4 colour=waterShade(look.hue.rgb,look.shallowTint.rgb,look.deepTint.rgb,look.depths.x,look.depths.y,look.depths.z,
         in.uv.w,in.uv.z,surface,weather,waterFoamPattern(t2,t3),view,footprint,eyeTime.w,look.wind.z,
@@ -1203,7 +1213,8 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     // The weather (weather.hpp, weather_draw.inc), chosen when the map loads; the lightning's flash this
     // frame, the strike whose thunder was sent, and the bolt drawn.
     bf::Weather weather;bf::WeatherLook weatherLook;double weatherStart,thunderAnnounced;float weatherFlash;
-    uint32_t boltSeed;bf::BoltPath boltPoints;id<MTLRenderPipelineState> rainPipeline;id<MTLDepthStencilState> flashDepthState;
+    uint32_t boltSeed;bf::BoltPath boltPoints;id<MTLRenderPipelineState> rainPipeline,lensPipeline;id<MTLDepthStencilState> flashDepthState;
+    bool lensWet; // out in the rain this frame: drops on the lens
     id<MTLTexture> emptyVolume; // stands in for the clouds' noise where there are no cloud shadows
     // The queue of the command buffer this renderer is drawn into, when that isn't its own (as the
     // briefing screen's backdrop): the cloud pass must run on it, before that buffer.
@@ -1619,6 +1630,11 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         descriptor.vertexFunction=[lib newFunctionWithName:@"rainVertex"];descriptor.fragmentFunction=[lib newFunctionWithName:@"rainFragment"]; // the weather's rain
         rainPipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
         if(!rainPipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
+        descriptor.vertexFunction=[lib newFunctionWithName:@"lensVertex"];descriptor.fragmentFunction=[lib newFunctionWithName:@"lensFragment"]; // drops on the lens, premultiplied
+        colorAttachment.sourceRGBBlendFactor=MTLBlendFactorOne;colorAttachment.sourceAlphaBlendFactor=MTLBlendFactorOne;
+        lensPipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
+        colorAttachment.sourceRGBBlendFactor=MTLBlendFactorSourceAlpha;colorAttachment.sourceAlphaBlendFactor=MTLBlendFactorOne;
+        if(!lensPipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
         auto always=[MTLDepthStencilDescriptor new];always.depthCompareFunction=MTLCompareFunctionAlways;always.depthWriteEnabled=NO;
         flashDepthState=[device newDepthStencilStateWithDescriptor:always]; // the lightning's flash over everything
         auto volume=[MTLTextureDescriptor new];volume.textureType=MTLTextureType3D;volume.pixelFormat=MTLPixelFormatR8Unorm;volume.width=volume.height=volume.depth=1;
@@ -5188,8 +5204,13 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
             options:MTLResourceStorageModeShared|MTLResourceCPUCacheModeWriteCombined];
         bf::demand(treeTransforms!=nil,"Cannot allocate tree transforms");
         auto* matrices=static_cast<float4x4*>(treeTransforms.contents);
-        const bool enabled=remoteLevel?remoteLevel->renderSettings().treeSwayEnabled:scene.treeSwayEnabled;
-        const float seconds=auditTreeSwayTime.value_or(float(surfaceState.x));
+#if TARGET_OS_IPHONE
+        const bf::WeatherLook gusts=weatherLook; // storms bend the trees further and faster
+#else
+        const bf::WeatherLook gusts{};
+#endif
+        const bool enabled=(remoteLevel?remoteLevel->renderSettings().treeSwayEnabled:scene.treeSwayEnabled)||bf::weatherGust(gusts)>.5f;
+        const float seconds=bf::weatherSwayTime(auditTreeSwayTime.value_or(float(surfaceState.x)),gusts);
         const float viewLodScale=fieldOfView==startupWorldFieldOfView?1.f:bf::originalRenderViewFovModifier(fieldOfView,startupWorldFieldOfView);
         for(size_t slot=0;slot<treeSwayInstances.size();++slot){
             const auto& tree=scene.instances[treeSwayInstances[slot]];
@@ -5197,7 +5218,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
             auto world=tree.matrix;
             const float distance2=simd_distance_squared(cameraWorldPosition,world.columns[3].xyz);
             world.columns[3].xyz-=float3{extent/2,0,extent/2};
-            matrices[slot]=enabled?world*bf::treeAmbientSway(sway.direction,sway.phasesAndSpeed,sway.rangeDegrees,
+            matrices[slot]=enabled?world*bf::treeAmbientSway(sway.direction,sway.phasesAndSpeed,bf::weatherSwayRange(sway.rangeDegrees,gusts),
                 seconds,distance2,viewLodScale,sway.primaryRate,sway.hasSecondaryRate?sway.windFactor:0.f,sway.secondaryRate):world;
         }
     }
@@ -5881,6 +5902,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         id<MTLTexture> skyPicture=waterWaveTexture,cloudPicture=waterWaveTexture; // stand-ins where there is none
 #if TARGET_OS_IPHONE
         if(waterSkyTexture){look.reflect.x=1;skyPicture=waterSkyTexture;}
+        look.reflect.w=weatherLook.rain; // rings where the rain lands
         if(waterSkyTexture&&mapCloudDrawing==bf::CloudDrawing::Volumetric&&cloudHistoryValid&&cloudTargets[cloudTarget]){
             // The clouds' last picture, from the camera it was drawn from: this frame's comes after the water.
             look.reflect.y=1;cloudPicture=cloudTargets[cloudTarget];
@@ -6021,6 +6043,9 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
             [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:12];
         }
     }
+#if TARGET_OS_IPHONE
+    [self drawLens:enc width:width height:height]; // over the world and the gun, under the crosshair
+#endif
     const bool encounterHuman=infantryEncounter&&infantryEncounter->humanControlled();
     if(infantryEncounter&&(!encounterHuman||infantryEncounter->actor(0).soldier()->dead()))return;
     renderStage="crosshairs";

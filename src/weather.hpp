@@ -52,6 +52,11 @@ inline simd::float3 greyed(simd::float3 c,float amount){
 // How bright the whole world is drawn under it (terrain, lightmapped buildings, soldiers, vehicles,
 // water): a storm at 55%, rain about 73%.
 inline float weatherDim(const WeatherLook& l){return 1-.45f*std::clamp(l.overcast,0.f,1.f);}
+// Storm wind in the trees (0.14.0): their sway's angle and pace, as the map has them on a clear day,
+// further and faster as the wind and the cloud rise (a storm about 2.3 and 1.5 times).
+inline float weatherGust(const WeatherLook& l){return std::clamp(l.wind,0.f,1.f)*std::clamp(l.overcast,0.f,1.f);}
+inline float weatherSwayRange(float degrees,const WeatherLook& l){return degrees*(1+1.6f*weatherGust(l));}
+inline float weatherSwayTime(float seconds,const WeatherLook& l){return seconds*(1+.6f*weatherGust(l));}
 // How much of the painted sky a grey veil covers (its alpha).
 inline float weatherSkyVeil(const WeatherLook& l){return .75f*std::clamp(l.overcast,0.f,1.f);}
 
