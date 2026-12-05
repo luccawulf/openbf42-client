@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <vector>
 
 namespace bf {
 namespace air {
@@ -54,4 +55,36 @@ inline AtmosphereLook atmosphereLook(TimeOfDay t,const WeatherLook& w){
 }
 // The lowest the mist lies: the water, or on a dry map its lowest ground.
 inline float mistBase(float waterLevel,float lowestGround){return std::max(waterLevel,lowestGround);}
+// The ground's slopes for the wet look (0.16.0): a normal for each height sample (heights[z*side+x],
+// cells worldSize/side apart), from its neighbours either side, as RGBA8 (x, y, z from -1..1 to 0..255,
+// alpha 255). Read smoothly by the terrain's shaders, so the shine follows the hills, not the triangles.
+inline std::vector<uint8_t> groundNormals(const std::vector<float>& heights,uint32_t side,float worldSize){
+    std::vector<uint8_t> out(size_t(side)*side*4,255);
+    if(side<2||heights.size()<size_t(side)*side)return out;
+    const float cell=worldSize/float(side);
+    auto h=[&](int x,int z){x=std::clamp(x,0,int(side)-1);z=std::clamp(z,0,int(side)-1);return heights[size_t(z)*side+size_t(x)];};
+    auto byte=[](float v){return uint8_t(std::lround(std::clamp(v*.5f+.5f,0.f,1.f)*255));};
+    for(int z=0;z<int(side);++z)for(int x=0;x<int(side);++x){
+        const int x0=std::max(x-1,0),x1=std::min(x+1,int(side)-1),z0=std::max(z-1,0),z1=std::min(z+1,int(side)-1);
+        const float dx=(h(x1,z)-h(x0,z))/(float(x1-x0)*cell),dz=(h(x,z1)-h(x,z0))/(float(z1-z0)*cell);
+        const float len=std::sqrt(dx*dx+1+dz*dz);
+        uint8_t* p=&out[(size_t(z)*side+size_t(x))*4];p[0]=byte(-dx/len);p[1]=byte(1/len);p[2]=byte(-dz/len);p[3]=255;
+    }
+    return out;
+}
+// The same for each halving down to one sample (mipmaps): heights averaged in squares of four, the
+// cells twice as far apart. A side that doesn't halve evenly stops there.
+inline std::vector<std::vector<uint8_t>> groundNormalLevels(std::vector<float> heights,uint32_t side,float worldSize){
+    std::vector<std::vector<uint8_t>> levels;
+    while(side>=1){
+        levels.push_back(groundNormals(heights,side,worldSize));
+        if(side==1||side%2)break;
+        const uint32_t half=side/2;std::vector<float> next(size_t(half)*half);
+        for(uint32_t z=0;z<half;++z)for(uint32_t x=0;x<half;++x){
+            const size_t i=size_t(2*z)*side+2*x;next[size_t(z)*half+x]=.25f*(heights[i]+heights[i+1]+heights[i+side]+heights[i+side+1]);
+        }
+        heights.swap(next);side=half;
+    }
+    return levels;
+}
 }

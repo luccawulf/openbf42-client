@@ -371,17 +371,36 @@ R"METAL(
 // screen: from the pixel to its place in view space (as the night's lights have it); up: the world's
 // up in view space, w the eye's height; mist: its lowest height, density per metre, falloff, 0;
 // mistColour; wet: how wet, how much sky the upward faces show; sky: the sky they show; tint: the lit
-// world's colour (dawn's warmth). All neutral on a dry day.
-struct AtmosphereFrame {float4 screen,up,mist,mistColour,wet,sky,tint;};
+// world's colour (dawn's warmth); east, north: the world's x and z in view space; ground: the eye's place
+// on the map (x, z), 1 over the map's size, half a slope texel (0.16.0; z 0: no slopes). All neutral on a
+// dry day.
+struct AtmosphereFrame {float4 screen,up,mist,mistColour,wet,sky,tint,east,north,ground;};
 float3 airPlace(float4 pixel,float depth,constant AtmosphereFrame& air){return float3(pixel.xy*air.screen.xy+air.screen.zw,1)*depth;}
 // The surface's own change: dawn's light, and in rain darker, the faces turned up showing the sky.
+float3 airWet(float3 c,float3 p,float3 n,constant AtmosphereFrame& air){
+    const float facing=saturate(dot(n,-p*rsqrt(max(dot(p,p),1e-6f))));
+    return mix(c*airDarken(air.wet.x),air.sky.rgb,airSheen(dot(n,air.up.xyz),facing,air.wet.x,air.wet.y));
+}
 float3 airSurface(float3 c,float4 pixel,float depth,constant AtmosphereFrame& air,bool wet){
     c*=air.tint.rgb;
     if(wet&&air.wet.x>0){
         const float3 p=airPlace(pixel,depth,air);float3 n=cross(dfdx(p),dfdy(p));
         n*=rsqrt(max(dot(n,n),1e-12f));if(dot(n,p)>0)n=-n;
-        const float facing=saturate(dot(n,-p*rsqrt(max(dot(p,p),1e-6f))));
-        c=mix(c*airDarken(air.wet.x),air.sky.rgb,airSheen(dot(n,air.up.xyz),facing,air.wet.x,air.wet.y));
+        c=airWet(c,p,n,air);
+    }
+    return c;
+}
+// The ground's (terrain shaders, 0.16.0): its smooth slope from the map's slope texture (groundNormals),
+// so the shine follows the hills rather than each triangle.
+float3 airSurfaceGround(float3 c,float4 pixel,float depth,constant AtmosphereFrame& air,texture2d<float> slopes){
+    if(air.ground.z<=0)return airSurface(c,pixel,depth,air,true);
+    c*=air.tint.rgb;
+    if(air.wet.x>0){
+        constexpr sampler smooth(coord::normalized,address::clamp_to_edge,filter::linear,mip_filter::linear);
+        const float3 p=airPlace(pixel,depth,air);
+        const float2 at=float2(air.ground.x+dot(p,air.east.xyz),air.ground.y+dot(p,air.north.xyz))*air.ground.z+air.ground.w;
+        const float3 w=slopes.sample(smooth,at).xyz*2-1;
+        c=airWet(c,p,normalize(w.x*air.east.xyz+w.y*air.up.xyz+w.z*air.north.xyz),air);
     }
     return c;
 }
@@ -393,8 +412,7 @@ float3 airMist(float3 c,float4 pixel,float depth,constant AtmosphereFrame& air){
     const float through=airMistDepth(air.up.w,height,length(p),air.mist.x,air.mist.y,air.mist.z);
     return mix(air.mistColour.rgb,c,exp(-through));
 }
-float4 worldFogWith(float4 color,float4 pixel,float depth,float4 range,float4 fogColor,constant AtmosphereFrame& air,bool wet) {
-    color.rgb=airSurface(color.rgb,pixel,depth,air,wet);
+float4 worldFogAfter(float4 color,float4 pixel,float depth,float4 range,float4 fogColor,constant AtmosphereFrame& air) {
     float visibility=range.z>0?saturate((range.y-abs(depth))/(range.y-range.x)):1.0f;
     if(range.w>0){
         float brightest=max(max(fogColor.r,fogColor.g),max(fogColor.b,.001f));
@@ -403,7 +421,13 @@ float4 worldFogWith(float4 color,float4 pixel,float depth,float4 range,float4 fo
     color.rgb=mix(fogColor.rgb,color.rgb,visibility);
     color.rgb=airMist(color.rgb,pixel,depth,air);return color;
 }
+float4 worldFogWith(float4 color,float4 pixel,float depth,float4 range,float4 fogColor,constant AtmosphereFrame& air,bool wet) {
+    color.rgb=airSurface(color.rgb,pixel,depth,air,wet);return worldFogAfter(color,pixel,depth,range,fogColor,air);
+}
 float4 worldFog(float4 color,float4 pixel,float depth,float4 range,float4 fogColor,constant AtmosphereFrame& air){return worldFogWith(color,pixel,depth,range,fogColor,air,true);}
+float4 worldFogGround(float4 color,float4 pixel,float depth,float4 range,float4 fogColor,constant AtmosphereFrame& air,texture2d<float> slopes){
+    color.rgb=airSurfaceGround(color.rgb,pixel,depth,air,slopes);return worldFogAfter(color,pixel,depth,range,fogColor,air);
+}
 // Light added onto the picture (a water highlight, a glowing particle): the mist only dims it.
 float4 worldFogAdditive(float4 color,float4 pixel,float depth,float4 range,float4 fogColor,constant AtmosphereFrame& air){
     color.rgb*=air.tint.rgb;
@@ -464,12 +488,12 @@ vertex Out treeSceneryVertex(uint id [[vertex_id]],const device Vertex* vertices
     if(landscapeDistance>0)o.color.a=landscapeVisibility(eye,landscapeDistance);
     return o;
 }
-fragment float4 terrainFragment(Out in [[stage_in]], texture2d<float> tex [[texture(0)]], texture2d<float> detail [[texture(1)]], constant float& objectOpacity [[buffer(2)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]], sampler sampleFilter [[sampler(0)]],device const NightFrame& night [[buffer(12)]],constant AtmosphereFrame& air [[buffer(17)]]) {
+fragment float4 terrainFragment(Out in [[stage_in]], texture2d<float> tex [[texture(0)]], texture2d<float> detail [[texture(1)]], constant float& objectOpacity [[buffer(2)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]], sampler sampleFilter [[sampler(0)]],device const NightFrame& night [[buffer(12)]],constant AtmosphereFrame& air [[buffer(17)]],texture2d<float> groundSlopes [[texture(10)]]) {
 
     float4 color=tex.sample(sampleFilter,in.uv.xy)*in.color;
     if(in.uv.z>0.5)color.rgb*=detail.sample(sampleFilter,in.uv.xy*in.uv.w).rgb*2;
     if(color.a<0.45) discard_fragment();
-    color.a*=objectOpacity;return worldFog(nightShade(color,in.position,in.fogDepth,night),in.position,in.fogDepth,fogRange,fogColor,air);
+    color.a*=objectOpacity;return worldFogGround(nightShade(color,in.position,in.fogDepth,night),in.position,in.fogDepth,fogRange,fogColor,air,groundSlopes);
 }
 // The active BFV undergrowth pass uses the terrain color map in a Modulate4x
 // stage. Its opacity and alpha-test reference both come from the patch.
@@ -584,11 +608,11 @@ fragment float4 lightmapShadowFragment(Out in [[stage_in]], texture2d<float> tex
 }
 fragment float4 terrainShadowFragment(Out in [[stage_in]], texture2d<float> tex [[texture(0)]], texture2d<float> detail [[texture(1)]],depth2d<float> shadows [[texture(4)]],depth2d<float> farShadows [[texture(5)]],
     texture2d<float> cloudHills [[texture(8)]],texture3d<float> cloudNoise [[texture(9)]],
-    constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],constant ShadowView& shadowView [[buffer(15)]], sampler sampleFilter [[sampler(0)]],constant AtmosphereFrame& air [[buffer(17)]]) {
+    constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],constant ShadowView& shadowView [[buffer(15)]], sampler sampleFilter [[sampler(0)]],constant AtmosphereFrame& air [[buffer(17)]],texture2d<float> groundSlopes [[texture(10)]]) {
     float4 color=tex.sample(sampleFilter,in.uv.xy)*in.color;
     if(in.uv.z>0.5)color.rgb*=detail.sample(sampleFilter,in.uv.xy*in.uv.w).rgb*2;
     color.rgb*=sunlight(in.position,in.fogDepth,shadowView,shadows,farShadows,cloudHills,cloudNoise);
-    return worldFog(float4(color.rgb,1),in.position,in.fogDepth,fogRange,fogColor,air);
+    return worldFogGround(float4(color.rgb,1),in.position,in.fogDepth,fogRange,fogColor,air,groundSlopes);
 }
 fragment float4 solidShadowFragment(Out in [[stage_in]], texture2d<float> tex [[texture(0)]],depth2d<float> shadows [[texture(4)]],depth2d<float> farShadows [[texture(5)]],
     texture2d<float> cloudHills [[texture(8)]],texture3d<float> cloudNoise [[texture(9)]],
@@ -1176,6 +1200,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     std::map<std::string,id<MTLTexture>> modHudImages;
     std::string modHudTextFont,radioWheelFont;
     std::shared_ptr<bf::FrameMonitor> frameMonitor;
+    id<MTLTexture> groundSlopes; // the terrain's slopes for the wet look (0.16.0), made once a map
     int consoleFpsFrames;double consoleFpsSince;float consoleFps; // console.showFPS (client_console_draw.inc)
     std::map<std::string,std::vector<float>> aircraftHudIconRows;
     std::map<std::pair<std::string,std::string>,std::optional<bf::V2>> aircraftHudClearanceBands;
@@ -5144,13 +5169,27 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
 #endif
     [enc setFragmentBytes:&fogRange length:sizeof(fogRange) atIndex:3];[enc setFragmentBytes:&fogColor length:sizeof(fogColor) atIndex:4];
     { // the air (worldFog's buffer 17): dawn's light and mist, the wet look of rain; neutral otherwise
-        struct {float4 screen,up,mist,mistColour,wet,sky,tint;} air={};
+        struct {float4 screen,up,mist,mistColour,wet,sky,tint,east,north,ground;} air={};
+        air.east={view.columns[0].x,view.columns[0].y,view.columns[0].z,0};air.north={view.columns[2].x,view.columns[2].y,view.columns[2].z,0};
         air.screen={2/(width*projection.columns[0].x),-2/(height*projection.columns[1].y),-1/projection.columns[0].x,1/projection.columns[1].y};
         air.up={view.columns[1].x,view.columns[1].y,view.columns[1].z,cameraWorldPosition.y};air.tint={1,1,1,1};
 #if TARGET_OS_IPHONE
         if(gameplay){
             air.tint={airLook.tint.x,airLook.tint.y,airLook.tint.z,1};
-            if(airLook.wet>0&&immersion<=0){air.wet={airLook.wet,airLook.sheen,0,0};air.sky={fogColor.x,fogColor.y,fogColor.z,1};}
+            if(airLook.wet>0&&immersion<=0&&openbf42WetLook()){
+                air.wet={airLook.wet,airLook.sheen,0,0};air.sky={fogColor.x,fogColor.y,fogColor.z,1};
+                if(!groundSlopes&&!terrain.landscape&&!terrain.heights.empty()&&terrain.side>1&&terrain.worldSize>0){ // once a map
+                    const auto levels=bf::groundNormalLevels(terrain.heights,terrain.side,terrain.worldSize); // with a halving for each distance
+                    auto td=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:terrain.side height:terrain.side mipmapped:YES];
+                    td.mipmapLevelCount=levels.size();td.storageMode=MTLStorageModeShared;td.usage=MTLTextureUsageShaderRead;
+                    groundSlopes=[device newTextureWithDescriptor:td];
+                    for(NSUInteger k=0;groundSlopes&&k<levels.size();++k){
+                        const NSUInteger s=NSUInteger(terrain.side>>k);
+                        [groundSlopes replaceRegion:MTLRegionMake2D(0,0,s,s) mipmapLevel:k withBytes:levels[k].data() bytesPerRow:s*4];
+                    }
+                }
+                if(groundSlopes)air.ground={cameraWorldPosition.x,cameraWorldPosition.z,1/terrain.worldSize,.5f/float(terrain.side)};
+            }
             if(airLook.mistDensity>0&&immersion<=0){
                 if(!(mistFloor==mistFloor)){ // the lowest ground, once a map
                     float lowest=terrain.waterLevel;if(!terrain.heights.empty())lowest=*std::min_element(terrain.heights.begin(),terrain.heights.end());
@@ -5161,7 +5200,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
             }
         }
 #endif
-        [enc setFragmentBytes:&air length:sizeof(air) atIndex:17];
+        [enc setFragmentBytes:&air length:sizeof(air) atIndex:17];[enc setFragmentTexture:(groundSlopes?:whiteTexture) atIndex:10]; // the ground's slopes
     }
     [enc setVertexBytes:&view length:sizeof(view) atIndex:6];
     float objectOpacity=1;[enc setFragmentBytes:&objectOpacity length:sizeof(objectOpacity) atIndex:2];
