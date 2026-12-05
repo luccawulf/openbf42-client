@@ -22,6 +22,7 @@ static bf::SystemExactTime clientSystemClock(bf::nativeAiPerformanceCounter());
 #include "cloud_field.hpp"
 #include "sky_reading.hpp"
 #include "water_sky.hpp"
+#include "weather.hpp"
 #include "texture_budget.hpp"
 #include "player_feedback.hpp"
 #include "dds.hpp"
@@ -249,7 +250,7 @@ struct AnimatedBundleDraw {
 #if TARGET_OS_IPHONE
 // Something drawn in the last frame that casts a shadow in this one.
 struct ShadowCaster {id<MTLBuffer> vertices,indices;NSUInteger count;float4x4 world;bool near,far;}; // into the near map, the long one
-struct ShadowView {float4x4 fromScreen,farFromScreen;float4 screen,viewRay,sunView,offsets;};
+struct ShadowView {float4x4 fromScreen,farFromScreen,cloudFromScreen;float4 screen,viewRay,sunView,offsets,cloud;};
 static bf::ViewPose viewPose(const bf::M4& m){
     bf::ViewPose pose;for(int c=0;c<3;++c)for(int r=0;r<3;++r)pose.rotation[c*3+r]=m.columns[c][r];
     pose.position={m.columns[3].x,m.columns[3].y,m.columns[3].z};return pose;
@@ -465,7 +466,10 @@ float3 bakedLight(Out in,texture2d_array<float> lightmaps,texture2d<float> palet
 // viewRay turns a pixel and its view depth into a view-space point, as nightShade does; sunView points at the sun.
 // farFromScreen: the same for the long shadows' map; offsets: the near and long maps' depth offsets
 // (against speckles on surfaces that also cast), and 1 when there are long shadows.
-struct ShadowView { float4x4 fromScreen,farFromScreen; float4 screen,viewRay,sunView,offsets; };
+// cloudFromScreen: the screen to where the volumetric clouds' picture is over each point, looking up
+// towards the sun through the middle of their layer; cloud: how much sun a full cloud takes (0: no
+// cloud shadows), the picture's period over the clear stretches' noise period, the clear share.
+struct ShadowView { float4x4 fromScreen,farFromScreen,cloudFromScreen; float4 screen,viewRay,sunView,offsets,cloud; };
 // How lit a point is on one map: four taps a texel apart, each compared over 2 x 2 texels.
 float shadowTaps(float4 p,depth2d<float> map,float offset) {
     constexpr sampler nearer(coord::normalized,filter::linear,address::clamp_to_edge,compare_func::less_equal);
@@ -473,7 +477,8 @@ float shadowTaps(float4 p,depth2d<float> map,float offset) {
     return .25f*(map.sample_compare(nearer,uv+float2(-texel,-texel),z)+map.sample_compare(nearer,uv+float2(texel,-texel),z)
         +map.sample_compare(nearer,uv+float2(-texel,texel),z)+map.sample_compare(nearer,uv+float2(texel,texel),z));
 }
-float sunlight(float4 at,float depth,constant ShadowView& view,depth2d<float> map,depth2d<float> farMap) {
+float sunlight(float4 at,float depth,constant ShadowView& view,depth2d<float> map,depth2d<float> farMap,
+               texture2d<float> cloudHills,texture3d<float> cloudNoise) {
     // A face turned away from the sun already has its shade: a shadow on it would darken it twice.
     const float3 q=float3(at.xy*view.viewRay.xy+view.viewRay.zw,1)*depth;float3 normal=cross(dfdx(q),dfdy(q));
     if(dot(normal,q)>0)normal=-normal;
@@ -488,7 +493,18 @@ float sunlight(float4 at,float depth,constant ShadowView& view,depth2d<float> ma
         float4 f=view.farFromScreen*screen;f/=f.w;const float farRim=max(abs(f.x),abs(f.y));
         if(farRim<1&&f.z>0&&f.z<1)beyond=mix(1.f,shadowTaps(f,farMap,view.offsets.y),saturate((1-farRim)*8));
     }
-    return mix(view.screen.z,1.f,min(lit,beyond));
+    float overhead=1; // the volumetric clouds' shadows: their picture where the sun's ray to here crosses their layer
+    if(view.cloud.x>0){
+        constexpr sampler around(coord::normalized,address::repeat,filter::linear);
+        float4 c=view.cloudFromScreen*screen;c/=c.w;
+        const float hill=cloudHills.sample(around,c.xy).r;
+        if(hill>0){
+            const float2 q=c.xy*view.cloud.y;const float noise=cloudNoise.sample(around,float3(q.x,.37f,q.y)).r;
+            const float clearing=smoothstep(0.f,1.f,saturate((noise-(view.cloud.z-.12f))/.24f)); // as cloudClearMask
+            overhead=1-view.cloud.x*smoothstep(.08f,.35f,hill*clearing);
+        }
+    }
+    return mix(view.screen.z,1.f,min(lit,beyond)*overhead);
 }
 fragment float4 lightmapFragment(Out in [[stage_in]], texture2d<float> tex [[texture(0)]],texture2d_array<float> lightmaps [[texture(2)]],
     texture2d<float> palette [[texture(3)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],
@@ -498,25 +514,28 @@ fragment float4 lightmapFragment(Out in [[stage_in]], texture2d<float> tex [[tex
     return worldFog(float4(color.rgb*bakedLight(in,lightmaps,palette),1),in.fogDepth,fogRange,fogColor);
 }
 fragment float4 lightmapShadowFragment(Out in [[stage_in]], texture2d<float> tex [[texture(0)]],texture2d_array<float> lightmaps [[texture(2)]],
-    texture2d<float> palette [[texture(3)]],depth2d<float> shadows [[texture(4)]],depth2d<float> farShadows [[texture(5)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],
+    texture2d<float> palette [[texture(3)]],depth2d<float> shadows [[texture(4)]],depth2d<float> farShadows [[texture(5)]],
+    texture2d<float> cloudHills [[texture(8)]],texture3d<float> cloudNoise [[texture(9)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],
     constant float& alphaReference [[buffer(5)]],constant ShadowView& shadowView [[buffer(15)]], sampler sampleFilter [[sampler(0)]]) {
     float4 color=tex.sample(sampleFilter,in.uv.xy);
     if(color.a<=alphaReference)discard_fragment();
-    return worldFog(float4(color.rgb*bakedLight(in,lightmaps,palette)*sunlight(in.position,in.fogDepth,shadowView,shadows,farShadows),1),in.fogDepth,fogRange,fogColor);
+    return worldFog(float4(color.rgb*bakedLight(in,lightmaps,palette)*sunlight(in.position,in.fogDepth,shadowView,shadows,farShadows,cloudHills,cloudNoise),1),in.fogDepth,fogRange,fogColor);
 }
 fragment float4 terrainShadowFragment(Out in [[stage_in]], texture2d<float> tex [[texture(0)]], texture2d<float> detail [[texture(1)]],depth2d<float> shadows [[texture(4)]],depth2d<float> farShadows [[texture(5)]],
+    texture2d<float> cloudHills [[texture(8)]],texture3d<float> cloudNoise [[texture(9)]],
     constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],constant ShadowView& shadowView [[buffer(15)]], sampler sampleFilter [[sampler(0)]]) {
     float4 color=tex.sample(sampleFilter,in.uv.xy)*in.color;
     if(in.uv.z>0.5)color.rgb*=detail.sample(sampleFilter,in.uv.xy*in.uv.w).rgb*2;
-    color.rgb*=sunlight(in.position,in.fogDepth,shadowView,shadows,farShadows);
+    color.rgb*=sunlight(in.position,in.fogDepth,shadowView,shadows,farShadows,cloudHills,cloudNoise);
     return worldFog(float4(color.rgb,1),in.fogDepth,fogRange,fogColor);
 }
 fragment float4 solidShadowFragment(Out in [[stage_in]], texture2d<float> tex [[texture(0)]],depth2d<float> shadows [[texture(4)]],depth2d<float> farShadows [[texture(5)]],
+    texture2d<float> cloudHills [[texture(8)]],texture3d<float> cloudNoise [[texture(9)]],
     constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],constant float& alphaReference [[buffer(5)]],
     constant ShadowView& shadowView [[buffer(15)]], sampler sampleFilter [[sampler(0)]]) {
     float4 color=tex.sample(sampleFilter,in.uv.xy)*in.color;
     if(color.a<=alphaReference)discard_fragment();
-    return worldFog(float4(color.rgb*sunlight(in.position,in.fogDepth,shadowView,shadows,farShadows),1),in.fogDepth,fogRange,fogColor);
+    return worldFog(float4(color.rgb*sunlight(in.position,in.fogDepth,shadowView,shadows,farShadows,cloudHills,cloudNoise),1),in.fogDepth,fogRange,fogColor);
 }
 vertex float4 shadowVertex(uint id [[vertex_id]],const device Vertex* vertices [[buffer(0)]],constant float4x4& mvp [[buffer(1)]]) {
     return mvp*float4(vertices[id].position.xyz,1);
@@ -805,6 +824,7 @@ fragment float4 menuFragment(MenuOut in [[stage_in]],texture2d<float> tex [[text
 )METAL"
 #include "mod_sky_shaders.inc"
 #include "volumetric_clouds_shaders.inc"
+#include "weather_shaders.inc"
 #include "night_sky_shaders.inc"
 #include "bfv_forest_shaders.inc"
 ;
@@ -1174,6 +1194,11 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     // Volumetric sky: Clean: the clean sky's colour per degree above the horizon, read from the sky
     // box when the map loads, drawn instead of it; and its colour overhead, which lights the clouds.
     bool cleanSky;std::vector<simd::float4> cleanSkyBands;simd::float3 cleanZenith;id<MTLRenderPipelineState> cleanSkyPipeline;
+    // The weather (weather.hpp, weather_draw.inc), chosen when the map loads; the lightning's flash this
+    // frame, the strike whose thunder was sent, and the bolt drawn.
+    bf::Weather weather;bf::WeatherLook weatherLook;double weatherStart,thunderAnnounced;float weatherFlash;
+    uint32_t boltSeed;bf::BoltPath boltPoints;id<MTLRenderPipelineState> rainPipeline;id<MTLDepthStencilState> flashDepthState;
+    id<MTLTexture> emptyVolume; // stands in for the clouds' noise where there are no cloud shadows
     // The queue of the command buffer this renderer is drawn into, when that isn't its own (as the
     // briefing screen's backdrop): the cloud pass must run on it, before that buffer.
     id<MTLCommandQueue> cloudQueue;
@@ -1585,6 +1610,13 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         march.fragmentFunction=[lib newFunctionWithName:@"cloudResolveFragment"]; // the smoothing pass, into the same two formats
         if(cloudMarchPipeline)cloudResolvePipeline=[device newRenderPipelineStateWithDescriptor:march error:&error];
         if(!cloudCompositePipeline||!cloudMarchPipeline||!cloudResolvePipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
+        descriptor.vertexFunction=[lib newFunctionWithName:@"rainVertex"];descriptor.fragmentFunction=[lib newFunctionWithName:@"rainFragment"]; // the weather's rain
+        rainPipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
+        if(!rainPipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
+        auto always=[MTLDepthStencilDescriptor new];always.depthCompareFunction=MTLCompareFunctionAlways;always.depthWriteEnabled=NO;
+        flashDepthState=[device newDepthStencilStateWithDescriptor:always]; // the lightning's flash over everything
+        auto volume=[MTLTextureDescriptor new];volume.textureType=MTLTextureType3D;volume.pixelFormat=MTLPixelFormatR8Unorm;volume.width=volume.height=volume.depth=1;
+        volume.usage=MTLTextureUsageShaderRead;emptyVolume=[device newTextureWithDescriptor:volume];
         descriptor.vertexFunction=[lib newFunctionWithName:@"cloudVertex"]; // as the night sky below expects
         descriptor.fragmentFunction=[lib newFunctionWithName:@"cleanSkyFragment"]; // Clean: drawn instead of the sky box
         colorAttachment.blendingEnabled=NO;
@@ -2107,6 +2139,9 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     fog=bf::WorldFog::load(assets.text(t.prefix+"/init.con"));
     authoredEnvironment=bf::AuthoredEnvironmentMap::load(assets,t.prefix);
     standardMeshLighting=bf::StandardMeshLighting::load(assets,t.prefix);
+#if TARGET_OS_IPHONE
+    [self chooseWeatherFor:t.name]; // the map's light and fog under it
+#endif
     if(!authoredEnvironment.texture2D.empty()){
         environmentTexture=retailTexture(authoredEnvironment.texture2D);
     }else if(!authoredEnvironment.source.empty()){
@@ -4605,6 +4640,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
 #if TARGET_OS_IPHONE
 #include "device_graphics.hpp"
 #include "volumetric_clouds_draw.inc"
+#include "weather_draw.inc"
 #endif
 #include "night_lighting_draw.inc"
 - (void)dispatchRadio:(const bf::RadioCommand&)command context:(const bf::RadioContext&)context {
@@ -5032,9 +5068,11 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         [self drawMapClouds:enc camera:camera projection:projection];
         [enc setRenderPipelineState:pipeline];[enc setDepthStencilState:depthState];
     }
-    if(mapCloudDrawing==bf::CloudDrawing::Volumetric&&gameplay&&immersion<1){ // the clouds themselves come after the world, below
-        if(cloudInside>.002f){ // inside a cloud the whole sky is cloud, past the reach of the march too
-            const float4 color={fogColor.x,fogColor.y,fogColor.z,cloudInside};
+    if(gameplay&&immersion<1){ // the clouds themselves come after the world, below
+        // The weather's grey veil over the sky, and inside a cloud the whole sky is cloud, past the reach of the march too.
+        const float veil=std::max(bf::weatherSkyVeil(weatherLook),mapCloudDrawing==bf::CloudDrawing::Volumetric?cloudInside:0.f);
+        if(veil>.002f){
+            const float4 color={fogColor.x,fogColor.y,fogColor.z,veil};
             const HudVertex cloudFill[]={{{-1,-1,0,1},color},{{3,-1,0,1},color},{{-1,3,0,1},color}};
             [enc setRenderPipelineState:crosshairPipeline];[enc setDepthStencilState:skyDepthState];
             [enc setVertexBytes:cloudFill length:sizeof(cloudFill) atIndex:0];
@@ -5058,14 +5096,30 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
     if(shaded){
         const auto sun=bf::shadowSun(standardMeshLighting.sunDirection);const auto sunView=view*float4{sun.x,sun.y,sun.z,0};
         const float longTexel=2*bf::longShadowRadius/float(farShadowMap?farShadowMap.width:1); // an offset of 1.5 texels: low jeeps and prone soldiers still cast
+        // The volumetric clouds' shadows (0.13.0): where each point's ray to the sun crosses the middle of
+        // their layer, on their picture, drifting with them. The clouds are in the map's coordinates,
+        // half the map further along than what is drawn.
+        simd::float3 cloudSun=simd_length(standardMeshLighting.sunDirection)>1e-4f?simd_normalize(standardMeshLighting.sunDirection):simd::float3{0,1,0};
+        if(cloudSun.y<0)cloudSun=-cloudSun;
+        const bool cloudShadows=mapCloudDrawing==bf::CloudDrawing::Volumetric&&cloudHillsTexture&&cloudNoiseTexture&&emptyVolume&&cloudSun.y>.05f;
+        float4x4 cloudMatrix=matrix_identity_float4x4;
+        if(cloudShadows){
+            const float period=cloudField.hillsPeriod,middle=(cloudField.bottom()+cloudField.top())*.5f,time=surfaceState.x;
+            const float sx=cloudSun.x/cloudSun.y,sz=cloudSun.z/cloudSun.y,half=extent/2;
+            cloudMatrix=float4x4{float4{1/period,0,0,0},float4{-sx/period,-sz/period,0,0},float4{0,1/period,0,0},
+                float4{(half+sx*middle-cloudField.driftX*time)/period,(half+sz*middle-cloudField.driftZ*time)/period,0,1}};
+        }
         const ShadowView shadowView{bf::screenToShadow(shadowMatrix,eye,projection,view),
             longShaded?bf::screenToShadow(farShadowMatrix,eye,projection,view):matrix_identity_float4x4,
+            cloudShadows?bf::screenToShadow(cloudMatrix,eye,projection,view):matrix_identity_float4x4,
             {1/width,1/height,bf::shadowStrength(standardMeshLighting.globalAmbient+standardMeshLighting.ambient,standardMeshLighting.diffuse),0},
             {2/(width*projection.columns[0].x),-2/(height*projection.columns[1].y),-1/projection.columns[0].x,1/projection.columns[1].y},
             {sunView.x,sunView.y,sunView.z,0},
-            {bf::shadowDepthOffset(.12f,300),longShaded?bf::shadowDepthOffset(1.5f*longTexel,farShadowSpan):0.f,longShaded?1.f:0.f,0}};
+            {bf::shadowDepthOffset(.12f,300),longShaded?bf::shadowDepthOffset(1.5f*longTexel,farShadowSpan):0.f,longShaded?1.f:0.f,0},
+            {cloudShadows?.85f:0.f,cloudField.hillsPeriod/std::max(cloudField.clearPeriod,1.f),cloudField.clearShare,0}};
         [enc setFragmentBytes:&shadowView length:sizeof(shadowView) atIndex:15];[enc setFragmentTexture:shadowMap atIndex:4];
         [enc setFragmentTexture:longShaded?farShadowMap:shadowMap atIndex:5]; // a map is always bound; the near one stands in when off
+        [enc setFragmentTexture:cloudShadows?cloudHillsTexture:whiteTexture atIndex:8];[enc setFragmentTexture:cloudShadows?cloudNoiseTexture:emptyVolume atIndex:9];
     }
     [enc setRenderPipelineState:shaded?terrainShadowPipeline:pipeline];[enc setDepthStencilState:depthState];
 #endif
@@ -5864,6 +5918,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         auto camera=bf::originalRigidInverse(view);camera.columns[3].xyz=cameraWorldPosition;
         [self drawVolumetricClouds:enc camera:camera projection:projection width:width height:height];
     }
+    [self drawWeather:enc view:view projection:projection eye:eye active:gameplay&&immersion<=0]; // rain, lightning, the weather's sounds
 #endif
     // StandardMeshRenderer's transparent world phase follows water for static
     // scenery as well as vehicles. Material state remains authored per batch.

@@ -12,7 +12,8 @@
     try{if(assets.contains(sky))layers=bf::readMapCloudLayers(assets.text(sky));}
     catch(const std::exception& e){std::cerr<<"[clouds] "<<level<<": "<<e.what()<<std::endl;}
     const bool layer=!layers.empty()&&layers.front().height>0&&layers.front().tiling>0;
-    const bool volumetric=openbf42VolumetricClouds(),everyMap=openbf42CloudsOnEveryMap(); // Every map: Wake's layer where a map has none
+    // Every map: Wake's layer where a map has none; rain and storms bring the clouds to every map too.
+    const bool volumetric=openbf42VolumetricClouds(),everyMap=openbf42CloudsOnEveryMap()||weatherLook.cloudCover>=0;
     mapCloudLayer=layer?layers.front():bf::defaultCloudLayer();
     const auto picture=layer||everyMap?bf::cloudPicturePath(mapCloudLayer,[&](const std::string& path){return assets.contains(path);}):std::string();
     mapCloudDrawing=bf::cloudDrawing(volumetric,everyMap,layer,!picture.empty(),night.has_value(),cloudTexture!=nil);
@@ -29,6 +30,7 @@
         const float ceiling=bf::mapFlightCeiling(init);
         bf::CloudAmount amount;
         if(openbf42CleanCloudSky())amount=[self readCleanSky:assets level:level];
+        if(weatherLook.cloudCover>=0)amount=bf::cloudAmount(weatherLook.cloudCover); // the weather's cover
         if(![self loadVolumetricClouds:assets picture:picture level:level ceiling:ceiling amount:amount]){mapCloudDrawing=bf::CloudDrawing::None;cleanSky=false;return;}
         std::cout<<"[clouds] "<<level<<": ceiling "<<std::lround(ceiling)<<" m, layer "<<std::lround(cloudField.bottom())<<"-"<<std::lround(cloudField.top())
                  <<" m, "<<(cleanSky?"clean sky":"painted sky")<<(layer?"":", Every map")<<std::endl;
@@ -184,7 +186,7 @@
     const simd::float3 eye=camera.columns[3].xyz;
     simd::float3 sun=standardMeshLighting.sunDirection;sun=simd_length(sun)>1e-4f?simd_normalize(sun):simd::float3{0,1,0};
     if(sun.y<0)sun=-sun; // lit from where the sun is drawn
-    const simd::float3 ambient=[self cloudAmbient],sunColour=[self cloudSunColour];
+    const simd::float3 ambient=[self cloudAmbient]+simd::float3{.8f,.85f,1}*(weatherFlash*1.5f),sunColour=[self cloudSunColour]; // lightning lights them from inside
     simd::float4 frame[17];
     frame[0]=camera.columns[0]/proj.columns[0].x;frame[1]=camera.columns[1]/proj.columns[1].y;
     frame[2]=camera.columns[2];frame[2].w=float(size.steps);

@@ -1,0 +1,6 @@
+The weather's sounds: rain, wind, thunder and lightning strikes, recorded and made by ThatZaliaSGuy (ZaliaS)
+for Battlefield 1943 Reborn (https://github.com/TekRantGaming/Battlefield-1943-Reborn, bf/data/sounds/weather),
+released there under Creative Commons Zero (CC0 1.0 Universal): no rights reserved.
+https://creativecommons.org/publicdomain/zero/1.0/
+
+For OpenBF42 each loop's last two seconds are faded into its start, and all are re-encoded as AAC.
