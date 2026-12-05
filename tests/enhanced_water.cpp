@@ -175,6 +175,16 @@ static void theWaterMirrorsTheView(){
     CHECK(std::fabs(mirror.x)<1e-4f&&std::fabs(mirror.y-.5f)<1e-4f&&std::fabs(mirror.z+.8660254f)<1e-4f);CHECK(mirror.w>0);
 }
 // Given the sky's picture there, the water reflects it instead of the fog-to-sky blend.
+// Rain on the water: rings spreading where drops land, none without rain, small enough to stay ripples.
+static void rainRingsTheWater(){
+    float most=0;int rippled=0;
+    for(float x=0;x<6;x+=.07f)for(float z=0;z<6;z+=.07f){
+        CHECK(waterRainRings(waterVec2(x,z),12.3f,0).x==0);
+        const auto s=waterRainRings(waterVec2(x,z),12.3f,1);const float size=std::sqrt(s.x*s.x+s.y*s.y);
+        most=std::max(most,size);rippled+=size>.01f;CHECK(size<=.3f);
+    }
+    CHECK(most>.05f&&rippled>20);
+}
 static void theWaterReflectsTheSkyPicture(){
     const auto hue=waterVec3(.29f,.34f,.32f),tint=waterVec3(.9f,.9f,.9f),sun=normalize(waterVec3(.3f,.7f,.5f));
     const float3 view=normalize(waterVec3(0,.05f,1));const float4 surface=waterVec4(waterVec3(.5f,0,0),0);
@@ -302,5 +312,6 @@ int main(){
     RUN(theSkyPictureHoldsTheSkyItWasMadeFrom);
     RUN(theWaterMirrorsTheView);
     RUN(theWaterReflectsTheSkyPicture);
-    std::cout<<"24 water tests passed"<<std::endl;
+    RUN(rainRingsTheWater);
+    std::cout<<"25 water tests passed"<<std::endl;
 }

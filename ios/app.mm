@@ -113,7 +113,7 @@ static void quietWeather(){ // everything faded out, the thunder on its way stop
     for(int i=0;i<4;++i)if(w.loops[i]){[w.loops[i] setVolume:0 fadeDuration:.3];w.sent[i]=0;}
     for(AVAudioPlayer* player in w.thunder)[player stop];[w.thunder removeAllObjects];w.thunderEnds.clear();
 }
-void openbf42WeatherAudio(float rain,float storm,float wind){
+void openbf42WeatherAudio(float rain,float storm,float wind,float covered){
     auto& w=weatherSounds;w.asked=CACurrentMediaTime();
     const bool wanted=rain>0||storm>0||wind>0;
     if(!w.loops[0]){
@@ -123,7 +123,8 @@ void openbf42WeatherAudio(float rain,float storm,float wind){
     }
     w.quiet=!wanted;
     const float gain=weatherGain();
-    const float target[4]={rain*(1-storm)*.7f*gain,rain*storm*.8f*gain,wind*(.12f+.25f*storm)*gain,storm*.3f*gain};
+    const float rainHeard=gain*(1-.55f*std::clamp(covered,0.f,1.f)),windHeard=gain*(1-.35f*std::clamp(covered,0.f,1.f)); // muffled inside
+    const float target[4]={rain*(1-storm)*.7f*rainHeard,rain*storm*.8f*rainHeard,wind*(.12f+.25f*storm)*windHeard,storm*.3f*gain};
     for(int i=0;i<4;++i)if(AVAudioPlayer* loop=w.loops[i]){
         if(target[i]>0&&!loop.playing)[loop play]; // started again after iOS stopped it (the app away, a call)
         if(std::fabs(target[i]-w.sent[i])>.01f){[loop setVolume:target[i] fadeDuration:1.5];w.sent[i]=target[i];}

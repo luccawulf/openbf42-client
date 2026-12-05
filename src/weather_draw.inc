@@ -16,6 +16,14 @@
     const auto light=bf::weatherLight(weatherLook);
     fog.start*=light.fogStart;fog.end*=light.fogEnd;fog.color=bf::greyed(fog.color,light.fogGrey);
 }
+// The drops on the lens while out in the rain (weather_lens.inc), gathering over the first 12 seconds.
+- (void)drawLens:(id<MTLRenderCommandEncoder>)enc width:(float)width height:(float)height {
+    if(!lensPipeline||!lensWet)return;
+    const double clock=CACurrentMediaTime()-weatherStart;
+    const struct {simd::float4 size;} frame={{width/std::max(height,1.f),float(clock),weatherLook.rain,std::clamp(float(clock/12),0.f,1.f)}};
+    [enc setRenderPipelineState:lensPipeline];[enc setDepthStencilState:flashDepthState];[enc setCullMode:MTLCullModeNone];
+    [enc setFragmentBytes:&frame length:sizeof(frame) atIndex:0];[enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+}
 - (void)drawWeather:(id<MTLRenderCommandEncoder>)enc view:(const float4x4&)view projection:(const float4x4&)projection eye:(simd::float3)eye active:(bool)active {
     const double clock=CACurrentMediaTime()-weatherStart;
     const auto strike=active?bf::lightningNear(clock,weatherLook.lightning):bf::LightningStrike{};
@@ -27,9 +35,11 @@
         const float far=std::clamp((strike.distance-1000)/6000,0.f,1.f),volume=strike.bolt?1-.55f*far:.6f-.25f*far;
         openbf42Thunder(int(bf::thunderKind(strike)),std::max(0.,bf::thunderDelay(strike.distance)-(clock-strike.start)),volume,simd_dot(toStrike,right));
     }
-    openbf42WeatherAudio(active?weatherLook.rain:0,active?weatherLook.lightning:0,active?weatherLook.wind:0);
-    if(!active)return;
+    const bool covered=jeepWorld&&jeepWorld->driving()&&jeepWorld->firstPersonVehicleCamera(); // in a cockpit or a tank: the rain muffled
+    openbf42WeatherAudio(active?weatherLook.rain:0,active?weatherLook.lightning:0,active?weatherLook.wind:0,covered?1.f:0.f);
     const float base=mapCloudDrawing==bf::CloudDrawing::Volumetric?cloudField.bottom():400.f; // no rain above the clouds
+    lensWet=active&&weatherLook.rain>0&&eye.y<base;
+    if(!active)return;
     const float4x4 viewProjection=projection*view;
     if(weatherLook.rain>0&&rainPipeline&&eye.y<base){
         simd::float2 wind={cloudField.driftX,cloudField.driftZ};wind=simd_length(wind)>1e-4f?simd_normalize(wind):simd::float2{.8f,.6f};

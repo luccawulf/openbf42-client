@@ -33,3 +33,22 @@ batch: weather sounds, cloud shadows, rain, lightning and storm clouds, with a W
 
 Rain on the lens, wet weapons and vehicles, ground ripples, rain sound under cover, planes punching holes in clouds,
 high cloud layers, a day and night cycle: possible later, each measured against the 60 fps baseline.
+
+## 0.14.0: the second batch
+
+After the user's 0.13.0 test ("It looks amazing! Performance is good too, lets keep going"):
+
+- **Planes punch holes through the clouds** (after Reborn's D234): each aircraft's path kept every half second for
+  45 s (`CloudWakes`); the 16 pieces in the layer nearest the eye carve holes, 12 m either side growing 0.6 m a
+  second, held 15 s and closed by 45. A ray tests the pieces once; its samples only those it passes.
+- **Drops on the lens** while out in the rain (`weather_lens.inc`): squares with drops that swell, sit 7 to 20 s and
+  dry, two sizes, and running drops in columns; a darker rim, a little light and a glint, over the world and the gun
+  and under the crosshair; the middle kept clear; gathering over the first 12 s. Not refracted: the frame is drawn
+  straight to the screen, and keeping a copy to bend would cost too much on the A10X.
+- **Storm wind**: the trees sway further and faster (about 2.3 and 1.5 times in a storm), and sway in a storm even on
+  maps that keep them still.
+- **Rain rings on the Enhanced water** (`waterRainRings`), near enough to see.
+- **The rain muffled** in a cockpit or a tank (its first-person view).
+- **The credit**: `licenses/ZaliaS-BF1943-Reborn.txt` (what comes from ZaliaS's work, his permission, the MIT licence
+  of the renderer it lives in, the CC0 of his sounds), bundled and shown under **Credits and licences** on the first
+  screen; the version line credits him.
