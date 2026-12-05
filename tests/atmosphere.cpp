@@ -62,7 +62,11 @@ static void theGroundsSlopesComeFromItsHeights(){
     std::vector<float> ramp(side*side);for(uint32_t z=0;z<side;++z)for(uint32_t x=0;x<side;++x)ramp[z*side+x]=float(x)*8; // 1 in 1 over 8 m cells
     const auto r=groundNormals(ramp,side,64);const size_t mid=(4*side+4)*4;
     CHECK(r[mid]<100&&r[mid+2]>=127&&r[mid+2]<=128&&r[mid+1]<230); // leans back from the rise, not sideways
-    CHECK(r[(4*side+0)*4]<100&&r[(4*side+side-1)*4]<100); // the edges too
+    // The ground repeats past the map's edge (Terrain::renderHeight wraps), so the edges take the other side
+    // as their neighbour: here the drop from the top of the ramp back to its foot leans them the other way.
+    CHECK(r[(4*side+0)*4]>156&&r[(4*side+side-1)*4]>156);
+    std::vector<float> wave(side*side);for(uint32_t z=0;z<side;++z)for(uint32_t x=0;x<side;++x)wave[z*side+x]=x%2?4.f:0.f;
+    const auto w=groundNormals(wave,side,64);CHECK(w[(4*side+0)*4]>=127&&w[(4*side+0)*4]<=128); // a repeating pattern meets itself
 }
 // And for the distance a smaller copy at each halving (mipmaps), from heights averaged in squares of
 // four, so the shine far off doesn't shimmer.
@@ -70,7 +74,8 @@ static void theSlopesHaveAHalvingForEachDistance(){
     const uint32_t side=16;std::vector<float> ramp(side*side);for(uint32_t z=0;z<side;++z)for(uint32_t x=0;x<side;++x)ramp[z*side+x]=float(z)*4;
     const auto levels=groundNormalLevels(ramp,side,64);CHECK(levels.size()==5);
     for(size_t k=0;k<levels.size();++k){const size_t s=size_t(side>>k);CHECK(levels[k].size()==s*s*4);}
-    CHECK(levels[2][2]<100&&levels[2][0]>=127&&levels[2][0]<=128); // still leaning back from the rise, at a quarter size
+    const size_t inside=(2*4+2)*4; // away from the edges, which wrap
+    CHECK(levels[2][inside+2]<100&&levels[2][inside]>=127&&levels[2][inside]<=128); // still leaning back from the rise, at a quarter size
 }
 int main(){
 #define RUN(test) current=#test;test()

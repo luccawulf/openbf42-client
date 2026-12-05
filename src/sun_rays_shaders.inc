@@ -13,7 +13,8 @@ vertex SunRayOut sunRayVertex(uint id [[vertex_id]]) {
     const uint2 at=min(uint2(in.position.xy)/2u,uint2(mask.get_width()-1,mask.get_height()-1));
     mask.write(half4(1),at);
 }
-// sun: its place on the screen (0 to 1, y down), the view's width over its height, how strong;
+// sun: its place on the screen (0 to 1, y down), the view's width over its height, 1 for the rays through
+// cloud gaps alone (laid over the open sky: the pixel's own cloud hides them, as clouds write no depth);
 // march: steps, how far toward the sun they reach (1 all the way), how each step counts less than the
 // last, 1 when the volumetric clouds' light is bound (its alpha the light let through).
 struct SunRayFrame {float4 sun,march;};
@@ -28,7 +29,8 @@ fragment float4 sunRayFragment(SunRayOut in [[stage_in]],constant SunRayFrame& f
         sum+=open*weight;total+=weight;weight*=f.march.z;
     }
     const float2 d=(in.uv-f.sun.xy)*float2(f.sun.z,1);
-    const float near=1/(1+dot(d,d)*6); // brightest by the sun
+    float near=1/(1+dot(d,d)*6); // brightest by the sun
+    if(f.sun.w>0&&f.march.w>0)near*=clouds.sample(edge,in.uv).a;
     return float4(sum/max(total,1e-4f)*near,0,0,1);
 }
 // colour: the rays' colour times their strength; shift.xy: where last frame's sun was minus where it is.

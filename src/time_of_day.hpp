@@ -57,16 +57,16 @@ inline AtmosphereLook atmosphereLook(TimeOfDay t,const WeatherLook& w){
 inline float mistBase(float waterLevel,float lowestGround){return std::max(waterLevel,lowestGround);}
 // The ground's slopes for the wet look (0.16.0): a normal for each height sample (heights[z*side+x],
 // cells worldSize/side apart), from its neighbours either side, as RGBA8 (x, y, z from -1..1 to 0..255,
-// alpha 255). Read smoothly by the terrain's shaders, so the shine follows the hills, not the triangles.
+// alpha 255). Read smoothly by the terrain's shader, so the shine follows the hills, not the triangles.
+// The ground repeats past the map's edge (Terrain::renderHeight), so the edges' neighbours wrap.
 inline std::vector<uint8_t> groundNormals(const std::vector<float>& heights,uint32_t side,float worldSize){
     std::vector<uint8_t> out(size_t(side)*side*4,255);
     if(side<2||heights.size()<size_t(side)*side)return out;
     const float cell=worldSize/float(side);
-    auto h=[&](int x,int z){x=std::clamp(x,0,int(side)-1);z=std::clamp(z,0,int(side)-1);return heights[size_t(z)*side+size_t(x)];};
+    const int n=int(side);auto h=[&](int x,int z){x=((x%n)+n)%n;z=((z%n)+n)%n;return heights[size_t(z)*side+size_t(x)];};
     auto byte=[](float v){return uint8_t(std::lround(std::clamp(v*.5f+.5f,0.f,1.f)*255));};
     for(int z=0;z<int(side);++z)for(int x=0;x<int(side);++x){
-        const int x0=std::max(x-1,0),x1=std::min(x+1,int(side)-1),z0=std::max(z-1,0),z1=std::min(z+1,int(side)-1);
-        const float dx=(h(x1,z)-h(x0,z))/(float(x1-x0)*cell),dz=(h(x,z1)-h(x,z0))/(float(z1-z0)*cell);
+        const float dx=(h(x+1,z)-h(x-1,z))/(2*cell),dz=(h(x,z+1)-h(x,z-1))/(2*cell);
         const float len=std::sqrt(dx*dx+1+dz*dz);
         uint8_t* p=&out[(size_t(z)*side+size_t(x))*4];p[0]=byte(-dx/len);p[1]=byte(1/len);p[2]=byte(-dz/len);p[3]=255;
     }

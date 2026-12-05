@@ -74,6 +74,7 @@
         }
         [enc setVisibilityResultMode:MTLVisibilityResultModeDisabled offset:0];
     }
+    if(opacity<=0)return; // the probes only (the sun rays use them)
     if(sunVisible<=0||!completedSunSequence||simd_distance_squared(eye,lastSunEye)>625)return;
     const auto layer=[self skyLayerAt:eye];
     struct {simd::float2 cloudUV;float cloudOpacity,volumetric;simd::float2 sunUV,unused;} sample={};

@@ -396,7 +396,7 @@ float3 airSurfaceGround(float3 c,float4 pixel,float depth,constant AtmosphereFra
     if(air.ground.z<=0)return airSurface(c,pixel,depth,air,true);
     c*=air.tint.rgb;
     if(air.wet.x>0){
-        constexpr sampler smooth(coord::normalized,address::clamp_to_edge,filter::linear,mip_filter::linear);
+        constexpr sampler smooth(coord::normalized,address::repeat,filter::linear,mip_filter::linear); // the ground repeats past the edge
         const float3 p=airPlace(pixel,depth,air);
         const float2 at=float2(air.ground.x+dot(p,air.east.xyz),air.ground.y+dot(p,air.north.xyz))*air.ground.z+air.ground.w;
         const float3 w=slopes.sample(smooth,at).xyz*2-1;
@@ -488,7 +488,15 @@ vertex Out treeSceneryVertex(uint id [[vertex_id]],const device Vertex* vertices
     if(landscapeDistance>0)o.color.a=landscapeVisibility(eye,landscapeDistance);
     return o;
 }
-fragment float4 terrainFragment(Out in [[stage_in]], texture2d<float> tex [[texture(0)]], texture2d<float> detail [[texture(1)]], constant float& objectOpacity [[buffer(2)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]], sampler sampleFilter [[sampler(0)]],device const NightFrame& night [[buffer(12)]],constant AtmosphereFrame& air [[buffer(17)]],texture2d<float> groundSlopes [[texture(10)]]) {
+fragment float4 terrainFragment(Out in [[stage_in]], texture2d<float> tex [[texture(0)]], texture2d<float> detail [[texture(1)]], constant float& objectOpacity [[buffer(2)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]], sampler sampleFilter [[sampler(0)]],device const NightFrame& night [[buffer(12)]],constant AtmosphereFrame& air [[buffer(17)]]) {
+
+    float4 color=tex.sample(sampleFilter,in.uv.xy)*in.color;
+    if(in.uv.z>0.5)color.rgb*=detail.sample(sampleFilter,in.uv.xy*in.uv.w).rgb*2;
+    if(color.a<0.45) discard_fragment();
+    color.a*=objectOpacity;return worldFog(nightShade(color,in.position,in.fogDepth,night),in.position,in.fogDepth,fogRange,fogColor,air);
+}
+// The ground itself (0.16.0): as terrainFragment, with its smooth slope for the wet look.
+fragment float4 groundFragment(Out in [[stage_in]], texture2d<float> tex [[texture(0)]], texture2d<float> detail [[texture(1)]], constant float& objectOpacity [[buffer(2)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]], sampler sampleFilter [[sampler(0)]],device const NightFrame& night [[buffer(12)]],constant AtmosphereFrame& air [[buffer(17)]],texture2d<float> groundSlopes [[texture(10)]]) {
 
     float4 color=tex.sample(sampleFilter,in.uv.xy)*in.color;
     if(in.uv.z>0.5)color.rgb*=detail.sample(sampleFilter,in.uv.xy*in.uv.w).rgb*2;
@@ -1201,6 +1209,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     std::string modHudTextFont,radioWheelFont;
     std::shared_ptr<bf::FrameMonitor> frameMonitor;
     id<MTLTexture> groundSlopes; // the terrain's slopes for the wet look (0.16.0), made once a map
+    id<MTLRenderPipelineState> groundPipeline; // the terrain's draw without sun shadows, reading them
     int consoleFpsFrames;double consoleFpsSince;float consoleFps; // console.showFPS (client_console_draw.inc)
     std::map<std::string,std::vector<float>> aircraftHudIconRows;
     std::map<std::pair<std::string,std::string>,std::optional<bf::V2>> aircraftHudClearanceBands;
@@ -1558,6 +1567,10 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     descriptor.depthAttachmentPixelFormat=MTLPixelFormatDepth32Float;
     pipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
     if (!pipeline) throw std::runtime_error(error.localizedDescription.UTF8String);
+    descriptor.fragmentFunction=[lib newFunctionWithName:@"groundFragment"]; // the terrain's own draw: its smooth slopes
+    groundPipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
+    if (!groundPipeline) throw std::runtime_error(error.localizedDescription.UTF8String);
+    descriptor.fragmentFunction=[lib newFunctionWithName:@"terrainFragment"];
     if(hasForest)forestDraw.preparePipelines(device,lib,descriptor);
     // Preserve the exact fragment, blend and sampling setup for each scenery
     // material. Only tree batches need the palette-aware vertex function.
@@ -5305,7 +5318,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         [enc setFragmentTexture:longShaded?farShadowMap:shadowMap atIndex:5]; // a map is always bound; the near one stands in when off
         [enc setFragmentTexture:cloudShadows?cloudHillsTexture:whiteTexture atIndex:8];[enc setFragmentTexture:cloudShadows?cloudNoiseTexture:emptyVolume atIndex:9];
     }
-    [enc setRenderPipelineState:shaded?terrainShadowPipeline:pipeline];[enc setDepthStencilState:depthState];
+    [enc setRenderPipelineState:shaded?terrainShadowPipeline:groundPipeline];[enc setDepthStencilState:depthState];
 #endif
     [enc setFragmentTexture:detailTexture atIndex:1];
     [enc setFragmentTexture:terrainTexture atIndex:0];
@@ -6150,11 +6163,11 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         }
     }
 #if TARGET_OS_IPHONE
-    const bool flareOn=openbf42LensFlare();
+    const bool flareOn=openbf42LensFlare(),sunProbes=flareOn||openbf42SunRays(); // the rays use the probes too
 #else
-    const bool flareOn=true;
+    const bool flareOn=true,sunProbes=true;
 #endif
-    if(!night&&opticsTexture&&immersion<1&&flareOn)[self drawModFlare:enc camera:particleCamera projection:projection width:width height:height opacity:1.f-immersion];
+    if(!night&&opticsTexture&&immersion<1&&sunProbes)[self drawModFlare:enc camera:particleCamera projection:projection width:width height:height opacity:flareOn?1.f-immersion:0.f];
     if(goggles)[self probeNightLights:enc camera:particleCamera width:width height:height];
     if(!hud){if(goggles)[self drawGoggles:enc width:width height:height];return;}
     radioCamera=particleCamera;radioProjectionY=std::abs(projection.columns[1].y);

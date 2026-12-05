@@ -55,8 +55,8 @@ fragment CloudMarchOut cloudMarchFragment(CloudScreenOut in [[stage_in]],constan
         const float phase=cloudPhase(dot(ray,f.sun.xyz)),ext=f.sun.w,lightStep=f.noise.w/10.0;
         // The planes' holes this ray passes through (at most the 8 nearest), and the stretch of it each can touch.
         uint passes=0u;const int pieces=min(int(wakes.count.x),8);float2 reach[8];
-        for(int k=0;k<pieces;++k)
-            if(cloudSegmentsDistance(eye+ray*span.x,eye+ray*span.y,wakes.a[k].xyz,wakes.b[k].xyz)<wakes.a[k].w){
+        for(int k=0;k<8;++k) // a fixed count, unrolled: reach[] stays in registers
+            if(k<pieces&&cloudSegmentsDistance(eye+ray*span.x,eye+ray*span.y,wakes.a[k].xyz,wakes.b[k].xyz)<wakes.a[k].w){
                 passes|=1u<<uint(k);reach[k]=cloudWakeWindow(eye,ray,wakes.a[k].xyz,wakes.b[k].xyz,wakes.a[k].w);
             }
         for(int i=0;i<steps&&a.transmittance>.02;++i){ // the steps closest together at the near end, from any height
@@ -66,7 +66,7 @@ fragment CloudMarchOut cloudMarchFragment(CloudScreenOut in [[stage_in]],constan
             float d=cloudFieldDensity(p,f,hills,noise,-1.0);if(d<=0)continue;
             float cut=1; // how much cloud the holes leave here; only those whose stretch this step is in look
             if(passes!=0u){
-                for(int k=0;k<pieces;++k)if(((passes>>uint(k))&1u)&&t>=reach[k].x&&t<=reach[k].y)
+                for(int k=0;k<8;++k)if(((passes>>uint(k))&1u)&&t>=reach[k].x&&t<=reach[k].y)
                     cut*=cloudWakeCut(cloudSegmentDistance(p,wakes.a[k].xyz,wakes.b[k].xyz),wakes.a[k].w,wakes.b[k].w);
                 d*=cut;if(d<=0)continue;
             }

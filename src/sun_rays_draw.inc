@@ -67,6 +67,7 @@
         if(z>.05f){
             const simd::float2 ndc={simd_dot(camera.columns[0].xyz,modSky.sun)*proj.columns[0].x/z,simd_dot(camera.columns[1].xyz,modSky.sun)*proj.columns[1].y/z};
             sunRayShow=bf::sunRayReach(ndc,z)*(1-std::clamp(weatherLook.overcast,0.f,1.f));sunRayNow=bf::sunRayScreen(ndc);
+            if(kind==bf::SunRayKind::CloudGaps&&completedSunSequence)sunRayShow*=sunVisible; // a hill or a roof in front hides them (no mark to)
         }
     }
     sunRaysWanted=sunRayShow>0;
@@ -94,7 +95,7 @@
     auto pass=[MTLRenderPassDescriptor renderPassDescriptor];
     pass.colorAttachments[0].texture=sunRayLight;pass.colorAttachments[0].loadAction=MTLLoadActionDontCare;pass.colorAttachments[0].storeAction=MTLStoreActionStore;
     auto enc=[command renderCommandEncoderWithDescriptor:pass];enc.label=@"Sun rays";
-    const struct {simd::float4 sun,march;} frame={{sunRayNow.x,sunRayNow.y,sunRayAspect,1},{24,.75f,.96f,clouds?1.f:0.f}};
+    const struct {simd::float4 sun,march;} frame={{sunRayNow.x,sunRayNow.y,sunRayAspect,sunRayMaskPipeline?0.f:1.f},{24,.75f,.96f,clouds?1.f:0.f}};
     [enc setRenderPipelineState:sunRayPipeline];[enc setFragmentBytes:&frame length:sizeof(frame) atIndex:0];
     [enc setFragmentTexture:(sunRayMaskPipeline?sunRayMask:whiteTexture) atIndex:0];[enc setFragmentTexture:(clouds?cloudTargets[cloudTarget]:whiteTexture) atIndex:1];
     [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];[enc endEncoding];
