@@ -25,6 +25,7 @@ static bf::SystemExactTime clientSystemClock(bf::nativeAiPerformanceCounter());
 #include "weather.hpp"
 #include "time_of_day.hpp"
 #include "sun_rays.hpp"
+#include "game_console.hpp"
 #include "texture_budget.hpp"
 #include "player_feedback.hpp"
 #include "dds.hpp"
@@ -1175,6 +1176,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     std::map<std::string,id<MTLTexture>> modHudImages;
     std::string modHudTextFont,radioWheelFont;
     std::shared_ptr<bf::FrameMonitor> frameMonitor;
+    int consoleFpsFrames;double consoleFpsSince;float consoleFps; // console.showFPS (client_console_draw.inc)
     std::map<std::string,std::vector<float>> aircraftHudIconRows;
     std::map<std::pair<std::string,std::string>,std::optional<bf::V2>> aircraftHudClearanceBands;
     bf::RenderFont nameTagFont;id<MTLTexture> nameTagTexture;bf::PlayerNameTags nameTags;
@@ -3794,7 +3796,10 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         }
     };
     if(monitorOnly){
+        if(frameMonitor){
 #include "client_frame_monitor.inc"
+        }
+#include "client_console_draw.inc"
         return;
     }
     if(frontFrame){
@@ -4862,7 +4867,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         [self encodeMenu:enc width:width height:height forward:bf::V3{0,0,1}];return;
     }
     [self encodeWorld:enc width:width height:height hud:YES];
-    if(frameMonitor)[self encodeMenu:enc width:width height:height forward:bf::V3{} monitorOnly:YES];
+    if(frameMonitor||bf::theGameConsole().open||bf::theGameConsole().showFps)[self encodeMenu:enc width:width height:height forward:bf::V3{} monitorOnly:YES];
 }
 #if TARGET_OS_IPHONE
 // Draws what the last frame showed near the viewer, as seen from the sun.
@@ -6602,6 +6607,7 @@ static constexpr const char* cdKeyReadProblem="The saved CD-key file could not b
 #include "../tools/viewer_cursor176_audit.inc"
 #endif
 #include "client_chat126.inc"
+#include "client_console.inc"
 #include "client_radio_wheel_input.inc"
 static NSURL* onlineMovementDirectory(){
     NSURL* library=[NSFileManager.defaultManager URLsForDirectory:NSLibraryDirectory inDomains:NSUserDomainMask].firstObject;
@@ -7132,6 +7138,7 @@ static NSURL* onlineMovementDirectory(){
         return;
     }
     if(self.renderer->radioWheel.open&&e.keyCode==53){self.renderer->radioWheel.open=false;return;}
+    if(!self.renderer->ingameChat.active()&&[self handleConsoleKey:e])return; // ~: the console, which then takes every key
     if(!self.renderer->ingameChat.active()&&[self handleVehicleMusicKey:e])return;
     if([self handleChatKey:e]){self.renderer->radioWheel.open=false;return;}
     if(nightKeyToken==e.keyCode+1)return;

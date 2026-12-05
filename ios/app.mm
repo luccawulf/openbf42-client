@@ -286,7 +286,7 @@ void openbf42UseAutomaticGraphics(bool automatic){
 }
 // The loading screen draws many frames inside one call, so free each drawable at once.
 - (void)draw { @autoreleasepool { [super draw]; } }
-- (BOOL)wantsText { return self.renderer&&((frontMenu&&frontEditing)||self.renderer->ingameChat.active()); }
+- (BOOL)wantsText { return self.renderer&&((frontMenu&&frontEditing)||self.renderer->ingameChat.active()||bf::theGameConsole().open); }
 - (BOOL)wantsPointer { return self.renderer&&!self.renderer->mouseCaptured; }
 - (void)deliver:(OpenBF42Event*)event with:(void (^)(void))handler { NSApp.currentEvent=event;handler();NSApp.currentEvent=nil; }
 - (void)sendKey:(unsigned short)code down:(BOOL)down text:(NSString*)text plain:(NSString*)plain modifiers:(NSUInteger)modifiers {
