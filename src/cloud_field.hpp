@@ -197,6 +197,17 @@ public:
         list.erase(std::remove_if(list.begin(),list.end(),[&](const Trail& t){return t.points.empty()||time-t.points.back().first>45;}),list.end());
     }
     size_t trails() const{return list.size();}
+    // How much of the cloud the open holes leave at p (1 untouched, 0 cleared): the fog of a cloud the
+    // camera is in. The piece a plane flies along now doesn't count, as in segments.
+    float cutAt(simd::float3 p,double time) const{
+        float keep=1;
+        for(const auto& t:list)for(size_t i=0;i+1<t.points.size();++i){
+            const double age=time-t.points[i+1].first;if(age<1.5)continue;
+            const float strength=cloudWakeStrength(age);if(strength<=0)continue;
+            keep*=clouds::cloudWakeCut(clouds::cloudSegmentDistance(p,t.points[i].second,t.points[i+1].second),cloudWakeRadius(age),strength);
+        }
+        return keep;
+    }
     // The pieces still open, within 30 m of the layer from `bottom` to `top`, nearest `eye` first, at most `most`.
     std::vector<CloudWakeSegment> segments(double time,float bottom,float top,simd::float3 eye,size_t most) const{
         std::vector<std::pair<float,CloudWakeSegment>> found;

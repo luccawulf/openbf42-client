@@ -228,8 +228,11 @@
     [march setFragmentTexture:cloudHillsTexture atIndex:0];[march setFragmentTexture:cloudNoiseTexture atIndex:1];
     { // the planes' holes: every aircraft's path (bots' and the player's), the pieces nearest the eye
         const double now=CACurrentMediaTime();
-        if(jeepWorld)for(size_t model=0;model<jeepWorld->modelCount();++model)
-            if(!jeepWorld->modelRemoved(model)&&jeepWorld->modelIsAircraft(model))cloudWakes.add(model,jeepWorld->modelWorld(model,0).columns[3].xyz,now);
+        if(jeepWorld){for(size_t model=0;model<jeepWorld->modelCount();++model)
+            if(!jeepWorld->modelRemoved(model)&&jeepWorld->modelIsAircraft(model))cloudWakes.add(model,jeepWorld->modelWorld(model,0).columns[3].xyz,now);}
+        else if(remoteLevel&&remoteLevel->remoteWorld()) // online: the same world places, by registry number
+            for(const auto& [id,at]:remoteLevel->remoteWorld()->aircraftPositions())cloudWakes.add(id,at,now);
+        if(cloudWakes.trails()!=cloudWakeTrailsLogged){cloudWakeTrailsLogged=cloudWakes.trails();std::cout<<"[clouds] planes' holes: "<<cloudWakeTrailsLogged<<" aircraft"<<std::endl;}
         cloudWakes.forget(now);
         struct {simd::float4 count,a[16],b[16];} wakes{};
         const auto pieces=cloudWakes.segments(now,cloudField.bottom(),cloudField.top(),eye,16);

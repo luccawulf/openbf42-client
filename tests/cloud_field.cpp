@@ -169,6 +169,13 @@ static void aJumpingCameraStartsTheCloudsAfresh(){
 static void theCloudsKeepClearOfYourOwnVehicle(){
     CHECK(bf::cloudClearAround(0)>=30);CHECK(bf::cloudClearAround(10)==bf::cloudClearAround(0));CHECK(bf::cloudClearAround(75)==75);
 }
+// Flying back through a hole: the fog of the cloud you're in clears there too (0.15.0), but not in
+// the piece you fly along now, so flying into a cloud still fills the view.
+static void aHoleClearsTheCloudAroundYou(){
+    bf::CloudWakes wakes;wakes.add(3,simd::float3{0,550,0},0);wakes.add(3,simd::float3{40,550,0},.5);wakes.add(3,simd::float3{80,550,0},1);
+    CHECK(wakes.cutAt(simd::float3{20,550,0},3)<.01f);CHECK(wakes.cutAt(simd::float3{20,550,200},3)==1);
+    CHECK(wakes.cutAt(simd::float3{20,550,0},1.2)==1);
+}
 int main(){
 #define RUN(test) current=#test;test()
     RUN(theLayerSitsUnderTheCeiling);
@@ -189,6 +196,7 @@ int main(){
     RUN(aHoleWidensThenCloses);
     RUN(manyPlanesKeepTheNearest);
     RUN(theNewestPieceWaits);
+    RUN(aHoleClearsTheCloudAroundYou);
     RUN(theRaysMoveAcrossTheirPixelEvenly);
     RUN(theCloudsDontLineUpPictureAfterPicture);
     RUN(theLayoutTilesWithoutASeam);

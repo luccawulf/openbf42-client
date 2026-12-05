@@ -1677,6 +1677,29 @@ std::optional<bool> RemoteGameWorld::environmentSoundEnabled()const{
     const auto* definition=seat?impl_->actors->definitionFor(*seat):nullptr;
     return definition&&definition->seat&&(definition->seat->flags&8)!=0;
 }
+bool RemoteGameWorld::closedSeat()const{
+    const auto* player=localPlayer();
+    const auto* controlled=player?player->controlState().controlled:nullptr;
+    if(!controlled)return false;
+    const auto occupied=impl_->stationOccupants.find(player->controlState().controlled);
+    if(occupied==impl_->stationOccupants.end())return false;
+    auto* seat=occupied->second.attached?occupied->second.previous->parent:nullptr;
+    const auto* definition=seat?impl_->actors->definitionFor(*seat):nullptr;
+    return definition&&definition->seat&&(definition->seat->flags&8)==0;
+}
+std::vector<std::pair<uint32_t,simd::float3>> RemoteGameWorld::aircraftPositions()const{
+    std::vector<std::pair<uint32_t,simd::float3>> found;
+    const auto* registry=impl_->actors?impl_->actors->registeredPlayerControls():nullptr;
+    if(!registry)return found;
+    for(const auto& registered:registry->objects()){
+        auto& root=*registered.second;
+        if(root.parent||(root.flags&1)||root.destroyed)continue;
+        const auto* definition=impl_->actors->definitionFor(root);
+        if(!definition||!definition->pco||definition->pco->vehicleCategory!=2)continue; // 2: air
+        found.push_back({registered.first,displayTransform(root).columns[3].xyz});
+    }
+    return found;
+}
 void RemoteGameWorld::finishLocalInfantryFrame(float seconds){
     auto* player=localPlayer();
     if(!player||!impl_->actors)return;

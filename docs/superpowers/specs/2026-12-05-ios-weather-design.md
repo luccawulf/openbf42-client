@@ -50,3 +50,32 @@ After the user's 0.13.0 test ("It looks amazing! Performance is good too, lets k
 - **The credit**: `licenses/ZaliaS-BF1943-Reborn.txt` (what comes from ZaliaS's work, his permission, the MIT licence
   of the renderer it lives in, the CC0 of his sounds), bundled and shown under **Credits and licences** on the first
   screen; the version line credits him.
+
+## 0.15.0: the sun, the wet and the dawn
+
+After the user's 0.14.0 test ("Everything else is really good though"), the drops on the lens are gone and the user
+chose, from a list of ideas: a lens flare like Desert Combat Neo's, sun rays, a wet world in rain, a thunder shake, the
+0.14.0 finishing touches, and dawn with ground mist. Not grass and bushes ("I don't need grass and small bushes").
+
+- **Lens flare on every map.** The client already draws Desert Combat Neo's flare (`ModSkyEffects`, `drawModFlare`):
+  each map's own sun `LensFlare` (Wake: five rings and two coronas, their sizes, colours and places along the line
+  through the middle of the view), hidden behind anything solid (five depth probes round the sun), dimmed under the
+  map's cloud layer. Neo brings its own picture for the parts; for the other maps the client now makes one (an atlas
+  of a glow, an aura, rings, discs and a dot, drawn by the client, no art from anyone else), and a map with no flare
+  of its own (Aberdeen) gets a standard one after Wake's. Also dimmed behind the volumetric clouds, and none in rain or
+  storms. A setting: **Lens flare** (on by default).
+- **Sun rays** through gaps in the clouds, trees and buildings. While the world is drawn, a triangle at the far
+  plane marks the pixels where the sky shows (the depth test leaves only those); after the frame a quarter-size pass
+  walks from each pixel toward the sun through that mask (and the volumetric clouds' light), and the next frame adds
+  the result, moved by how far the sun moved on screen. Only by day with the sun in or near the view. A setting:
+  **Sun rays** (on by default). The mask's texture write is checked when the app starts: without it, no rays.
+- **A wet world in rain.** The fog pass of every world shader (`worldFog`) gets the pixel's place: wet surfaces darken
+  and the ones facing up shine with the sky's light at grazing angles, more in a storm.
+- **Thunder shake.** A close strike shakes the view a little when its thunder arrives, less the further it was.
+- **Dawn with ground mist** (after Reborn's Daybreak). A setting: **Time of day**: Day (the map's own), Dawn or
+  Random. Dawn warms and lowers the light, warms the fog and the sky near the horizon, and lays mist in the low
+  ground (thickest at the water, thinning with height). The sun stays where the map has it: its lightmaps and
+  shadows are baked from there.
+- **Finishing touches.** Planes' holes in the clouds now work: aircraft were never found (they are kept apart from
+  the other vehicles). The holes also clear the clouds' light toward the sun and the in-cloud fog, and planes cut
+  them online too. The rain is muffled only in the game's closed seats (its "seat is outside" flag), online as well.
