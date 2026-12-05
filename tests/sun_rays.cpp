@@ -28,10 +28,17 @@ static void lastFramesRaysFollowTheSun(){
     const auto from=sunRayLookup(now,then,now);CHECK(near(from.x,then.x)&&near(from.y,then.y));
     const auto other=sunRayLookup(simd::float2{.1f,.9f},then,now);CHECK(near(other.x,.05f)&&near(other.y,.88f));
 }
+// Which rays a GPU and a map get (0.16.0): the full ones where the GPU can mark the sky, else (the
+// iPad Pro 10.5's A10X) only through the gaps in the volumetric clouds, and none without them.
+static void eachGPUGetsTheRaysItCanDraw(){
+    CHECK(sunRayKind(true,true)==SunRayKind::Full&&sunRayKind(true,false)==SunRayKind::Full);
+    CHECK(sunRayKind(false,true)==SunRayKind::CloudGaps);CHECK(sunRayKind(false,false)==SunRayKind::None);
+}
 int main(){
 #define RUN(test) current=#test;test()
     RUN(theRaysNeedTheSunInOrNearTheView);
     RUN(theSunsPlaceOnTheScreen);
     RUN(lastFramesRaysFollowTheSun);
+    RUN(eachGPUGetsTheRaysItCanDraw);
     std::cout<<"sun ray tests passed"<<std::endl;
 }

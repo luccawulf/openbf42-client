@@ -15,7 +15,8 @@
     auto walk=[MTLRenderPipelineDescriptor new];
     walk.vertexFunction=mark.vertexFunction;walk.fragmentFunction=[lib newFunctionWithName:@"sunRayFragment"];
     walk.colorAttachments[0].pixelFormat=MTLPixelFormatR16Float;
-    if(sunRayMaskPipeline)sunRayPipeline=[device newRenderPipelineStateWithDescriptor:walk error:&error];
+    NSError* markError=error;error=nil; // without the mark, the rays through cloud gaps still need the rest
+    sunRayPipeline=[device newRenderPipelineStateWithDescriptor:walk error:&error];
     auto lay=[MTLRenderPipelineDescriptor new];lay.rasterSampleCount=worldSamples;
     lay.vertexFunction=mark.vertexFunction;lay.fragmentFunction=[lib newFunctionWithName:@"sunRayCompositeFragment"];
     lay.colorAttachments[0].pixelFormat=clientColorFormat;lay.colorAttachments[0].blendingEnabled=YES;
@@ -25,25 +26,32 @@
     if(sunRayPipeline)sunRayCompositePipeline=[device newRenderPipelineStateWithDescriptor:lay error:&error];
     auto marking=[MTLDepthStencilDescriptor new];marking.depthCompareFunction=MTLCompareFunctionGreaterEqual;marking.depthWriteEnabled=NO;
     sunRayMaskDepthState=[device newDepthStencilStateWithDescriptor:marking];
-    if(!sunRayMaskPipeline||!sunRayPipeline||!sunRayCompositePipeline||!sunRayMaskDepthState){ // a GPU without it: no rays, the rest as ever
+    if(!sunRayPipeline||!sunRayCompositePipeline||!sunRayMaskDepthState){ // no rays at all, the rest as ever
         sunRayMaskPipeline=sunRayPipeline=sunRayCompositePipeline=nil;
         std::cout<<"[sun rays] not available: "<<(error?error.localizedDescription.UTF8String:"no depth state")<<std::endl;
-    }
+    }else if(!sunRayMaskPipeline)std::cout<<"[sun rays] through cloud gaps only (the sky can't be marked: "
+        <<(markError?markError.localizedDescription.UTF8String:"no pipeline")<<")"<<std::endl;
 }
 // Before the frame's main pass: the sky's mark cleared, when the rays are wanted (as last frame found).
 - (void)prepareSunRays:(id<MTLCommandBuffer>)command width:(NSUInteger)width height:(NSUInteger)height {
     sunRaysMasking=sunRaysMasked=NO;
-    if(!sunRaysWanted||!sunRayCompositePipeline||width<8||height<8){sunRaysReady=NO;return;}
+    if(!sunRaysWanted||!sunRayCompositePipeline||width<32||height<32){sunRaysReady=NO;return;}
+    const bool full=sunRayMaskPipeline!=nil; // else through the cloud gaps only: no mark
+    if(!sunRayLight||sunRayLight.width!=width/4||sunRayLight.height!=height/4){
+        auto td=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR16Float width:width/4 height:height/4 mipmapped:NO];
+        td.storageMode=MTLStorageModePrivate;td.usage=MTLTextureUsageShaderRead|MTLTextureUsageRenderTarget;
+        sunRayLight=[device newTextureWithDescriptor:td];sunRaysReady=NO;
+        if(!sunRayLight)return;
+    }
     const NSUInteger mw=(width+1)/2,mh=(height+1)/2;
-    if(!sunRayMask||sunRayMask.width!=mw||sunRayMask.height!=mh){
+    if(full&&(!sunRayMask||sunRayMask.width!=mw||sunRayMask.height!=mh)){
         auto td=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR8Unorm width:mw height:mh mipmapped:NO];
         td.storageMode=MTLStorageModePrivate;td.usage=MTLTextureUsageShaderRead|MTLTextureUsageShaderWrite|MTLTextureUsageRenderTarget;
-        sunRayMask=[device newTextureWithDescriptor:td];
-        td.width=width/4;td.height=height/4;td.pixelFormat=MTLPixelFormatR16Float;td.usage=MTLTextureUsageShaderRead|MTLTextureUsageRenderTarget;
-        sunRayLight=[device newTextureWithDescriptor:td];sunRaysReady=NO;
-        if(!sunRayMask||!sunRayLight){sunRayMask=sunRayLight=nil;return;}
+        sunRayMask=[device newTextureWithDescriptor:td];sunRaysReady=NO;
+        if(!sunRayMask)return;
     }
     sunRayAspect=float(width)/float(height);
+    if(!full){sunRaysMasking=YES;return;} // nothing to clear
     auto pass=[MTLRenderPassDescriptor renderPassDescriptor];
     pass.colorAttachments[0].texture=sunRayMask;pass.colorAttachments[0].loadAction=MTLLoadActionClear;
     pass.colorAttachments[0].clearColor=MTLClearColorMake(0,0,0,0);pass.colorAttachments[0].storeAction=MTLStoreActionStore;
@@ -53,7 +61,8 @@
 // This frame's sun on the screen and how much of the rays show; marks the sky when they're wanted.
 - (void)markSunRaySky:(id<MTLRenderCommandEncoder>)enc camera:(const bf::M4&)camera projection:(const bf::M4&)proj active:(bool)active {
     sunRayShow=0;
-    if(active&&openbf42SunRays()&&!modSky.flareImage.empty()&&modSky.sun.y>0){ // a sun to look at (the flare's: the painted one)
+    const bf::SunRayKind kind=bf::sunRayKind(sunRayMaskPipeline!=nil,mapCloudDrawing==bf::CloudDrawing::Volumetric);
+    if(active&&kind!=bf::SunRayKind::None&&openbf42SunRays()&&!modSky.flareImage.empty()&&modSky.sun.y>0){ // a sun to look at (the flare's: the painted one)
         const float z=simd_dot(camera.columns[2].xyz,modSky.sun);
         if(z>.05f){
             const simd::float2 ndc={simd_dot(camera.columns[0].xyz,modSky.sun)*proj.columns[0].x/z,simd_dot(camera.columns[1].xyz,modSky.sun)*proj.columns[1].y/z};
@@ -62,6 +71,7 @@
     }
     sunRaysWanted=sunRayShow>0;
     if(!sunRaysMasking||!sunRaysWanted)return;
+    if(kind==bf::SunRayKind::CloudGaps){sunRaysMasked=YES;return;} // the open sky is found when they're laid over it
     [enc setRenderPipelineState:sunRayMaskPipeline];[enc setDepthStencilState:sunRayMaskDepthState];[enc setCullMode:MTLCullModeNone];
     [enc setFragmentTexture:sunRayMask atIndex:0];[enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     sunRaysMasked=YES;
@@ -71,7 +81,8 @@
     if(!sunRaysReady||!(sunRayShow>0)||!sunRayCompositePipeline)return;
     const simd::float3 c=simd::float3{1,.93f,.8f}*airLook.sunTint*(.5f*sunRayShow);
     const struct {simd::float4 colour,shift;} lay={{c.x,c.y,c.z,1},{sunRayThen.x-sunRayNow.x,sunRayThen.y-sunRayNow.y,0,0}};
-    [enc setRenderPipelineState:sunRayCompositePipeline];[enc setDepthStencilState:skyDepthState];[enc setCullMode:MTLCullModeNone];
+    const bool gaps=!sunRayMaskPipeline; // over the open sky between the clouds alone, where nothing was drawn
+    [enc setRenderPipelineState:sunRayCompositePipeline];[enc setDepthStencilState:gaps?sunRayMaskDepthState:skyDepthState];[enc setCullMode:MTLCullModeNone];
     [enc setFragmentBytes:&lay length:sizeof(lay) atIndex:0];[enc setFragmentTexture:sunRayLight atIndex:0];
     [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
 }
@@ -85,7 +96,7 @@
     auto enc=[command renderCommandEncoderWithDescriptor:pass];enc.label=@"Sun rays";
     const struct {simd::float4 sun,march;} frame={{sunRayNow.x,sunRayNow.y,sunRayAspect,1},{24,.75f,.96f,clouds?1.f:0.f}};
     [enc setRenderPipelineState:sunRayPipeline];[enc setFragmentBytes:&frame length:sizeof(frame) atIndex:0];
-    [enc setFragmentTexture:sunRayMask atIndex:0];[enc setFragmentTexture:(clouds?cloudTargets[cloudTarget]:whiteTexture) atIndex:1];
+    [enc setFragmentTexture:(sunRayMaskPipeline?sunRayMask:whiteTexture) atIndex:0];[enc setFragmentTexture:(clouds?cloudTargets[cloudTarget]:whiteTexture) atIndex:1];
     [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];[enc endEncoding];
     sunRayThen=sunRayNow;sunRaysReady=YES;
 }

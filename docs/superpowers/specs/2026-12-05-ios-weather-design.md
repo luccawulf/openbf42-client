@@ -90,3 +90,20 @@ chose, from a list of ideas: a lens flare like Desert Combat Neo's, sun rays, a 
   `admin.runNextLevel` (local games). Given no value, a command shows its own. A map's building commands
   (ObjectTemplate.*, Object.* and the like) say they work while a map loads; anything else, as the original:
   "Unknown object or method".
+
+## 0.16.0: smoother, cheaper, and rays on the A10X
+
+After the user's 0.15.0 test ("I like everything you did"), and its logs:
+
+- **The cloud holes cost less.** 0.15.0's log (El Alamein, clear) had the clouds' pass at 21 ms against 0.14.0's
+  15, the holes having started to work with 10 planes about; the frame rate's median fell from 61 to 41. Each ray
+  now works out once the stretch of it each hole can touch (`cloudWakeWindow`), and its steps look only at the
+  holes whose stretch they're in; the light toward the sun reuses the step's own cut; 8 pieces at most.
+- **Holes half a second behind the plane** (the user's idea), opening over a quarter of a second.
+- **The wet ground's shine follows the hills.** It showed each triangle of the rough heightmaps (each pixel's slope
+  was its triangle's); the terrain's shaders now read a smooth slope from a texture made once a map from the
+  heightmap, with a halving for each distance. **Wet look in rain** is a setting (the user: "it can be kept as an
+  extra setting").
+- **Sun rays on the A10X.** It can't write a texture from a fragment shader, so 0.15.0's rays never ran there.
+  Where the sky can't be marked, the rays come through the gaps in the volumetric clouds alone and are laid over
+  the open sky (the depth test leaves only it); none without those clouds. Newer GPUs keep the full rays.
