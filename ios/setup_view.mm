@@ -169,7 +169,8 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
         [self buttonWithTitle:@"Controller buttons…" action:SetupActionControllerButtons],
         [self buttonWithTitle:@"Multiplayer CD keys…" action:SetupActionKeys],
         [self buttonWithTitle:@"Master server address…" action:SetupActionMaster],
-        [self buttonWithTitle:@"Share logs…" action:SetupActionLogs]]];
+        [self buttonWithTitle:@"Share logs…" action:SetupActionLogs],
+        [self buttonWithTitle:@"Credits and licences…" action:SetupActionCredits]]];
     NSMutableArray<UIView*>* settings=[NSMutableArray arrayWithObjects:[self setting:@"Settings" control:mode],[self setting:@"Graphics" control:graphics],[self setting:@"Resolution" control:resolutions],nil];
     if(rates)[settings addObject:[self setting:@"Frame rate" control:rates]];
     [settings addObject:[self setting:@"Shadows" control:shadows]];
@@ -187,7 +188,7 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
         [self setting:@"Gyro aiming" control:gyro],[self setting:@"Gyro speed" control:gyroSpeed],[self setting:@"Gyro" control:gyroWhen],
         [self setting:@"Controller look speed" control:speeds],[self setting:@"Controller look up and down" control:inversion],
         [self setting:@"Performance numbers" control:stats],[self setting:@"Metal HUD" control:metalHud],devicesLabel,
-        [self labelWithText:[NSString stringWithFormat:@"Version %@, from OpenBF42 Client build %@. Unofficial fan project, not affiliated with EA. Uses your own game files.",version,client]
+        [self labelWithText:[NSString stringWithFormat:@"Version %@, from OpenBF42 Client build %@. Unofficial fan project, not affiliated with EA. Uses your own game files. Weather and its sounds by ZaliaS (Battlefield 1943 Reborn), with his permission.",version,client]
             font:[UIFont systemFontOfSize:12] color:UIColor.lightGrayColor]]];
     UIStackView* right=[self columnWith:settings];
     UIStackView* columns=[[UIStackView alloc] initWithArrangedSubviews:@[left,right]];

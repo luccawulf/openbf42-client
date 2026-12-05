@@ -19,7 +19,8 @@ https://github.com/TekRantGaming/Battlefield-1943-Reborn
 Its lightning timed by the clock alone, its bolts and its rain were studied from
 NativeXRenderer's sky.cpp there (MIT, Gustavo Garcia and contributors) and newly written
 for Metal. The weather's sounds in ios/weather are ZaliaS's recordings, released there
-under CC0 1.0 (ios/weather/LICENSE.txt).
+under CC0 1.0 (ios/weather/LICENSE.txt). The full credit, his permission and the licences are in
+licenses/ZaliaS-BF1943-Reborn.txt, which the app also shows (Credits and licences…).
 
 The community server browser in `src/server_discovery.cpp` adapts the GSMSALG
 challenge and encshare stream algorithms by Luigi Auriemma, copyright

@@ -35,10 +35,14 @@ float cloudFieldDensity(float3 p,constant CloudMarchFrame& f,texture2d<float> hi
     if(detail<0)detail=noise.sample(cloudRepeat,q/f.noise.y+float3(.31,.17,.53)).r;
     return cloudPointDensity(hill,fillNoise,f.extra.x,clear,f.coverage.w,shape,detail,h);
 }
+// The planes' holes (CloudWakes in cloud_field.hpp): count.x pieces of path, each from a.xyz to b.xyz,
+// a.w wide either side, as strong as b.w.
+struct CloudWakes {float4 count;float4 a[16];float4 b[16];};
 // This frame's raw clouds; the smoothing pass (cloudResolveFragment) builds the steady picture.
 // From any height the ray reaches the fade's end, so the far clouds stay when a plane climbs into the
 // layer; inside it the steps are closest together by the eye; long rays get more steps.
 fragment CloudMarchOut cloudMarchFragment(CloudScreenOut in [[stage_in]],constant CloudMarchFrame& f [[buffer(0)]],
+                                   constant CloudWakes& wakes [[buffer(1)]],
                                    texture2d<float> hills [[texture(0)]],texture3d<float> noise [[texture(1)]]) {
     const float3 ray=normalize(in.ray+f.jitter.x*f.right.xyz+f.jitter.y*f.up.xyz),eye=f.eye.xyz;
     const float2 span=cloudSlabSpan(eye.y,ray.y,f.slab.x,f.slab.y,f.slab.w);
@@ -49,11 +53,18 @@ fragment CloudMarchOut cloudMarchFragment(CloudScreenOut in [[stage_in]],constan
         const int steps=cloudMarchSteps(spanLength,f.noise.w,fewest,fewest*3);
         const float jitter=cloudJitter(in.position.x,in.position.y,f.sunColour.w);
         const float phase=cloudPhase(dot(ray,f.sun.xyz)),ext=f.sun.w,lightStep=f.noise.w/10.0;
+        uint passes=0u;const int pieces=min(int(wakes.count.x),16); // the planes' holes this ray passes through
+        for(int k=0;k<pieces;++k)
+            if(cloudSegmentsDistance(eye+ray*span.x,eye+ray*span.y,wakes.a[k].xyz,wakes.b[k].xyz)<wakes.a[k].w)passes|=1u<<uint(k);
         for(int i=0;i<steps&&a.transmittance>.02;++i){ // the steps closest together at the near end, from any height
             const float u=(float(i)+jitter)/float(steps);
             const float t=cloudMarchAt(u,span.x,span.y),dt=max(spanLength*2*u/float(steps),1.0);
             const float3 p=eye+ray*t;
-            const float d=cloudFieldDensity(p,f,hills,noise,-1.0);if(d<=0)continue;
+            float d=cloudFieldDensity(p,f,hills,noise,-1.0);if(d<=0)continue;
+            if(passes!=0u){
+                for(int k=0;k<pieces;++k)if((passes>>uint(k))&1u)d*=cloudWakeCut(cloudSegmentDistance(p,wakes.a[k].xyz,wakes.b[k].xyz),wakes.a[k].w,wakes.b[k].w);
+                if(d<=0)continue;
+            }
             if(firstHit==0)firstHit=t;
             const float keep=exp(-d*ext*dt),fade=cloudHorizonFade(t,f.slab.z,f.slab.w); // far clouds fade by their own distance
             if(fade*(1-keep)<=1e-4){a.transmittance*=keep;continue;} // too faint to light

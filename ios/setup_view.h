@@ -3,7 +3,7 @@
 #pragma once
 #import <UIKit/UIKit.h>
 
-typedef NS_ENUM(NSInteger,SetupAction) {SetupActionPlay,SetupActionAdd,SetupActionMods,SetupActionKeys,SetupActionMaster,SetupActionLogs,SetupActionControllerButtons};
+typedef NS_ENUM(NSInteger,SetupAction) {SetupActionPlay,SetupActionAdd,SetupActionMods,SetupActionKeys,SetupActionMaster,SetupActionLogs,SetupActionControllerButtons,SetupActionCredits};
 
 @interface SetupView : UIView
 @property(nonatomic,copy) void (^chosen)(SetupAction action,UIView* button);

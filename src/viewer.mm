@@ -1196,6 +1196,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     bf::CloudField cloudField;id<MTLTexture> cloudHillsTexture,cloudNoiseTexture,cloudTargets[2],cloudDistances[2],cloudCurrent,cloudCurrentDistance;simd::float3 cloudPrevEye;
     id<MTLRenderPipelineState> cloudMarchPipeline,cloudResolvePipeline,cloudCompositePipeline;
     int cloudTarget;bool cloudHistoryValid;uint32_t cloudFrame;simd::float4 cloudPrevBasis[3];float cloudInside;double cloudFogClock;
+    bf::CloudWakes cloudWakes; // the planes' paths through the clouds
     // Volumetric sky: Clean: the clean sky's colour per degree above the horizon, read from the sky
     // box when the map loads, drawn instead of it; and its colour overhead, which lights the clouds.
     bool cleanSky;std::vector<simd::float4> cleanSkyBands;simd::float3 cleanZenith;id<MTLRenderPipelineState> cleanSkyPipeline;

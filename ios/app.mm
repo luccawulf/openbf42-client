@@ -453,6 +453,7 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
             case SetupActionMaster:[weakSelf editMaster];break;
             case SetupActionLogs:[weakSelf shareLogsFrom:button];break;
             case SetupActionControllerButtons:[weakSelf showControllerButtons];break;
+            case SetupActionCredits:[weakSelf showCredits];break;
         }
     };
     [self.view addSubview:setupView];
@@ -621,6 +622,25 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
     [self presentViewController:question animated:YES completion:nil];
 }
 // The app's two logs and the record of server connections. None of them holds CD keys.
+// The credits and licences in the app: ZaliaS's work (the weather and its sounds), the third-party
+// notices and the GPL, as bundled with it.
+- (void)showCredits {
+    NSMutableString* text=[NSMutableString new];
+    for(NSString* name in @[@"ZaliaS-BF1943-Reborn.txt",@"weather-sounds-LICENSE.txt",@"THIRD_PARTY.md",@"LICENSE"]){
+        NSString* path=[NSBundle.mainBundle pathForResource:name ofType:nil];
+        NSString* body=path?[NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil]:nil;
+        if(body.length)[text appendFormat:@"%@\n\n――――――――――――――――――――――――――――――――\n\n",body];
+    }
+    UIViewController* page=[UIViewController new];page.title=@"Credits and licences";
+    UITextView* words=[UITextView new];words.editable=NO;words.text=text;words.font=[UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];
+    words.textContainerInset=UIEdgeInsetsMake(16,16,16,16);page.view=words;
+    __weak UIViewController* weakPage=page;
+    page.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone
+        primaryAction:[UIAction actionWithHandler:^(UIAction*){[weakPage dismissViewControllerAnimated:YES completion:nil];}]];
+    UINavigationController* sheet=[[UINavigationController alloc] initWithRootViewController:page];
+    sheet.modalPresentationStyle=UIModalPresentationPageSheet;sheet.overrideUserInterfaceStyle=UIUserInterfaceStyleDark;
+    [self presentViewController:sheet animated:YES completion:nil];
+}
 - (void)shareLogsFrom:(UIView*)button {
     std::cout.flush();std::fflush(stdout);
     NSURL* library=[NSFileManager.defaultManager URLsForDirectory:NSLibraryDirectory inDomains:NSUserDomainMask].firstObject;

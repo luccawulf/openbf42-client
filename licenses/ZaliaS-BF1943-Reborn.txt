@@ -1,0 +1,70 @@
+OpenBF42's weather and its sounds come from the work of ZaliaS
+=================================================================
+
+ZaliaS (ThatZaliaSGuy, https://github.com/ThatZaliaSGuy) made the weather, sky and
+visual enhancements of Battlefield 1943 Reborn, by TekRantGaming and contributors:
+https://github.com/TekRantGaming/Battlefield-1943-Reborn
+
+ZaliaS gave this port's maintainer (luccawulf) explicit permission, in December 2026,
+to use his graphics work (his weather system and visual enhancements) in OpenBF42.
+Thank you, ZaliaS.
+
+What in OpenBF42 comes from his work
+------------------------------------
+
+- The weather (src/weather.hpp, src/weather_draw.inc, src/weather_shaders.inc): rain
+  and storms, lightning timed by the clock alone, bolts with branches, the flash that
+  lights the view and the clouds, thunder heard after the time sound takes, and the
+  clouds' shadows on the ground.
+- The planes' holes through the volumetric clouds (src/cloud_field.hpp CloudWakes,
+  src/volumetric_clouds.inc), and the drops on the lens and the rain's rings on the
+  water (from 0.14.0).
+  These were newly written for Metal and the iPad, after his sky, cloud, weather,
+  lightning, rain and lens passes in Battlefield 1943 Reborn's
+  bf/third_party/native-x-renderer/src/sky.cpp, sky.h and storm.h, and the decisions
+  they record (D184, D189, D192, D211, D214, D234 and others).
+- The weather's sounds (ios/weather: rain, storm rain, wind, a distant rumble, and
+  close, distant and in-cloud thunder): his own recordings, looped (each loop's end
+  faded into its start, as his weather_audio.cpp does) and re-encoded as AAC.
+
+Their licences
+--------------
+
+1. His weather and sky live in Battlefield 1943 Reborn's
+   bf/third_party/native-x-renderer, NativeXRenderer with that project's changes,
+   which its THIRD_PARTY_NOTICES.md gives under the MIT License:
+
+   MIT License
+
+   Copyright (c) 2026 Gustavo Garcia
+
+   Permission is hereby granted, free of charge, to any person obtaining a copy
+   of this software and associated documentation files (the "Software"), to deal
+   in the Software without restriction, including without limitation the rights
+   to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+   copies of the Software, and to permit persons to whom the Software is
+   furnished to do so, subject to the following conditions:
+
+   The above copyright notice and this permission notice shall be included in all
+   copies or substantial portions of the Software.
+
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+   AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+   SOFTWARE.
+
+2. The sounds are released by ZaliaS under Creative Commons Zero (CC0 1.0
+   Universal): no rights reserved, free to copy, change and use for any purpose.
+   https://creativecommons.org/publicdomain/zero/1.0/
+   (Battlefield 1943 Reborn's bf/data/sounds/weather/LICENSE.txt.)
+
+3. Battlefield 1943 Reborn's own code is under the GNU General Public License
+   version 3 only, with an additional permission (its LICENSE-EXCEPTION.md). No
+   code was copied from it into OpenBF42, which is itself under the GNU General
+   Public License version 3 or later (LICENSE).
+
+Battlefield and Battlefield 1943 are trademarks of Electronic Arts Inc. Nothing of
+EA's games is in OpenBF42 or in Battlefield 1943 Reborn.

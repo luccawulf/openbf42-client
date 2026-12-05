@@ -4,3 +4,4 @@ released there under Creative Commons Zero (CC0 1.0 Universal): no rights reserv
 https://creativecommons.org/publicdomain/zero/1.0/
 
 For OpenBF42 each loop's last two seconds are faded into its start, and all are re-encoded as AAC.
+The full credit to ZaliaS and the licences of his work: licenses/ZaliaS-BF1943-Reborn.txt.
