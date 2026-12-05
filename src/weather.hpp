@@ -49,6 +49,9 @@ inline simd::float3 greyed(simd::float3 c,float amount){
     const float luma=.2126f*c.x+.7152f*c.y+.0722f*c.z,g=luma*.85f;const float t=std::clamp(amount,0.f,1.f);
     return simd::float3{c.x+(g-c.x)*t,c.y+(g-c.y)*t,c.z+(g-c.z)*t};
 }
+// How bright the whole world is drawn under it (terrain, lightmapped buildings, soldiers, vehicles,
+// water): a storm at 55%, rain about 73%.
+inline float weatherDim(const WeatherLook& l){return 1-.45f*std::clamp(l.overcast,0.f,1.f);}
 // How much of the painted sky a grey veil covers (its alpha).
 inline float weatherSkyVeil(const WeatherLook& l){return .75f*std::clamp(l.overcast,0.f,1.f);}
 

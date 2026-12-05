@@ -32,6 +32,12 @@ static void aStormIsDarkerThanRain(){
     CHECK(b.sun<a.sun&&a.sun<1);CHECK(b.fogEnd<a.fogEnd&&a.fogEnd<1);CHECK(b.fogGrey>a.fogGrey);CHECK(b.sun>.2f&&b.shade>.6f); // never black
     CHECK(weatherSkyVeil(storm)>weatherSkyVeil(rain));
 }
+// The whole world drawn dimmer under the weather (terrain, lightmapped buildings, soldiers, vehicles).
+static void theWorldDimsUnderCloud(){
+    CHECK(weatherDim(weatherLook(Weather::Clear))==1);
+    const float rain=weatherDim(weatherLook(Weather::Rain)),storm=weatherDim(weatherLook(Weather::Storm));
+    CHECK(storm<rain&&rain<1);CHECK(storm>.45f); // a storm is dark, never black
+}
 static void greyKeepsTheBrightness(){
     const simd::float3 blue{.3f,.5f,.9f},g=greyed(blue,1);CHECK(near(g.x,g.y)&&near(g.y,g.z));
     const auto same=greyed(blue,0);CHECK(near(same.x,.3f)&&near(same.z,.9f));
@@ -75,6 +81,7 @@ int main(){
     RUN(randomIsMostlyClear);
     RUN(clearChangesNothing);
     RUN(aStormIsDarkerThanRain);
+    RUN(theWorldDimsUnderCloud);
     RUN(greyKeepsTheBrightness);
     RUN(noStormNoLightning);
     RUN(aStormStrikesEveryFewSeconds);

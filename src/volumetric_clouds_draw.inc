@@ -51,7 +51,9 @@
     [enc setFragmentTexture:mapCloudTexture atIndex:0];[enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
 }
 // The light on the clouds: the sky and fog colours around them, and the map's sun.
-- (simd::float3)cloudAmbient { return ((cleanSky?cleanZenith:skyZenith)*.6f+fog.color*.4f)*.9f+standardMeshLighting.ambient*.3f; }
+- (simd::float3)cloudAmbient {
+    return (((cleanSky?cleanZenith:skyZenith)*.6f+fog.color*.4f)*.9f+standardMeshLighting.ambient*.3f)*bf::weatherLight(weatherLook).shade; // greyer under the weather
+}
 // Volumetric sky: Clean: reads the painted sky box (its faces decoded here) for the clean sky's
 // colours and how much of it is painted cloud, which sets the cloud amount. A sky it can't read
 // keeps the painted one and the approved amount.
@@ -130,7 +132,7 @@
     [enc setVertexBytes:&frame length:sizeof(frame) atIndex:0];[enc setFragmentBytes:&frame length:sizeof(frame) atIndex:0];
     [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
 }
-- (simd::float3)cloudSunColour { return standardMeshLighting.diffuse*1.15f; }
+- (simd::float3)cloudSunColour { return standardMeshLighting.diffuse*(1.15f*bf::weatherLight(weatherLook).sun); } // less sun through rain and storm
 // Volumetric: the field from the map's picture (hills and noise, made here once), as GPU textures.
 - (BOOL)loadVolumetricClouds:(bf::Vfs&)assets picture:(const std::string&)path level:(const std::string&)level
                       ceiling:(float)ceiling amount:(const bf::CloudAmount&)amount {

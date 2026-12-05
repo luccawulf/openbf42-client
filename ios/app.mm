@@ -104,26 +104,44 @@ static AVAudioPlayer* weatherPlayer(NSString* name,bool loop){
     return player;
 }
 static float weatherGain(){return std::clamp(bf::NativeVehicleAudio::outputLevelNow()*.75f,0.f,1.f);} // the effects volume
+// The loops, the thunder on its way (each kept until it has played), and when the world last asked:
+// the world asks every frame it is drawn, so in the menus, while loading and away it falls silent.
+static struct {AVAudioPlayer *loops[4];float sent[4]={-1,-1,-1,-1};double asked=0;bool quiet=true;
+    NSMutableArray<AVAudioPlayer*>* thunder;std::vector<double> thunderEnds;NSData* strikes[3];} weatherSounds;
+static void quietWeather(){ // everything faded out, the thunder on its way stopped
+    auto& w=weatherSounds;if(w.quiet)return;w.quiet=true;
+    for(int i=0;i<4;++i)if(w.loops[i]){[w.loops[i] setVolume:0 fadeDuration:.3];w.sent[i]=0;}
+    for(AVAudioPlayer* player in w.thunder)[player stop];[w.thunder removeAllObjects];w.thunderEnds.clear();
+}
 void openbf42WeatherAudio(float rain,float storm,float wind){
-    static AVAudioPlayer *rainLoop,*stormLoop,*windLoop,*rumbleLoop;static float sent[4]={-1,-1,-1,-1};
+    auto& w=weatherSounds;w.asked=CACurrentMediaTime();
     const bool wanted=rain>0||storm>0||wind>0;
-    if(!rainLoop){
+    if(!w.loops[0]){
         if(!wanted)return; // a clear map loads nothing
-        rainLoop=weatherPlayer(@"weather_rain",true);stormLoop=weatherPlayer(@"weather_rain_storm",true);
-        windLoop=weatherPlayer(@"weather_wind",true);rumbleLoop=weatherPlayer(@"weather_thunder_rumble",true);
+        w.loops[0]=weatherPlayer(@"weather_rain",true);w.loops[1]=weatherPlayer(@"weather_rain_storm",true);
+        w.loops[2]=weatherPlayer(@"weather_wind",true);w.loops[3]=weatherPlayer(@"weather_thunder_rumble",true);
     }
+    w.quiet=!wanted;
     const float gain=weatherGain();
     const float target[4]={rain*(1-storm)*.7f*gain,rain*storm*.8f*gain,wind*(.12f+.25f*storm)*gain,storm*.3f*gain};
-    AVAudioPlayer* loops[4]={rainLoop,stormLoop,windLoop,rumbleLoop};
-    for(int i=0;i<4;++i)if(loops[i]&&std::fabs(target[i]-sent[i])>.01f){[loops[i] setVolume:target[i] fadeDuration:1.5];sent[i]=target[i];}
+    for(int i=0;i<4;++i)if(AVAudioPlayer* loop=w.loops[i]){
+        if(target[i]>0&&!loop.playing)[loop play]; // started again after iOS stopped it (the app away, a call)
+        if(std::fabs(target[i]-w.sent[i])>.01f){[loop setVolume:target[i] fadeDuration:1.5];w.sent[i]=target[i];}
+    }
 }
+// Each display frame: the world no longer drawn (a menu, loading, away) silences the weather.
+static void checkWeatherSounds(){if(!weatherSounds.quiet&&CACurrentMediaTime()-weatherSounds.asked>.3)quietWeather();}
 void openbf42Thunder(int kind,double delay,float volume,float pan){
-    static NSMutableArray<AVAudioPlayer*>* sounding=[NSMutableArray new]; // kept until they have played
-    [sounding filterUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(AVAudioPlayer* player,NSDictionary*){return player.playing;}]];
-    AVAudioPlayer* player=weatherPlayer(kind==0?@"weather_strike_close":kind==1?@"weather_strike_distant":@"weather_strike_clouds",false);
-    if(!player)return;
+    auto& w=weatherSounds;if(!w.thunder)w.thunder=[NSMutableArray new];
+    const double now=CACurrentMediaTime();
+    for(size_t i=w.thunderEnds.size();i-->0;)if(w.thunderEnds[i]<now){[w.thunder removeObjectAtIndex:i];w.thunderEnds.erase(w.thunderEnds.begin()+long(i));}
+    NSString* names[3]={@"weather_strike_close",@"weather_strike_distant",@"weather_strike_clouds"};const int which=std::clamp(kind,0,2);
+    if(!w.strikes[which]){NSURL* url=[NSBundle.mainBundle URLForResource:names[which] withExtension:@"m4a"];if(url)w.strikes[which]=[NSData dataWithContentsOfURL:url];}
+    if(!w.strikes[which])return; // read once; each strike plays from memory
+    AVAudioPlayer* player=[[AVAudioPlayer alloc] initWithData:w.strikes[which] error:nil];if(!player)return;
     player.volume=std::clamp(volume,0.f,1.f)*weatherGain();player.pan=std::clamp(pan,-1.f,1.f);
-    [player playAtTime:player.deviceCurrentTime+std::max(0.,delay)];[sounding addObject:player];
+    [player playAtTime:player.deviceCurrentTime+std::max(0.,delay)];
+    [w.thunder addObject:player];w.thunderEnds.push_back(now+std::max(0.,delay)+player.duration+.5);
 }
 // The in-game Video page's More page (more_video_page.hpp): the first screen's settings that the
 // original Video page has no rows for. All but Long shadows take effect from the next map.
@@ -302,6 +320,7 @@ void openbf42UseAutomaticGraphics(bool automatic){
 }
 // iOS stops audio when the app leaves the screen, so stop cleanly and start again on return.
 - (void)suspendSound {
+    quietWeather();for(AVAudioPlayer* loop:weatherSounds.loops)[loop pause]; // played again when the world next asks
     Renderer* world=self.renderer->frontBackdrop?self.renderer->frontBackdrop:self.renderer;
     if(world->vehicleAudio)try{world->vehicleAudio->enable(false);}catch(const std::exception& e){std::cerr<<"Audio pause: "<<e.what()<<std::endl;}
     resumeTrack=0;
@@ -1099,7 +1118,7 @@ static GCController* gyroController(){
         if(link)[gameView draw];
     }catch(const std::exception& e){inTick=false;[self stopWith:[NSString stringWithUTF8String:e.what()]?:@"Unknown error"];return;}
     inTick=false;
-    windowBusy+=CACurrentMediaTime()-now;++windowFrames;
+    windowBusy+=CACurrentMediaTime()-now;++windowFrames;checkWeatherSounds();
     const double elapsed=now-windowStart;if(elapsed<1)return;
     const uint64_t finished=gpuFrames.exchange(0),gpuTime=gpuMicroseconds.exchange(0);
     const double wait=gameView.drawableWait;gameView.drawableWait=0;

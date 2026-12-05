@@ -8,10 +8,13 @@ batch: weather sounds, cloud shadows, rain, lightning and storm clouds, with a W
 ## What the player gets
 
 - **Weather (from the next map): Clear, Rain, Storm, Random**, on the first screen and on the in-game More page.
-  Clear is the default and changes nothing. Random picks per map: about half clear, three in ten rain, the rest a
+  Clear is the default and changes nothing but the cloud shadows, which come with the volumetric clouds in any
+  weather. Random picks per map: about half clear, three in ten rain, the rest a
   storm. BF1942's maps have no weather, so it is this client's own and shows only on this screen.
-- **Rain and storms darken the map's own light and fog** when it loads (`weatherLight`): the sun to 61% (rain) or
-  35% (storm), the shade a little, the fog nearer and greyer. A grey veil covers the painted sky (up to 75%).
+- **Rain and storms darken the world and its fog**: everything drawn through the world's fog (terrain, lightmapped
+  buildings, soldiers, vehicles, water, particles) to 73% (rain) or 55% (storm) (`weatherDim`, as `fogColor.w`), the
+  fog nearer and greyer when the map loads (again after an online level's own settings), the clouds' sun to 61% or
+  35% and their shade a little. A grey veil covers the painted sky (up to 75%).
 - **More cloud**: with Volumetric clouds, rain makes them for a 75% cover and a storm a full one, on every map.
 - **Rain**: up to 6,000 streaks falling round the eye, leaning with the clouds' drift, each placed on the GPU by its
   number and the clock in a box that wraps round the eye; none above the cloud base.

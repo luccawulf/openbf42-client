@@ -2,14 +2,19 @@
 // The weather each frame (weather.hpp), after the clouds and before the see-through world: the rain
 // round the eye, a lightning bolt and its flash, and the sounds. Part of @implementation Renderer.
 // After ThatZaliaSGuy's (ZaliaS's) weather for Battlefield 1943 Reborn, used with his permission.
-// When the map loads: which weather, and its light and fog (the map's own, dimmed and greyed).
+// When the map loads: which weather, and its fog.
 - (void)chooseWeatherFor:(const std::string&)level {
     weather=bf::chooseWeather(openbf42WeatherChoice(),arc4random());weatherLook=bf::weatherLook(weather);
     weatherStart=CACurrentMediaTime();weatherFlash=0;thunderAnnounced=-1;boltSeed=0;boltPoints={};
-    const auto light=bf::weatherLight(weatherLook);
-    standardMeshLighting.diffuse*=light.sun;standardMeshLighting.ambient*=light.shade;standardMeshLighting.globalAmbient*=light.shade;
-    fog.start*=light.fogStart;fog.end*=light.fogEnd;fog.color=bf::greyed(fog.color,light.fogGrey);
+    [self applyWeatherFog];
     std::cout<<"[weather] "<<level<<": "<<bf::weatherName(weather)<<std::endl;
+}
+// The map's fog under the weather: nearer and greyer. Again after an online level's own settings are
+// laid over the renderer's (client_remote_join.inc). The rest of the world is dimmed as it is drawn
+// (weatherDim, in worldFog), so lightmaps, the terrain's own light and soldiers darken too.
+- (void)applyWeatherFog {
+    const auto light=bf::weatherLight(weatherLook);
+    fog.start*=light.fogStart;fog.end*=light.fogEnd;fog.color=bf::greyed(fog.color,light.fogGrey);
 }
 - (void)drawWeather:(id<MTLRenderCommandEncoder>)enc view:(const float4x4&)view projection:(const float4x4&)projection eye:(simd::float3)eye active:(bool)active {
     const double clock=CACurrentMediaTime()-weatherStart;
@@ -30,7 +35,10 @@
         simd::float2 wind={cloudField.driftX,cloudField.driftZ};wind=simd_length(wind)>1e-4f?simd_normalize(wind):simd::float2{.8f,.6f};
         const float lean=.1f+.45f*weatherLook.wind;
         const simd::float3 fall=simd_normalize(simd::float3{wind.x*lean,-1,wind.y*lean});
-        const simd::float3 lit=(simd::float3{.55f,.57f,.6f}+fog.color*.45f)*(.55f+.45f*bf::weatherLight(weatherLook).sun)+simd::float3{.6f,.65f,.8f}*weatherFlash;
+        // As light as the map is (dim at night), and lit by the lightning.
+        const simd::float3 shade=standardMeshLighting.globalAmbient+standardMeshLighting.ambient+standardMeshLighting.diffuse*.6f;
+        const float level=std::clamp(.2126f*shade.x+.7152f*shade.y+.0722f*shade.z,.12f,1.f)*bf::weatherDim(weatherLook);
+        const simd::float3 lit=(simd::float3{.55f,.57f,.6f}+fog.color*.45f)*level+simd::float3{.6f,.65f,.8f}*weatherFlash;
         struct {float4x4 viewProjection;simd::float4 eye,fall,colour,box;} frame={viewProjection,{eye.x,eye.y,eye.z,float(clock)},
             {fall.x,fall.y,fall.z,.5f},{lit.x,lit.y,lit.z,.2f+.2f*weatherLook.rain},{18,12,weatherLook.rain,1.2f}};
         [enc setRenderPipelineState:rainPipeline];[enc setDepthStencilState:transparentDepthState];[enc setCullMode:MTLCullModeNone];
@@ -43,20 +51,22 @@
             const float lean=(float(strike.seed&255)/255-.5f)*120;
             boltPoints=bf::boltPath({at.x,base+30,at.z},{at.x+lean,terrain.waterLevel-60,at.z-lean*.5f},strike.seed);
         }
+        // Past the view's far plane it would not be drawn: brought nearer, as large as it looks, within it.
+        const float reach=std::max(1.f,strike.distance),pull=std::min(1.f,.92f*fog.viewDistance/reach);
         std::vector<HudVertex> ribbon;ribbon.reserve(boltPoints.segments.size()*12);
-        const float reach=std::max(1.f,strike.distance);
         auto band=[&](float wide,simd::float4 colour){
             for(size_t i=0;i<boltPoints.segments.size();++i){
-                const auto [ia,ib]=boltPoints.segments[i];const simd::float3 a=boltPoints.points[ia],b=boltPoints.points[ib];
+                const auto [ia,ib]=boltPoints.segments[i];
+                const simd::float3 a=eye+(boltPoints.points[ia]-eye)*pull,b=eye+(boltPoints.points[ib]-eye)*pull;
                 simd::float3 side=simd_cross(b-a,eye-a);const float l=simd_length(side);if(l<1e-4f)continue;
-                side*=wide*boltPoints.widths[i]/l;
+                side*=wide*pull*boltPoints.widths[i]/l;
                 auto clip=[&](simd::float3 p){return viewProjection*simd::float4{p.x,p.y,p.z,1};};
                 const simd::float4 c=colour*simd::float4{1,1,1,boltPoints.widths[i]>.9f?1.f:.7f};
                 const HudVertex q[6]={{clip(a-side),c},{clip(a+side),c},{clip(b+side),c},{clip(a-side),c},{clip(b+side),c},{clip(b-side),c}};
                 ribbon.insert(ribbon.end(),q,q+6);
             }
         };
-        band(std::max(3.f,reach*.004f),{.62f,.72f,1,.35f*weatherFlash});band(std::max(.8f,reach*.0012f),{1,1,1,.95f*weatherFlash});
+        band(std::max(3.f,reach*.004f),simd::float4{.62f,.72f,1,.35f*weatherFlash});band(std::max(.8f,reach*.0012f),simd::float4{1,1,1,.95f*weatherFlash});
         if(!ribbon.empty()){
             id<MTLBuffer> buffer=[device newBufferWithBytes:ribbon.data() length:ribbon.size()*sizeof(HudVertex) options:MTLResourceStorageModeShared];
             [enc setRenderPipelineState:crosshairPipeline];[enc setDepthStencilState:transparentDepthState];[enc setCullMode:MTLCullModeNone];
