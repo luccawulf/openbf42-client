@@ -132,6 +132,13 @@ The only test device that has it is the user's iPhone 15 Pro Max (A17 Pro, iOS 2
   list like the other switches.
 - `[frame]`: `reflect X ms`.
 
+### Also in 0.19.0: the lighter clouds everywhere
+
+- The Vision Pro log (0.17.0, Apple M2, 2388x1668, 100 Hz) showed the detailed clouds (half-size picture,
+  48 steps) taking 7 to 90 ms a frame, so even an M2 cannot hold them. The user decided: "let's just use
+  the lighter clouds". Every device now draws the quarter-size, 32-step clouds; `detailedClouds` and the
+  half-size branch of `cloudBuffer` go, with their tests updated to match.
+
 ### Release
 
 - Version 0.19.0, build 28. Off by default; the guide's test list asks the iPhone to turn it on and send
