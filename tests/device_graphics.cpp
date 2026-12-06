@@ -59,6 +59,13 @@ static void batterySaverAndLowPowerModeHoldThirty(){
     CHECK(frameRateCap(true,1,false,false)==120);CHECK(frameRateCap(true,0,false,false)==60);CHECK(frameRateCap(false,1,false,false)==60);
     CHECK(frameRateCap(true,1,true,false)==30);CHECK(frameRateCap(true,1,false,true)==30);CHECK(frameRateCap(false,0,false,true)==30);
 }
+// The Vision Pro (native app, phase 1): its display runs at 90 Hz, so 90 whatever an iPad chose; 30 with
+// Battery saver or in Low Power Mode. The iPhone and iPad rules are unchanged.
+static void aHeadsetRunsAtItsDisplayRate(){
+    CHECK(frameRateCap(false,0,false,false,true)==90);CHECK(frameRateCap(true,1,false,false,true)==90);
+    CHECK(frameRateCap(false,1,true,false,true)==30);CHECK(frameRateCap(false,0,false,true,true)==30);
+    CHECK(frameRateCap(true,1,false,false)==120);
+}
 // Ray-traced reflections (0.19.0): only GPUs that trace in hardware (Apple family 9: A17 Pro, M3 and later).
 static void onlyHardwareRayTracingReflects(){
     CHECK(rayTracedReflectionsAvailable({8*GiB,9,true,true,true,true}));   // iPhone 15 Pro Max
@@ -78,5 +85,6 @@ int main(){
     RUN(limitsInPixels);
     RUN(aTwoGigabyteIPadGetsLighterSettings);
     RUN(batterySaverAndLowPowerModeHoldThirty);
+    RUN(aHeadsetRunsAtItsDisplayRate);
     std::cout<<"8 device graphics tests passed"<<std::endl;
 }

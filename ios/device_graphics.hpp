@@ -38,9 +38,11 @@ inline TextureSize largestAllowedTextures(const DeviceFacts& device){
 inline constexpr uint64_t lowMemoryBelow=uint64_t(2.5*double(1ull<<30));
 inline bool lowMemory(const DeviceFacts& device){return device.memoryBytes<lowMemoryBelow||device.appleGpuFamily<=2;}
 // The frame rate (0.18.0): 120 where chosen (choice 1) and the screen has it, else 60; 30 with Battery
-// saver or in Low Power Mode, whatever was chosen.
-inline int frameRateCap(bool fastScreen,int choice,bool batterySaver,bool lowPowerMode){
+// saver or in Low Power Mode, whatever was chosen. A headset (the native Vision Pro app) runs at its
+// display's 90 Hz.
+inline int frameRateCap(bool fastScreen,int choice,bool batterySaver,bool lowPowerMode,bool headset=false){
     if(batterySaver||lowPowerMode)return 30;
+    if(headset)return 90;
     return fastScreen&&choice==1?120:60;
 }
 inline uint32_t textureLimit(TextureSize size){return size==TextureSize::K1?1024:size==TextureSize::K2?2048:4096;}
