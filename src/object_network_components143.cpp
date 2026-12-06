@@ -6,6 +6,7 @@
 #include "kit_networkable152.hpp"
 #include "control_point_networkable.hpp"
 #include "objective_networkable161.hpp"
+#include "item_networkable161.hpp"
 namespace bf {
 std::optional<ObjectNetworkableClassInfo> originalClientNetworkClass150(uint32_t id){
     switch(id){
@@ -21,6 +22,7 @@ std::optional<ObjectNetworkableClassInfo> originalClientNetworkClass150(uint32_t
         case PlayerControlNetworkable::classId:return ObjectNetworkableClassInfo{id,0x80bda8};
         case ProjectileNetworkable143::classId:return ObjectNetworkableClassInfo{id,0x80b9cc};
         case SoldierNetworkable151::classId:return ObjectNetworkableClassInfo{id,0x80bff4};
+        case ItemNetworkable161::classId:return ObjectNetworkableClassInfo{id,ItemNetworkable161::factoryAddress};
         default:return {};
     }
 }
@@ -80,6 +82,12 @@ void ObjectNetworkComponents143::construct(ObjectNode& object){
         demand(drive&&rotation&&d->rotational,"Engine networking requires its actual physical and rotational owners");
         if(auto engine=EngineNetworkable150::attach(object,d->networkableInfo,services_,drive->state(),*rotation,*d->rotational))
             parts_.emplace(&object,std::move(engine));
+        return;
+    }
+    // A plain Item or a CTF Flag keeps Item::initNetworkableComp 0x54ddc0 (0.20.0).
+    if(d->templateClass==0x949a||d->templateClass==0x9492){
+        auto* item=owner->kitItem();demand(item,"Item network initialization requires the concrete item state");
+        if(auto part=ItemNetworkable161::attach(object,d->networkableInfo,services_,*item))parts_.emplace(&object,std::move(part));
         return;
     }
     if(!d->kitPart&&d->templateClass!=0x947e&&d->templateClass!=0x9471&&d->templateClass!=0x9474&&

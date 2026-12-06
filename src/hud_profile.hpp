@@ -88,6 +88,7 @@ struct HudView {
     RecoveryHudView recovery;
     bool nearHealing=false,nearAmmunition=false,nearRepair=false;
     bool nearCapturableFlag=false;
+    int carriedFlagTeam=0; // Online CTF: the team whose flag the local player carries (0.20.0)
     VehicleTurretHud turret;
     MountedCrosshairDefinition crosshair;
     std::optional<float> crosshairDeviation;

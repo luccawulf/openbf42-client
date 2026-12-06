@@ -70,7 +70,7 @@ ObjectNode& RemoteActorWorld143::create(const net::ServerCreateObjectEvent& even
     object.world=placementTransform(position,rotation);object.updatePoseFlags(0x00500020);
     object.updateFlags(0x40000);created.initialize();resetTree(object);
     if(auto* life=owner(object)->soldier())life->selectReplicatedItem=[this,&object](int slot){selectItem(object,slot,true);};
-    demand(components_.simple(object)||components_.soldier(object)||components_.projectile(object)||((definition->kit||definition->controlPoint||definition->objective)&&components_.vehiclePart(object)),
+    demand(components_.simple(object)||components_.soldier(object)||components_.projectile(object)||((definition->kit||definition->controlPoint||definition->objective||definition->templateClass==0x949a||definition->templateClass==0x9492)&&components_.vehiclePart(object)),
         "Remote object requires its implemented original network receive class");
     return object;
 }

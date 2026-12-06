@@ -220,7 +220,8 @@ bool RemoteActorWorld143::infantryHud(ObjectNode& node,HudView& hud)const{
     if(const auto* armor=object->directArmorState()){hud.soldierHitPoints=armor->hitpoints;hud.soldierMaxHitPoints=armor->maxHitpoints;}
     auto* selected=itemAt(*life,int32_t(life->field3c8));if(!selected)return true;
     auto definition=owner(*selected)->definition();const auto name=canonical(definition->name);
-    auto* hand=owner(*selected)->firearm();hud.activeWeapon=hand->source.hand.itemIndex;
+    auto* hand=owner(*selected)->firearm();if(!hand)return true; // a held CTF flag has no firearm
+    hud.activeWeapon=hand->source.hand.itemIndex;
     hud.hasSoldierWeapon=true;hud.soldierWeapon=hand->source.ammoHud;
     hud.scope.showCrossHair=true;
     hud.scope.scopeIndex=hand->sight&&hand->sight->scopeVisible?1:0;

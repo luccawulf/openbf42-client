@@ -295,7 +295,8 @@ SpawnMenuFrame HudProfile::paint(const HudView& state,const KitMenuProfile& kits
     view.numbers["ShowReloadIcon"]=state.alive&&state.nearAmmunition;
     view.numbers["ShowRepairIcon"]=state.alive&&state.nearRepair;
     view.numbers["ShowFlagIcon"]=state.nearCapturableFlag;
-    view.numbers["AxisFlagIcon"]=view.numbers["AlliedFlagIcon"]=0; // Conquest, no carried CTF flag.
+    // CTF: the flag the local player carries (0 in Conquest, where no flag is carried).
+    view.numbers["AxisFlagIcon"]=state.carriedFlagTeam==1;view.numbers["AlliedFlagIcon"]=state.carriedFlagTeam==2;
     append(moveHudPanel(flag_.paint(view),edgeGutter));
     append(moveHudPanel(supply_.paint(view),edgeGutter));
     append(selection_.paint(view));

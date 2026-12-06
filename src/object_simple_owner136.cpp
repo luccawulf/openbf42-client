@@ -272,7 +272,8 @@ struct ObjectSimpleOwner136::Impl {
 #include "object_armor_dispatch166.inc"
     void construct(const std::function<void(ObjectNode&)>& onAllocated){
         demand(!allocated,"SimpleObject cannot repeat a partial constructor");
-        demand(definition&&(definition->objective||definition->controlPoint||definition->flagBase||definition->area||definition->obstacleDamage||definition->lensFlare||definition->spawnPoint||definition->sonar||definition->supplyDepot||definition->landingGear||definition->soldierSkeleton||definition->firearms||definition->kit||definition->kitPart||definition->templateClass==0x947d||definition->templateClass==0x947e||definition->templateClass==0x9477||definition->templateClass==0xc4c6||definition->templateClass==0x94a7||definition->templateClass==0x9471||definition->templateClass==0x9474||definition->templateClass==0x949c||definition->templateClass==0x9472||definition->templateClass==0x9475||definition->templateClass==0x9495||definition->templateClass==0x9476||definition->templateClass==0x9478||definition->templateClass==0x9483||definition->spring||(services.clientSpawnerTemplate&&definition->templateClass==0x94a1)||(derivedPcoBundle&&definition->templateClass==0xc4c2)),"SimpleObject owner requires its recovered concrete class constructor");
+        demand(definition&&(definition->objective||definition->controlPoint||definition->flagBase||definition->area||definition->obstacleDamage||definition->lensFlare||definition->spawnPoint||definition->sonar||definition->supplyDepot||definition->landingGear||definition->soldierSkeleton||definition->firearms||definition->kit||definition->kitPart||definition->templateClass==0x947d||definition->templateClass==0x947e||definition->templateClass==0x9477||definition->templateClass==0xc4c6||definition->templateClass==0x94a7||definition->templateClass==0x9471||definition->templateClass==0x9474||definition->templateClass==0x949c||definition->templateClass==0x9472||definition->templateClass==0x9475||definition->templateClass==0x9495||definition->templateClass==0x9476||definition->templateClass==0x9478||definition->templateClass==0x9483||definition->spring||(services.clientSpawnerTemplate&&definition->templateClass==0x94a1)||(derivedPcoBundle&&definition->templateClass==0xc4c2)||
+            definition->templateClass==0x949a||definition->templateClass==0x9492),"SimpleObject owner requires its recovered concrete class constructor");
         const auto& d=*definition;
         if(!d.unappliedCommands.empty()){
             const auto& first=d.unappliedCommands.front();
@@ -528,6 +529,9 @@ struct ObjectSimpleOwner136::Impl {
         if(d.kitPart&&d.kitPart->active)activeWornPart.emplace(*d.kitPart->active);
         if(d.firearms)firearm.emplace(*d.firearms).construct(d.templateClass==0x9497,services,tail->sound);
         if(d.kit)originalConstructKit151(object,*d.kit,kit.emplace(),services.itemIndex,services.objectDiagnostic);
+        // Item ctor 0x54de30 (a CTF Flag, 0x552ff0): no carrier (+0x124 = -1), enabled.
+        // The team arrives with the network state; the template's is not retained.
+        if(d.templateClass==0x949a||d.templateClass==0x9492)kit.emplace();
         if(d.soldierSkeleton){
             soldier=std::make_unique<ObjectSoldierLife151>();
             soldier->animationRandom=services.soldierAnimationRandom;

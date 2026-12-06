@@ -20,6 +20,7 @@
 #include "remote_world_managers133.hpp"
 #include "simple_object_networkable.hpp"
 #include "remote_actor_world143.hpp"
+#include "object_kit151.hpp"
 #include "active_kit_part.hpp"
 #include "remote_vehicle_prediction175.hpp"
 #include "soldier_look.hpp"
@@ -253,7 +254,7 @@ struct RemoteGameWorld::Impl {
         auto* simple=services.simpleComponent?services.simpleComponent(object):nullptr;
         auto* projectile=services.projectileComponent?services.projectileComponent(object):nullptr;
         auto* soldier=services.soldierComponent?services.soldierComponent(object):nullptr;
-        auto* part=(object.templateClass==0x9496||object.templateClass==0x94a5||isObjectiveTemplate161(object.templateClass))&&services.vehiclePartComponent?services.vehiclePartComponent(object):nullptr;
+        auto* part=(object.templateClass==0x9496||object.templateClass==0x949a||object.templateClass==0x9492||object.templateClass==0x94a5||isObjectiveTemplate161(object.templateClass))&&services.vehiclePartComponent?services.vehiclePartComponent(object):nullptr;
         demand(!object.parent&&((simple&&simple->object()==&object&&simple->hasReceiveServices())||
             (soldier&&soldier->object()==&object)||(projectile&&projectile->object()==&object)||(part&&part->object()==&object)),"Remote actor lacks its initialized network receive owner");
         if(projectile)projectile->setCreateObjectFlag(0);else if(soldier)soldier->setCreateObjectFlag(0);else if(part)part->setCreateObjectFlag(0);else simple->setCreateObjectFlag(0);
@@ -269,6 +270,41 @@ struct RemoteGameWorld::Impl {
         }
         if(projectile)projectile->setGhostActive(false);else if(soldier)soldier->setGhostActive(false);else if(part)part->setGhostActive(false);else simple->setGhostActive(false);
         object.updateFlags(1,0);unresolvedObjects.erase(id);
+    }
+    // Online CTF (0.20.0). A flag's Item state names its carrier (a player id,
+    // -1 when free). The original adds a picked-up flag to the soldier's
+    // inventory; here it stays a root object and follows its carrier, so no
+    // soldier code meets a flag. A free flag stays where the server puts it.
+    template<class Visit> void visitFlags(const Visit& visit)const{
+        if(!actors)return;
+        for(const auto& [id,node]:network.objects()){
+            if(!node||node->templateClass!=0x949a||node->destroyed)continue;
+            auto* holder=actors->owner(*node);auto* item=holder?holder->kitItem():nullptr;
+            if(item)visit(*node,*item);
+        }
+    }
+    void updateCarriedFlags(){
+        visitFlags([&](ObjectNode& flag,const ObjectKitItem151& item){
+            if(item.ownerId<0)return;
+            auto* carrier=players.findId(item.ownerId);if(!carrier||!carrier->alive())return;
+            auto* followed=carrier->controlState().controlled; // the soldier, or the vehicle they are in
+            if(!followed||followed->destroyed)return;
+            // Above and just behind the carrier's head (my placement; the original
+            // attaches it through the soldier's inventory, which is not traced).
+            auto pose=followed->worldTransform();
+            pose.columns[3].xyz+=pose.columns[1].xyz*2.6f-pose.columns[2].xyz*.2f;
+            flag.setRootAbsoluteTransformation(pose);
+        });
+    }
+    // The team of the flag the local player carries: the Item's team, or the
+    // other team when it has not arrived (a player can only take the enemy's).
+    int carriedFlagTeam(const PlayerConstruction& local)const{
+        int team=0;
+        visitFlags([&](ObjectNode&,const ObjectKitItem151& item){
+            if(team||item.ownerId!=local.identity().id())return;
+            team=item.team==1||item.team==2?item.team:local.team()==1?2:1;
+        });
+        return team;
     }
     void create(const net::ServerCreateObjectEvent& event){
         demand(event.networkId!=0,"Remote object requires a server-assigned nonzero network ID");
@@ -953,7 +989,7 @@ void RemoteGameWorld::applyEvent(const net::StartupEvent& event){
             originalDestroyRootComposite136(object,*s.settings.destruction);
         }else{
             demand(s.actors&&(s.actors->component(object)||s.actors->soldier(object)||s.actors->projectile(object)||
-                ((object.templateClass==0x9496||object.templateClass==0x94a5||isObjectiveTemplate161(object.templateClass))&&s.actors->vehiclePart(object))),"Remote destroy requires its constructed actor");
+                ((object.templateClass==0x9496||object.templateClass==0x949a||object.templateClass==0x9492||object.templateClass==0x94a5||isObjectiveTemplate161(object.templateClass))&&s.actors->vehiclePart(object))),"Remote destroy requires its constructed actor");
             s.network.removeClientObject(object,s.actors->registration());
             s.actors->requestDestroy(object);
         }
@@ -1642,6 +1678,7 @@ RemoteInfantryView RemoteGameWorld::updateLocalInfantryView(float seconds){
     if(impl_->actors)impl_->actors->weaponSelection.update(seconds);
     if(impl_->settings.presentationTime)impl_->renderTime=impl_->settings.presentationTime();
     if(impl_->actors)impl_->actors->updateWorldVisuals(seconds);
+    impl_->updateCarriedFlags();
     auto* local=localPlayer();
     if(!local||!impl_->actors)return {};
     const auto& control=local->controlState();
@@ -1729,6 +1766,7 @@ bool RemoteGameWorld::bindLocalHud(HudView& hud,const KitMenuProfile* kits)const
     // Weapons, seats and availability belong to the current frame.
     hud={};
     const auto* player=localPlayer();if(!player||!player->alive()||!impl_->actors)return false;
+    hud.carriedFlagTeam=impl_->carriedFlagTeam(*player);
     auto& actors=*impl_->actors;auto* station=player->controlState().controlled;
     if(!station||!actors.owner(*station))return false;
     const auto seat=impl_->stationOccupants.find(station);
