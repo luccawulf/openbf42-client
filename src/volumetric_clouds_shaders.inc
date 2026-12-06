@@ -50,7 +50,7 @@ fragment CloudMarchOut cloudMarchFragment(CloudScreenOut in [[stage_in]],constan
     float firstHit=0,surface=0; // where the cloud starts: its first sample, and where it turns solid
     if(span.y>span.x){
         const float spanLength=span.y-span.x;const int fewest=max(int(f.forward.w),1);
-        const int steps=cloudMarchSteps(spanLength,f.noise.w,fewest,fewest*3);
+        const int steps=cloudMarchSteps(spanLength,f.noise.w,fewest,cloudMostSteps(fewest));
         const float jitter=cloudJitter(in.position.x,in.position.y,f.sunColour.w);
         const float phase=cloudPhase(dot(ray,f.sun.xyz)),ext=f.sun.w,lightStep=f.noise.w/10.0;
         // The planes' holes this ray passes through (at most the 8 nearest), and the stretch of it each can touch.

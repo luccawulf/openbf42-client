@@ -71,6 +71,18 @@ static void aFillMakesCloudBetweenPatches(){ // an overcast map: cloud where the
 static void theBufferFollowsTheScreen(){auto s=bf::cloudBuffer(2796,1290);CHECK(s.width==699&&s.height==322&&s.steps==32); // the iPhone 15 Pro Max too (0.19.0)
     s=bf::cloudBuffer(2388,1668);CHECK(s.width==597&&s.height==417&&s.steps==32); // the Vision Pro's M2 could not hold the half-size ones
     s=bf::cloudBuffer(3,3);CHECK(s.width==1&&s.height==1);}
+// 0.19.1: the steps follow the last measured cloud pass: fewer (2 a frame, never below 24) while it takes over
+// 9 ms, back up (2 a frame, to the full 32) once it is under 6 ms, held in between and with no new measurement.
+static void theStepsFollowTheCloudsCost(){
+    CHECK(bf::cloudStepsAfter(32,4.f,32)==32);  // cheap: the full count
+    CHECK(bf::cloudStepsAfter(32,12.f,32)==30); // slow: two fewer
+    CHECK(bf::cloudStepsAfter(25,20.f,32)==24); // never below 24
+    CHECK(bf::cloudStepsAfter(24,20.f,32)==24);
+    CHECK(bf::cloudStepsAfter(28,7.5f,32)==28); // in between: held
+    CHECK(bf::cloudStepsAfter(26,3.f,32)==28);  // cheap again: two more
+    CHECK(bf::cloudStepsAfter(31,3.f,32)==32);  // never above the full count
+    CHECK(bf::cloudStepsAfter(28,-1.f,32)==28); // no new measurement: held
+}
 static void fogInsideACloud(){const bf::CloudFogValues map{75,450,.7f,.7f,.8f};const float white[3]={.9f,.9f,.9f};
     auto f=bf::fogInsideCloud(map,0,white);CHECK(f.start==75&&f.end==450&&f.r==.7f);
     f=bf::fogInsideCloud(map,1,white);CHECK(f.start==0&&f.end<=60&&near(f.r,.9f));
@@ -196,6 +208,7 @@ int main(){
     RUN(moreCoverMeansMoreCloud);
     RUN(aFillMakesCloudBetweenPatches);
     RUN(theBufferFollowsTheScreen);
+    RUN(theStepsFollowTheCloudsCost);
     RUN(fogInsideACloud);
     RUN(aLargePictureIsShrunkFirst);
     RUN(theRunningPictureKeepsMostOfTheLastFrames);

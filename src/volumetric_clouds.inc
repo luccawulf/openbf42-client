@@ -90,6 +90,9 @@ inline int cloudMarchSteps(float spanLength,float thickness,int fewest,int most)
     int steps=int(ceil(spanLength/cloudMax(thickness*.25f,1.f)));
     return steps<fewest?fewest:(steps>most?most:steps);
 }
+// The most steps a ray takes: twice the fewest (0.19.1; three times took up to 25 ms on an iPhone 15 Pro Max
+// looking at the horizon through the layer).
+inline int cloudMostSteps(int fewest){return fewest*2;}
 // Where step u (0 to 1) falls along a ray from inside the layer: closest together by the eye, so the
 // clouds around a plane flying through them are sampled finely.
 inline float cloudMarchAt(float u,float enter,float leave){return enter+(leave-enter)*u*u;}

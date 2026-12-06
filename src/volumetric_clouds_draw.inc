@@ -185,7 +185,7 @@
         cloudCurrentDistance=[device newTextureWithDescriptor:td];td.pixelFormat=MTLPixelFormatRGBA16Float;cloudCurrent=[device newTextureWithDescriptor:td]; // this frame's raw clouds
         if(!cloudTargets[0]||!cloudTargets[1]||!cloudDistances[0]||!cloudDistances[1]||!cloudCurrent||!cloudCurrentDistance){cloudTargets[0]=cloudTargets[1]=nil;return;}
         cloudTarget=0;cloudHistoryValid=false; // a new size starts afresh, never stretched
-        std::cout<<"[clouds] buffer "<<size.width<<"x"<<size.height<<" (quarter size), "<<size.steps<<" steps"<<std::endl;
+        std::cout<<"[clouds] buffer "<<size.width<<"x"<<size.height<<" (quarter size), up to "<<size.steps<<" steps"<<std::endl;
     }
     const simd::float3 eye=camera.columns[3].xyz;
     simd::float3 sun=standardMeshLighting.sunDirection;sun=simd_length(sun)>1e-4f?simd_normalize(sun):simd::float3{0,1,0};
@@ -193,7 +193,9 @@
     const simd::float3 ambient=[self cloudAmbient]+simd::float3{.8f,.85f,1}*(weatherFlash*1.5f),sunColour=[self cloudSunColour]; // lightning lights them from inside
     simd::float4 frame[17];
     frame[0]=camera.columns[0]/proj.columns[0].x;frame[1]=camera.columns[1]/proj.columns[1].y;
-    frame[2]=camera.columns[2];frame[2].w=float(size.steps);
+    if(!cloudPassMs)cloudPassMs=std::make_shared<std::atomic<float>>(-1.f);
+    cloudSteps=cloudSteps<=0?size.steps:bf::cloudStepsAfter(cloudSteps,cloudPassMs->exchange(-1.f),size.steps); // fewer while the pass is slow
+    frame[2]=camera.columns[2];frame[2].w=float(cloudSteps);
     frame[3]={eye.x,eye.y,eye.z,surfaceState.x};
     frame[4]=cloudPrevBasis[0];frame[5]=cloudPrevBasis[1];frame[6]=cloudPrevBasis[2];
     using Look=bf::VolumetricCloudLook;
@@ -251,7 +253,8 @@
     [resolve setFragmentTexture:cloudCurrent atIndex:0];[resolve setFragmentTexture:cloudCurrentDistance atIndex:1];
     [resolve setFragmentTexture:cloudTargets[cloudTarget] atIndex:2];[resolve setFragmentTexture:cloudDistances[cloudTarget] atIndex:3];
     [resolve drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];[resolve endEncoding];
-    [command addCompletedHandler:^(id<MTLCommandBuffer> done){openbf42CloudGpu(done.GPUEndTime-done.GPUStartTime);}];
+    const auto passMs=cloudPassMs;const int steps=cloudSteps;
+    [command addCompletedHandler:^(id<MTLCommandBuffer> done){const double s=done.GPUEndTime-done.GPUStartTime;passMs->store(float(s*1000));openbf42CloudGpu(s,steps);}];
     [command commit];
     cloudTarget=write;cloudHistoryValid=true;
     [enc setRenderPipelineState:cloudCompositePipeline];[enc setDepthStencilState:transparentDepthState];[enc setCullMode:MTLCullModeNone];

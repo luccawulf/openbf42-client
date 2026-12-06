@@ -253,6 +253,15 @@ struct CloudBuffer {int width,height,steps;};
 inline CloudBuffer cloudBuffer(int drawableWidth,int drawableHeight){
     return {std::max(1,drawableWidth/4),std::max(1,drawableHeight/4),32};
 }
+// The steps for the next frame, from this frame's and the last cloud pass's time in ms (below 0: none
+// measured since): two fewer while it is over 9 ms (half a 60 fps frame), never below 24; two more once it is
+// under 6 ms, never above `full`; held in between (0.19.1).
+inline int cloudStepsAfter(int steps,float lastPassMs,int full){
+    if(lastPassMs<0)return steps;
+    if(lastPassMs>9.f)return std::max(std::min(24,full),steps-2);
+    if(lastPassMs<6.f)return std::min(full,steps+2);
+    return steps;
+}
 // The map's fog, pulled in to the cloud's colour while the camera is inside a cloud (inside 0 to 1).
 struct CloudFogValues {float start,end,r,g,b;};
 inline CloudFogValues fogInsideCloud(CloudFogValues map,float inside,const float cloud[3]){

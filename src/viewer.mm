@@ -166,6 +166,8 @@ static bf::SystemExactTime clientSystemClock(bf::nativeAiPerformanceCounter());
 #include <iostream>
 #include <sstream>
 #include <tuple>
+#include <atomic>
+#include <memory>
 
 using namespace simd;
 // Setup::Setup calls srand(time(nullptr)) at 0x5cee74. Keep the C random
@@ -1352,6 +1354,9 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     // The queue of the command buffer this renderer is drawn into, when that isn't its own (as the
     // briefing screen's backdrop): the cloud pass must run on it, before that buffer.
     id<MTLCommandQueue> cloudQueue;
+    // The clouds' steps now (0: not yet chosen) and the last pass's GPU time in ms, written when it finishes
+    // (-1 once read): fewer steps while the pass is slow (bf::cloudStepsAfter, 0.19.1).
+    int cloudSteps;std::shared_ptr<std::atomic<float>> cloudPassMs;
 #endif
     struct SunQuery {id<MTLBuffer> buffer;id<MTLCommandBuffer> command;bf::V3 eye;uint64_t sequence;bool issued;bf::V3 forward;bool goggles;};
     std::array<SunQuery,3> sunQueries;

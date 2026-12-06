@@ -48,7 +48,9 @@ std::array<uint32_t,2> openbf42DisplayPixels{1334,750};
 static std::atomic<uint64_t> gpuMicroseconds{0},gpuFrames{0};
 void openbf42GpuFrame(double seconds){gpuMicroseconds+=uint64_t(std::max(0.,seconds)*1e6);++gpuFrames;}
 static std::atomic<uint64_t> cloudMicroseconds{0},cloudFrames{0}; // the volumetric clouds' own pass
-void openbf42CloudGpu(double seconds){cloudMicroseconds+=uint64_t(std::max(0.,seconds)*1e6);++cloudFrames;}
+static std::atomic<int> cloudFewestSteps{1<<20}; // the fewest steps the clouds took this second
+void openbf42CloudGpu(double seconds,int steps){cloudMicroseconds+=uint64_t(std::max(0.,seconds)*1e6);++cloudFrames;
+    for(int seen=cloudFewestSteps.load();steps<seen&&!cloudFewestSteps.compare_exchange_weak(seen,steps););}
 static std::atomic<uint64_t> reflectionMicroseconds{0},reflectionFrames{0}; // the ray-traced water reflections' pass (0.19.0)
 void openbf42ReflectionGpu(double seconds){reflectionMicroseconds+=uint64_t(std::max(0.,seconds)*1e6);++reflectionFrames;}
 static double megabytes(uint64_t bytes){return double(bytes)/(1024*1024);}
@@ -1251,7 +1253,7 @@ static GCController* gyroController(){
         windowFrames/elapsed,1000*(windowBusy-wait)/windowFrames,finished?gpuTime/1000./finished:0.,1000*wait/windowFrames,
         1000*windowWorst,megabytes(footprintBytes()),megabytes(os_proc_available_memory()),gameView.drawableSize.width,gameView.drawableSize.height];
     if(const uint64_t passes=cloudFrames.exchange(0),cloudTime=cloudMicroseconds.exchange(0);passes)
-        line=[line stringByAppendingFormat:@"  clouds %.1f ms",cloudTime/1000./passes];
+        line=[line stringByAppendingFormat:@"  clouds %.1f ms (%d steps)",cloudTime/1000./passes,cloudFewestSteps.exchange(1<<20)];
     if(const uint64_t passes=reflectionFrames.exchange(0),reflectTime=reflectionMicroseconds.exchange(0);passes)
         line=[line stringByAppendingFormat:@"  reflect %.1f ms",reflectTime/1000./passes];
     NSString* devices=[NSString stringWithFormat:@"keyboard %@  mouse %@  controller %@  pointer %@  mouse %.0f moves/s",input.keyboardConnected?@"yes":@"no",

@@ -101,8 +101,10 @@ static void aFillMakesCloudWithoutAHill(){CHECK(cloudPointDensity(0,1,1,1,0,.5f,
 // when a plane climbs into the layer; a long ray (towards the horizon) gets more steps, up to a limit.
 static void theLayerIsMarchedToTheHorizonFromInsideIt(){
     const auto span=cloudSlabSpan(550,.01f,400,700,13090);CHECK(near(span.x,0)&&near(span.y,13090,.5f));
-    CHECK(cloudMarchSteps(span.y-span.x,300,32,96)==96);
+    CHECK(cloudMarchSteps(span.y-span.x,300,32,cloudMostSteps(32))==64);
 }
+// 0.19.1: the longest rays (towards the horizon) take twice the fewest steps, not three times.
+static void theLongestRaysTakeTwiceTheFewest(){CHECK(cloudMostSteps(32)==64);CHECK(cloudMostSteps(24)==48);CHECK(cloudMostSteps(1)==2);}
 static void longerRaysGetMoreSteps(){
     CHECK(cloudMarchSteps(300,300,32,96)==32);CHECK(cloudMarchSteps(2400,300,32,96)==32);
     CHECK(cloudMarchSteps(4000,300,32,96)==54);CHECK(cloudMarchSteps(1e6f,300,32,96)==96);
@@ -238,6 +240,7 @@ int main(){
     RUN(aFillMakesCloudWithoutAHill);
     RUN(theLayerIsMarchedToTheHorizonFromInsideIt);
     RUN(longerRaysGetMoreSteps);
+    RUN(theLongestRaysTakeTwiceTheFewest);
     RUN(theHistoryIsKeptWithinTheNeighbourhood);
     RUN(insideTheStepsStartClose);
     RUN(theCloudsDepthFollowsTheReversedProjection);
