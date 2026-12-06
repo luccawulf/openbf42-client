@@ -3,6 +3,9 @@ name: Vision Pro install test
 # toolchain and sideloading. Kept apart from the iOS build so it runs in minutes.
 on:
   workflow_dispatch:
+  push:
+    branches: [ios-clouds]
+    paths: ['vision/install_test/**', '.github/workflows/vision-install-test.yml']
 permissions:
   contents: read
 jobs:
