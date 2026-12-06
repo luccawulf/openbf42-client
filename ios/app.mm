@@ -458,8 +458,11 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
     std::set<std::string> padHeld;
     std::set<unsigned short> padDown;
     bool mouseLeft,mouseRight,padFire,padAltFire,inTick,touchDown;
-    GCVirtualController* touchPad;UIButton* touchMenu;bool touchShown; // on-screen touch controls (0.18.0)
-    CMHeadphoneMotionManager* headMotion;bool headFollowing; // AirPods spatial audio (0.18.0)
+#if !TARGET_OS_VISION // neither exists on the headset
+    GCVirtualController* touchPad; // on-screen touch controls (0.18.0)
+    CMHeadphoneMotionManager* headMotion; // AirPods spatial audio (0.18.0)
+#endif
+    UIButton* touchMenu;bool touchShown,headFollowing;
     bf::ios::TapKeeper taps;
     bf::ios::TapOrHold menuButton;
     bf::ios::KeyRepeat repeats;
@@ -539,13 +542,20 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
 }
 - (void)viewDidAppear:(BOOL)animated { [super viewDidAppear:animated];if(!typing.isFirstResponder)[self becomeFirstResponder]; }
 - (BOOL)controllerConnected {
+#if TARGET_OS_VISION
+    for(GCController* controller in GCController.controllers)if(controller.extendedGamepad)return YES;
+#else
     for(GCController* controller in GCController.controllers)if(controller.extendedGamepad&&controller!=touchPad.controller)return YES; // not the on-screen one
+#endif
     return NO;
 }
 // On-screen touch controls (0.18.0): Apple's virtual controller, which the game reads as any controller
 // (the controller's button layout works unchanged), and a menu button that presses Escape. Automatic shows
 // them in a round when no controller, keyboard or mouse is connected.
 - (void)updateTouchControls {
+#if TARGET_OS_VISION
+    // The headset has no on-screen controls: a gamepad, keyboard or mouse plays.
+#else
     auto* r=gameView.renderer;
     const bool inRound=link&&!modal&&r&&(r->jeepWorld||r->remoteLevel)&&r->mouseCaptured;
     const bool show=bf::ios::touchControlsShown(int(savedChoice(@"iosTouchControls",0,3)),[self controllerConnected],input.keyboardConnected,input.mouseConnected,inRound);
@@ -573,13 +583,14 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
         touchMenu.hidden=NO;
     }else{[touchPad disconnect];touchMenu.hidden=YES;}
     std::cout<<"[input] touch controls "<<(show?"on":"off")<<std::endl;
+#endif
 }
 // AirPods spatial audio (0.18.0, a setting, off by default): the head's turn from AirPods' motion turns
 // the game's listener (head_turn.hpp), so sounds stay put as the head turns.
 - (void)updateHeadMotion {
 #if TARGET_OS_VISION
-    return; // the headset turns the sound with the head itself
-#endif
+    // The headset turns the sound with the head itself.
+#else
     const bool want=link&&savedChoice(@"iosSpatialAudio",0,2)==1;
     if(want==headFollowing)return;
     headFollowing=want;
@@ -590,6 +601,7 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
         }];
         std::cout<<"[audio] following the head (AirPods)"<<std::endl;
     }else{[headMotion stopDeviceMotionUpdates];bf::headTurnNow().store(0);}
+#endif
 }
 - (void)touchMenuPressed {
     __weak GameViewController* weakSelf=self;
