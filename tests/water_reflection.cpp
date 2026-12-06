@@ -33,9 +33,23 @@ static void aRayThatNeverMeetsTheSeaCastsNothing(){
     CHECK(!bf::mirrorOffSea({0,0,0},{0,-1,0},0,1000).hit);       // the eye on the water
     CHECK(!bf::mirrorOffSea({0,-2,0},{0,-1,0},0,1000).hit);      // below it
     CHECK(!bf::mirrorOffSea({0,10,0},{0,-0.01f,0.99995f},0,500).hit);} // meets it beyond the view distance (1000 m)
+// Review fixes (0.19.0): the water fogs the whole surface over the eye's distance, so a reflection is fogged
+// only over the ray's way from the sea to what it hit, and not tinted or dimmed again.
+static void aReflectionIsFoggedOnlyBeyondTheSea(){
+    const simd::float4 range{100,300,1,0};const simd::float3 fog{1,1,1},land{0,0.5f,0};
+    auto c=bf::reflectionFog(land,0,range,fog);CHECK(std::fabs(c.y-0.5f)<1e-6f&&c.x==0);
+    c=bf::reflectionFog(land,200,range,fog);CHECK(std::fabs(c.x-0.5f)<1e-6f&&std::fabs(c.y-0.75f)<1e-6f);
+    c=bf::reflectionFog(land,400,range,fog);CHECK(c.x==1&&c.y==1);
+    c=bf::reflectionFog(land,400,{100,300,0,0},fog);CHECK(c.x==0&&std::fabs(c.y-0.5f)<1e-6f);} // fog off
+// The picture's colours are already multiplied by their cover (empty pixels are 0,0,0,0), so they go over the sky as such.
+static void halfCoveredLandIsNotDarkened(){
+    const auto c=bf::reflectionOverSky({0.4f,0.4f,0.4f},{0.3f,0.1f,0,0.5f});
+    CHECK(std::fabs(c.x-0.5f)<1e-6f&&std::fabs(c.y-0.3f)<1e-6f&&std::fabs(c.z-0.2f)<1e-6f);
+    const auto sky=bf::reflectionOverSky({0.4f,0.4f,0.4f},{0,0,0,0});CHECK(std::fabs(sky.x-0.4f)<1e-6f);}
 int main(){
 #define RUN(test) current=#test;test()
     RUN(aBigMapIsSteppedTo512Cells);RUN(thePictureIsAQuarterOfTheScreen);RUN(reflectionStateNamesWhyItIsOff);
     RUN(aRayDownOntoTheSeaIsMirrored);RUN(aRayThatNeverMeetsTheSeaCastsNothing);
+    RUN(aReflectionIsFoggedOnlyBeyondTheSea);RUN(halfCoveredLandIsNotDarkened);
     std::cout<<"water reflection tests passed\n";
 }

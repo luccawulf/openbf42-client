@@ -9,7 +9,7 @@
 // Each frame, before the water is drawn: the quarter-size picture of what the sea mirrors, with its mips,
 // in its own command buffer on the frame's queue (as the clouds' passes). NO when there is nothing to trace.
 - (BOOL)traceWaterReflections:(const bf::M4&)camera projection:(const bf::M4&)proj width:(float)w height:(float)h
-                     fogRange:(simd::float4)fogRange fogColor:(simd::float4)fogColor tint:(simd::float3)tint {
+                     fogRange:(simd::float4)fogRange fogColor:(simd::float4)fogColor {
     if(!reflectionWorld||!bf::clientSwitches().reflections)return NO;
     if(!reflectionTracePipeline){ // the Metal 3.1 library, made on the first frame that needs it
         if(@available(iOS 17.0,*)){
@@ -33,7 +33,7 @@
     struct {simd::float4 right,up,forward,eye,fogRange,fogColor,tint,info;} frame;
     const simd::float3 eye=camera.columns[3].xyz;
     frame.right=camera.columns[0]/proj.columns[0].x;frame.up=camera.columns[1]/proj.columns[1].y;frame.forward=camera.columns[2];
-    frame.eye={eye.x,eye.y,eye.z,sea};frame.fogRange=fogRange;frame.fogColor=fogColor;frame.tint={tint.x,tint.y,tint.z,1};
+    frame.eye={eye.x,eye.y,eye.z,sea};frame.fogRange=fogRange;frame.fogColor=fogColor;frame.tint={1,1,1,1};
     frame.info={fog.viewDistance>0?fog.viewDistance:extent*1.5f,float(reflectionTerrainGeometry),extent,0};
     id<MTLCommandQueue> frameQueue=cloudQueue?:queue; // a backdrop's frame comes from the handed-over queue (left for the clouds)
     id<MTLCommandBuffer> command=[frameQueue commandBuffer];command.label=@"Water reflections";

@@ -902,7 +902,7 @@ fragment float4 enhancedWaterFragment(WaterOut in [[stage_in]],constant float4& 
         const float bend=look.traced.y/(1+abs(in.fogDepth)/100);
         const float2 uv=in.position.xy*look.traced.zw+normalSea.xz*bend*float2(look.traced.z/look.traced.w,1);
         const float4 land=traced.sample(pictured,uv,level(log2(max(mirror.w*look.reflect.z*.15915494f,1.f))));
-        reflected.rgb=mix(reflected.rgb,land.rgb,land.a);
+        reflected.rgb=reflected.rgb*(1-land.a)+land.rgb; // water_reflection.hpp's reflectionOverSky: already multiplied by its cover
     }
     const float4 colour=waterShade(look.hue.rgb,look.shallowTint.rgb,look.deepTint.rgb,look.depths.x,look.depths.y,look.depths.z,
         in.uv.w,in.uv.z,surface,weather,waterFoamPattern(t2,t3),view,footprint,eyeTime.w,look.wind.z,
@@ -6161,9 +6161,8 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         id<MTLTexture> tracedPicture=waterWaveTexture; // a stand-in where there is none
 #if TARGET_OS_IPHONE
         if(reflectionWorld){ // 0.19.0: the ray-traced picture of the hills and buildings, made just before the water
-            auto camera=bf::originalRigidInverse(view);camera.columns[3].xyz=cameraWorldPosition;
-            const simd::float3 tint=gameplay?airLook.tint:simd::float3{1,1,1};
-            if([self traceWaterReflections:camera projection:projection width:width height:height fogRange:fogRange fogColor:fogColor tint:tint]){
+            const auto camera=bf::originalRigidInverse(view); // the eye in drawing space, as the water and the built world
+            if([self traceWaterReflections:camera projection:projection width:width height:height fogRange:fogRange fogColor:fogColor]){
                 look.traced={1,.03f,1/width,1/height};tracedPicture=reflectionPicture;
             }
         }

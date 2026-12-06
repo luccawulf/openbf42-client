@@ -46,4 +46,14 @@ inline SeaMirror mirrorOffSea(simd::float3 eye,simd::float3 direction,float sea,
     m.direction=direction;m.direction.y=-direction.y;
     return m;
 }
+// The colour the rays found, fogged over the way from the sea to the hit only (fogRange: start, end, on): the
+// water's own fog then covers the eye's distance to the sea, with the air's tint and the weather's dimming.
+// The trace kernel repeats this.
+inline simd::float3 reflectionFog(simd::float3 colour,float hitDistance,simd::float4 fogRange,simd::float3 fogColour){
+    const float visibility=fogRange.z>0?std::clamp((fogRange.y-hitDistance)/(fogRange.y-fogRange.x),0.f,1.f):1.f;
+    return fogColour+(colour-fogColour)*visibility;
+}
+// The picture over the sky reflection: its colours are already multiplied by their cover (a miss is 0,0,0,0), so
+// filtering and mips leave them right. The water shader repeats this.
+inline simd::float3 reflectionOverSky(simd::float3 sky,simd::float4 land){return sky*(1-land.w)+simd::float3{land.x,land.y,land.z};}
 }

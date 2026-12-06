@@ -11,11 +11,11 @@ inline const char* const waterReflectionShader = R"(
 using namespace metal;
 using namespace metal::raytracing;
 // right, up: the camera's columns over the projection's scale (as the clouds' frame); forward: its third column.
-// eye.w: the sea level. fogRange, fogColor: the world's (fogColor.w the weather's dimming); tint: the air's.
+// eye.w: the sea level. fogRange, fogColor: the world's; tint: unused (the water applies the air's tint).
 // info: x the view distance, y the terrain geometry (-1 none), z the map's size.
 struct ReflectionFrame { float4 right,up,forward,eye,fogRange,fogColor,tint,info; };
 // One pixel of the quarter-size picture: the eye's ray off the sea (water_reflection.hpp's mirrorOffSea), traced
-// into the static world. A hit is the world's own colour, dimmed, tinted and fogged over the whole path; alpha 1.
+// into the static world. A hit is the world's own colour, fogged beyond the sea; alpha 1.
 // No sea under the pixel, or nothing hit within the view: alpha 0, and the water keeps its sky.
 kernel void waterReflectionKernel(constant ReflectionFrame& f [[buffer(0)]],primitive_acceleration_structure world [[buffer(1)]],
     const device uint* colours [[buffer(2)]],const device uint* firstTriangle [[buffer(3)]],
@@ -38,10 +38,10 @@ kernel void waterReflectionKernel(constant ReflectionFrame& f [[buffer(0)]],prim
         const float3 at=r.origin+r.direction*hit.distance;
         colour=terrainColour.sample(mapped,(at.xz+f.info.z*.5f)/f.info.z,level(2)).rgb;
     }else colour=unpack_unorm4x8_to_float(colours[firstTriangle[hit.geometry_id]+hit.primitive_id]).rgb;
-    colour*=f.tint.rgb;
-    const float depth=travelled+hit.distance; // as worldFogAdditive: dimmed by the weather, then towards the fog
-    const float visibility=f.fogRange.z>0?saturate((f.fogRange.y-depth)/(f.fogRange.y-f.fogRange.x)):1.0f;
-    out.write(float4(mix(f.fogColor.rgb,colour*f.fogColor.w,visibility),1),p);
+    // water_reflection.hpp's reflectionFog: fogged from the sea to the hit only; the water's own fog, tint and the
+    // weather's dimming then cover the rest, as for everything on the water.
+    const float visibility=f.fogRange.z>0?saturate((f.fogRange.y-hit.distance)/(f.fogRange.y-f.fogRange.x)):1.0f;
+    out.write(float4(mix(f.fogColor.rgb,colour,visibility),1),p);
 }
 )";
 }
