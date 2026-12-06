@@ -175,11 +175,7 @@
 - (void)drawVolumetricClouds:(id<MTLRenderCommandEncoder>)enc camera:(const bf::M4&)camera projection:(const bf::M4&)proj width:(float)w height:(float)h {
     id<MTLCommandQueue> frameQueue=cloudQueue?:queue;cloudQueue=nil; // handed over for this one draw only
     if(!cloudHillsTexture||!cloudNoiseTexture||!cloudMarchPipeline||!cloudResolvePipeline||!cloudCompositePipeline)return;
-    bf::ios::DeviceFacts facts; // device_graphics.hpp: the detailed clouds on strong iPads only, never a phone (0.18.1)
-    facts.memoryBytes=NSProcessInfo.processInfo.physicalMemory;facts.appleGpuFamily=[device supportsFamily:MTLGPUFamilyApple7]?7:0;
-    facts.phone=UIDevice.currentDevice.userInterfaceIdiom==UIUserInterfaceIdiomPhone;
-    const bool strong=bf::ios::detailedClouds(facts);
-    const auto size=bf::cloudBuffer(int(w),int(h),strong);
+    const auto size=bf::cloudBuffer(int(w),int(h)); // the lighter clouds on every device (0.19.0)
     if(!cloudTargets[0]||cloudTargets[0].width!=NSUInteger(size.width)||cloudTargets[0].height!=NSUInteger(size.height)){
         auto td=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float width:size.width height:size.height mipmapped:NO];
         td.storageMode=MTLStorageModePrivate;td.usage=MTLTextureUsageShaderRead|MTLTextureUsageRenderTarget;
@@ -189,7 +185,7 @@
         cloudCurrentDistance=[device newTextureWithDescriptor:td];td.pixelFormat=MTLPixelFormatRGBA16Float;cloudCurrent=[device newTextureWithDescriptor:td]; // this frame's raw clouds
         if(!cloudTargets[0]||!cloudTargets[1]||!cloudDistances[0]||!cloudDistances[1]||!cloudCurrent||!cloudCurrentDistance){cloudTargets[0]=cloudTargets[1]=nil;return;}
         cloudTarget=0;cloudHistoryValid=false; // a new size starts afresh, never stretched
-        std::cout<<"[clouds] buffer "<<size.width<<"x"<<size.height<<" ("<<(strong?"half":"quarter")<<" size), "<<size.steps<<" steps"<<std::endl;
+        std::cout<<"[clouds] buffer "<<size.width<<"x"<<size.height<<" (quarter size), "<<size.steps<<" steps"<<std::endl;
     }
     const simd::float3 eye=camera.columns[3].xyz;
     simd::float3 sun=standardMeshLighting.sunDirection;sun=simd_length(sun)>1e-4f?simd_normalize(sun):simd::float3{0,1,0};

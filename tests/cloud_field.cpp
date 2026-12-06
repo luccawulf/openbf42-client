@@ -68,8 +68,9 @@ static void aFillMakesCloudBetweenPatches(){ // an overcast map: cloud where the
     for(float x=0;x<overcast.fillPeriod;x+=overcast.fillPeriod/23)for(float y=420;y<690;y+=30)most=std::max(most,overcast.densityAt(f+x,y,g,0));
     CHECK(most>0);
 }
-static void theBufferFollowsTheScreen(){auto s=bf::cloudBuffer(2796,1290,true);CHECK(s.width==1398&&s.height==645&&s.steps==48);
-    s=bf::cloudBuffer(2224,1668,false);CHECK(s.width==556&&s.height==417&&s.steps==32);s=bf::cloudBuffer(3,3,false);CHECK(s.width==1&&s.height==1);}
+static void theBufferFollowsTheScreen(){auto s=bf::cloudBuffer(2796,1290);CHECK(s.width==699&&s.height==322&&s.steps==32); // the iPhone 15 Pro Max too (0.19.0)
+    s=bf::cloudBuffer(2388,1668);CHECK(s.width==597&&s.height==417&&s.steps==32); // the Vision Pro's M2 could not hold the half-size ones
+    s=bf::cloudBuffer(3,3);CHECK(s.width==1&&s.height==1);}
 static void fogInsideACloud(){const bf::CloudFogValues map{75,450,.7f,.7f,.8f};const float white[3]={.9f,.9f,.9f};
     auto f=bf::fogInsideCloud(map,0,white);CHECK(f.start==75&&f.end==450&&f.r==.7f);
     f=bf::fogInsideCloud(map,1,white);CHECK(f.start==0&&f.end<=60&&near(f.r,.9f));

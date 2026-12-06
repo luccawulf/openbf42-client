@@ -248,9 +248,10 @@ inline std::array<float,3> cloudInsideColour(const float lit[3],const float sun[
 }
 // The reduced-size buffer the clouds are drawn into, and the steps along each ray.
 struct CloudBuffer {int width,height,steps;};
-inline CloudBuffer cloudBuffer(int drawableWidth,int drawableHeight,bool strong){
-    const int share=strong?2:4;
-    return {std::max(1,drawableWidth/share),std::max(1,drawableHeight/share),strong?48:32};
+// A quarter of the screen with 32 steps on every device (0.19.0): the half-size, 48-step clouds took 25-50 ms
+// on an iPhone 15 Pro Max and 7-90 ms on the Vision Pro's M2.
+inline CloudBuffer cloudBuffer(int drawableWidth,int drawableHeight){
+    return {std::max(1,drawableWidth/4),std::max(1,drawableHeight/4),32};
 }
 // The map's fog, pulled in to the cloud's colour while the camera is inside a cloud (inside 0 to 1).
 struct CloudFogValues {float start,end,r,g,b;};

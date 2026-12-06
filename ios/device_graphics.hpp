@@ -22,10 +22,6 @@ inline DeviceClass deviceClass(const DeviceFacts& device){
     if(device.appleGpuFamily>=firstStrongGpuFamily&&device.memoryBytes>=sixGigabytes)return DeviceClass::Strong;
     return device.appleGpuFamily>=firstMiddleGpuFamily?DeviceClass::Middle:DeviceClass::Older;
 }
-// The detailed clouds (half-size buffer, 48 steps; cloud_field.hpp's cloudBuffer) on strong iPads and Macs
-// only. An iPhone's chip is strong but its screen is as big as an iPad's: 25-50 ms a frame on an iPhone
-// 15 Pro Max (0.18.1), so phones draw the lighter clouds as the older iPads do.
-inline bool detailedClouds(const DeviceFacts& device){return deviceClass(device)==DeviceClass::Strong&&!device.phone;}
 // The largest texture size the player may choose. Unpacked textures take 4 to 8 times the memory of
 // compressed ones, so without BC support the sizes are one step smaller.
 // docs/superpowers/specs/2026-12-03-ios-hd-textures-design.md

@@ -59,13 +59,6 @@ static void batterySaverAndLowPowerModeHoldThirty(){
     CHECK(frameRateCap(true,1,false,false)==120);CHECK(frameRateCap(true,0,false,false)==60);CHECK(frameRateCap(false,1,false,false)==60);
     CHECK(frameRateCap(true,1,true,false)==30);CHECK(frameRateCap(true,1,false,true)==30);CHECK(frameRateCap(false,0,false,true)==30);
 }
-// Clouds (0.18.1): the detailed clouds (half-size buffer, 48 steps) only on strong iPads and Macs. An
-// iPhone 15 Pro Max (A17 Pro, 8 GB) is "strong" but spent 25-50 ms a frame on them at 2796x1290.
-static void aPhoneDrawsTheLighterClouds(){
-    const DeviceFacts iphone15ProMax{8*GiB,9,true,true,true},ipadM1{8*GiB,7,true,true,false},ipadPro105{4*GiB,3,true,false,false};
-    CHECK(deviceClass(iphone15ProMax)==DeviceClass::Strong);CHECK(!detailedClouds(iphone15ProMax));
-    CHECK(detailedClouds(ipadM1));CHECK(!detailedClouds(ipadPro105));
-}
 int main(){
 #define RUN(test) current=#test;test()
     RUN(theOldIPadKeepsFullResolution);
@@ -78,6 +71,5 @@ int main(){
     RUN(limitsInPixels);
     RUN(aTwoGigabyteIPadGetsLighterSettings);
     RUN(batterySaverAndLowPowerModeHoldThirty);
-    RUN(aPhoneDrawsTheLighterClouds);
     std::cout<<"8 device graphics tests passed"<<std::endl;
 }
