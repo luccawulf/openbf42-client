@@ -179,7 +179,8 @@ struct Vertex { float4 position, color, uv, sprite; };
 // w the rain (rings on the water);
 // prevRight/prevUp/prevForward: the camera the clouds' last picture was drawn from (axes times the
 // projection's scale).
-struct WaterLook { float4 sunDirection,glint,light,ambient,horizon,zenith,hue,shallowTint,deepTint,depths,wind,reflect,prevRight,prevUp,prevForward; };
+// traced (0.19.0): x 1 when the ray-traced picture is bound, y the bend, zw one over the drawable's size.
+struct WaterLook { float4 sunDirection,glint,light,ambient,horizon,zenith,hue,shallowTint,deepTint,depths,wind,reflect,prevRight,prevUp,prevForward,traced; };
 struct HudVertex { float4 position,color; };
 static const HudVertex depthClearTriangle[]={
     {{-1,-1,bf::metalDepthClearValue,1},{0,0,0,0}},
@@ -855,7 +856,7 @@ fragment float4 waterFragment(WaterOut in [[stage_in]], texture2d<float> layer1 
 // Enhanced water, coloured by waterShade (enhanced_water.inc) from the map's palette instead of
 // its water textures. The waves are four reads of the wave tile (water_tile.hpp), the rough and
 // calm stretches one read of the weather tile. The original highlight pass is left out.
-struct WaterLook { float4 sunDirection,glint,light,ambient,horizon,zenith,hue,shallowTint,deepTint,depths,wind,reflect,prevRight,prevUp,prevForward; };
+struct WaterLook { float4 sunDirection,glint,light,ambient,horizon,zenith,hue,shallowTint,deepTint,depths,wind,reflect,prevRight,prevUp,prevForward,traced; };
 // The sky the water reflects (0.12.0): the map's own sky from its picture (water_sky.hpp) where the
 // mirrored view points, blurred as much as the unseen ripples blur it, and the 3D clouds' last
 // picture over it where that view was on the screen (clouds are far enough away to be taken as
@@ -878,7 +879,8 @@ float4 waterSkyReflection(float3 mirrored,float spread,constant WaterLook& look,
 fragment float4 enhancedWaterFragment(WaterOut in [[stage_in]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],
     constant float4& eyeTime [[buffer(6)]],constant WaterLook& look [[buffer(16)]],
     texture2d<float> waveTile [[texture(2)]],texture2d<float> weatherTile [[texture(3)]],
-    texture2d<float> skyPicture [[texture(6)]],texture2d<float> clouds [[texture(7)]],constant AtmosphereFrame& air [[buffer(17)]]) {
+    texture2d<float> skyPicture [[texture(6)]],texture2d<float> clouds [[texture(7)]],constant AtmosphereFrame& air [[buffer(17)]],
+    texture2d<float> traced [[texture(8)]]) {
     constexpr sampler tileSampler(address::repeat,filter::linear,mip_filter::linear);
     const float2 xz=in.world.xz,wind=look.wind.xy;
     const float footprint=max(max(length(dfdx(xz)),length(dfdy(xz))),.001f);
@@ -892,11 +894,20 @@ fragment float4 enhancedWaterFragment(WaterOut in [[stage_in]],constant float4& 
         const float2 rings=waterRainRings(xz,eyeTime.w,look.reflect.w)*(1-smoothstep(.006f,.015f,footprint)); // gone before they would shimmer
         surface.y+=rings.x;surface.z+=rings.y;
     }
-    const float4 mirror=waterReflection(waterNormalAndSea(in.uv.w,surface,weather,look.wind.z),surface,view);
+    const float4 normalSea=waterNormalAndSea(in.uv.w,surface,weather,look.wind.z);
+    const float4 mirror=waterReflection(normalSea,surface,view);
+    float4 reflected=waterSkyReflection(mirror.xyz,mirror.w,look,skyPicture,clouds);
+    if(look.traced.x>0){ // 0.19.0: the hills and buildings the rays found, bent by the waves and blurred as the sky is
+        constexpr sampler pictured(address::clamp_to_edge,filter::linear,mip_filter::linear);
+        const float bend=look.traced.y/(1+abs(in.fogDepth)/100);
+        const float2 uv=in.position.xy*look.traced.zw+normalSea.xz*bend*float2(look.traced.z/look.traced.w,1);
+        const float4 land=traced.sample(pictured,uv,level(log2(max(mirror.w*look.reflect.z*.15915494f,1.f))));
+        reflected.rgb=mix(reflected.rgb,land.rgb,land.a);
+    }
     const float4 colour=waterShade(look.hue.rgb,look.shallowTint.rgb,look.deepTint.rgb,look.depths.x,look.depths.y,look.depths.z,
         in.uv.w,in.uv.z,surface,weather,waterFoamPattern(t2,t3),view,footprint,eyeTime.w,look.wind.z,
         look.sunDirection.xyz,look.glint.rgb,look.light.rgb,look.ambient.rgb,look.horizon.rgb,look.zenith.rgb,
-        waterSkyReflection(mirror.xyz,mirror.w,look,skyPicture,clouds));
+        reflected);
     return worldFogDry(colour,in.position,in.fogDepth,fogRange,fogColor,air);
 }
 struct WaterHighlight { float4 position [[position]]; float4 color; float2 uv; float3 lookup; float fogDepth; };
@@ -6147,7 +6158,17 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
             look.prevRight=cloudPrevBasis[0];look.prevUp=cloudPrevBasis[1];look.prevForward=cloudPrevBasis[2];
         }
 #endif
-        [enc setFragmentBytes:&look length:sizeof(look) atIndex:16];
+        id<MTLTexture> tracedPicture=waterWaveTexture; // a stand-in where there is none
+#if TARGET_OS_IPHONE
+        if(reflectionWorld){ // 0.19.0: the ray-traced picture of the hills and buildings, made just before the water
+            auto camera=bf::originalRigidInverse(view);camera.columns[3].xyz=cameraWorldPosition;
+            const simd::float3 tint=gameplay?airLook.tint:simd::float3{1,1,1};
+            if([self traceWaterReflections:camera projection:projection width:width height:height fogRange:fogRange fogColor:fogColor tint:tint]){
+                look.traced={1,.03f,1/width,1/height};tracedPicture=reflectionPicture;
+            }
+        }
+#endif
+        [enc setFragmentBytes:&look length:sizeof(look) atIndex:16];[enc setFragmentTexture:tracedPicture atIndex:8];
         [enc setFragmentTexture:waterWaveTexture atIndex:2];[enc setFragmentTexture:waterWeatherTexture atIndex:3];
         [enc setFragmentTexture:skyPicture atIndex:6];[enc setFragmentTexture:cloudPicture atIndex:7];
     }

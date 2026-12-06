@@ -6,6 +6,48 @@
 #include "water_reflection.hpp"
 #include "water_reflection_shader.hpp"
 
+// Each frame, before the water is drawn: the quarter-size picture of what the sea mirrors, with its mips,
+// in its own command buffer on the frame's queue (as the clouds' passes). NO when there is nothing to trace.
+- (BOOL)traceWaterReflections:(const bf::M4&)camera projection:(const bf::M4&)proj width:(float)w height:(float)h
+                     fogRange:(simd::float4)fogRange fogColor:(simd::float4)fogColor tint:(simd::float3)tint {
+    if(!reflectionWorld||!bf::clientSwitches().reflections)return NO;
+    if(!reflectionTracePipeline){ // the Metal 3.1 library, made on the first frame that needs it
+        if(@available(iOS 17.0,*)){
+            NSError* error=nil;auto options=[MTLCompileOptions new];options.languageVersion=MTLLanguageVersion3_1;
+            id<MTLLibrary> library=[device newLibraryWithSource:@(bf::waterReflectionShader) options:options error:&error];
+            id<MTLFunction> kernel=library?[library newFunctionWithName:@"waterReflectionKernel"]:nil;
+            if(kernel)reflectionTracePipeline=[device newComputePipelineStateWithFunction:kernel error:&error];
+            if(!reflectionTracePipeline){
+                std::cout<<"[reflections] trace kernel: "<<(error?error.localizedDescription.UTF8String:"missing")<<std::endl;
+                reflectionWorld=nil;return NO; // never tried again on this map
+            }
+        }else{reflectionWorld=nil;return NO;}
+    }
+    const auto size=bf::reflectionPicture(int(w),int(h));
+    if(!reflectionPicture||reflectionPicture.width!=NSUInteger(size.width)||reflectionPicture.height!=NSUInteger(size.height)){
+        auto td=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float width:size.width height:size.height mipmapped:YES];
+        td.storageMode=MTLStorageModePrivate;td.usage=MTLTextureUsageShaderRead|MTLTextureUsageShaderWrite;
+        reflectionPicture=[device newTextureWithDescriptor:td];
+        if(!reflectionPicture)return NO;
+    }
+    struct {simd::float4 right,up,forward,eye,fogRange,fogColor,tint,info;} frame;
+    const simd::float3 eye=camera.columns[3].xyz;
+    frame.right=camera.columns[0]/proj.columns[0].x;frame.up=camera.columns[1]/proj.columns[1].y;frame.forward=camera.columns[2];
+    frame.eye={eye.x,eye.y,eye.z,sea};frame.fogRange=fogRange;frame.fogColor=fogColor;frame.tint={tint.x,tint.y,tint.z,1};
+    frame.info={fog.viewDistance>0?fog.viewDistance:extent*1.5f,float(reflectionTerrainGeometry),extent,0};
+    id<MTLCommandQueue> frameQueue=cloudQueue?:queue; // a backdrop's frame comes from the handed-over queue (left for the clouds)
+    id<MTLCommandBuffer> command=[frameQueue commandBuffer];command.label=@"Water reflections";
+    id<MTLComputeCommandEncoder> trace=[command computeCommandEncoder];[trace setComputePipelineState:reflectionTracePipeline];
+    [trace setBytes:&frame length:sizeof(frame) atIndex:0];[trace setAccelerationStructure:reflectionWorld atBufferIndex:1];
+    [trace setBuffer:reflectionColours offset:0 atIndex:2];[trace setBuffer:reflectionFirstTriangle offset:0 atIndex:3];
+    [trace setTexture:terrainTexture?:whiteTexture atIndex:0];[trace setTexture:reflectionPicture atIndex:1];
+    [trace dispatchThreadgroups:MTLSizeMake((size.width+7)/8,(size.height+7)/8,1) threadsPerThreadgroup:MTLSizeMake(8,8,1)];
+    [trace endEncoding];
+    id<MTLBlitCommandEncoder> mips=[command blitCommandEncoder];[mips generateMipmapsForTexture:reflectionPicture];[mips endEncoding];
+    [command addCompletedHandler:^(id<MTLCommandBuffer> done){openbf42ReflectionGpu(done.GPUEndTime-done.GPUStartTime);}];
+    [command commit];
+    return YES;
+}
 // At map load: one compacted acceleration structure, and each building triangle's colour as the world draws it.
 // Any failure leaves every reflection ivar nil, and the map plays with the sky reflection.
 - (void)buildWaterReflections:(const bf::Terrain&)t {
