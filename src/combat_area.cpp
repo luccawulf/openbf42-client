@@ -38,7 +38,7 @@ void CombatAreaSettings::applyScript(const std::string& text) {
         else if(name=="game.setdamageforbeingoutsideworld") {demand(bool(input>>damagePerSecond)&&std::isfinite(damagePerSecond),"Invalid outside-world damage");}
     });
 }
-CombatAreaSettings CombatAreaSettings::load(Vfs& v,const std::string& levelPrefix) {
+CombatAreaSettings CombatAreaSettings::load(Vfs& v,const std::string& levelPrefix,const std::string& modeScript) {
     CombatAreaSettings settings;std::set<std::string> active;
     // Literal projection of the original Conquest startup include order. It
     // does not evaluate console variables or execute commands from the files.
@@ -56,7 +56,7 @@ CombatAreaSettings CombatAreaSettings::load(Vfs& v,const std::string& levelPrefi
         });active.erase(path);
     };
     std::string prefix=canonical(levelPrefix);if(!prefix.empty()&&prefix.back()!='/')prefix+='/';
-    read("bf1942/game/init.con");read(prefix+"init.con");read(prefix+"conquest.con");
+    read("bf1942/game/init.con");read(prefix+"init.con");read(prefix+modeScript);
     return settings;
 }
 bool CombatAreaSettings::outside(simd::float3 p,unsigned material,simd::float2 terrain) const {

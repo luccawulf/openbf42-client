@@ -10,7 +10,7 @@ struct CombatAreaSettings {
     uint8_t timeAllowed=10,deadlyMaterial=7;
     float damagePerSecond=5;
     void applyScript(const std::string&);
-    static CombatAreaSettings load(Vfs&,const std::string& levelPrefix);
+    static CombatAreaSettings load(Vfs&,const std::string& levelPrefix,const std::string& modeScript="conquest.con");
     bool outside(simd::float3 controlledPosition,unsigned material,
                  simd::float2 terrainSize) const;
 };

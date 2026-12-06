@@ -12,6 +12,7 @@
 #include <simd/simd.h>
 #include <ctime>
 #include "aircraft_surface_wash.hpp"
+#include "game_mode_names.hpp"
 #include "system_exact_time.hpp"
 static bf::SystemExactTime clientSystemClock(bf::nativeAiPerformanceCounter());
 #include <mach-o/dyld.h>
@@ -1886,6 +1887,8 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     soldierVariantOrdinal=bf::originalInitialBundleVariantOrdinal;
     vehicleView=seatView=bf::ViewSmoother(bf::ViewSmoother::vehicleReach);vehicleViewSeat=-1;partModel=-1;
     modelAssets=&assets;rosterMode=hosted;remoteWorld=remote;wakeBotCount=defaultWakeBotCount;
+    // The radio menu follows the game mode (game.gamePlayMode). It stayed at 1 (CTF/TDM) for every game before 0.20.0.
+    radioControls.gameMode=int(assets.levelScriptMode.gameplay);
     const auto lightProfile=t.prefix+"/openbf42/night.lights";
     if(assets.contains(lightProfile))night=bf::NightLighting::load(assets.text(lightProfile));
     underwater=bf::UnderwaterView::load(mod.mod().directory);
@@ -1929,7 +1932,8 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     for(const auto& issue:scene.scriptDiagnostics)std::cerr<<"Scene script: "<<issue<<'\n';
     sceneAnimation=std::make_unique<bf::SceneAnimation>(scene);
     for(const auto& [id,issue]:sceneAnimation->unsupported)std::cerr<<"Scenery animation "<<id<<": "<<issue<<'\n';
-    const std::string placementMode=singleplayer?"SinglePlayer":"Conquest";
+    // Online CTF uses its own layout (0.20.0); every other mode keeps the Conquest one.
+    const std::string placementMode=singleplayer?"SinglePlayer":remoteWorld?bf::onlineModeDirectory(levelScript):"Conquest";
     conquestCatalog=bf::ConquestCatalog::loadScript(assets,t.prefix,levelScript,!remoteWorld);
     vehicleModels=bf::VehicleModels::load(assets,t.prefix,placementMode,conquestCatalog,!remoteWorld);
     for(const auto& warning:vehicleModels.consoleWarnings)std::clog<<"Vehicle console: "<<warning<<'\n';
@@ -2003,7 +2007,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     // Temporary Wake playtest setting, shared by deployment, HUD and Replay.
     if(!remoteWorld&&bf::canonical(t.name)=="wake")conquestCatalog.settings.authoredTickets={0,300,300};
     conquestRoundText=bf::ConquestRoundText::load(assets,t.prefix);deploymentTeam=2;
-    combatAreaSettings=bf::CombatAreaSettings::load(assets,t.prefix);
+    combatAreaSettings=remoteWorld?bf::CombatAreaSettings::load(assets,t.prefix,bf::onlineModeScriptName(selectedLevelScript)):bf::CombatAreaSettings::load(assets,t.prefix);
     try {
         auto engines=bf::VehicleEngineSounds::load(assets,vehicleModels,bank);
         std::cout<<"Engine audio: "<<engines.bindings.size()<<" template sound bindings\n";
