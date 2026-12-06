@@ -28,6 +28,7 @@ static bf::SystemExactTime clientSystemClock(bf::nativeAiPerformanceCounter());
 #include "game_console.hpp"
 #include "client_switches.hpp"
 #include "photo_mode.hpp"
+#include "explosion_flash.hpp"
 #include "texture_budget.hpp"
 #include "player_feedback.hpp"
 #include "dds.hpp"
@@ -376,7 +377,14 @@ R"METAL(
 // world's colour (dawn's warmth); east, north: the world's x and z in view space; ground: the eye's place
 // on the map (x, z), 1 over the map's size, half a slope texel (0.16.0; z 0: no slopes). All neutral on a
 // dry day.
-struct AtmosphereFrame {float4 screen,up,mist,mistColour,wet,sky,tint,east,north,ground;};
+// flash: up to four explosions' flashes (view-space place, reach), flashPower their strengths (0.18.0).
+struct AtmosphereFrame {float4 screen,up,mist,mistColour,wet,sky,tint,east,north,ground;float4 flash[4];float4 flashPower;};
+float3 airFlash(float3 c,float4 pixel,float depth,constant AtmosphereFrame& air){ // the explosions' warm light on what's near them
+    if(air.flashPower.x<=0)return c;
+    const float3 p=airPlace(pixel,depth,air);float glow=0;
+    for(int i=0;i<4;++i){const float3 d=p-air.flash[i].xyz;const float f=saturate(1-dot(d,d)/(air.flash[i].w*air.flash[i].w));glow+=air.flashPower[i]*f*f;}
+    return c*(1+glow*float3(1.6f,1.15f,.65f));
+}
 float3 airPlace(float4 pixel,float depth,constant AtmosphereFrame& air){return float3(pixel.xy*air.screen.xy+air.screen.zw,1)*depth;}
 // The surface's own change: dawn's light, and in rain darker, the faces turned up showing the sky.
 float3 airWet(float3 c,float3 p,float3 n,constant AtmosphereFrame& air){
@@ -384,7 +392,7 @@ float3 airWet(float3 c,float3 p,float3 n,constant AtmosphereFrame& air){
     return mix(c*airDarken(air.wet.x),air.sky.rgb,airSheen(dot(n,air.up.xyz),facing,air.wet.x,air.wet.y));
 }
 float3 airSurface(float3 c,float4 pixel,float depth,constant AtmosphereFrame& air,bool wet){
-    c*=air.tint.rgb;
+    c=airFlash(c*air.tint.rgb,pixel,depth,air);
     if(wet&&air.wet.x>0){
         const float3 p=airPlace(pixel,depth,air);float3 n=cross(dfdx(p),dfdy(p));
         n*=rsqrt(max(dot(n,n),1e-12f));if(dot(n,p)>0)n=-n;
@@ -396,7 +404,7 @@ float3 airSurface(float3 c,float4 pixel,float depth,constant AtmosphereFrame& ai
 // so the shine follows the hills rather than each triangle.
 float3 airSurfaceGround(float3 c,float4 pixel,float depth,constant AtmosphereFrame& air,texture2d<float> slopes){
     if(air.ground.z<=0)return airSurface(c,pixel,depth,air,true);
-    c*=air.tint.rgb;
+    c=airFlash(c*air.tint.rgb,pixel,depth,air);
     if(air.wet.x>0){
         constexpr sampler smooth(coord::normalized,address::repeat,filter::linear,mip_filter::linear); // the ground repeats past the edge
         const float3 p=airPlace(pixel,depth,air);
@@ -5153,7 +5161,8 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
     }
 #if TARGET_OS_IPHONE
     if(gameplay&&!snapshotCamera){ // close thunder shakes the view (only the picture: the game's camera stays put)
-        const double now=CACurrentMediaTime();const float shake=bf::thunderShake(now-weatherStart,weatherLook.lightning);
+        const double now=CACurrentMediaTime();
+        const float shake=std::max(bf::thunderShake(now-weatherStart,weatherLook.lightning),bf::explosionFlashes().shake(bf::explosionClock(),cameraWorldPosition)); // thunder, or a close explosion
         if(shake>0){
             const auto turn=bf::thunderShakeAngles(shake,now);
             view=simd_matrix4x4(simd_quaternion(turn.x,simd::float3{1,0,0}))*simd_matrix4x4(simd_quaternion(turn.y,simd::float3{0,1,0}))*view;
@@ -5203,7 +5212,14 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
 #endif
     [enc setFragmentBytes:&fogRange length:sizeof(fogRange) atIndex:3];[enc setFragmentBytes:&fogColor length:sizeof(fogColor) atIndex:4];
     { // the air (worldFog's buffer 17): dawn's light and mist, the wet look of rain; neutral otherwise
-        struct {float4 screen,up,mist,mistColour,wet,sky,tint,east,north,ground;} air={};
+        struct {float4 screen,up,mist,mistColour,wet,sky,tint,east,north,ground;float4 flash[4];float4 flashPower;} air={};
+        if(gameplay){ // the four nearest explosions' flashes (explosion_flash.hpp), in view space
+            const auto lit=bf::explosionFlashes().lit(bf::explosionClock(),cameraWorldPosition);
+            for(size_t i=0;i<lit.size();++i){
+                const float3 at=lit[i].position-float3{extent/2,0,extent/2};const float4 v=view*float4{at.x,at.y,at.z,1};
+                air.flash[i]={v.x,v.y,v.z,25};air.flashPower[int(i)]=1.2f*lit[i].strength;
+            }
+        }
         air.east={view.columns[0].x,view.columns[0].y,view.columns[0].z,0};air.north={view.columns[2].x,view.columns[2].y,view.columns[2].z,0};
         air.screen={2/(width*projection.columns[0].x),-2/(height*projection.columns[1].y),-1/projection.columns[0].x,1/projection.columns[1].y};
         air.up={view.columns[1].x,view.columns[1].y,view.columns[1].z,cameraWorldPosition.y};air.tint={1,1,1,1};

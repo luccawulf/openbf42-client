@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "particle_effects.hpp"
+#include "explosion_flash.hpp"
 #include "emitted_object_world.hpp"
 #include "armor_effect_selection.hpp"
 #include "collision_transform.hpp"
@@ -401,7 +402,9 @@ struct ParticleScene::State {
 };
 ParticleScene::ParticleScene(const ParticleEffects& c,uint32_t seed):state(std::make_unique<State>(c,seed)){}ParticleScene::~ParticleScene()=default;ParticleScene::ParticleScene(ParticleScene&&)noexcept=default;ParticleScene& ParticleScene::operator=(ParticleScene&&)noexcept=default;
 ParticleScene::ParticleScene(const ParticleEffects& c,ParticleRandom& shared):state(std::make_unique<State>(c,shared)){}
-void ParticleScene::start(uint64_t owner,const std::string& effect,M4 pose,V3 velocity,float damage){stop(owner);state->add(owner,canonical(effect),matrix_identity_float4x4,pose,velocity,damage,-1,0);}
+void ParticleScene::start(uint64_t owner,const std::string& effect,M4 pose,V3 velocity,float damage){stop(owner);
+    if(isExplosionEffect(effect))explosionFlashes().add(pose.columns[3].xyz,explosionClock()); // its flash and shake (0.18.0)
+   state->add(owner,canonical(effect),matrix_identity_float4x4,pose,velocity,damage,-1,0);}
 void ParticleScene::startSampledEmitter(uint64_t owner,const std::string& name,const M4& pose,V3 previous,float delay,float lifetime,bool visible){
     const auto& definitions=state->definitions;
     if(!definitions)return;
