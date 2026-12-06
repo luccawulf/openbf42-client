@@ -7,8 +7,8 @@
 
 namespace bf::ios {
 // bcTextures: the GPU samples DXT (BC1 to BC3) textures directly, so they stay compressed in memory.
-// phone: an iPhone (0.18.1: its clouds are the lighter ones).
-struct DeviceFacts {uint64_t memoryBytes=0;int appleGpuFamily=0;bool fastScreen=false;bool bcTextures=false;bool phone=false;};
+// phone: an iPhone. rayTracing: the GPU says it can trace rays (MTLDevice.supportsRaytracing).
+struct DeviceFacts {uint64_t memoryBytes=0;int appleGpuFamily=0;bool fastScreen=false;bool bcTextures=false;bool phone=false;bool rayTracing=false;};
 enum class DeviceClass {Older,Middle,Strong};
 enum class TextureSize {K1,K2,Full};
 // quality and resolution are the first screen's indices: 2 is High and 100%.
@@ -22,6 +22,10 @@ inline DeviceClass deviceClass(const DeviceFacts& device){
     if(device.appleGpuFamily>=firstStrongGpuFamily&&device.memoryBytes>=sixGigabytes)return DeviceClass::Strong;
     return device.appleGpuFamily>=firstMiddleGpuFamily?DeviceClass::Middle:DeviceClass::Older;
 }
+// Ray-traced water reflections (0.19.0) only where the GPU traces rays in hardware: Apple family 9 (A17 Pro,
+// M3 and later). Older GPUs trace in software, too slowly (the Vision Pro's M2 among them).
+inline constexpr int firstRayTracingGpuFamily=9;
+inline bool rayTracedReflectionsAvailable(const DeviceFacts& device){return device.appleGpuFamily>=firstRayTracingGpuFamily&&device.rayTracing;}
 // The largest texture size the player may choose. Unpacked textures take 4 to 8 times the memory of
 // compressed ones, so without BC support the sizes are one step smaller.
 // docs/superpowers/specs/2026-12-03-ios-hd-textures-design.md

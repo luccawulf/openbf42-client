@@ -59,8 +59,15 @@ static void batterySaverAndLowPowerModeHoldThirty(){
     CHECK(frameRateCap(true,1,false,false)==120);CHECK(frameRateCap(true,0,false,false)==60);CHECK(frameRateCap(false,1,false,false)==60);
     CHECK(frameRateCap(true,1,true,false)==30);CHECK(frameRateCap(true,1,false,true)==30);CHECK(frameRateCap(false,0,false,true)==30);
 }
+// Ray-traced reflections (0.19.0): only GPUs that trace in hardware (Apple family 9: A17 Pro, M3 and later).
+static void onlyHardwareRayTracingReflects(){
+    CHECK(rayTracedReflectionsAvailable({8*GiB,9,true,true,true,true}));   // iPhone 15 Pro Max
+    CHECK(!rayTracedReflectionsAvailable({8*GiB,8,false,true,false,true})); // Vision Pro / M2: software only
+    CHECK(!rayTracedReflectionsAvailable({8*GiB,9,true,true,true,false}));  // family 9 but no ray tracing reported
+    CHECK(!rayTracedReflectionsAvailable({4*GiB,3,true,false,false,false}));} // iPad Pro 10.5
 int main(){
 #define RUN(test) current=#test;test()
+    RUN(onlyHardwareRayTracingReflects);
     RUN(theOldIPadKeepsFullResolution);
     RUN(aRecentIPhoneGetsEverything);
     RUN(aSixGigabytePhoneReadingLowIsStillStrong);
