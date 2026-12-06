@@ -556,6 +556,20 @@ float3 bakedLight(Out in,texture2d_array<float> lightmaps,texture2d<float> palet
     const float shade=lightmaps.sample(bakedSampler,float2(in.uv.z-layer*2-.5f,in.uv.w),uint(layer)-1).r;
     return 2*palette.sample(bakedSampler,float2((shade*255+.5f)/256,.5f)).rgb; // stored at half, so sunlight can brighten a texture
 }
+// Ray-traced water reflections (0.19.0): once per map, each building triangle's colour as the world draws it
+// (its texture, blurred, times bakedLight at its middle), packed into one uint for the trace kernel.
+// info: x the first entry, y 1 when indexed, z the triangles, w 1 when uv.z may hold a lightmap.
+kernel void reflectionColourKernel(const device Vertex* vertices [[buffer(0)]],const device uint* indices [[buffer(1)]],
+    constant uint4& info [[buffer(2)]],device uint* colours [[buffer(3)]],texture2d<float> tex [[texture(0)]],
+    texture2d_array<float> lightmaps [[texture(2)]],texture2d<float> palette [[texture(3)]],uint t [[thread_position_in_grid]]) {
+    if(t>=info.z)return;
+    constexpr sampler blurred(filter::linear,mip_filter::linear,address::repeat);
+    Out o;o.position=0;o.color=0;o.uv=0;o.fogDepth=0;
+    for(uint k=0;k<3;++k){const Vertex v=vertices[info.y?indices[t*3+k]:t*3+k];o.position+=v.position/3;o.color+=v.color/3;o.uv+=v.uv/3;}
+    if(info.w==0)o.uv.z=0; // a landscape part: its uv.z is a detail repeat, not a lightmap
+    const float3 c=tex.sample(blurred,o.uv.xy,level(3)).rgb*bakedLight(o,lightmaps,palette);
+    colours[info.x+t]=pack_float_to_unorm4x8(float4(saturate(c),1));
+}
 // screen: one over the size in pixels, then what is left of the light in a shadow.
 // viewRay turns a pixel and its view depth into a view-space point, as nightShade does; sunView points at the sun.
 // farFromScreen: the same for the long shadows' map; offsets: the near and long maps' depth offsets
@@ -1355,6 +1369,12 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     bool enhancedWater; // read when the map loaded
     id<MTLTexture> waterWaveTexture,waterWeatherTexture; // the Enhanced water's tiles, made once when first needed
     id<MTLTexture> waterSkyTexture; // the map's sky all round, which the Enhanced water reflects (water_sky.hpp)
+#if TARGET_OS_IPHONE
+    // Ray-traced water reflections (0.19.0, water_reflection_draw.inc): the static world, built once per map, and
+    // each triangle's colour (reflectionFirstTriangle per geometry; the terrain's, if any, reads its colour map).
+    id<MTLAccelerationStructure> reflectionWorld;id<MTLBuffer> reflectionColours,reflectionFirstTriangle;int reflectionTerrainGeometry;
+    id<MTLComputePipelineState> reflectionColourPipeline,reflectionTracePipeline;id<MTLTexture> reflectionPicture;
+#endif
     float3 skyZenith;   // the sky texture's average colour, which the water reflects overhead
     float3 waterHue;    // the map's water textures' average colour, made richer
     id<MTLRenderPipelineState> particlePipeline,particleAdditivePipeline,particleInversePipeline,particleInverseAdditivePipeline;
@@ -1623,6 +1643,8 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     shadowDepthState=[device newDepthStencilStateWithDescriptor:casterDepth];
     auto layers=[MTLTextureDescriptor new];layers.textureType=MTLTextureType2DArray;layers.pixelFormat=MTLPixelFormatR8Unorm;layers.width=layers.height=1;
     emptyLayers=[device newTextureWithDescriptor:layers];
+    if(openbf42ReflectionChoice()==1&&openbf42EnhancedWater()) // 0.19.0: only where the reflections may be built
+        reflectionColourPipeline=[device newComputePipelineStateWithFunction:[lib newFunctionWithName:@"reflectionColourKernel"] error:&error];
 #endif
     descriptor.fragmentFunction=[lib newFunctionWithName:@"skyFragment"];
     skyPipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
@@ -2544,6 +2566,9 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     size_t triangleCount=indexCount/3;
     for(const auto& part:landscapeBatches)triangleCount+=part.count/3;
     std::cout << t.name << ": " << t.side << "x" << t.side << " terrain, " << triangleCount << " triangles, GPU=" << device.name.UTF8String << '\n';
+#if TARGET_OS_IPHONE
+    [self buildWaterReflections:t];
+#endif
     previous=std::chrono::steady_clock::now();
     focused=true;
     return self;
@@ -4803,6 +4828,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
 #if TARGET_OS_IPHONE
 #include "device_graphics.hpp"
 #include "volumetric_clouds_draw.inc"
+#include "water_reflection_draw.inc"
 #include "weather_draw.inc"
 #include "sun_rays_draw.inc"
 #endif
