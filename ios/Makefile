@@ -2,12 +2,24 @@
 # Throwaway spike: cross-compile the engine and a bare test app for iOS.
 # Run from the repository root: `make -f ios/Makefile -k all ipa`.
 # Output goes to build/ios. Game files are never part of the build.
-SDK := $(shell xcrun --sdk iphoneos --show-sdk-path)
+# PLATFORM=xros builds the native Vision Pro app (phase 1) into build/xros; the default is iOS.
+PLATFORM ?= ios
+ifeq ($(PLATFORM),xros)
+SDK_NAME = xros
+OS_MIN ?= 26.0
+OUT = build/xros
+IPA_NAME = OpenBF42Vision
+else
+SDK_NAME = iphoneos
 IOS_MIN ?= 15.0
+OS_MIN = $(IOS_MIN)
 OUT = build/ios
-CXX = xcrun --sdk iphoneos clang++
-CC = xcrun --sdk iphoneos clang
-TARGET = -target arm64-apple-ios$(IOS_MIN) -isysroot $(SDK)
+IPA_NAME = OpenBF42Test
+endif
+SDK := $(shell xcrun --sdk $(SDK_NAME) --show-sdk-path)
+CXX = xcrun --sdk $(SDK_NAME) clang++
+CC = xcrun --sdk $(SDK_NAME) clang
+TARGET = -target arm64-apple-$(PLATFORM)$(OS_MIN) -isysroot $(SDK)
 CPPFLAGS = -Isrc -Iios -Ivendor/minilzo
 # iOS 15 (0.17.0): anything newer must be checked with @available, or the build stops.
 CXXFLAGS = $(TARGET) -std=c++17 -O2 -ferror-limit=200 -Werror=unguarded-availability -Werror=unguarded-availability-new
@@ -28,7 +40,7 @@ movie: $(MOVIE)
 core: $(OUT)/libopenbf42core.a
 adapters: $(ADAPTERS)
 link: $(OUT)/link-check
-ipa: $(OUT)/OpenBF42Test.ipa
+ipa: $(OUT)/$(IPA_NAME).ipa
 shell: $(OUT)/app.o $(OUT)/desktop_input_reader.o $(OUT)/appkit_shim.o $(OUT)/game_importer.o $(OUT)/setup_view.o $(OUT)/haptics.o
 
 $(OUT):
@@ -43,7 +55,7 @@ $(OUT)/%.o: src/%.mm | $(OUT)
 $(OUT)/link_check.o: ios/link_check.cpp | $(OUT)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -c $< -o $@
 $(MOVIE): ios/build_movie.sh tools/front_movie_codec.c src/front_movie_codec.h | $(OUT)
-	sh ios/build_movie.sh $(OUT) $(IOS_MIN)
+	sh ios/build_movie.sh $(OUT) $(OS_MIN) $(SDK_NAME) $(PLATFORM)
 $(OUT)/minilzo.o: vendor/minilzo/minilzo.c | $(OUT)
 	$(CC) $(CPPFLAGS) $(TARGET) -O2 -c $< -o $@
 # app.mm includes src/viewer.mm, so it is compiled as one large unit.
@@ -54,7 +66,7 @@ $(OUT)/desktop_input_reader.o $(OUT)/appkit_shim.o $(OUT)/game_importer.o $(OUT)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -fobjc-arc -MMD -MP -c $< -o $@
 $(OUT)/libopenbf42core.a: $(CORE)
 	rm -f $@
-	xcrun --sdk iphoneos libtool -static -o $@ $^
+	xcrun --sdk $(SDK_NAME) libtool -static -o $@ $^
 # -all_load pulls in every object, so a symbol missing from iOS fails here.
 $(OUT)/link-check: $(OUT)/link_check.o $(ADAPTERS) $(MOVIE) $(OUT)/libopenbf42core.a
 	$(CXX) $(TARGET) $(OUT)/link_check.o $(ADAPTERS) $(MOVIE) -Wl,-force_load,$(OUT)/libopenbf42core.a $(FRAMEWORKS) -o $@
@@ -62,17 +74,25 @@ $(OUT)/link-check: $(OUT)/link_check.o $(ADAPTERS) $(MOVIE) $(OUT)/libopenbf42co
 $(OUT)/OpenBF42Test: $(SHELL_OBJECTS) $(ADAPTERS) $(MOVIE) $(OUT)/libopenbf42core.a
 	$(CXX) $(TARGET) $(SHELL_OBJECTS) $(ADAPTERS) $(MOVIE) $(OUT)/libopenbf42core.a $(FRAMEWORKS) -Wl,-dead_strip -Wl,-stack_size,0x800000 -o $@
 # Ad-hoc signed only. Sideloadly re-signs the app for the person installing it.
-$(OUT)/OpenBF42Test.ipa: $(OUT)/OpenBF42Test ios/Info.plist LICENSE $(wildcard ios/icons/*.png) $(wildcard ios/weather/*.m4a) licenses/ZaliaS-BF1943-Reborn.txt
+$(OUT)/$(IPA_NAME).ipa: $(OUT)/OpenBF42Test ios/Info.plist LICENSE $(wildcard ios/icons/*.png) $(wildcard ios/weather/*.m4a) licenses/ZaliaS-BF1943-Reborn.txt
 	rm -rf $(OUT)/Payload $@
 	mkdir -p $(APP)
 	cp $(OUT)/OpenBF42Test $(APP)/
 	cp ios/Info.plist $(APP)/Info.plist
+ifeq ($(PLATFORM),xros)
+	# The Vision Pro app shares the iOS plist (one version number) with its platform keys changed.
+	plutil -replace CFBundleSupportedPlatforms -json '["XROS"]' $(APP)/Info.plist
+	plutil -replace DTPlatformName -string xros $(APP)/Info.plist
+	plutil -replace MinimumOSVersion -string $(OS_MIN) $(APP)/Info.plist
+	plutil -replace UIDeviceFamily -json '[7]' $(APP)/Info.plist
+	for key in LSRequiresIPhoneOS UIRequiresFullScreen UIStatusBarHidden UISupportedInterfaceOrientations CADisableMinimumFrameDurationOnPhone CFBundleIcons~ipad NSMotionUsageDescription; do plutil -remove $$key $(APP)/Info.plist; done
+endif
 	cp ios/icons/*.png $(APP)/
 	cp ios/weather/*.m4a $(APP)/ && cp ios/weather/LICENSE.txt $(APP)/weather-sounds-LICENSE.txt && cp licenses/ZaliaS-BF1943-Reborn.txt $(APP)/
 	cp LICENSE THIRD_PARTY.md vendor/front_movie/COPYING.LGPLv2.1 vendor/front_movie/NOTICE.txt $(APP)/
 	plutil -lint $(APP)/Info.plist
 	plutil -convert binary1 $(APP)/Info.plist
 	codesign --force --sign - --timestamp=none $(APP)
-	cd $(OUT) && zip -qry OpenBF42Test.ipa Payload
+	cd $(OUT) && zip -qry $(IPA_NAME).ipa Payload
 
 -include $(wildcard $(OUT)/*.d)

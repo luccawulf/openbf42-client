@@ -129,3 +129,59 @@ jobs:
           path: build/ios/OpenBF42Test.ipa
           if-no-files-found: error
           retention-days: 30
+  # The native Vision Pro app (phase 1): the same app built for visionOS, in parallel with the iOS
+  # build. It cannot stop the iOS IPA from being made.
+  visionos:
+    runs-on: macos-26-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        run: xcrun --sdk xros --show-sdk-version
+      - name: Name the engine cache
+        run: echo "ENGINE_KEY=xros-engine-${{ hashFiles('src/**/*.cpp', 'src/**/*.hpp', 'src/**/*.h', 'src/**/*.inc', 'src/native_credentials.mm', 'vendor/**', 'ios/Makefile', 'ios/expat.h', 'ios/build_movie.sh', 'tools/front_movie_codec.c') }}" >> "$GITHUB_ENV"
+      - uses: actions/cache/restore@v4
+        with:
+          path: build/xros
+          key: ${{ env.ENGINE_KEY }}-${{ github.run_id }}
+          restore-keys: ${{ env.ENGINE_KEY }}-
+      - name: Keep restored objects newer than the checked-out sources
+        run: git ls-files -z | xargs -0 touch -t 202001010000
+      - name: Compile the visionOS app shell
+        run: |
+          set -o pipefail
+          rm -f build/xros/app.o build/xros/desktop_input_reader.o build/xros/appkit_shim.o build/xros/game_importer.o build/xros/setup_view.o build/xros/haptics.o
+          make -f ios/Makefile PLATFORM=xros -k shell 2>&1 | tee vision_app.log
+      - name: Compile the engine
+        timeout-minutes: 45
+        run: |
+          set -o pipefail
+          make -f ios/Makefile PLATFORM=xros -j3 build/xros/libopenbf42core.a adapters movie 2>&1 | tee vision_engine.log
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: build/xros
+          key: ${{ env.ENGINE_KEY }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Link and package the IPA
+        run: |
+          set -o pipefail
+          make -f ios/Makefile PLATFORM=xros ipa 2>&1 | tee vision_ipa.log
+          plutil -p build/xros/Payload/OpenBF42Test.app/Info.plist | grep -E -A2 'UIDeviceFamily|MinimumOSVersion|CFBundleShortVersionString'
+          otool -l build/xros/OpenBF42Test | grep -A4 LC_BUILD_VERSION
+      - name: Summary
+        if: always()
+        run: cat vision_*.log 2>/dev/null | grep -E '(error:|Undefined symbols|", referenced from|ld: )' | sort | uniq -c | sort -rn | head -80 || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vision-build-logs
+          path: 'vision_*.log'
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenBF42Vision-ipa
+          path: build/xros/OpenBF42Vision.ipa
+          if-no-files-found: error
+          retention-days: 30

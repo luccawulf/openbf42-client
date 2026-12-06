@@ -3,6 +3,29 @@
 // turns keyboard, mouse, controller and touch into the events it expects.
 #include "device_graphics.hpp"
 #include "../src/viewer.mm"
+static bool openbf42MainScreenIsFast(){
+#if TARGET_OS_VISION
+    return false;
+#else
+    return UIScreen.mainScreen.maximumFramesPerSecond>=120;
+#endif
+}
+// The native Vision Pro app (phase 1, 2026-12-06) runs in a window with no UIScreen, no
+// gyro and a 90 Hz display. These stand in for the screen's scale and refresh rate.
+static CGFloat openbf42DisplayScale(UIView* view){
+#if TARGET_OS_VISION
+    const CGFloat scale=view.traitCollection.displayScale;return scale>0?scale:2;
+#else
+    UIScreen* screen=view.window.windowScene.screen;return screen?screen.nativeScale:2;
+#endif
+}
+static bool openbf42Headset(){
+#if TARGET_OS_VISION
+    return true;
+#else
+    return false;
+#endif
+}
 #import "desktop_input_reader.h"
 #import "game_importer.h"
 #import "setup_view.h"
@@ -221,7 +244,7 @@ static bf::ios::DeviceFacts currentDeviceFacts(){
         return false;
     }();
     static const bool rayTracing=[MTLCreateSystemDefaultDevice() supportsRaytracing];
-    return {NSProcessInfo.processInfo.physicalMemory,highestAppleGpuFamily(),UIScreen.mainScreen.maximumFramesPerSecond>=120,bcTextures,
+    return {NSProcessInfo.processInfo.physicalMemory,highestAppleGpuFamily(),openbf42MainScreenIsFast(),bcTextures,
             UIDevice.currentDevice.userInterfaceIdiom==UIUserInterfaceIdiomPhone,rayTracing};
 }
 bool openbf42RayTracedReflectionsAvailable(){return bf::ios::rayTracedReflectionsAvailable(currentDeviceFacts());}
@@ -554,6 +577,9 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
 // AirPods spatial audio (0.18.0, a setting, off by default): the head's turn from AirPods' motion turns
 // the game's listener (head_turn.hpp), so sounds stay put as the head turns.
 - (void)updateHeadMotion {
+#if TARGET_OS_VISION
+    return; // the headset turns the sound with the head itself
+#endif
     const bool want=link&&savedChoice(@"iosSpatialAudio",0,2)==1;
     if(want==headFollowing)return;
     headFollowing=want;
@@ -795,14 +821,20 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
 }
 - (void)sizeDrawable {
     if(!gameView)return;
-    UIScreen* screen=self.view.window.windowScene.screen;const CGFloat scale=screen?screen.nativeScale:2;
+    const CGFloat scale=openbf42DisplayScale(self.view);
     gameView.drawableSize=CGSizeMake(std::floor(gameView.bounds.size.width*scale*savedResolution()),std::floor(gameView.bounds.size.height*scale*savedResolution()));
 }
-- (BOOL)fastScreen { UIScreen* screen=self.view.window.windowScene.screen;return (screen?screen.maximumFramesPerSecond:60)>=120; }
+- (BOOL)fastScreen {
+#if TARGET_OS_VISION
+    return NO;
+#else
+    UIScreen* screen=self.view.window.windowScene.screen;return (screen?screen.maximumFramesPerSecond:60)>=120;
+#endif
+}
 - (void)applyFrameRate {
     const bool saver=savedChoice(@"iosBatterySaver",0,2)==1,lowPower=NSProcessInfo.processInfo.lowPowerModeEnabled;
-    const int cap=bf::ios::frameRateCap([self fastScreen],int(savedChoice(@"iosFrameRate",0,2)),saver,lowPower);
-    link.preferredFrameRateRange=cap==120?CAFrameRateRangeMake(60,120,120):cap==60?CAFrameRateRangeMake(30,60,60):CAFrameRateRangeMake(20,30,30);
+    const int cap=bf::ios::frameRateCap([self fastScreen],int(savedChoice(@"iosFrameRate",0,2)),saver,lowPower,openbf42Headset());
+    link.preferredFrameRateRange=cap==120?CAFrameRateRangeMake(60,120,120):cap==90?CAFrameRateRangeMake(45,90,90):cap==60?CAFrameRateRangeMake(30,60,60):CAFrameRateRangeMake(20,30,30);
     static int logged=0;if(logged!=cap){logged=cap;std::cout<<"[graphics] "<<cap<<" fps"<<(lowPower?" (Low Power Mode)":saver?" (Battery saver)":"")<<std::endl;}
 }
 // The screen's unsafe edge (a notch, rounded corners) as a share of its width, for the HUD's sides (0.18.0).
@@ -812,9 +844,9 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
     safeEdgeShareNow=float(std::max(inset.left,inset.right)/gameView.bounds.size.width);
 }
 - (std::vector<std::string>)displayModes {
-    std::vector<std::string> modes;UIScreen* screen=self.view.window.windowScene.screen;const CGFloat scale=screen?screen.nativeScale:2;
+    std::vector<std::string> modes;const CGFloat scale=openbf42DisplayScale(self.view);
     for(const CGFloat part:{1.,.75,.5})for(const int rate:{60,120})if(rate==60||[self fastScreen])
-        modes.push_back([NSString stringWithFormat:@"%.0fx%.0f  %d Hz",std::floor(gameView.bounds.size.width*scale*part),std::floor(gameView.bounds.size.height*scale*part),rate].UTF8String);
+        modes.push_back([NSString stringWithFormat:@"%.0fx%.0f  %d Hz",std::floor(gameView.bounds.size.width*scale*part),std::floor(gameView.bounds.size.height*scale*part),openbf42Headset()?90:rate].UTF8String);
     return modes;
 }
 - (size_t)displayMode {
@@ -927,7 +959,11 @@ static NSUInteger modifierFor(unsigned short code){
 - (void)screenKeyboardMoved:(NSNotification*)note {
     if(!gameView)return;
     const CGRect end=[note.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue];
+#if TARGET_OS_VISION
+    (void)end;const CGRect keyboard=CGRectZero; // the headset's keyboard floats apart from the window
+#else
     const CGRect keyboard=[self.view convertRect:end fromCoordinateSpace:self.view.window.windowScene.screen.coordinateSpace];
+#endif
     const CGFloat height=self.view.bounds.size.height,hidden=typing.isFirstResponder?bf::ios::hiddenByKeyboard(CGRectGetMinY(keyboard),CGRectGetMaxY(keyboard),height):0;
     const CGFloat lift=bf::ios::liftForKeyboard(height-openbf42PointerLocation.y,height,hidden);
     [UIView animateWithDuration:.25 animations:^{self->gameView.transform=CGAffineTransformMakeTranslation(0,-lift);}];
@@ -1152,6 +1188,9 @@ static GCController* gyroController(){
         }
         reading.gravity=padGravity;reading.screenRight={1,0,0};
     }else{
+#if TARGET_OS_VISION
+        return; // no gyro aiming on the headset
+#endif
         if(!deviceMotion)deviceMotion=[CMMotionManager new];
         if(!deviceMotion.deviceMotionAvailable)return;
         if(!deviceMotion.deviceMotionActive){deviceMotion.deviceMotionUpdateInterval=1./100;[deviceMotion startDeviceMotionUpdates];}
@@ -1278,7 +1317,12 @@ static GCController* gyroController(){
 - (void)scene:(UIScene*)scene willConnectToSession:(UISceneSession*)session options:(UISceneConnectionOptions*)options {
     (void)session;(void)options;
     UIWindowScene* windowScene=(UIWindowScene*)scene;
+#if TARGET_OS_VISION
+    const CGSize pixels=CGSizeMake(2560,1440); // a 16:9 window; the drawable follows the window's real size
+    windowScene.sizeRestrictions.minimumSize=CGSizeMake(1280,720);
+#else
     const CGSize pixels=windowScene.screen.nativeBounds.size;
+#endif
     openbf42DisplayPixels={uint32_t(std::max(pixels.width,pixels.height)),uint32_t(std::min(pixels.width,pixels.height))};
     self.window=[[UIWindow alloc] initWithWindowScene:windowScene];
     self.window.rootViewController=[GameViewController new];

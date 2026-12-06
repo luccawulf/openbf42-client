@@ -111,7 +111,11 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
 // A sensor nothing connected has is greyed out, and so are speed and timing while gyro is off.
 - (void)refreshGyroChoices {
     BOOL controllerSensor=NO;for(GCController* controller in GCController.controllers)if(controller.motion)controllerSensor=YES;
+#if TARGET_OS_VISION
+    static const BOOL deviceSensor=NO; // no gyro aiming on the headset
+#else
     static const BOOL deviceSensor=[[CMMotionManager new] isDeviceMotionAvailable];
+#endif
     [gyro setEnabled:controllerSensor||gyro.selectedSegmentIndex==1 forSegmentAtIndex:1]; // a saved choice stays visible
     [gyro setEnabled:deviceSensor forSegmentAtIndex:2];
     gyroSpeed.enabled=gyroWhen.enabled=gyro.selectedSegmentIndex!=0;
@@ -150,7 +154,9 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
     mode=[self choice:@[@"Automatic",@"Custom"] key:@"iosSettingsMode" fallback:0];
     graphics=[self choice:@[@"Low",@"Medium",@"High"] key:@"iosGraphicsQuality" fallback:2];
     resolutions=[self choice:@[@"50%",@"75%",@"100%"] key:@"iosResolution" fallback:2];
+#if !TARGET_OS_VISION // the headset runs at 90, with no choice
     if(UIScreen.mainScreen.maximumFramesPerSecond>=120)rates=[self choice:@[@"60 fps",@"120 fps"] key:@"iosFrameRate" fallback:0];
+#endif
     speeds=[self choice:@[@"Slow",@"Normal",@"Fast",@"Fastest"] key:@"iosLookSpeed" fallback:1];
     inversion=[self choice:@[@"Normal",@"Inverted"] key:@"iosInvertLook" fallback:0];
     shadows=[self choice:@[@"Off",@"On"] key:@"iosShadows" fallback:1];

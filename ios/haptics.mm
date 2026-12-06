@@ -84,9 +84,12 @@ static GCController* rumblingController(){
         if(handles)grips=[[OpenBF42Motor alloc] initWithEngine:handles];
         if([haptics.supportedLocalities containsObject:GCHapticsLocalityRightTrigger]) // Xbox impulse triggers
             if(CHHapticEngine* right=[self started:[haptics createEngineWithLocality:GCHapticsLocalityRightTrigger]])trigger=[[OpenBF42Motor alloc] initWithEngine:right];
-    }else if(CHHapticEngine.capabilitiesForHardware.supportsHaptics){ // the iPhone itself
+    }
+#if !TARGET_OS_VISION // the headset has no motor of its own
+    else if(CHHapticEngine.capabilitiesForHardware.supportsHaptics){ // the iPhone itself
         if(CHHapticEngine* phone=[self started:[[CHHapticEngine alloc] initAndReturnError:nil]])grips=[[OpenBF42Motor alloc] initWithEngine:phone];
     }
+#endif
     lastHadMotors=grips||trigger;
     std::cout<<"[rumble] "<<(controller?controller.vendorName.UTF8String?:"controller":"phone")<<(grips?"":" (no motors)")<<(trigger?", with trigger":"")
         <<(lastHadMotors?"":"; trying again in 30 s")<<std::endl;
