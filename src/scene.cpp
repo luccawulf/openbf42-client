@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "game_mode_names.hpp"
 #include "scene.hpp"
 #include "bfv_forest.hpp"
 #include "tree_mesh_stream.hpp"
@@ -143,7 +144,7 @@ M4 placementTransform(V3 p,V3 angles,V3 scale) {
     for(unsigned i=0;i<3;++i)result.columns[i].xyz=r.columns[i]*scale[i];
     result.columns[3].xyz=p;return result;
 }
-Scene Scene::load(Vfs& assets,const std::string& prefix,const Terrain* terrain) {
+Scene Scene::load(Vfs& assets,const std::string& prefix,const Terrain* terrain,const std::string& joinScript) {
     struct Geometry {
         std::string type,file;V3 scale={1,1,1};
         TreeSwaySettings sway;
@@ -280,7 +281,10 @@ Scene Scene::load(Vfs& assets,const std::string& prefix,const Terrain* terrain) 
         if(found!=object.properties.end())hierarchy.aiTemplate=found->second;
         for(const auto& child:object.children)hierarchy.children.push_back(child.name);
     }
-    auto placements=parsePlacements(assets.text(prefix+"/staticobjects.con"));scene.placementCount=placements.size();
+    auto placements=parsePlacements(assets.text(prefix+"/staticobjects.con"));
+    if(!joinScript.empty()&&assets.contains(prefix+"/"+joinScript))
+        for(auto& placement:parsePlacements(levelScriptJoinBranch(assets.text(prefix+"/"+joinScript))))placements.push_back(std::move(placement));
+    scene.placementCount=placements.size();
     std::set<std::string> failed;
     uint64_t nextObjectId=1;
     std::function<void(const Placement&,int,int,uint64_t,bool)> add;

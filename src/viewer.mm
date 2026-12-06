@@ -1921,7 +1921,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     // unresolved; this is a visible integration preview, not a complete port.
     contactProfile=bf::loadContactMaterials(assets,"bf1942/game/materialmanagerdefine.con");
     if(!contactProfile.complete())previewProblem="Material definitions are incomplete; physics preview unavailable.";
-    terrain=t;scene=bf::Scene::load(assets,t.prefix,&t);
+    terrain=t;scene=bf::Scene::load(assets,t.prefix,&t,remoteWorld?bf::onlineModeScriptName(levelScript):std::string{});
     if(night)night->placeInteriors(scene,terrain);
     const auto pickupsFile=t.prefix+"/openbf42/pickups.bin";
     if(!remoteWorld&&assets.contains(pickupsFile))collectibles.emplace(assets.read(pickupsFile),scene,t.prefix);

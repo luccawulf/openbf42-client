@@ -117,7 +117,9 @@ struct Scene {
     std::vector<std::string> environmentSoundScripts; // Executed loads; last replaces earlier.
     std::vector<std::string> scriptDiagnostics;
     const M4& objectWorld(uint64_t objectId) const;
-    static Scene load(Vfs& assets,const std::string& prefix,const Terrain* terrain=nullptr);
+    // joinScript: a level mode script whose join branch also places objects (an
+    // online client's Ctf.con creates the FlagPole bases, 0.20.1). Empty: none.
+    static Scene load(Vfs& assets,const std::string& prefix,const Terrain* terrain=nullptr,const std::string& joinScript={});
     // Conservative upright capsule against static collision triangles; no full game physics.
     V3 moveCapsule(V3 feet,V3 delta,float radius=0.35f,float height=1.8f) const;
     bool canOccupy(V3 feet,float radius,float height) const;
