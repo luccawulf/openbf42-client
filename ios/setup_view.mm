@@ -10,6 +10,7 @@ bool openbf42AutomaticGraphics();
 void openbf42UseAutomaticGraphics(bool automatic);
 // And the HD textures: docs/superpowers/specs/2026-12-03-ios-hd-textures-design.md
 int openbf42LargestTextureSize();
+bool openbf42RayTracedReflectionsAvailable(); // the Reflections row only where the GPU traces rays in hardware (0.19.0)
 void openbf42TextureSets(bool* original,bool* hd);
 void openbf42ApplyTextureSet();
 
@@ -28,6 +29,7 @@ void openbf42ApplyTextureSet();
     UISegmentedControl* shadows;
     UISegmentedControl* longShadows;
     UISegmentedControl* water;
+    UISegmentedControl* reflections;    // only where the GPU traces rays in hardware (0.19.0)
     UISegmentedControl* clouds;
     UISegmentedControl* cloudSky;
     UISegmentedControl* cloudMaps;
@@ -89,7 +91,7 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
     if(control==clouds)[self refreshCloudChoices];
     if(control==shadows)[self refreshShadowChoices];
     if(control==metalHud){openbf42ApplyMetalHud();return;}
-    if(control==graphics||control==resolutions||control==rates||control==shadows||control==longShadows||control==water||control==clouds||control==textureSize||control==sunRays){
+    if(control==graphics||control==resolutions||control==rates||control==shadows||control==longShadows||control==water||control==reflections||control==clouds||control==textureSize||control==sunRays){
         openbf42UseAutomaticGraphics(false);mode.selectedSegmentIndex=1;
     }
 }
@@ -154,6 +156,7 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
     shadows=[self choice:@[@"Off",@"On"] key:@"iosShadows" fallback:1];
     longShadows=[self choice:@[@"Off",@"On"] key:@"iosLongShadows" fallback:0];
     water=[self choice:@[@"Original",@"Enhanced"] key:@"iosWater" fallback:0];
+    if(openbf42RayTracedReflectionsAvailable())reflections=[self choice:@[@"Sky",@"Ray-traced"] key:@"iosReflections" fallback:0];
     clouds=[self choice:@[@"Original",@"Volumetric",@"Off"] key:@"iosClouds" fallback:0]; // saved 0, 1, 2: Off came later (0.15.0)
     cloudSky=[self choice:@[@"Painted",@"Clean"] key:@"iosCloudSky" fallback:0];
     cloudMaps=[self choice:@[@"Cloud maps",@"Every map"] key:@"iosCloudMaps" fallback:0];
@@ -190,6 +193,7 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
     [settings addObject:[self setting:@"Shadows" control:shadows]];
     [settings addObject:[self setting:@"Long shadows (planes overhead too)" control:longShadows]];
     [settings addObject:[self setting:@"Water (from the next map)" control:water]];
+    if(reflections)[settings addObject:[self setting:@"Reflections, with Enhanced water (from the next map)" control:reflections]];
     [settings addObject:[self setting:@"Clouds (from the next map)" control:clouds]];
     [settings addObject:[self setting:@"Volumetric sky" control:cloudSky]];
     [settings addObject:[self setting:@"Volumetric clouds on" control:cloudMaps]];

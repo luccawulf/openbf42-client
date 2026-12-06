@@ -15,6 +15,7 @@ extern std::array<uint32_t,2> openbf42DisplayPixels;
 // Called on a Metal thread with the GPU time of each finished frame, in seconds.
 void openbf42GpuFrame(double seconds);
 void openbf42CloudGpu(double seconds); // the volumetric clouds' pass, in the [frame] line
+void openbf42ReflectionGpu(double seconds); // the ray-traced water reflections' pass (0.19.0), in the [frame] line
 
 // The original menu's Video page. A display mode is a resolution and a frame rate.
 std::vector<std::string> openbf42DisplayModes();
@@ -45,6 +46,9 @@ void openbf42SetLight(bool lightmaps,bool shadows);
 bool openbf42AutomaticGraphics();               // the device chooses the graphics settings
 void openbf42UseAutomaticGraphics(bool automatic); // true writes the device's settings now; false marks Custom
 bool openbf42EnhancedWater();               // read when a map loads
+// Ray-traced water reflections (0.19.0): only where the GPU traces in hardware (device_graphics.hpp).
+bool openbf42RayTracedReflectionsAvailable();
+int openbf42ReflectionChoice();             // 0 Sky, 1 Ray-traced; 0 where unavailable; read when a map loads
 bool openbf42VolumetricClouds();            // read when a map loads
 bool openbf42CloudsOff();                   // Clouds: Off (0.15.0), none at all; read when a map loads
 bool openbf42CleanCloudSky();               // Volumetric sky: Clean (else Painted), read when a map loads

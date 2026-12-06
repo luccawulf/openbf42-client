@@ -13,7 +13,7 @@ static const char* current="";
 static void everythingStartsOn(){
     ClientSwitches s;CHECK(s.offList().empty());
     for(const auto& sw:s.all())CHECK(*sw.value);
-    CHECK(s.all().size()==8);
+    CHECK(s.all().size()==9); // reflections (0.19.0)
 }
 static void theLogNamesWhatIsOff(){
     ClientSwitches s;s.cloudHoles=false;s.rain=false;CHECK(s.offList()=="cloudHoles,rain");
@@ -30,8 +30,11 @@ static void onlyFreeKeysCanBeBound(){
     CHECK(bindableKey("F9"));CHECK(bindableKey("f12"));CHECK(bindableKey("KP0"));CHECK(bindableKey("kp9"));
     CHECK(!bindableKey("P"));CHECK(!bindableKey("F1"));CHECK(!bindableKey("F8"));CHECK(!bindableKey("1"));CHECK(!bindableKey(""));
 }
+// 0.19.0: the ray-traced reflections can be turned off while playing, for measuring.
+static void theReflectionsSwitchIsListed(){bf::ClientSwitches s;bool* r=s.find("openbf42.Reflections");CHECK(r&&*r);*r=false;CHECK(s.offList()=="reflections");}
 int main(){
 #define RUN(test) current=#test;test()
+    RUN(theReflectionsSwitchIsListed);
     RUN(everythingStartsOn);
     RUN(theLogNamesWhatIsOff);
     RUN(keysHaveNames);

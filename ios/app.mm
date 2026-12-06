@@ -49,6 +49,8 @@ static std::atomic<uint64_t> gpuMicroseconds{0},gpuFrames{0};
 void openbf42GpuFrame(double seconds){gpuMicroseconds+=uint64_t(std::max(0.,seconds)*1e6);++gpuFrames;}
 static std::atomic<uint64_t> cloudMicroseconds{0},cloudFrames{0}; // the volumetric clouds' own pass
 void openbf42CloudGpu(double seconds){cloudMicroseconds+=uint64_t(std::max(0.,seconds)*1e6);++cloudFrames;}
+static std::atomic<uint64_t> reflectionMicroseconds{0},reflectionFrames{0}; // the ray-traced water reflections' pass (0.19.0)
+void openbf42ReflectionGpu(double seconds){reflectionMicroseconds+=uint64_t(std::max(0.,seconds)*1e6);++reflectionFrames;}
 static double megabytes(uint64_t bytes){return double(bytes)/(1024*1024);}
 static uint64_t footprintBytes(){
     task_vm_info_data_t info{};mach_msg_type_number_t count=TASK_VM_INFO_COUNT;
@@ -161,7 +163,7 @@ std::vector<bf::MoreVideoRow> openbf42MoreVideoRows(){
     if(const CFTimeInterval now=CACurrentMediaTime();now-checked>2){openbf42TextureSets(&original,&hd);largest=openbf42LargestTextureSize();checked=now;}
     const bool volumetric=savedChoice(@"iosClouds",0,3)==1;
     std::vector<std::string> sizes{"1K","2K","FULL"};sizes.resize(size_t(std::clamp<NSInteger>(largest,0,2)+1)); // only what the device can hold
-    return {
+    std::vector<bf::MoreVideoRow> rows{
         {"OpenBF42/Video/TextureSize","TEXTURE SIZE:",sizes,int(std::min(savedChoice(@"iosTextureSize",largest,3),largest)),largest>0,true,true},
         {"OpenBF42/Video/HDTextures","HD TEXTURES:",{"OFF","ON"},int(hd&&(savedChoice(@"iosTextureSet",0,2)==1||!original)),hd&&original,true},
         {"OpenBF42/Video/Water","ENHANCED WATER:",{"OFF","ON"},int(savedChoice(@"iosWater",0,2)),true,true},
@@ -174,6 +176,9 @@ std::vector<bf::MoreVideoRow> openbf42MoreVideoRows(){
         {"OpenBF42/Video/LensFlare","LENS FLARE:",{"OFF","ON"},int(savedChoice(@"iosLensFlare",1,2)),true,false},
         {"OpenBF42/Video/SunRays","SUN RAYS:",{"OFF","ON"},int(savedChoice(@"iosSunRays",1,2)),true,false},
         {"OpenBF42/Video/WetLook","WET LOOK:",{"OFF","ON"},int(savedChoice(@"iosWetLook",1,2)),true,false}};
+    if(openbf42RayTracedReflectionsAvailable()) // 0.19.0: only where the GPU traces in hardware, after Enhanced water
+        rows.insert(rows.begin()+3,{"OpenBF42/Video/Reflections","REFLECTIONS:",{"SKY","RAY-TRACED"},int(savedChoice(@"iosReflections",0,2)),openbf42EnhancedWater(),true});
+    return rows;
 }
 void openbf42SetMoreVideo(const std::string& binding,float value){
     NSUserDefaults* defaults=NSUserDefaults.standardUserDefaults;const NSInteger on=value>.5f?1:0;
@@ -181,6 +186,7 @@ void openbf42SetMoreVideo(const std::string& binding,float value){
         [defaults setInteger:std::clamp<NSInteger>(NSInteger(std::lround(value)),0,openbf42LargestTextureSize()) forKey:@"iosTextureSize"];markCustomGraphics();
     }else if(binding=="OpenBF42/Video/HDTextures"){[defaults setInteger:on forKey:@"iosTextureSet"];openbf42ApplyTextureSet();}
     else if(binding=="OpenBF42/Video/Water"){[defaults setInteger:on forKey:@"iosWater"];markCustomGraphics();}
+    else if(binding=="OpenBF42/Video/Reflections"){[defaults setInteger:on forKey:@"iosReflections"];markCustomGraphics();} // 0.19.0
     else if(binding=="OpenBF42/Video/Clouds"){[defaults setInteger:std::clamp<NSInteger>(NSInteger(std::lround(value)),0,2) forKey:@"iosClouds"];markCustomGraphics();} // 0 Original, 1 Volumetric, 2 Off
     else if(binding=="OpenBF42/Video/CleanSky")[defaults setInteger:on forKey:@"iosCloudSky"];
     else if(binding=="OpenBF42/Video/EveryMap")[defaults setInteger:on forKey:@"iosCloudMaps"];
@@ -212,9 +218,12 @@ static bf::ios::DeviceFacts currentDeviceFacts(){
         if(@available(iOS 16.4,*))return bool([MTLCreateSystemDefaultDevice() supportsBCTextureCompression]);
         return false;
     }();
+    static const bool rayTracing=[MTLCreateSystemDefaultDevice() supportsRaytracing];
     return {NSProcessInfo.processInfo.physicalMemory,highestAppleGpuFamily(),UIScreen.mainScreen.maximumFramesPerSecond>=120,bcTextures,
-            UIDevice.currentDevice.userInterfaceIdiom==UIUserInterfaceIdiomPhone};
+            UIDevice.currentDevice.userInterfaceIdiom==UIUserInterfaceIdiomPhone,rayTracing};
 }
+bool openbf42RayTracedReflectionsAvailable(){return bf::ios::rayTracedReflectionsAvailable(currentDeviceFacts());}
+int openbf42ReflectionChoice(){return openbf42RayTracedReflectionsAvailable()?int(savedChoice(@"iosReflections",0,2)):0;}
 // The Texture size choice, never above what the device can hold.
 static bf::ios::TextureSize chosenTextureSize(){
     const auto allowed=bf::ios::largestAllowedTextures(currentDeviceFacts());
@@ -1243,6 +1252,8 @@ static GCController* gyroController(){
         1000*windowWorst,megabytes(footprintBytes()),megabytes(os_proc_available_memory()),gameView.drawableSize.width,gameView.drawableSize.height];
     if(const uint64_t passes=cloudFrames.exchange(0),cloudTime=cloudMicroseconds.exchange(0);passes)
         line=[line stringByAppendingFormat:@"  clouds %.1f ms",cloudTime/1000./passes];
+    if(const uint64_t passes=reflectionFrames.exchange(0),reflectTime=reflectionMicroseconds.exchange(0);passes)
+        line=[line stringByAppendingFormat:@"  reflect %.1f ms",reflectTime/1000./passes];
     NSString* devices=[NSString stringWithFormat:@"keyboard %@  mouse %@  controller %@  pointer %@  mouse %.0f moves/s",input.keyboardConnected?@"yes":@"no",
         input.mouseConnected?@"yes":@"no",[self controllerConnected]?@"yes":@"no",[self pointerLocked]?@"locked":@"free",windowMoves/elapsed];
     const std::string problem=gameView.renderer->previewProblem;
