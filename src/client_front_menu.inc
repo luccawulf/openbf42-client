@@ -1105,9 +1105,13 @@
         if(w.kind==bf::RetailFrontWidget::Kind::List&&w.rowHeight>0){
             if(point.y<w.firstRowY||point.y>=w.firstRowY+w.rowHeight*w.visibleRows)continue;
             const size_t row=size_t((point.y-w.firstRowY)/w.rowHeight);
-            if(w.binding=="CustomGame/CustomGameList"){
-                if(frontModFirst+row<frontMods->mods().size())frontModSelection=frontModFirst+row;
-                [self refreshFront];return;
+            if(w.binding=="CustomGame/CustomGameList"){ // a double click (or double tap) switches to the game, as Activate does (0.19.1)
+                const bool chosen=frontModFirst+row<frontMods->mods().size();
+                if(chosen)frontModSelection=frontModFirst+row;
+                const bool usable=chosen&&frontMods->mods()[frontModSelection].diagnostics.empty();
+                const bool activate=chosen&&frontListClick.second(w.binding,frontModSelection,[self frontQuickClick])&&usable;
+                [self refreshFront];if(activate)[self frontAction:"CustomGame/ActivateCustomGame"];
+                return;
             }
             if(w.binding=="Host/Create/GameTypeList"){
                 if(row<2){frontCreate->numbers["Host/Create/GameType"]=row==1?4:2;[self filterFrontLevels];}
