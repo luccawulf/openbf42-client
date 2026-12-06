@@ -27,6 +27,7 @@ static bf::SystemExactTime clientSystemClock(bf::nativeAiPerformanceCounter());
 #include "sun_rays.hpp"
 #include "game_console.hpp"
 #include "client_switches.hpp"
+#include "photo_mode.hpp"
 #include "texture_budget.hpp"
 #include "player_feedback.hpp"
 #include "dds.hpp"
@@ -1210,6 +1211,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     std::string modHudTextFont,radioWheelFont;
     std::shared_ptr<bf::FrameMonitor> frameMonitor;
     bool hudHidden; // openbf42.hud 0 (0.18.0)
+    bf::PhotoMode photo;double photoClock;bool photoPaused;bf::M4 lastCamera; // photo mode (0.18.0), and the camera the last frame had, in map space
     id<MTLTexture> groundSlopes; // the terrain's slopes for the wet look (0.16.0), made once a map
     id<MTLRenderPipelineState> groundPipeline; // the terrain's draw without sun shadows, reading them
     int consoleFpsFrames;double consoleFpsSince;float consoleFps; // console.showFPS (client_console_draw.inc)
@@ -4916,7 +4918,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         [self encodeWorld:enc width:width height:height hud:NO];
         [self encodeMenu:enc width:width height:height forward:bf::V3{0,0,1}];return;
     }
-    [self encodeWorld:enc width:width height:height hud:!(hudHidden&&!spawnMenu.visible)]; // openbf42.hud 0 hides it, not the spawn menu
+    [self encodeWorld:enc width:width height:height hud:!((hudHidden||photo.active)&&!spawnMenu.visible)]; // openbf42.hud 0 hides it, not the spawn menu
     if(frameMonitor||bf::theGameConsole().open||bf::theGameConsole().showFps)[self encodeMenu:enc width:width height:height forward:bf::V3{} monitorOnly:YES];
 }
 #if TARGET_OS_IPHONE
@@ -5066,6 +5068,12 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
 - (bf::M4)partWorld:(size_t)model node:(size_t)node { return jeepWorld->modelWorld(model,node); } // the Mac draws each step as it is
 #endif
 - (void)encodeWorld:(id<MTLRenderCommandEncoder>)enc width:(float)width height:(float)height hud:(BOOL)hud {
+    if(photo.active){ // photo mode (0.18.0): the free camera, flown by the keys (TerrainView), the mouse or a stick
+        const double now=CACurrentMediaTime();const float seconds=photoClock>0?float(std::min(now-photoClock,.1)):0;photoClock=now;
+        photo.look(pendingControls.mouseX,pendingControls.mouseY,.003f);pendingControls.mouseX=pendingControls.mouseY=0;
+        if(padMove.x!=0||padMove.y!=0){photo.stickX=padMove.x;photo.stickY=padMove.y;}
+        photo.step(seconds);snapshotCamera=photo.camera();
+    }
     [enc setFragmentSamplerState:worldSampler atIndex:0];
     if(remoteWorld)++remoteRenderFrame;
     const char* renderStage="scene";
@@ -5135,6 +5143,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
     const float fieldOfView=goggles?baseFov*.72f:baseFov;
     renderViewFieldOfView=fieldOfView;
     const bf::V3 cameraWorldPosition=eye+bf::V3{extent/2,0,extent/2};
+    lastCamera=bf::originalRigidInverse(view);lastCamera.columns[3].xyz=cameraWorldPosition; // photo mode starts here
     // RenderSetup0x5c5f74..88 writes ObjectManagerCamera for the next
     // object-frame phase (AreaObject), independently of audio ListenerBF.
     objectManagerCameraPosition=cameraWorldPosition;
@@ -6461,7 +6470,20 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
     if (command.status==MTLCommandBufferStatusError) throw std::runtime_error(command.error.localizedDescription.UTF8String);
     if(!path)return; // Timing-only offscreen frame.
 #if TARGET_OS_IPHONE
-    throw std::runtime_error("Screenshots are not available on iOS");
+    { // photo mode (0.18.0): the picture to Photos when the path is "photos", else a PNG there
+        std::vector<uint8_t> pixels(size_t(width)*height*4);
+        [color getBytes:pixels.data() bytesPerRow:width*4 fromRegion:MTLRegionMake2D(0,0,width,height) mipmapLevel:0];
+        for(size_t i=0;i<size_t(width)*height;++i)pixels[4*i+3]=255; // opaque, as the game shows it
+        CGColorSpaceRef space=CGColorSpaceCreateDeviceRGB();
+        CGContextRef context=CGBitmapContextCreate(pixels.data(),width,height,8,width*4,space,kCGImageAlphaPremultipliedFirst|kCGBitmapByteOrder32Little); // BGRA
+        CGImageRef image=context?CGBitmapContextCreateImage(context):nullptr;
+        if(context)CGContextRelease(context);CGColorSpaceRelease(space);
+        if(!image)throw std::runtime_error("Cannot make the picture");
+        UIImage* picture=[UIImage imageWithCGImage:image];CGImageRelease(image);
+        if([path isEqualToString:@"photos"])UIImageWriteToSavedPhotosAlbum(picture,nil,nil,nil);
+        else if(![UIImagePNGRepresentation(picture) writeToFile:path atomically:YES])throw std::runtime_error("Cannot write the picture");
+        return;
+    }
 #else
     auto bitmap=[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:nullptr pixelsWide:width pixelsHigh:height bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:width*4 bitsPerPixel:32];
     [color getBytes:bitmap.bitmapData bytesPerRow:width*4 fromRegion:MTLRegionMake2D(0,0,width,height) mipmapLevel:0];
@@ -7168,6 +7190,7 @@ static NSURL* onlineMovementDirectory(){
     return YES;
 }
 - (void)keyUp:(NSEvent*)e {
+    if(!frontMenu&&[self handlePhotoKey:e down:NO])return;
     if(nightKeyToken==e.keyCode+1){nightKeyToken=0;return;}
     if(monitorKeyToken==e.keyCode+1){monitorKeyToken=0;return;}
     if(vehicleMusicKeys.erase(e.keyCode))return;
@@ -7197,6 +7220,7 @@ static NSURL* onlineMovementDirectory(){
 }
 - (void)keyDown:(NSEvent*)e {
     if(frontMenu){[self frontKey:e];return;}
+    if([self handlePhotoKey:e down:YES])return; // photo mode (0.18.0)
     if([self.renderer showingRemoteResults]){
         if(!e.isARepeat)[self recordDeviceInput:bf::frontMacKey(e.keyCode) down:YES];
         return;

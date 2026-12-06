@@ -161,7 +161,60 @@
         }
         return ok(out.empty()?"No players":out);
     }});
+    // Photo mode: the game paused, the HUD hidden, a free camera; Return saves to Photos, Escape leaves.
+    c.add({"openbf42.photo","<0|1>",[weakSelf,ok,bad](const Args& a)->Result{
+        TerrainView* view=weakSelf;auto* r=view?view.renderer:nil;if(!r||(!r->jeepWorld&&!r->remoteLevel))return bad("No round running");
+        const bool on=a.empty()?!r->photo.active:a[0]=="1";
+        [view setPhotoMode:on];
+        return ok(on?"Photo mode: WASD, Q and E fly (Shift faster), the mouse turns; Return saves to Photos; Escape leaves":"");
+    }});
     c.print("OpenBF42 console. Tab completes a command, Tab twice lists them; ~ or Escape closes it.");
+}
+// Photo mode (0.18.0) on or off: a local game paused while it's on.
+- (void)setPhotoMode:(BOOL)on {
+    auto* r=self.renderer;if(!r||on==r->photo.active)return;
+    if(on){
+        r->photo=bf::PhotoMode{};r->photo.start(r->lastCamera);r->photoClock=0;bf::theGameConsole().open=false;
+        r->photoPaused=r->jeepWorld&&!r->gamePaused;if(r->photoPaused)[r togglePause];
+        heldBindings.clear();r->keys.clear();
+    }else{
+        r->photo.active=false;r->snapshotCamera.reset();
+        if(r->photoPaused&&r->gamePaused)[r togglePause];
+        r->photoPaused=false;
+    }
+}
+- (void)photoSave {
+    auto* r=self.renderer;if(!r||!r->photo.active)return;
+    const CGSize size=self.drawableSize;
+    try{
+#if TARGET_OS_IPHONE
+        [r snapshot:@"photos" width:NSUInteger(size.width) height:NSUInteger(size.height) worldOnly:YES];
+        bf::theGameConsole().print("Saved to Photos");
+#else
+        NSString* path=[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"OpenBF42-%.0f.png",CFAbsoluteTimeGetCurrent()]];
+        [r snapshot:path width:NSUInteger(size.width) height:NSUInteger(size.height) worldOnly:YES];
+        bf::theGameConsole().print(std::string("Saved ")+path.UTF8String);
+#endif
+        std::cout<<"[photo] saved "<<size.width<<"x"<<size.height<<std::endl;
+    }catch(const std::exception& e){std::cout<<"[photo] "<<e.what()<<std::endl;}
+}
+// Photo mode's keys: W, A, S, D (or the arrows) fly, E and Space rise, Q and C sink, Shift is faster; Return
+// saves; Escape leaves. Every other key is kept from the paused game (~ still opens the console).
+- (BOOL)handlePhotoKey:(NSEvent*)e down:(BOOL)down {
+    auto* r=self.renderer;if(!r||!r->photo.active||e.keyCode==50||e.keyCode==10)return NO;
+    auto& p=r->photo;p.fast=(e.modifierFlags&NSEventModifierFlagShift)!=0;
+    switch(e.keyCode){
+    case 13:case 126:p.forward=down;break;
+    case 1:case 125:p.back=down;break;
+    case 0:case 123:p.left=down;break;
+    case 2:case 124:p.right=down;break;
+    case 14:case 49:p.up=down;break;
+    case 12:case 8:p.down=down;break;
+    case 36:case 76:if(down&&!e.isARepeat)[self photoSave];break;
+    case 53:if(down)[self setPhotoMode:NO];break;
+    default:break;
+    }
+    return YES;
 }
 // A local game's map changed from the console, as Instant Battle starts one, with as many bots.
 - (bf::AiStartupCommandResult)consoleLoadMap:(const std::string&)wanted next:(BOOL)next {

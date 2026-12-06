@@ -1042,6 +1042,14 @@ static std::array<bool,size_t(bf::ios::PadButton::Count)> padButtonsDown(GCExten
     auto held=[&](bf::ios::PadAction action){return down[size_t(padLayout.buttons[size_t(action)])];};
     Renderer* world=gameView.renderer;const bool online=world&&world->remoteWorld;
     if(world)world->padMove=float2{0,0}; // set below in a local game
+    if(world&&world->photo.active){ // photo mode (0.18.0): the left stick flies, the right one turns, A saves, B leaves
+        world->photo.stickX=pad.leftThumbstick.xAxis.value;world->photo.stickY=pad.leftThumbstick.yAxis.value;
+        const auto turn=bf::ios::padLook(pad.rightThumbstick.xAxis.value,pad.rightThumbstick.yAxis.value,dt,setupView.lookSpeed,setupView.invertLook);
+        [self look:CGVectorMake(turn.x,turn.y)];
+        if([self pressed:"photoSave" button:pad.buttonA])[gameView photoSave];
+        if(b)[gameView setPhotoMode:NO];
+        return;
+    }
     switch(menuButton.update(held(bf::ios::PadAction::Menu),CACurrentMediaTime())){ // tap: spawn menu, hold: main menu
         case bf::ios::TapOrHold::Result::Tap:[self tapKey:36];break;
         case bf::ios::TapOrHold::Result::Hold:[self tapKey:53];break;
