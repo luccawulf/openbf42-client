@@ -28,10 +28,16 @@ static void closeOnesShakeTheView(){
     CHECK(f.shake(5.05,simd::float3{0,0,0})>.7f);CHECK(f.shake(5.6,simd::float3{0,0,0})==0);
     CHECK(f.shake(5.05,simd::float3{0,0,100})==0);
 }
+// Far ones (beyond 300 m) light nothing, so the shader's flash maths runs only for near ones.
+static void farOnesLightNothing(){
+    ExplosionFlashes f;f.add(simd::float3{0,0,350},1.0);f.add(simd::float3{0,0,250},1.0);
+    const auto lit=f.lit(1.0,simd::float3{0,0,0});CHECK(lit.size()==1&&lit[0].position.z==250);
+}
 int main(){
 #define RUN(test) current=#test;test()
     RUN(theGamesExplosionEffectsAreKnown);
     RUN(aFlashFadesQuickly);
     RUN(closeOnesShakeTheView);
+    RUN(farOnesLightNothing);
     std::cout<<"explosion flash tests passed"<<std::endl;
 }

@@ -380,13 +380,13 @@ R"METAL(
 // dry day.
 // flash: up to four explosions' flashes (view-space place, reach), flashPower their strengths (0.18.0).
 struct AtmosphereFrame {float4 screen,up,mist,mistColour,wet,sky,tint,east,north,ground;float4 flash[4];float4 flashPower;};
+float3 airPlace(float4 pixel,float depth,constant AtmosphereFrame& air){return float3(pixel.xy*air.screen.xy+air.screen.zw,1)*depth;}
 float3 airFlash(float3 c,float4 pixel,float depth,constant AtmosphereFrame& air){ // the explosions' warm light on what's near them
     if(air.flashPower.x<=0)return c;
     const float3 p=airPlace(pixel,depth,air);float glow=0;
     for(int i=0;i<4;++i){const float3 d=p-air.flash[i].xyz;const float f=saturate(1-dot(d,d)/(air.flash[i].w*air.flash[i].w));glow+=air.flashPower[i]*f*f;}
     return c*(1+glow*float3(1.6f,1.15f,.65f));
 }
-float3 airPlace(float4 pixel,float depth,constant AtmosphereFrame& air){return float3(pixel.xy*air.screen.xy+air.screen.zw,1)*depth;}
 // The surface's own change: dawn's light, and in rain darker, the faces turned up showing the sky.
 float3 airWet(float3 c,float3 p,float3 n,constant AtmosphereFrame& air){
     const float facing=saturate(dot(n,-p*rsqrt(max(dot(p,p),1e-6f))));
@@ -5214,6 +5214,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
     [enc setFragmentBytes:&fogRange length:sizeof(fogRange) atIndex:3];[enc setFragmentBytes:&fogColor length:sizeof(fogColor) atIndex:4];
     { // the air (worldFog's buffer 17): dawn's light and mist, the wet look of rain; neutral otherwise
         struct {float4 screen,up,mist,mistColour,wet,sky,tint,east,north,ground;float4 flash[4];float4 flashPower;} air={};
+        for(auto& f:air.flash)f.w=1; // an empty slot's reach (its power is 0): never a division by 0 in the shader
         if(gameplay){ // the four nearest explosions' flashes (explosion_flash.hpp), in view space
             const auto lit=bf::explosionFlashes().lit(bf::explosionClock(),cameraWorldPosition);
             for(size_t i=0;i<lit.size();++i){
@@ -6156,7 +6157,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
     }
 #if TARGET_OS_IPHONE
     // The sky's pixels marked for the sun rays (the solid world and the water drawn, the clouds not yet).
-    [self markSunRaySky:enc camera:bf::originalRigidInverse(view) projection:projection active:gameplay&&hud&&!night&&immersion<=0];
+    [self markSunRaySky:enc camera:bf::originalRigidInverse(view) projection:projection active:gameplay&&(hud||hudHidden||photo.active)&&!night&&immersion<=0]; // the HUD hidden or photo mode keep them
     if(mapCloudDrawing==bf::CloudDrawing::Volumetric&&gameplay&&immersion<1&&bf::clientSwitches().volumetricClouds){ // after the solid world and the water: depth-tested
         auto camera=bf::originalRigidInverse(view);camera.columns[3].xyz=cameraWorldPosition;
         [self drawVolumetricClouds:enc camera:camera projection:projection width:width height:height];
@@ -6456,7 +6457,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
 }
 - (void)snapshot:(NSString*)path width:(NSUInteger)width height:(NSUInteger)height worldOnly:(BOOL)worldOnly {
     if(!menuOnly){[self updateSoldierModels];[self updateCanopyModels];}
-    auto td=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:width height:height mipmapped:NO];
+    auto td=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:clientColorFormat width:width height:height mipmapped:NO]; // as the pipelines draw (BGRA on iOS)
     td.usage=MTLTextureUsageRenderTarget; td.storageMode=MTLStorageModeShared;
     id<MTLTexture> color=[device newTextureWithDescriptor:td];
     td.storageMode=MTLStorageModePrivate;td.sampleCount=worldSamples;
@@ -7034,6 +7035,7 @@ static NSURL* onlineMovementDirectory(){
         else if(e.buttonNumber==0)[self clickFront:[self menuPoint:[self convertPoint:e.locationInWindow fromView:nil]]];
         return;
     }
+    if(self.renderer->photo.active)return; // photo mode: the soldier doesn't fire
     if(self.renderer->radioWheel.open){
         if([self.renderer canUseRadioWheel]&&e.buttonNumber==0)[self clickRadioWheel];
         else self.renderer->radioWheel.open=false;
@@ -7094,6 +7096,7 @@ static NSURL* onlineMovementDirectory(){
     // MacMouse::Acquire centers the pointer, clears its deltas and discards
     // the next motion report (0xe38c, 0xea28). Preserve that handoff to play.
     if(ignoreAcquireMotion){ignoreAcquireMotion=NO;return;}
+    if(self.renderer->photo.active){self.renderer->pendingControls.mouseX+=float(e.deltaX);self.renderer->pendingControls.mouseY+=float(e.deltaY);return;} // photo mode turns its own camera, online too
     if(self.renderer->remoteWorld){
         // Mac_MouseEventHandler truncates each relative event before Mac_AddEvent accumulates it.
         self.renderer->remoteMouseDelta+=bf::V2{std::trunc(float(e.deltaX)),std::trunc(float(e.deltaY))};return;

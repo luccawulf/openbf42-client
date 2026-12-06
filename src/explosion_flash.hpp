@@ -19,7 +19,7 @@ inline bool isExplosionEffect(const std::string& name){
     return n.find("explosion")!=std::string::npos;
 }
 struct ExplosionFlashes {
-    static constexpr double flashSeconds=.35,shakeSeconds=.5;static constexpr float shakeReach=60;
+    static constexpr double flashSeconds=.35,shakeSeconds=.5;static constexpr float shakeReach=60,flashReach=300; // m
     struct Lit {simd::float3 position;float strength;};
     struct Seen {simd::float3 position;double time;};
     std::vector<Seen> seen;std::mutex lock;
@@ -28,10 +28,10 @@ struct ExplosionFlashes {
         seen.erase(std::remove_if(seen.begin(),seen.end(),[&](const Seen& s){return time-s.time>1;}),seen.end());
         if(seen.size()<64)seen.push_back({position,time});
     }
-    // The four nearest still flashing, nearest first, strength 1 fading to 0.
+    // The four nearest still flashing within 300 m, nearest first, strength 1 fading to 0.
     std::vector<Lit> lit(double now,simd::float3 eye){
         std::lock_guard<std::mutex> hold(lock);std::vector<Lit> out;
-        for(const auto& s:seen){const double age=now-s.time;if(age<0||age>=flashSeconds)continue;const float t=float(1-age/flashSeconds);out.push_back({s.position,t*t});}
+        for(const auto& s:seen){const double age=now-s.time;if(age<0||age>=flashSeconds||simd_distance(s.position,eye)>flashReach)continue;const float t=float(1-age/flashSeconds);out.push_back({s.position,t*t});}
         std::sort(out.begin(),out.end(),[&](const Lit& a,const Lit& b){return simd_distance_squared(a.position,eye)<simd_distance_squared(b.position,eye);});
         if(out.size()>4)out.resize(4);
         return out;

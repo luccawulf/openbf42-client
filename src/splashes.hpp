@@ -38,11 +38,13 @@ class BoatWakes {
     std::vector<Trail> trails;
 public:
     static constexpr double keep=8,spacing=.25;static constexpr float startAlpha=.5f,startWidth=2,endWidth=9,moving=2; // m/s
+    static constexpr float jump=30; // m: a longer step is a respawn or a jump, and the trail starts again
     struct Piece {simd::float3 a,b;float width,alpha;};
     void add(uint64_t id,simd::float3 at,double time){
         auto it=std::find_if(trails.begin(),trails.end(),[&](const Trail& t){return t.id==id;});
         if(it==trails.end()){trails.push_back({id,{}});it=trails.end()-1;}
         auto& p=it->points;
+        if(!p.empty()&&simd_distance(p.back().second,at)>jump)p.clear();
         if(p.size()>=2&&time-p[p.size()-2].first<spacing)p.back()={time,at};else p.push_back({time,at});
         while(!p.empty()&&time-p.front().first>keep)p.erase(p.begin());
     }

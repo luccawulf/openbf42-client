@@ -53,6 +53,13 @@ inline std::optional<uint16_t> consoleKeyCode(const std::string& name){
     for(const auto& k:consoleKeys())if(upper==k.name)return k.code;
     return std::nullopt;
 }
+// The keys a line can be bound to: F9 to F12 and the number pad, which the game leaves free (its own
+// keys, such as P for pause, stay its own).
+inline bool bindableKey(const std::string& name){
+    std::string upper=name;for(auto& c:upper)c=char(std::toupper(static_cast<unsigned char>(c)));
+    if(!consoleKeyCode(upper))return false;
+    return upper=="F9"||upper=="F10"||upper=="F11"||upper=="F12"||upper.rfind("KP",0)==0;
+}
 inline std::string consoleKeyName(unsigned code){
     for(const auto& k:consoleKeys())if(k.code==code)return k.name;
     return {};

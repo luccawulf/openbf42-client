@@ -25,7 +25,8 @@ GameConsole::GameConsole(AiStartupConsole::Reader read)
     // bind <key> <line>: the key runs the line in a round; bind <key> shows it; unbind <key> forgets it.
     add({"bind","<key> <command line>",[this](const std::vector<std::string>& a)->AiStartupCommandResult{
         if(a.empty()){std::string all;for(const auto& bound:binds)all+=(all.empty()?"":"\n")+bound.first+": "+bound.second;return {AiStartupCommandStatus::Applied,all.empty()?"Nothing bound":all};}
-        if(!consoleKeyCode(a[0]))return {AiStartupCommandStatus::Rejected,"No key called "+a[0]+" (letters, digits, F1 to F12, KP0 to KP9)"};
+        if(!consoleKeyCode(a[0]))return {AiStartupCommandStatus::Rejected,"No key called "+a[0]+" (F9 to F12, KP0 to KP9)"};
+        if(!bindableKey(a[0]))return {AiStartupCommandStatus::Rejected,a[0]+" is the game's; bind F9 to F12 or KP0 to KP9"};
         std::string key=a[0];for(auto& ch:key)ch=char(std::toupper(static_cast<unsigned char>(ch)));
         if(a.size()==1){const auto i=binds.find(key);return {AiStartupCommandStatus::Applied,i==binds.end()?key+": nothing":key+": "+i->second};}
         std::string line;for(size_t i=1;i<a.size();++i)line+=(i>1?" ":"")+a[i];

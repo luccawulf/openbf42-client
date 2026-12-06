@@ -1059,6 +1059,7 @@ static std::array<bool,size_t(bf::ios::PadButton::Count)> padButtonsDown(GCExten
     Renderer* world=gameView.renderer;const bool online=world&&world->remoteWorld;
     if(world)world->padMove=float2{0,0}; // set below in a local game
     if(world&&world->photo.active){ // photo mode (0.18.0): the left stick flies, the right one turns, A saves, B leaves
+        [self releaseGameButtons]; // the game's buttons held when it began let go (each frame: nothing after the first)
         world->photo.stickX=pad.leftThumbstick.xAxis.value;world->photo.stickY=pad.leftThumbstick.yAxis.value;
         const auto turn=bf::ios::padLook(pad.rightThumbstick.xAxis.value,pad.rightThumbstick.yAxis.value,dt,setupView.lookSpeed,setupView.invertLook);
         [self look:CGVectorMake(turn.x,turn.y)];
@@ -1154,10 +1155,14 @@ static GCController* gyroController(){
     if(turn.x!=0||turn.y!=0)[self look:CGVectorMake(turn.x,turn.y)];
 }
 - (void)releaseController {
-    if(gameView.renderer)gameView.renderer->padMove=float2{0,0};
+    if(gameView.renderer){gameView.renderer->padMove=float2{0,0};gameView.renderer->photo.stickX=gameView.renderer->photo.stickY=0;} // a controller gone: photo mode's camera stops too
+    padHeld.clear();[self releaseGameButtons];
+}
+// The fire buttons and the game's own buttons let go (a press's edge, padHeld, kept).
+- (void)releaseGameButtons {
     if(padFire){padFire=false;[self button:0 source:1 down:NO];}
     if(padAltFire){padAltFire=false;[self button:1 source:1 down:NO];}
-    const auto before=padDown;padDown.clear();padHeld.clear();
+    const auto before=padDown;padDown.clear();
     for(const auto code:before)[self hold:code source:1 down:NO];
 }
 - (void)releaseHeld {

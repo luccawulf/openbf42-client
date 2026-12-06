@@ -25,10 +25,16 @@ static void keysHaveNames(){
     CHECK(consoleKeyCode("1")==18u);CHECK(!consoleKeyCode("F13"));CHECK(!consoleKeyCode(""));
     CHECK(consoleKeyName(101)=="F9");CHECK(consoleKeyName(35)=="P");CHECK(consoleKeyName(9999).empty());
 }
+// Only keys the game leaves free can be bound: F9 to F12 and the number pad (as the 0.18.0 notes say).
+static void onlyFreeKeysCanBeBound(){
+    CHECK(bindableKey("F9"));CHECK(bindableKey("f12"));CHECK(bindableKey("KP0"));CHECK(bindableKey("kp9"));
+    CHECK(!bindableKey("P"));CHECK(!bindableKey("F1"));CHECK(!bindableKey("F8"));CHECK(!bindableKey("1"));CHECK(!bindableKey(""));
+}
 int main(){
 #define RUN(test) current=#test;test()
     RUN(everythingStartsOn);
     RUN(theLogNamesWhatIsOff);
     RUN(keysHaveNames);
+    RUN(onlyFreeKeysCanBeBound);
     std::cout<<"client switch tests passed"<<std::endl;
 }

@@ -12,6 +12,7 @@
         for(id line in [defaults arrayForKey:@"OpenBF42ConsoleHistory"])if([line isKindOfClass:NSString.class])lines.push_back([line UTF8String]);
         console.setHistory(lines);
         NSDictionary* binds=[defaults dictionaryForKey:@"OpenBF42ConsoleBinds"];
+        if(!binds)console.binds["F11"]="openbf42.photo"; // photo mode's key until the binds are first changed
         for(id key in binds)if([key isKindOfClass:NSString.class]&&[binds[key] isKindOfClass:NSString.class])console.binds[[key UTF8String]]=[binds[key] UTF8String];
         console.changed=[]{
             auto& c=bf::theGameConsole();NSMutableArray* history=[NSMutableArray array];NSMutableDictionary* keys=[NSMutableDictionary dictionary];
@@ -174,11 +175,11 @@
 - (void)setPhotoMode:(BOOL)on {
     auto* r=self.renderer;if(!r||on==r->photo.active)return;
     if(on){
+        [self clearHeldInput]; // nothing held carries on (running, firing) while the camera flies (the controller's: app.mm)
         r->photo=bf::PhotoMode{};r->photo.start(r->lastCamera);r->photoClock=0;bf::theGameConsole().open=false;
         r->photoPaused=r->jeepWorld&&!r->gamePaused;if(r->photoPaused)[r togglePause];
-        heldBindings.clear();r->keys.clear();
     }else{
-        r->photo.active=false;r->snapshotCamera.reset();
+        r->photo.active=false;r->snapshotCamera.reset();[self clearHeldInput]; // the photo keys still down don't move the soldier
         if(r->photoPaused&&r->gamePaused)[r togglePause];
         r->photoPaused=false;
     }
@@ -201,7 +202,7 @@
 // Photo mode's keys: W, A, S, D (or the arrows) fly, E and Space rise, Q and C sink, Shift is faster; Return
 // saves; Escape leaves. Every other key is kept from the paused game (~ still opens the console).
 - (BOOL)handlePhotoKey:(NSEvent*)e down:(BOOL)down {
-    auto* r=self.renderer;if(!r||!r->photo.active||e.keyCode==50||e.keyCode==10)return NO;
+    auto* r=self.renderer;if(!r||!r->photo.active||e.keyCode==50||e.keyCode==10||bf::theGameConsole().open)return NO; // the console types while open
     auto& p=r->photo;p.fast=(e.modifierFlags&NSEventModifierFlagShift)!=0;
     switch(e.keyCode){
     case 13:case 126:p.forward=down;break;
@@ -211,7 +212,7 @@
     case 14:case 49:p.up=down;break;
     case 12:case 8:p.down=down;break;
     case 36:case 76:if(down&&!e.isARepeat)[self photoSave];break;
-    case 53:if(down)[self setPhotoMode:NO];break;
+    case 53:case 103:if(down)[self setPhotoMode:NO];break; // Escape or F11
     default:break;
     }
     return YES;
@@ -252,7 +253,7 @@
     const bool consoleKey=e.keyCode==50||e.keyCode==10;
     if(!c.open&&!consoleKey&&!e.isARepeat&&(r->jeepWorld||r->remoteLevel)&&!(e.modifierFlags&(NSEventModifierFlagCommand|NSEventModifierFlagControl|NSEventModifierFlagOption))){
         const auto bound=c.binds.find(bf::consoleKeyName(e.keyCode));
-        if(bound!=c.binds.end()&&playKeys.pressed([self playingKeyContext],bf::frontMacKey(e.keyCode)).empty()){c.run(bound->second);return YES;}
+        if(bound!=c.binds.end()&&bf::bindableKey(bound->first)&&playKeys.pressed([self playingKeyContext],bf::frontMacKey(e.keyCode)).empty()){c.run(bound->second);return YES;}
     }
     if(!c.open){
         if(!consoleKey||e.isARepeat||(e.modifierFlags&(NSEventModifierFlagCommand|NSEventModifierFlagControl|NSEventModifierFlagOption)))return NO;

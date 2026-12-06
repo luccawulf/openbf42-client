@@ -88,6 +88,7 @@ static void aKeyRunsABoundLine(){
     typeLine(c,"bind F9 renderer.fieldOfView 1.5");c.submit();CHECK(c.binds.at("F9")=="renderer.fieldOfView 1.5");CHECK(saved>0);
     c.run(c.binds.at("F9"));CHECK(fov>1.49f&&fov<1.51f);
     typeLine(c,"bind f9");c.submit();CHECK(printed(c,"F9: renderer.fieldOfView 1.5"));
+    typeLine(c,"bind P fps 1");c.submit();CHECK(!c.binds.count("P")); // the game's pause key stays the game's
     typeLine(c,"bind F13 fps 1");c.submit();CHECK(printed(c,"No key called F13"));CHECK(!c.binds.count("F13"));
     typeLine(c,"unbind F9");c.submit();CHECK(!c.binds.count("F9"));
     auto other=withCommands(fov,fps);other.setHistory({"fps 1","fps 0"});other.previous();CHECK(other.line()=="fps 0");

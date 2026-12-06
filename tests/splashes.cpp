@@ -28,9 +28,16 @@ static void aMovingBoatLeavesAWake(){
     CHECK(w.pieces(11).empty()); // gone after eight seconds
     BoatWakes still;for(int i=0;i<=8;++i)still.add(3,simd::float3{0,5,0},i*.25);CHECK(still.pieces(2.0).empty());
 }
+// A boat that respawns (or jumps) far away leaves no foam across the map between the two places.
+static void aJumpLeavesNoFoamAcross(){
+    BoatWakes w;for(int i=0;i<=4;++i)w.add(7,simd::float3{float(i)*2.5f,5,0},i*.25);
+    for(int i=0;i<=4;++i)w.add(7,simd::float3{800+float(i)*2.5f,5,0},1.25+i*.25);
+    for(const auto& p:w.pieces(2.5))CHECK(std::fabs(p.b.x-p.a.x)<30);
+}
 int main(){
 #define RUN(test) current=#test;test()
     RUN(splashesPopOnTheGroundRoundTheEye);
     RUN(aMovingBoatLeavesAWake);
+    RUN(aJumpLeavesNoFoamAcross);
     std::cout<<"splash tests passed"<<std::endl;
 }
