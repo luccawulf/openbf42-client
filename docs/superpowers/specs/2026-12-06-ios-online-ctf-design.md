@@ -39,9 +39,9 @@ Anti-goal: anything that changes how Conquest or Co-op behave online or offline.
 ## Design
 
 1. **Load CTF properly.** Remote levels use the mode folder named by the server's startup script
-   (`Ctf.con` → `Ctf`) for vehicles, soldier spawns and the combat area. The radio menu's game mode
-   comes from the server (fixing Conquest online, which today gets the CTF/TDM radio layout).
-   The loading screen shows the mode's name.
+   (`Ctf.con` → `Ctf`) for vehicles, soldier spawns and the combat area. The loading screen says
+   CAPTURE THE FLAG. (The radio menu already uses mode 1; the review showed that feeding it the
+   real mode would change Conquest's radio, so it is left alone.)
 2. **Flags.** The client builds `Flag` objects and decodes their Item network state. A free flag sits
    where the server puts it (on its pole or where it was dropped). A carried flag follows its carrier.
 3. **HUD.** `AxisFlagIcon` / `AlliedFlagIcon` show while the local player carries that team's flag
@@ -52,6 +52,8 @@ Anti-goal: anything that changes how Conquest or Co-op behave online or offline.
 
 ## Calls I made
 
+- Flag templates' `team`, `radius` and `TimeToReSpawn` are kept (`ItemFlagTemplate`); the
+  flag's `AnimatedBundle` child (its cloth) is built like other bundle children.
 - Score reasons 0 and 2 announce only when the server's mode is CTF.
 - The carried-flag icons mean "you carry it".
 - The Item class registration records the Windows factory address 0x4f2f20, since the Mac address
