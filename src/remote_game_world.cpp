@@ -29,6 +29,7 @@
 #include <deque>
 #include <unordered_map>
 #include <iostream>
+#include "predicted_scales.hpp"
 #include <utility>
 namespace bf {
 struct RemoteGameWorld::Impl {
@@ -129,8 +130,9 @@ struct RemoteGameWorld::Impl {
         std::array<float,3> scales;
     };
     std::optional<InfantryStep> pendingInfantry;
+    PredictedScales predictedScales; // each input's live movement scales, reused by correction replay (0.19.1)
     void resetGround(bool releaseLadder=true){
-        groundSamples.clear();lastGroundInput.reset();pendingInfantry.reset();
+        groundSamples.clear();lastGroundInput.reset();pendingInfantry.reset();predictedScales.clear();
         if(releaseLadder&&actors)actors->clearLocalLadder();
     }
     bool simulationActive=false;
@@ -1223,6 +1225,7 @@ void RemoteGameWorld::applyGhosts(const net::NetworkGhostBatch& batch){
             // A repeated confirmation has already consumed its own action.
             // Only newer input can be reapplied to the new authoritative pose.
             if(actions.size()&&actions.nextQueued()->index==confirmed)actions.consume();
+            s.predictedScales.forgetThrough(confirmed);
             for(const auto& action:actions.queuedActions()){
                 // handleCorrection (40cc60..40cc78) routes each remaining
                 // action through the current player. The server can confirm
@@ -1232,7 +1235,11 @@ void RemoteGameWorld::applyGhosts(const net::NetworkGhostBatch& batch){
                 const auto pose=ladderPoses.find(*action.index);
                 const auto before=s.actors->prepareLadderInput(groundActor->object(),s.settings.infantryTerrain,input,
                     pose==ladderPoses.end()?nullptr:&pose->second);
-                const auto scales=s.actors->applyInfantryAnimationInput(groundActor->object(),input,1.f/s.settings.simulationFps,true);
+                auto scales=s.actors->applyInfantryAnimationInput(groundActor->object(),input,1.f/s.settings.simulationFps,true);
+                // The replay skips the animation transitions, so it has no turn or movement scale of its own: it
+                // turns and moves as the live prediction of this input did (and as the server did), not at full
+                // speed, so a correction no longer throws the view forward while the stance slows turning (0.19.1).
+                if(const auto predicted=s.predictedScales.find(*action.index))scales=*predicted;
                 if(!s.actors->advanceGroundInfantry(groundActor->object(),*s.settings.infantryTerrain,
                     input,before,scales,s.settings.placedObjectOwner,false,[&]{
                         s.actors->updateControlledObject(groundActor->object(),nullptr,1.f/s.settings.simulationFps,true);
@@ -1584,7 +1591,7 @@ void RemoteGameWorld::applyLocalInfantryInput(const AiPlayerInput& input,float s
         impl_->actors->updateInfantryDeviation(*node,input,before); // d90a8..d9150, excluded from correction replay.
         impl_->actors->advanceInfantryWeapon(*node,*number,cameraWorld,seconds);
     }
-    if(move)s.pendingInfantry=Impl::InfantryStep{node,*number,movementInput,before,scales};
+    if(move){s.pendingInfantry=Impl::InfantryStep{node,*number,movementInput,before,scales};s.predictedScales.record(*number,scales);}
 }
 void RemoteGameWorld::beginClientFrame(double seconds,int inputCount,double fractionalTick,const std::function<void()>& receivePackets){
     // Setup saves the render history before GameClient::update receives packets.
