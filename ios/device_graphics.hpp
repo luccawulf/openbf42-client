@@ -32,6 +32,12 @@ inline TextureSize largestAllowedTextures(const DeviceFacts& device){
 // iOS 15's iPads (0.17.0: iPad Air 2, iPad mini 4): an A8-class GPU (Apple family 2) or under 2.5 GB.
 inline constexpr uint64_t lowMemoryBelow=uint64_t(2.5*double(1ull<<30));
 inline bool lowMemory(const DeviceFacts& device){return device.memoryBytes<lowMemoryBelow||device.appleGpuFamily<=2;}
+// The frame rate (0.18.0): 120 where chosen (choice 1) and the screen has it, else 60; 30 with Battery
+// saver or in Low Power Mode, whatever was chosen.
+inline int frameRateCap(bool fastScreen,int choice,bool batterySaver,bool lowPowerMode){
+    if(batterySaver||lowPowerMode)return 30;
+    return fastScreen&&choice==1?120:60;
+}
 inline uint32_t textureLimit(TextureSize size){return size==TextureSize::K1?1024:size==TextureSize::K2?2048:4096;}
 // Every class keeps High, 100% and the screen's own frame rate: the old iPad's logs show 90 to 120 fps there.
 inline GraphicsChoices automaticGraphics(const DeviceFacts& device){

@@ -36,6 +36,7 @@ void openbf42ApplyTextureSet();
     UISegmentedControl* lensFlare;
     UISegmentedControl* sunRays;
     UISegmentedControl* wetLook;
+    UISegmentedControl* batterySaver;
     UISegmentedControl* mode;           // Automatic or Custom graphics
     UISegmentedControl* textureSet;     // Original or HD, outside Automatic
     UISegmentedControl* textureSize;    // 1K, 2K or Full, part of Automatic
@@ -159,6 +160,7 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
     lensFlare=[self choice:@[@"Off",@"On"] key:@"iosLensFlare" fallback:1];
     sunRays=[self choice:@[@"Off",@"On"] key:@"iosSunRays" fallback:1];
     wetLook=[self choice:@[@"Off",@"On"] key:@"iosWetLook" fallback:1];
+    batterySaver=[self choice:@[@"Off",@"On"] key:@"iosBatterySaver" fallback:0];
     textureSet=[self choice:@[@"Original",@"HD"] key:@"iosTextureSet" fallback:0];
     textureSize=[self choice:@[@"1K",@"2K",@"Full"] key:@"iosTextureSize" fallback:openbf42LargestTextureSize()];
     stats=[self choice:@[@"Hide",@"Show"] key:@"iosStats" fallback:0];
@@ -199,7 +201,7 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
         [self setting:@"Rumble" control:rumble],
         [self setting:@"Gyro aiming" control:gyro],[self setting:@"Gyro speed" control:gyroSpeed],[self setting:@"Gyro" control:gyroWhen],
         [self setting:@"Controller look speed" control:speeds],[self setting:@"Controller look up and down" control:inversion],
-        [self setting:@"Performance numbers" control:stats],[self setting:@"Metal HUD" control:metalHud],devicesLabel,
+        [self setting:@"Battery saver (30 fps; also in Low Power Mode)" control:batterySaver],[self setting:@"Performance numbers" control:stats],[self setting:@"Metal HUD" control:metalHud],devicesLabel,
         [self labelWithText:[NSString stringWithFormat:@"Version %@, from OpenBF42 Client build %@. Unofficial fan project, not affiliated with EA. Uses your own game files. Weather and its sounds by ZaliaS (Battlefield 1943 Reborn), with his permission.",version,client]
             font:[UIFont systemFontOfSize:12] color:UIColor.lightGrayColor]]];
     UIStackView* right=[self columnWith:settings];

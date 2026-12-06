@@ -3786,7 +3786,10 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     };
     [enc setRenderPipelineState:menuPipeline];[enc setDepthStencilState:skyDepthState];
     [enc setCullMode:MTLCullModeNone];[enc setTriangleFillMode:MTLTriangleFillModeFill];
-    const bf::UiViewport ui(width,height);bool linear=ui.scale!=1;
+    bf::UiViewport ui(width,height);bool linear=ui.scale!=1;
+#if TARGET_OS_IPHONE
+    ui.edgeInset=openbf42SafeEdgeShare()*width; // the HUD's sides stop short of a notch (0.18.0)
+#endif
     auto quadPaint=[&](std::array<bf::V2,4> corners,std::array<float,4> rgba,std::array<bf::V2,4> uv,id<MTLTexture> tex,bool font=false,bool repeat=false,bool chat=false) {
         if(!tex)return;
         MenuVertex cornersOut[4];const float4 color={rgba[0],rgba[1],rgba[2],rgba[3]};

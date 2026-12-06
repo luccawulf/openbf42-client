@@ -86,6 +86,8 @@ static void loadLightChoices(){
 bool openbf42LensFlare(){return lensFlareOn;}
 bool openbf42SunRays(){return sunRaysOn;}
 bool openbf42WetLook(){return wetLookOn;}
+static float safeEdgeShareNow=0;
+float openbf42SafeEdgeShare(){return safeEdgeShareNow;}
 bool openbf42ObjectLightmaps(){return lightmapsOn;}
 bool openbf42Shadows(){return shadowsOn;}
 bool openbf42LongShadows(){return shadowsOn&&longShadowsOn;}
@@ -484,6 +486,7 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
     typing.dismissed=^{[weakSelf screenKeyboardDismissed];};
     NSNotificationCenter* center=NSNotificationCenter.defaultCenter;
     [center addObserver:self selector:@selector(screenKeyboardMoved:) name:UIKeyboardWillChangeFrameNotification object:nil];
+    [center addObserver:self selector:@selector(powerStateChanged) name:NSProcessInfoPowerStateDidChangeNotification object:nil]; // Low Power Mode: 30 fps
     for(NSNotificationName name in @[GCKeyboardDidConnectNotification,GCKeyboardDidDisconnectNotification,GCMouseDidConnectNotification,
         GCMouseDidDisconnectNotification,GCControllerDidConnectNotification,GCControllerDidDisconnectNotification])
         [center addObserver:self selector:@selector(showDevices) name:name object:nil];
@@ -732,8 +735,16 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
 }
 - (BOOL)fastScreen { UIScreen* screen=self.view.window.windowScene.screen;return (screen?screen.maximumFramesPerSecond:60)>=120; }
 - (void)applyFrameRate {
-    const bool fast=[self fastScreen]&&savedChoice(@"iosFrameRate",0,2)==1;
-    link.preferredFrameRateRange=fast?CAFrameRateRangeMake(60,120,120):CAFrameRateRangeMake(30,60,60);
+    const bool saver=savedChoice(@"iosBatterySaver",0,2)==1,lowPower=NSProcessInfo.processInfo.lowPowerModeEnabled;
+    const int cap=bf::ios::frameRateCap([self fastScreen],int(savedChoice(@"iosFrameRate",0,2)),saver,lowPower);
+    link.preferredFrameRateRange=cap==120?CAFrameRateRangeMake(60,120,120):cap==60?CAFrameRateRangeMake(30,60,60):CAFrameRateRangeMake(20,30,30);
+    static int logged=0;if(logged!=cap){logged=cap;std::cout<<"[graphics] "<<cap<<" fps"<<(lowPower?" (Low Power Mode)":saver?" (Battery saver)":"")<<std::endl;}
+}
+// The screen's unsafe edge (a notch, rounded corners) as a share of its width, for the HUD's sides (0.18.0).
+- (void)passSafeEdge {
+    if(!gameView||gameView.bounds.size.width<=0)return;
+    const UIEdgeInsets inset=self.view.safeAreaInsets;
+    safeEdgeShareNow=float(std::max(inset.left,inset.right)/gameView.bounds.size.width);
 }
 - (std::vector<std::string>)displayModes {
     std::vector<std::string> modes;UIScreen* screen=self.view.window.windowScene.screen;const CGFloat scale=screen?screen.nativeScale:2;
@@ -751,7 +762,9 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
     markCustomGraphics(); // the in-game Video page
     [self sizeDrawable];[self applyFrameRate];
 }
-- (void)viewDidLayoutSubviews { [super viewDidLayoutSubviews];[self sizeDrawable]; }
+- (void)viewDidLayoutSubviews { [super viewDidLayoutSubviews];[self sizeDrawable];[self passSafeEdge]; }
+- (void)powerStateChanged { dispatch_async(dispatch_get_main_queue(),^{[self applyFrameRate];}); }
+- (void)viewSafeAreaInsetsDidChange { [super viewSafeAreaInsetsDidChange];[self passSafeEdge]; }
 
 #pragma mark Keyboard
 

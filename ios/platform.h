@@ -34,7 +34,8 @@ int openbf42WeatherChoice();
 int openbf42TimeOfDayChoice();
 bool openbf42LensFlare();
 bool openbf42SunRays();
-bool openbf42WetLook();                     // the wet look in rain (0.16.0), read every frame
+bool openbf42WetLook();
+float openbf42SafeEdgeShare();              // the screen's unsafe edge as a share of its width (0.18.0)                     // the wet look in rain (0.16.0), read every frame
 void openbf42WeatherAudio(float rain,float storm,float wind,float covered); // covered: 1 in a cockpit or a tank
 void openbf42Thunder(int kind,double delay,float volume,float pan);
 // The in-game Video page's More page: the iPad's own settings as rows, and a change made there.

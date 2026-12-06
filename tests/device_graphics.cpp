@@ -53,6 +53,12 @@ static void aTwoGigabyteIPadGetsLighterSettings(){
     CHECK(lowMemory({4*GiB,2,false,false})); // an A8 with more memory still has the A8's GPU
     CHECK(!lowMemory({4*GiB,3,true,false})); // the iPad Pro 10.5 keeps its settings
 }
+// The frame rate (0.18.0): 120 where chosen and the screen has it, else 60; 30 with Battery saver or in
+// Low Power Mode, whatever was chosen.
+static void batterySaverAndLowPowerModeHoldThirty(){
+    CHECK(frameRateCap(true,1,false,false)==120);CHECK(frameRateCap(true,0,false,false)==60);CHECK(frameRateCap(false,1,false,false)==60);
+    CHECK(frameRateCap(true,1,true,false)==30);CHECK(frameRateCap(true,1,false,true)==30);CHECK(frameRateCap(false,0,false,true)==30);
+}
 int main(){
 #define RUN(test) current=#test;test()
     RUN(theOldIPadKeepsFullResolution);
@@ -64,5 +70,6 @@ int main(){
     RUN(aBigOlderChipStaysAtTwoK);
     RUN(limitsInPixels);
     RUN(aTwoGigabyteIPadGetsLighterSettings);
+    RUN(batterySaverAndLowPowerModeHoldThirty);
     std::cout<<"8 device graphics tests passed"<<std::endl;
 }
