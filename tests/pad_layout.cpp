@@ -65,7 +65,17 @@ static void everyButtonAndActionHasAName(){
     for(int b=0;b<int(PadButton::Count);++b)CHECK(*padButtonName(PadButton(b)));
     for(int a=0;a<int(PadAction::Count);++a)CHECK(*padActionName(PadAction(a)));
 }
+// On-screen touch controls (0.18.0): Automatic shows them in a round with nothing else to play with (no
+// controller, keyboard or mouse); On always in a round; Off never; never outside a round.
+static void touchControlsShowWhenNothingElseIsThere(){
+    using bf::ios::touchControlsShown;
+    CHECK(touchControlsShown(0,false,false,false,true));CHECK(!touchControlsShown(0,true,false,false,true));
+    CHECK(!touchControlsShown(0,false,true,false,true));CHECK(!touchControlsShown(0,false,false,true,true));
+    CHECK(touchControlsShown(1,true,true,true,true));CHECK(!touchControlsShown(2,false,false,false,true));
+    CHECK(!touchControlsShown(1,false,false,false,false)&&!touchControlsShown(0,false,false,false,false));
+}
 int main(){
+#define RUN(touchControlsShowWhenNothingElseIsThere);
 #define RUN(test) current=#test;test()
     RUN(theStandardLayoutIsTodays);
     RUN(assigningATakenButtonSwaps);

@@ -422,6 +422,7 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
     std::set<std::string> padHeld;
     std::set<unsigned short> padDown;
     bool mouseLeft,mouseRight,padFire,padAltFire,inTick,touchDown;
+    GCVirtualController* touchPad;UIButton* touchMenu;bool touchShown; // on-screen touch controls (0.18.0)
     bf::ios::TapKeeper taps;
     bf::ios::TapOrHold menuButton;
     bf::ios::KeyRepeat repeats;
@@ -501,8 +502,44 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
 }
 - (void)viewDidAppear:(BOOL)animated { [super viewDidAppear:animated];if(!typing.isFirstResponder)[self becomeFirstResponder]; }
 - (BOOL)controllerConnected {
-    for(GCController* controller in GCController.controllers)if(controller.extendedGamepad)return YES;
+    for(GCController* controller in GCController.controllers)if(controller.extendedGamepad&&controller!=touchPad.controller)return YES; // not the on-screen one
     return NO;
+}
+// On-screen touch controls (0.18.0): Apple's virtual controller, which the game reads as any controller
+// (the controller's button layout works unchanged), and a menu button that presses Escape. Automatic shows
+// them in a round when no controller, keyboard or mouse is connected.
+- (void)updateTouchControls {
+    auto* r=gameView.renderer;
+    const bool inRound=link&&!modal&&r&&(r->jeepWorld||r->remoteLevel)&&r->mouseCaptured;
+    const bool show=bf::ios::touchControlsShown(int(savedChoice(@"iosTouchControls",0,3)),[self controllerConnected],input.keyboardConnected,input.mouseConnected,inRound);
+    if(show==touchShown)return;
+    touchShown=show;
+    if(show){
+        if(!touchPad){
+            GCVirtualControllerConfiguration* config=[GCVirtualControllerConfiguration new];
+            config.elements=[NSSet setWithArray:@[GCInputLeftThumbstick,GCInputRightThumbstick,GCInputButtonA,GCInputButtonB,GCInputButtonX,GCInputButtonY,
+                                                  GCInputLeftShoulder,GCInputRightShoulder,GCInputLeftTrigger,GCInputRightTrigger]];
+            touchPad=[[GCVirtualController alloc] initWithConfiguration:config];
+        }
+        [touchPad connectWithReplyHandler:^(NSError* error){if(error)std::cout<<"[input] touch controls: "<<error.localizedDescription.UTF8String<<std::endl;}];
+        if(!touchMenu){
+            touchMenu=[UIButton buttonWithType:UIButtonTypeSystem];[touchMenu setTitle:@"☰" forState:UIControlStateNormal];
+            touchMenu.titleLabel.font=[UIFont systemFontOfSize:28 weight:UIFontWeightBold];touchMenu.tintColor=UIColor.whiteColor;
+            touchMenu.backgroundColor=[UIColor colorWithWhite:0 alpha:.35];touchMenu.layer.cornerRadius=8;
+            touchMenu.translatesAutoresizingMaskIntoConstraints=NO;[self.view addSubview:touchMenu];
+            UILayoutGuide* safe=self.view.safeAreaLayoutGuide;
+            [NSLayoutConstraint activateConstraints:@[[touchMenu.topAnchor constraintEqualToAnchor:safe.topAnchor constant:8],
+                [touchMenu.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-8],
+                [touchMenu.widthAnchor constraintEqualToConstant:48],[touchMenu.heightAnchor constraintEqualToConstant:44]]];
+            [touchMenu addTarget:self action:@selector(touchMenuPressed) forControlEvents:UIControlEventTouchUpInside];
+        }
+        touchMenu.hidden=NO;
+    }else{[touchPad disconnect];touchMenu.hidden=YES;}
+    std::cout<<"[input] touch controls "<<(show?"on":"off")<<std::endl;
+}
+- (void)touchMenuPressed {
+    __weak GameViewController* weakSelf=self;
+    pending.push_back([weakSelf]{[weakSelf tapKey:53];}); // Escape: the game's menu
 }
 - (void)showDevices {
     NSMutableArray<NSString*>* found=[NSMutableArray new];
@@ -511,7 +548,7 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
     if([self controllerConnected])[found addObject:@"controller"];
     [setupView refreshGyroChoices];
     setupView.devices=found.count?[@"Connected: " stringByAppendingString:[found componentsJoinedByString:@", "]]:
-        @"Connect a Bluetooth keyboard and mouse or a game controller to play.";
+        @"Touch controls show in a round; a Bluetooth keyboard and mouse or a game controller also work.";
 }
 - (std::filesystem::path)startupLevel { return bf::gameModFile(gameDataPath(),"Mods/BF1942/Archives/bf1942/levels/Wake.rfa"); }
 - (void)refreshStatus {
@@ -1163,7 +1200,7 @@ static GCController* gyroController(){
     const CFTimeInterval now=CACurrentMediaTime();
     windowWorst=std::max(windowWorst,now-lastTick);bf::setDisplayFrame(now-lastTick);lastTick=now;
     try{
-        [self pollDevices];[self drainInput];
+        [self pollDevices];[self updateTouchControls];[self drainInput];
         if(link)[gameView draw];
     }catch(const std::exception& e){inTick=false;[self stopWith:[NSString stringWithUTF8String:e.what()]?:@"Unknown error"];return;}
     inTick=false;

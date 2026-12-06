@@ -37,6 +37,7 @@ void openbf42ApplyTextureSet();
     UISegmentedControl* sunRays;
     UISegmentedControl* wetLook;
     UISegmentedControl* batterySaver;
+    UISegmentedControl* touchControls;
     UISegmentedControl* mode;           // Automatic or Custom graphics
     UISegmentedControl* textureSet;     // Original or HD, outside Automatic
     UISegmentedControl* textureSize;    // 1K, 2K or Full, part of Automatic
@@ -169,6 +170,7 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
     gyroSpeed=[self choice:@[@"Slow",@"Normal",@"Fast"] key:@"iosGyroSpeed" fallback:1];
     gyroWhen=[self choice:@[@"Always",@"While aiming"] key:@"iosGyroWhen" fallback:0];
     metalHud=[self choice:@[@"Off",@"On"] key:@"iosMetalHud" fallback:0];
+    touchControls=[self choice:@[@"Automatic",@"On",@"Off"] key:@"iosTouchControls" fallback:0];
     NSString* version=[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"]?:@"";
     NSString* client=[NSBundle.mainBundle objectForInfoDictionaryKey:@"OpenBF42ClientBuild"]?:@"";
     UIStackView* left=[self columnWith:@[
@@ -198,7 +200,7 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
     [settings addObject:[self setting:@"Texture size (from the next map)" control:textureSize]];
     [self refreshTextureChoices];[self refreshCloudChoices];[self refreshShadowChoices];
     [settings addObjectsFromArray:@[
-        [self setting:@"Rumble" control:rumble],
+        [self setting:@"Touch controls" control:touchControls],[self setting:@"Rumble" control:rumble],
         [self setting:@"Gyro aiming" control:gyro],[self setting:@"Gyro speed" control:gyroSpeed],[self setting:@"Gyro" control:gyroWhen],
         [self setting:@"Controller look speed" control:speeds],[self setting:@"Controller look up and down" control:inversion],
         [self setting:@"Battery saver (30 fps; also in Low Power Mode)" control:batterySaver],[self setting:@"Performance numbers" control:stats],[self setting:@"Metal HUD" control:metalHud],devicesLabel,

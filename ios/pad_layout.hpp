@@ -85,4 +85,10 @@ inline StickDirection stickDirection(const StickShare& s){
 }
 // On foot the game only takes a direction; a light push walks (as Shift does), a full one runs.
 inline bool stickWalks(const StickShare& s){const float length=std::hypot(s.x,s.y);return length>0&&length<.6f;}
+// On-screen touch controls (0.18.0, Apple's virtual controller): setting 0 Automatic (in a round with
+// no controller, keyboard or mouse), 1 On (in a round), 2 Off.
+inline bool touchControlsShown(int setting,bool controller,bool keyboard,bool mouse,bool inRound){
+    if(!inRound||setting==2)return false;
+    return setting==1||(!controller&&!keyboard&&!mouse);
+}
 }
