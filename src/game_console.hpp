@@ -26,6 +26,8 @@ public:
     explicit GameConsole(AiStartupConsole::Reader read);
     bool open=false;
     bool showFps=false; // console.showFPS: the frame rate in the corner
+    std::map<std::string,std::string> binds; // bind (0.18.0): a key's name (client_switches.hpp) to the line it runs
+    std::function<void()> changed;            // what's bound or typed changed: the app saves it
     void toggle();
     // The input line.
     void insert(const std::string& text); // printable ASCII only, as the original's line
@@ -34,6 +36,9 @@ public:
     void complete();                      // Tab
     void scroll(int lines);               // further back when positive
     void submit();                        // Enter
+    void run(const std::string& line);    // a bound key's line: run, not remembered as typed
+    const std::vector<std::string>& history() const {return history_;}
+    void setHistory(std::vector<std::string> lines);
     void print(const std::string& text);
     void add(GameConsoleCommand command);
     void alias(const std::string& shortName,const std::string& command);
@@ -49,6 +54,7 @@ private:
     std::deque<std::string> output_;size_t scroll_=0;
     bool tabbed_=false;
     AiStartupCommandResult dispatch(const AiStartupCommand&);
+    void execute(const std::string& line);
 };
 // The one console of the app: its history and settings outlive a map. Its run and include read files
 // through gameConsoleFiles (the view points it at the active mod's).

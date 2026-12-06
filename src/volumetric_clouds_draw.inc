@@ -238,7 +238,7 @@
         if(cloudWakes.trails()!=cloudWakeTrailsLogged){cloudWakeTrailsLogged=cloudWakes.trails();std::cout<<"[clouds] planes' holes: "<<cloudWakeTrailsLogged<<" aircraft"<<std::endl;}
         cloudWakes.forget(now);
         struct {simd::float4 count,a[16],b[16];} wakes{};
-        const auto pieces=cloudWakes.segments(now,cloudField.bottom(),cloudField.top(),eye,8); // the march looks at 8 at most
+        const auto pieces=!bf::clientSwitches().cloudHoles?std::vector<bf::CloudWakeSegment>{}:cloudWakes.segments(now,cloudField.bottom(),cloudField.top(),eye,8); // the march looks at 8 at most
         wakes.count.x=float(pieces.size());
         for(size_t i=0;i<pieces.size();++i){
             const auto& w=pieces[i];wakes.a[i]={w.a.x,w.a.y,w.a.z,w.radius};wakes.b[i]={w.b.x,w.b.y,w.b.z,w.strength};

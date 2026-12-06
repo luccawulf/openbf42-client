@@ -43,7 +43,7 @@
     const float base=mapCloudDrawing==bf::CloudDrawing::Volumetric?cloudField.bottom():400.f; // no rain above the clouds
     if(!active)return;
     const float4x4 viewProjection=projection*view;
-    if(weatherLook.rain>0&&rainPipeline&&eye.y<base){
+    if(weatherLook.rain>0&&rainPipeline&&eye.y<base&&bf::clientSwitches().rain){
         simd::float2 wind={cloudField.driftX,cloudField.driftZ};wind=simd_length(wind)>1e-4f?simd_normalize(wind):simd::float2{.8f,.6f};
         const float lean=.1f+.45f*weatherLook.wind;
         const simd::float3 fall=simd_normalize(simd::float3{wind.x*lean,-1,wind.y*lean});

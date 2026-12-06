@@ -26,6 +26,7 @@ static bf::SystemExactTime clientSystemClock(bf::nativeAiPerformanceCounter());
 #include "time_of_day.hpp"
 #include "sun_rays.hpp"
 #include "game_console.hpp"
+#include "client_switches.hpp"
 #include "texture_budget.hpp"
 #include "player_feedback.hpp"
 #include "dds.hpp"
@@ -1208,6 +1209,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     std::map<std::string,id<MTLTexture>> modHudImages;
     std::string modHudTextFont,radioWheelFont;
     std::shared_ptr<bf::FrameMonitor> frameMonitor;
+    bool hudHidden; // openbf42.hud 0 (0.18.0)
     id<MTLTexture> groundSlopes; // the terrain's slopes for the wet look (0.16.0), made once a map
     id<MTLRenderPipelineState> groundPipeline; // the terrain's draw without sun shadows, reading them
     int consoleFpsFrames;double consoleFpsSince;float consoleFps; // console.showFPS (client_console_draw.inc)
@@ -1441,6 +1443,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
 - (void)updateCombatWarningVoice:(bf::CombatAreaWarning)warning listener:(bf::M4)camera team:(int)team;
 - (bf::SpawnMenuFrame)combatWarningFrame:(int)countdown alive:(bool)alive;
 - (void)processRoundAction;
+- (bf::SpawnMenuView)scoreboardState;
 - (void)stopHostedFrame:(Renderer*)world stage:(const char*)stage error:(const char*)message view:(MTKView*)view;
 - (void)configureSoldierModels;
 - (void)prepareHandheldModels;
@@ -3549,7 +3552,8 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     if(jeepWorld&&jeepWorld->conquestState())
         [self sendConquestFeedback:conquestFeedback.mapPaint(jeepWorld->conquestMapBlinkRequests(spawnMenu.visible),[self conquestFeedbackContext])];
 }
-- (bf::SpawnMenuFrame)scoreboardFrame {
+// The scoreboard as the game fills it (online or local), before it is scrolled and drawn.
+- (bf::SpawnMenuView)scoreboardState {
     bf::SpawnMenuView state;state.shown=false;state.numbers=scoreboardProfile.numericDefaults();
     state.strings["Scoreboard/MapName"]=levelArchive.stem().string();
     state.strings["AlliedTicketFlag"]=spawnMapProfile.teams.at(2).teamFlagIcon;
@@ -3572,6 +3576,10 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         const auto* kit=owner->hand.inventory?owner->hand.inventory->kit():nullptr;
         return bf::ScoreboardParticipant{owner->player.team,kit?bf::originalAiKitType(kit->type):0,owner->bot,owner->player.alive,owner==&jeepWorld->localPlayerOwner()};
     });
+    return state;
+}
+- (bf::SpawnMenuFrame)scoreboardFrame {
+    auto state=[self scoreboardState];
     for(int team:{1,2}){
         auto& list=state.lists.at(team==1?"Scoreboard/AxisScoreboardList":"Scoreboard/AlliedScoreboardList");
         int& offset=scoreboardOffset[team];
@@ -4905,7 +4913,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         [self encodeWorld:enc width:width height:height hud:NO];
         [self encodeMenu:enc width:width height:height forward:bf::V3{0,0,1}];return;
     }
-    [self encodeWorld:enc width:width height:height hud:YES];
+    [self encodeWorld:enc width:width height:height hud:!(hudHidden&&!spawnMenu.visible)]; // openbf42.hud 0 hides it, not the spawn menu
     if(frameMonitor||bf::theGameConsole().open||bf::theGameConsole().showFps)[self encodeMenu:enc width:width height:height forward:bf::V3{} monitorOnly:YES];
 }
 #if TARGET_OS_IPHONE
@@ -4914,7 +4922,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
 // ceiling, for what is past the near one.
 - (void)encodeShadowMap:(id<MTLCommandBuffer>)command {
     shadowMapReady=farShadowReady=NO;std::vector<ShadowCaster> casters;casters.swap(shadowCasters);
-    if(!openbf42Shadows()){shadowMap=farShadowMap=nil;return;}
+    if(!openbf42Shadows()||!bf::clientSwitches().shadows){shadowMap=farShadowMap=nil;return;}
     if(!openbf42LongShadows())farShadowMap=nil;
     if(casters.empty())return;
     const NSUInteger size=openbf42GraphicsQuality()>=3?2048:1024;id<MTLDevice> gpu=device;
@@ -5190,7 +5198,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
 #if TARGET_OS_IPHONE
         if(gameplay){
             air.tint={airLook.tint.x,airLook.tint.y,airLook.tint.z,1};
-            if(airLook.wet>0&&immersion<=0&&openbf42WetLook()){
+            if(airLook.wet>0&&immersion<=0&&openbf42WetLook()&&bf::clientSwitches().wetLook){
                 air.wet={airLook.wet,airLook.sheen,0,0};air.sky={fogColor.x,fogColor.y,fogColor.z,1};
                 if(!groundSlopes&&!terrain.landscape&&!terrain.heights.empty()&&terrain.side>1&&terrain.worldSize>0){ // once a map
                     const auto levels=bf::groundNormalLevels(terrain.heights,terrain.side,terrain.worldSize); // with a halving for each distance
@@ -5287,7 +5295,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         [enc setRenderPipelineState:pipeline];[enc setDepthStencilState:depthState];
     }
 #if TARGET_OS_IPHONE
-    const bool casting=openbf42Shadows()&&gameplay&&!night&&!directionalMeshLighting&&!terrain.landscape,shaded=shadowMapReady&&casting;
+    const bool casting=openbf42Shadows()&&bf::clientSwitches().shadows&&gameplay&&!night&&!directionalMeshLighting&&!terrain.landscape,shaded=shadowMapReady&&casting;
     const bool longCasting=casting&&openbf42LongShadows(),longShaded=shaded&&longCasting&&farShadowReady&&farShadowMap;
     shadowEye=eye;shadowCasters.clear();nearCasterCount=farCasterCount=0;
     if(shaded){
@@ -5298,7 +5306,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         // half the map further along than what is drawn.
         simd::float3 cloudSun=simd_length(standardMeshLighting.sunDirection)>1e-4f?simd_normalize(standardMeshLighting.sunDirection):simd::float3{0,1,0};
         if(cloudSun.y<0)cloudSun=-cloudSun;
-        const bool cloudShadows=mapCloudDrawing==bf::CloudDrawing::Volumetric&&cloudHillsTexture&&cloudNoiseTexture&&emptyVolume&&cloudSun.y>.05f;
+        const bool cloudShadows=bf::clientSwitches().cloudShadows&&mapCloudDrawing==bf::CloudDrawing::Volumetric&&cloudHillsTexture&&cloudNoiseTexture&&emptyVolume&&cloudSun.y>.05f;
         float4x4 cloudMatrix=matrix_identity_float4x4;
         if(cloudShadows){
             const float period=cloudField.hillsPeriod,middle=(cloudField.bottom()+cloudField.top())*.5f,time=surfaceState.x;
@@ -6120,7 +6128,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
 #if TARGET_OS_IPHONE
     // The sky's pixels marked for the sun rays (the solid world and the water drawn, the clouds not yet).
     [self markSunRaySky:enc camera:bf::originalRigidInverse(view) projection:projection active:gameplay&&hud&&!night&&immersion<=0];
-    if(mapCloudDrawing==bf::CloudDrawing::Volumetric&&gameplay&&immersion<1){ // after the solid world and the water: depth-tested
+    if(mapCloudDrawing==bf::CloudDrawing::Volumetric&&gameplay&&immersion<1&&bf::clientSwitches().volumetricClouds){ // after the solid world and the water: depth-tested
         auto camera=bf::originalRigidInverse(view);camera.columns[3].xyz=cameraWorldPosition;
         [self drawVolumetricClouds:enc camera:camera projection:projection width:width height:height];
     }
@@ -6164,7 +6172,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         }
     }
 #if TARGET_OS_IPHONE
-    const bool flareOn=openbf42LensFlare(),sunProbes=flareOn||openbf42SunRays(); // the rays use the probes too
+    const bool flareOn=openbf42LensFlare()&&bf::clientSwitches().lensFlare,sunProbes=flareOn||openbf42SunRays(); // the rays use the probes too
 #else
     const bool flareOn=true,sunProbes=true;
 #endif

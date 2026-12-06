@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "game_console.hpp"
+#include "client_switches.hpp"
 #include <algorithm>
 #include <cctype>
 #include <set>
@@ -21,7 +22,26 @@ bool loadTimeOnly(const std::string& name){
 GameConsole::GameConsole(AiStartupConsole::Reader read)
     :console_(std::move(read),[this](const AiStartupCommand& c){return dispatch(c);}){
     console_.echoed=[this](const std::string& text){print(text);};
+    // bind <key> <line>: the key runs the line in a round; bind <key> shows it; unbind <key> forgets it.
+    add({"bind","<key> <command line>",[this](const std::vector<std::string>& a)->AiStartupCommandResult{
+        if(a.empty()){std::string all;for(const auto& bound:binds)all+=(all.empty()?"":"\n")+bound.first+": "+bound.second;return {AiStartupCommandStatus::Applied,all.empty()?"Nothing bound":all};}
+        if(!consoleKeyCode(a[0]))return {AiStartupCommandStatus::Rejected,"No key called "+a[0]+" (letters, digits, F1 to F12, KP0 to KP9)"};
+        std::string key=a[0];for(auto& ch:key)ch=char(std::toupper(static_cast<unsigned char>(ch)));
+        if(a.size()==1){const auto i=binds.find(key);return {AiStartupCommandStatus::Applied,i==binds.end()?key+": nothing":key+": "+i->second};}
+        std::string line;for(size_t i=1;i<a.size();++i)line+=(i>1?" ":"")+a[i];
+        binds[key]=line;if(changed)changed();return {AiStartupCommandStatus::Applied,{}};
+    }});
+    add({"unbind","<key>",[this](const std::vector<std::string>& a)->AiStartupCommandResult{
+        if(a.size()!=1)return {AiStartupCommandStatus::Rejected,"unbind takes a key"};
+        std::string key=a[0];for(auto& ch:key)ch=char(std::toupper(static_cast<unsigned char>(ch)));
+        binds.erase(key);if(changed)changed();return {AiStartupCommandStatus::Applied,{}};
+    }});
 }
+void GameConsole::setHistory(std::vector<std::string> lines){
+    if(lines.size()>remembered)lines.erase(lines.begin(),lines.end()-long(remembered));
+    history_=std::move(lines);historyAt_=history_.size();
+}
+void GameConsole::run(const std::string& line){execute(line);}
 void GameConsole::toggle(){open=!open;tabbed_=false;scroll_=0;}
 void GameConsole::insert(const std::string& text){
     for(char c:text){
@@ -116,8 +136,12 @@ void GameConsole::submit(){
     if(history_.empty()||history_.back()!=typed)history_.push_back(typed);
     if(history_.size()>remembered)history_.erase(history_.begin());
     historyAt_=history_.size();
+    execute(typed);
+    if(changed)changed();
+}
+void GameConsole::execute(const std::string& line){
     const size_t before=console_.diagnostics.size();
-    try{console_.executeLine({"console",history_.size()},typed);}
+    try{console_.executeLine({"console",history_.size()},line);}
     catch(const std::exception& e){print(e.what());}
     for(size_t i=before;i<console_.diagnostics.size();++i)print(console_.diagnostics[i].message);
     console_.diagnostics.clear();

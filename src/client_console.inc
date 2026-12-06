@@ -6,6 +6,21 @@
 - (void)setUpConsole {
     static bool done=false;if(done)return;done=true;
     __weak TerrainView* weakSelf=self;
+    { // what was typed and what's bound, kept between sessions (0.18.0)
+        auto& console=bf::theGameConsole();NSUserDefaults* defaults=NSUserDefaults.standardUserDefaults;
+        std::vector<std::string> lines;
+        for(id line in [defaults arrayForKey:@"OpenBF42ConsoleHistory"])if([line isKindOfClass:NSString.class])lines.push_back([line UTF8String]);
+        console.setHistory(lines);
+        NSDictionary* binds=[defaults dictionaryForKey:@"OpenBF42ConsoleBinds"];
+        for(id key in binds)if([key isKindOfClass:NSString.class]&&[binds[key] isKindOfClass:NSString.class])console.binds[[key UTF8String]]=[binds[key] UTF8String];
+        console.changed=[]{
+            auto& c=bf::theGameConsole();NSMutableArray* history=[NSMutableArray array];NSMutableDictionary* keys=[NSMutableDictionary dictionary];
+            for(const auto& line:c.history())[history addObject:[NSString stringWithUTF8String:line.c_str()]];
+            for(const auto& [key,line]:c.binds)keys[[NSString stringWithUTF8String:key.c_str()]]=[NSString stringWithUTF8String:line.c_str()];
+            [NSUserDefaults.standardUserDefaults setObject:history forKey:@"OpenBF42ConsoleHistory"];
+            [NSUserDefaults.standardUserDefaults setObject:keys forKey:@"OpenBF42ConsoleBinds"];
+        };
+    }
     bf::gameConsoleFiles()=[weakSelf](const std::string& name)->std::optional<std::string>{ // run and include: the active mod's files
         TerrainView* view=weakSelf;auto* r=view?view.renderer:nil;
         if(!r||!r->gameMod)return {};
@@ -118,6 +133,34 @@
         TerrainView* view=weakSelf;if(!view)return bad("No game running");
         return [view consoleLoadMap:std::string() next:YES];
     }});
+    // The test switches (0.18.0): the client's own effects off and on while playing, for measuring.
+    for(const auto& sw:bf::clientSwitches().all()){
+        const std::string name=std::string("openbf42.")+sw.name;bool* flag=sw.value;
+        c.add({name,"<0|1>",[ok,bad,name,flag](const Args& a)->Result{
+            if(a.empty())return ok(name+" "+std::string(*flag?"1":"0"));
+            if(a.size()!=1||(a[0]!="0"&&a[0]!="1"))return bad(name+" takes 0 or 1");
+            *flag=a[0]=="1";return ok({});
+        }});
+    }
+    c.add({"openbf42.hud","<0|1>",[weakSelf,ok,bad](const Args& a)->Result{
+        TerrainView* view=weakSelf;auto* r=view?view.renderer:nil;if(!r)return bad("No game running");
+        if(a.empty())return ok("openbf42.hud "+std::string(r->hudHidden?"0":"1"));
+        if(a.size()!=1||(a[0]!="0"&&a[0]!="1"))return bad("openbf42.hud takes 0 or 1");
+        r->hudHidden=a[0]=="0";return ok({});
+    }});
+    c.add({"game.listPlayers","",[weakSelf,ok,bad](const Args&)->Result{
+        TerrainView* view=weakSelf;auto* r=view?view.renderer:nil;if(!r||(!r->jeepWorld&&!r->remoteLevel))return bad("No round running");
+        const auto state=[r scoreboardState];std::string out;
+        for(const auto& [list,team]:{std::pair<const char*,const char*>{"Scoreboard/AxisScoreboardList","Axis"},{"Scoreboard/AlliedScoreboardList","Allies"}}){
+            const auto found=state.lists.find(list);if(found==state.lists.end())continue;
+            out+=(out.empty()?"":"\n")+std::string(team)+":";
+            for(const auto& row:found->second.rows){
+                std::string line;for(const auto& cell:row)if(!cell.text.empty())line+=(line.empty()?"":"  ")+cell.text;
+                if(!line.empty())out+="\n  "+line;
+            }
+        }
+        return ok(out.empty()?"No players":out);
+    }});
     c.print("OpenBF42 console. Tab completes a command, Tab twice lists them; ~ or Escape closes it.");
 }
 // A local game's map changed from the console, as Instant Battle starts one, with as many bots.
@@ -151,8 +194,13 @@
 // open it takes every key, so nothing reaches the game.
 - (BOOL)handleConsoleKey:(NSEvent*)e {
     auto* r=self.renderer;if(!r)return NO;
+    [self setUpConsole]; // the keys bound in an earlier session work before the console is ever opened
     auto& c=bf::theGameConsole();
     const bool consoleKey=e.keyCode==50||e.keyCode==10;
+    if(!c.open&&!consoleKey&&!e.isARepeat&&(r->jeepWorld||r->remoteLevel)&&!(e.modifierFlags&(NSEventModifierFlagCommand|NSEventModifierFlagControl|NSEventModifierFlagOption))){
+        const auto bound=c.binds.find(bf::consoleKeyName(e.keyCode));
+        if(bound!=c.binds.end()&&playKeys.pressed([self playingKeyContext],bf::frontMacKey(e.keyCode)).empty()){c.run(bound->second);return YES;}
+    }
     if(!c.open){
         if(!consoleKey||e.isARepeat||(e.modifierFlags&(NSEventModifierFlagCommand|NSEventModifierFlagControl|NSEventModifierFlagOption)))return NO;
         if(!r->jeepWorld&&!r->remoteLevel)return NO;

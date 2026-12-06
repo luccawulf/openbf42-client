@@ -1171,7 +1171,8 @@ static GCController* gyroController(){
     NSString* message=detail.length&&(!problem.empty()||[gameView wantsPointer])?detail:@"";
     stats.text=setupView.showStats?[NSString stringWithFormat:@" %@ \n %@%@%@",line,devices,detail.length?@"\n ":@"",detail]:message;
     if(detail.length&&![detail isEqualToString:shownDetail?:@""]){shownDetail=detail;std::cout<<"[status] "<<detail.UTF8String<<std::endl;}
-    std::cout<<"[frame] "<<line.UTF8String<<std::endl<<"[input] "<<devices.UTF8String<<std::endl;
+    const std::string off=bf::clientSwitches().offList(); // the console's test switches turned off, for comparing
+    std::cout<<"[frame] "<<line.UTF8String<<(off.empty()?"":"  off: "+off)<<std::endl<<"[input] "<<devices.UTF8String<<std::endl;
     windowMoves=0;windowFrames=0;windowBusy=windowWorst=0;windowStart=now;
 }
 - (void)didReceiveMemoryWarning { [super didReceiveMemoryWarning];logMemory("iOS LOW-MEMORY WARNING"); }

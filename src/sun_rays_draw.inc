@@ -62,7 +62,7 @@
 - (void)markSunRaySky:(id<MTLRenderCommandEncoder>)enc camera:(const bf::M4&)camera projection:(const bf::M4&)proj active:(bool)active {
     sunRayShow=0;
     const bf::SunRayKind kind=bf::sunRayKind(sunRayMaskPipeline!=nil,mapCloudDrawing==bf::CloudDrawing::Volumetric);
-    if(active&&kind!=bf::SunRayKind::None&&openbf42SunRays()&&!modSky.flareImage.empty()&&modSky.sun.y>0){ // a sun to look at (the flare's: the painted one)
+    if(active&&kind!=bf::SunRayKind::None&&openbf42SunRays()&&bf::clientSwitches().sunRays&&!modSky.flareImage.empty()&&modSky.sun.y>0){ // a sun to look at (the flare's: the painted one)
         const float z=simd_dot(camera.columns[2].xyz,modSky.sun);
         if(z>.05f){
             const simd::float2 ndc={simd_dot(camera.columns[0].xyz,modSky.sun)*proj.columns[0].x/z,simd_dot(camera.columns[1].xyz,modSky.sun)*proj.columns[1].y/z};
