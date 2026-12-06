@@ -175,7 +175,10 @@
 - (void)drawVolumetricClouds:(id<MTLRenderCommandEncoder>)enc camera:(const bf::M4&)camera projection:(const bf::M4&)proj width:(float)w height:(float)h {
     id<MTLCommandQueue> frameQueue=cloudQueue?:queue;cloudQueue=nil; // handed over for this one draw only
     if(!cloudHillsTexture||!cloudNoiseTexture||!cloudMarchPipeline||!cloudResolvePipeline||!cloudCompositePipeline)return;
-    const bool strong=[device supportsFamily:MTLGPUFamilyApple7]&&NSProcessInfo.processInfo.physicalMemory>=bf::ios::sixGigabytes; // device_graphics.hpp's strong class
+    bf::ios::DeviceFacts facts; // device_graphics.hpp: the detailed clouds on strong iPads only, never a phone (0.18.1)
+    facts.memoryBytes=NSProcessInfo.processInfo.physicalMemory;facts.appleGpuFamily=[device supportsFamily:MTLGPUFamilyApple7]?7:0;
+    facts.phone=UIDevice.currentDevice.userInterfaceIdiom==UIUserInterfaceIdiomPhone;
+    const bool strong=bf::ios::detailedClouds(facts);
     const auto size=bf::cloudBuffer(int(w),int(h),strong);
     if(!cloudTargets[0]||cloudTargets[0].width!=NSUInteger(size.width)||cloudTargets[0].height!=NSUInteger(size.height)){
         auto td=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float width:size.width height:size.height mipmapped:NO];

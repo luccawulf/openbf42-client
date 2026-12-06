@@ -212,7 +212,8 @@ static bf::ios::DeviceFacts currentDeviceFacts(){
         if(@available(iOS 16.4,*))return bool([MTLCreateSystemDefaultDevice() supportsBCTextureCompression]);
         return false;
     }();
-    return {NSProcessInfo.processInfo.physicalMemory,highestAppleGpuFamily(),UIScreen.mainScreen.maximumFramesPerSecond>=120,bcTextures};
+    return {NSProcessInfo.processInfo.physicalMemory,highestAppleGpuFamily(),UIScreen.mainScreen.maximumFramesPerSecond>=120,bcTextures,
+            UIDevice.currentDevice.userInterfaceIdiom==UIUserInterfaceIdiomPhone};
 }
 // The Texture size choice, never above what the device can hold.
 static bf::ios::TextureSize chosenTextureSize(){
@@ -242,7 +243,7 @@ static void applyAutomaticGraphics(){
     loadLightChoices();
     const char* names[]={"older","middle","strong"};
     std::cout<<"[graphics] automatic: "<<names[int(bf::ios::deviceClass(facts))]<<" "<<int(double(facts.memoryBytes)/double(1ull<<30)*10+.5)/10.
-        <<" GB, GPU family "<<facts.appleGpuFamily<<", BC textures "<<(facts.bcTextures?"yes":"no")
+        <<" GB, GPU family "<<facts.appleGpuFamily<<", BC textures "<<(facts.bcTextures?"yes":"no")<<(facts.phone?", phone":"")
         <<", textures up to "<<bf::ios::textureLimit(choices.largestTextures)<<" px"<<std::endl;
 }
 void openbf42UseAutomaticGraphics(bool automatic){

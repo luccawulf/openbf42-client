@@ -3,6 +3,7 @@
 #import <CoreHaptics/CoreHaptics.h>
 #import <GameController/GameController.h>
 #import <UIKit/UIKit.h>
+#include "rumble_mix.hpp"
 #include <cmath>
 #include <iostream>
 
@@ -41,10 +42,11 @@
     NSMutableArray<CHHapticEngine*>* engines;
     OpenBF42Motor* grips;OpenBF42Motor* trigger;
     __weak GCController* source;BOOL builtForPhone,needsBuild,active;
+    BOOL lastHadMotors;CFTimeInterval lastBuild; // a failed build waits (rumble_mix.hpp's rumbleRebuild, 0.18.1)
 }
 - (instancetype)init {
     if(!(self=[super init]))return nil;
-    engines=[NSMutableArray new];needsBuild=YES;active=UIApplication.sharedApplication.applicationState==UIApplicationStateActive;
+    engines=[NSMutableArray new];needsBuild=YES;lastHadMotors=YES;active=UIApplication.sharedApplication.applicationState==UIApplicationStateActive;
     __weak OpenBF42Rumble* weakSelf=self;
     [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:NSOperationQueue.mainQueue
         usingBlock:^(NSNotification*){OpenBF42Rumble* me=weakSelf;if(me){[me stop];me->active=NO;}}];
@@ -73,7 +75,7 @@ static GCController* rumblingController(){
     [engines removeAllObjects];
 }
 - (void)build {
-    [self teardown];needsBuild=NO;
+    [self teardown];needsBuild=NO;lastBuild=CACurrentMediaTime();
     GCController* controller=rumblingController();source=controller;builtForPhone=controller==nil;
     if(controller){
         GCDeviceHaptics* haptics=controller.haptics;
@@ -85,14 +87,17 @@ static GCController* rumblingController(){
     }else if(CHHapticEngine.capabilitiesForHardware.supportsHaptics){ // the iPhone itself
         if(CHHapticEngine* phone=[self started:[[CHHapticEngine alloc] initAndReturnError:nil]])grips=[[OpenBF42Motor alloc] initWithEngine:phone];
     }
-    std::cout<<"[rumble] "<<(controller?controller.vendorName.UTF8String?:"controller":"phone")<<(grips?"":" (no motors)")<<(trigger?", with trigger":"")<<std::endl;
+    lastHadMotors=grips||trigger;
+    std::cout<<"[rumble] "<<(controller?controller.vendorName.UTF8String?:"controller":"phone")<<(grips?"":" (no motors)")<<(trigger?", with trigger":"")
+        <<(lastHadMotors?"":"; trying again in 30 s")<<std::endl;
 }
 - (void)setGrips:(float)gripsStrength trigger:(float)triggerStrength {
     if(!active)return;
     const bool off=gripsStrength<=0&&triggerStrength<=0;
     if(off&&!grips&&!trigger)return; // nothing to stop, and no need to build anything yet
     GCController* controller=rumblingController();
-    if(needsBuild||controller!=source||(controller==nil)!=builtForPhone)[self build];
+    const bool changed=controller!=source||(controller==nil)!=builtForPhone;
+    if(bf::ios::rumbleRebuild(changed,needsBuild,lastHadMotors,CACurrentMediaTime()-lastBuild))[self build];
     [grips set:gripsStrength];[trigger set:triggerStrength];
 }
 - (void)stop { [grips set:0];[trigger set:0]; }

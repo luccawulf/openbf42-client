@@ -75,7 +75,6 @@ static void touchControlsShowWhenNothingElseIsThere(){
     CHECK(!touchControlsShown(1,false,false,false,false)&&!touchControlsShown(0,false,false,false,false));
 }
 int main(){
-#define RUN(touchControlsShowWhenNothingElseIsThere);
 #define RUN(test) current=#test;test()
     RUN(theStandardLayoutIsTodays);
     RUN(assigningATakenButtonSwaps);
@@ -87,5 +86,6 @@ int main(){
     RUN(aLightPushWalks);
     RUN(aStickPointsInEightDirections);
     RUN(everyButtonAndActionHasAName);
+    RUN(touchControlsShowWhenNothingElseIsThere);
     std::cout<<"pad layout tests passed"<<std::endl;
 }

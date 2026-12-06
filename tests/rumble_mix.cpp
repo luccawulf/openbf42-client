@@ -77,6 +77,15 @@ static void motorsNeverExceedOne(){
     f.engine=1;f.soldierHealth=.1f;f.vehicleHealth=0;f.explosionDistances={1,2};f.explosionRadii={30,30};++f.shots;f.shotKick=40;
     const auto m=mix.update(f,frame);CHECK(m.grips<=1);CHECK(m.trigger<=1);CHECK(m.grips>0);
 }
+// A rumble that couldn't be made (no motors) is tried again only after 30 s, or for another controller;
+// one that worked is rebuilt whenever iOS asks (0.18.1: the Xbox controller on iOS 27 failed every time).
+static void aFailedRumbleWaitsBeforeTryingAgain(){
+    CHECK(rumbleRebuild(false,true,true,0));            // asked to, and the last one worked
+    CHECK(!rumbleRebuild(false,true,false,1));          // the last one failed a second ago
+    CHECK(rumbleRebuild(false,true,false,rumbleRetrySeconds));
+    CHECK(rumbleRebuild(true,false,false,0));           // another controller
+    CHECK(!rumbleRebuild(false,false,true,100));        // nothing asked for
+}
 int main(){
 #define RUN(test) current=#test;test()
     RUN(aShotPulsesAndFades);
@@ -90,5 +99,6 @@ int main(){
     RUN(aFreshMixNeverRumblesForWhatCameBefore);
     RUN(aFreshMixIgnoresOldBlasts);
     RUN(motorsNeverExceedOne);
+    RUN(aFailedRumbleWaitsBeforeTryingAgain);
     std::cout<<"rumble mix tests passed"<<std::endl;
 }

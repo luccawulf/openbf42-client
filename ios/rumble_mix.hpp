@@ -45,4 +45,12 @@ public:
         return out;
     }
 };
+// When the rumble is made again (0.18.1): for another controller always; when iOS asks (its engine stopped
+// or reset), at once if the last one worked, else after 30 s, so a controller whose rumble can't be made
+// (the Xbox controller on iOS 27) isn't retried, and logged, on every shot.
+inline constexpr double rumbleRetrySeconds=30;
+inline bool rumbleRebuild(bool controllerChanged,bool needsBuild,bool lastHadMotors,double sinceLastBuild){
+    if(controllerChanged)return true;
+    return needsBuild&&(lastHadMotors||sinceLastBuild>=rumbleRetrySeconds);
+}
 }
