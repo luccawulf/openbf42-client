@@ -32,7 +32,7 @@ int main(int argc, char** argv) {
         MTLCompileOptions* tracing = [MTLCompileOptions new];tracing.languageVersion = MTLLanguageVersion3_1;
         id<MTLLibrary> traced = [device newLibraryWithSource:@(bf::waterReflectionShader) options:tracing error:&error];
         if (!traced) { std::fprintf(stderr, "reflections: %s\n", error.localizedDescription.UTF8String); return 1; }
-        for (NSString* name in @[ ])
+        for (NSString* name in @[ @"waterReflectionKernel" ])
             if (![traced newFunctionWithName:name]) { std::fprintf(stderr, "Missing function %s\n", name.UTF8String); return 1; }
         std::printf("%lu ray tracing functions compiled\n", (unsigned long)traced.functionNames.count);
     }
