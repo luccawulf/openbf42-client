@@ -1,0 +1,29 @@
+name: Vision Pro install test
+# Phase 0 of the native Vision Pro app: a throwaway app that proves the visionOS
+# toolchain and sideloading. Kept apart from the iOS build so it runs in minutes.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-26-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        run: |
+          xcodebuild -version
+          xcodebuild -showsdks | grep -i -E 'xr|vision' || true
+      - name: Build the install test
+        run: |
+          set -o pipefail
+          sh vision/install_test/build.sh build/vision_test 2>&1 | tee vision_test.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenBF42VisionTest-ipa
+          path: build/vision_test/OpenBF42VisionTest.ipa
+          if-no-files-found: error
+          retention-days: 30
