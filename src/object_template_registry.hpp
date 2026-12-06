@@ -44,6 +44,12 @@ struct FlagBaseTemplate {
     std::optional<float> radius;
     std::string flagTemplate;
 };
+// A plain Item or a CTF Flag (classes 0x9492/0x949a): the settings
+// Objects/Items/Flag/Objects.con gives every flag (0.20.0).
+struct ItemFlagTemplate {
+    std::optional<int> team;
+    std::optional<float> radius,timeToRespawn;
+};
 struct ObjectTemplateChild {
     std::string name;
     AiStartupSource source;
@@ -72,6 +78,7 @@ struct ObjectTemplateDeclaration {
     std::shared_ptr<ObjectStationCameraTemplate150> stationCamera;
     std::shared_ptr<SupplyDepotDefinition> supplyDepot;
     std::shared_ptr<FlagBaseTemplate> flagBase;
+    std::shared_ptr<ItemFlagTemplate> itemFlag;
     std::shared_ptr<ObjectSpawnPointTemplate153> spawnPoint;
     std::shared_ptr<VehicleSonar> sonar;
     std::shared_ptr<ObjectAnimatedTemplate150> animated;

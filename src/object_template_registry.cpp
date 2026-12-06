@@ -90,6 +90,7 @@ std::shared_ptr<const ObjectTemplateDeclaration> ObjectTemplateRegistry::createT
     if(cid==0x9474||cid==0x9475||cid==0x947b||cid==0x94a0)value->baseFlags|=0x40;
     if(const auto* ctor=originalTemplateConstructor140(cid))initializeOriginalTemplateDeclaration140(*value,*ctor);
     if(cid==0x94a2)value->flagBase=std::make_shared<FlagBaseTemplate>();
+    if(cid==0x949a||cid==0x9492)value->itemFlag=std::make_shared<ItemFlagTemplate>();
     if(cid==0x94a0)value->spriteParameters=std::make_shared<ObjectParticleParameters>();
     if(cid==0x947b)value->particle=std::make_shared<ObjectParticleTemplate140>();
     for(auto* kind=originalTemplateConstructor140(cid);kind;kind=originalTemplateConstructor140(kind->baseClassId)){
@@ -305,6 +306,19 @@ AiStartupCommandResult ObjectTemplateRegistry::dispatchImpl(const AiStartupComma
                 active_->propertySources[attribute]=c.source;
             }
             return {AiStartupCommandStatus::Applied,{}};
+        }
+        if(!unadmittedSelection_&&active_&&active_->itemFlag){
+            auto& item=*active_->itemFlag;
+            if(attribute=="team"||attribute=="radius"||attribute=="timetorespawn"){
+                originalConsoleArgumentCount(args.size(),0,1);
+                if(!args.empty()){
+                    if(attribute=="team")item.team=integer(args[0]);
+                    else if(attribute=="radius")item.radius=number(args[0]);
+                    else item.timeToRespawn=number(args[0]);
+                    active_->propertySources[attribute]=c.source;
+                }
+                return {AiStartupCommandStatus::Applied,{}};
+            }
         }
         if(!unadmittedSelection_&&active_&&active_->flagBase){
             auto& base=*active_->flagBase;

@@ -26,6 +26,7 @@ class FreeCameraNetworkMemory {
     friend class ControlPointNetworkable;
     friend class ObjectiveNetworkable161;
     friend class RotationalNetworkable150;
+    friend class ItemNetworkable161;
     uint8_t* allocateUpdate(size_t);
     void releaseUpdate(uint8_t*);
     uint8_t* allocateObject(size_t size);

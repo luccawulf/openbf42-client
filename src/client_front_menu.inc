@@ -651,10 +651,10 @@
             state.strings["Briefing/ObjectivesText"]=label(level.objectives.at(briefingTeam));
             state.strings["InfoMenu/InfoMenuHeading"]=level.name;
             const bool coop=frontCreateLoading&&frontCreate->numbers.at("Host/Create/GameType")==4;
-            // An online game names the server's mode (0.20.0); it always said CONQUEST before.
-            const int remoteMode=frontRemoteContent?int(frontRemoteContent->level.gamePlayMode):0;
-            state.strings["InfoMenu/InfoMenuGameType"]=bf::menuUTF8(frontLexicon->at(remoteMode?bf::gameModeLexiconKey(remoteMode):coop?"COOP":"CONQUEST"));
-            if(!level.conquestType.empty()&&remoteMode!=1)state.strings["InfoMenu/InfoMenuGameType"]+=" "+label(level.conquestType);
+            // An online CTF game says so (0.20.0); every other game is named as before.
+            const bool remoteCtf=frontRemoteContent&&frontRemoteContent->level.gamePlayMode==1;
+            state.strings["InfoMenu/InfoMenuGameType"]=bf::menuUTF8(frontLexicon->at(remoteCtf?bf::gameModeLexiconKey(1):coop?"COOP":"CONQUEST"));
+            if(!level.conquestType.empty()&&!remoteCtf)state.strings["InfoMenu/InfoMenuGameType"]+=" "+label(level.conquestType);
             state.strings["InfoMenu/InfoMenuObjectives"]=label(level.conquestObjectives);
             const std::optional<float> hostedRatio=frontCreateLoading?std::optional<float>(frontNext?
                 frontNext->conquestCatalog.settings.ticketRatio:frontCreate->match(frontTeam).ticketRatio):std::nullopt;

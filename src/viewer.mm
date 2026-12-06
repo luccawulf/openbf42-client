@@ -1890,8 +1890,6 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     soldierVariantOrdinal=bf::originalInitialBundleVariantOrdinal;
     vehicleView=seatView=bf::ViewSmoother(bf::ViewSmoother::vehicleReach);vehicleViewSeat=-1;partModel=-1;
     modelAssets=&assets;rosterMode=hosted;remoteWorld=remote;wakeBotCount=defaultWakeBotCount;
-    // The radio menu follows the game mode (game.gamePlayMode). It stayed at 1 (CTF/TDM) for every game before 0.20.0.
-    radioControls.gameMode=int(assets.levelScriptMode.gameplay);
     const auto lightProfile=t.prefix+"/openbf42/night.lights";
     if(assets.contains(lightProfile))night=bf::NightLighting::load(assets.text(lightProfile));
     underwater=bf::UnderwaterView::load(mod.mod().directory);
@@ -2741,12 +2739,10 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
 - (void)presentCtf:(bf::CtfAnnouncement)what player:(uint8_t)playerId {
     if(!remoteLevel)return;
     const auto* who=remoteLevel->remoteWorld()->player(playerId);
-    if(!who){std::clog<<"CTF: "<<bf::ctfLexiconKey(what)<<" for unknown player "<<int(playerId)<<'
-';return;}
+    if(!who){std::clog<<"CTF: "<<bf::ctfLexiconKey(what)<<" for unknown player "<<int(playerId)<<'\n';return;}
     const int team=who->team()==1||who->team()==2?who->team():0;
     const auto name=bf::menuByteStringUTF8(who->identity().name());
-    std::clog<<"CTF: "<<name<<' '<<bf::ctfLexiconKey(what)<<" (team "<<team<<")
-";
+    std::clog<<"CTF: "<<name<<' '<<bf::ctfLexiconKey(what)<<" (team "<<team<<")\n";
     conquestMessages.gameInfo(name+" "+bf::menuUTF8(lexicon.at(bf::ctfLexiconKey(what))),team);
     if(!ctfSoundsLoaded||!vehicleAudio)return;
     try{

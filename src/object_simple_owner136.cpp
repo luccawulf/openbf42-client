@@ -443,7 +443,7 @@ struct ObjectSimpleOwner136::Impl {
                     };
                 }
             }
-        }else if(d.controlPoint||d.area||d.obstacleDamage||d.sonar||d.landingGear||d.firearms||d.kit||d.kitPart||d.soldierSkeleton||d.templateClass==0x947d||d.templateClass==0xc4c6||d.templateClass==0x9471||d.templateClass==0x9474||d.templateClass==0x949c||d.templateClass==0x9472||d.templateClass==0x9495||derivedPcoBundle||vehiclePart||d.spring)originalInitializeBundleChildren(object,d.children.size(),services.bundleChildren);
+        }else if(d.controlPoint||d.area||d.obstacleDamage||d.sonar||d.landingGear||d.firearms||d.kit||d.kitPart||d.soldierSkeleton||d.templateClass==0x947d||d.templateClass==0xc4c6||d.templateClass==0x9471||d.templateClass==0x9474||d.templateClass==0x949c||d.templateClass==0x9472||d.templateClass==0x9495||d.templateClass==0x949a||d.templateClass==0x9492||derivedPcoBundle||vehiclePart||d.spring)originalInitializeBundleChildren(object,d.children.size(),services.bundleChildren);
         else demand(d.children.empty(),"SimpleObject cannot carry Bundle child declarations");
         if(vehiclePart){
             rotational=originalConstructRotational149(object);
@@ -530,8 +530,8 @@ struct ObjectSimpleOwner136::Impl {
         if(d.firearms)firearm.emplace(*d.firearms).construct(d.templateClass==0x9497,services,tail->sound);
         if(d.kit)originalConstructKit151(object,*d.kit,kit.emplace(),services.itemIndex,services.objectDiagnostic);
         // Item ctor 0x54de30 (a CTF Flag, 0x552ff0): no carrier (+0x124 = -1), enabled.
-        // The team arrives with the network state; the template's is not retained.
-        if(d.templateClass==0x949a||d.templateClass==0x9492)kit.emplace();
+        // The template's team stands until the network state sends one.
+        if(d.templateClass==0x949a||d.templateClass==0x9492)kit.emplace().team=d.itemFlag&&d.itemFlag->team?*d.itemFlag->team:-1;
         if(d.soldierSkeleton){
             soldier=std::make_unique<ObjectSoldierLife151>();
             soldier->animationRandom=services.soldierAnimationRandom;
