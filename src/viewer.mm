@@ -1318,7 +1318,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     // The weather (weather.hpp, weather_draw.inc), chosen when the map loads; the lightning's flash this
     // frame, the strike whose thunder was sent, and the bolt drawn.
     bf::Weather weather;bf::WeatherLook weatherLook;double weatherStart,thunderAnnounced;float weatherFlash;
-    bf::TimeOfDay timeOfDay;bf::AtmosphereLook airLook;float mistFloor;bf::WorldFog weatherBaseFog;bf::BoatWakes boatWakes; // 0.18.0: the boats' wakesid<MTLRenderPipelineState> dawnSkyPipeline; // dawn and the wet (0.15.0)
+    bf::TimeOfDay timeOfDay;bf::AtmosphereLook airLook;float mistFloor;bf::WorldFog weatherBaseFog;bf::BoatWakes boatWakes;id<MTLRenderPipelineState> dawnSkyPipeline; // dawn and the wet (0.15.0) (and 0.18.0: the boats' wakes)
     // Sun rays (0.15.0, sun_rays_draw.inc): the pipelines, the sky's mark and the rays, this frame's state.
     id<MTLRenderPipelineState> sunRayMaskPipeline,sunRayPipeline,sunRayCompositePipeline;id<MTLDepthStencilState> sunRayMaskDepthState;
     id<MTLTexture> sunRayMask,sunRayLight;bool sunRaysWanted,sunRaysMasking,sunRaysMasked,sunRaysReady;float sunRayShow,sunRayAspect;simd::float2 sunRayNow,sunRayThen;
