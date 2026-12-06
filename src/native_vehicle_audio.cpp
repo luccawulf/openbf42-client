@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "audio_test_output.hpp"
 #include "native_vehicle_audio.hpp"
+#include "head_turn.hpp"
 #include <atomic>
 #include <set>
 #include <sstream>
@@ -80,6 +81,7 @@ void NativeVehicleAudio::reset(){
     flushing=false;
 }
 void NativeVehicleAudio::update(float seconds,const JeepLiveWorld& world,M4 listener) {
+    listener=turnedByHead(listener,headTurnNow().load(std::memory_order_relaxed)); // AirPods spatial audio (0.18.0)
     auto error=callbackError.load();
     if(error!=noErr)throw std::runtime_error("Vehicle audio output failed ("+std::to_string(error)+")");
     auto engineInputs=engines.inputs(world),rotationInputs=rotations.inputs(world);
@@ -112,6 +114,7 @@ void NativeVehicleAudio::update(float seconds,const JeepLiveWorld& world,M4 list
     enable(true);
 }
 void NativeVehicleAudio::updateRemote(float seconds,M4 listener,std::optional<bool> environmentEnabled){
+    listener=turnedByHead(listener,headTurnNow().load(std::memory_order_relaxed));
     {
         std::lock_guard<std::mutex> lock(sceneMutex);
         if(gameplay){

@@ -23,6 +23,7 @@
 <key>UIRequiresFullScreen</key><true/>
 <key>UIStatusBarHidden</key><true/>
 <key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string></array>
+<key>NSMotionUsageDescription</key><string>To turn the game's sound with your head when AirPods spatial audio is on.</string>
 <key>NSPhotoLibraryAddUsageDescription</key><string>To save the pictures you take in photo mode.</string>
 <key>NSLocalNetworkUsageDescription</key><string>To find and join Battlefield 1942 servers on your own network.</string>
 <key>UIFileSharingEnabled</key><true/>

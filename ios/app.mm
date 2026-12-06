@@ -18,6 +18,7 @@
 #import <AVFoundation/AVFoundation.h>
 #import <GameController/GameController.h>
 #import <CoreMotion/CoreMotion.h>
+#include "head_turn.hpp"
 #import <QuartzCore/QuartzCore.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include <mach/mach.h>
@@ -423,6 +424,7 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
     std::set<unsigned short> padDown;
     bool mouseLeft,mouseRight,padFire,padAltFire,inTick,touchDown;
     GCVirtualController* touchPad;UIButton* touchMenu;bool touchShown; // on-screen touch controls (0.18.0)
+    CMHeadphoneMotionManager* headMotion;bool headFollowing; // AirPods spatial audio (0.18.0)
     bf::ios::TapKeeper taps;
     bf::ios::TapOrHold menuButton;
     bf::ios::KeyRepeat repeats;
@@ -536,6 +538,20 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
         touchMenu.hidden=NO;
     }else{[touchPad disconnect];touchMenu.hidden=YES;}
     std::cout<<"[input] touch controls "<<(show?"on":"off")<<std::endl;
+}
+// AirPods spatial audio (0.18.0, a setting, off by default): the head's turn from AirPods' motion turns
+// the game's listener (head_turn.hpp), so sounds stay put as the head turns.
+- (void)updateHeadMotion {
+    const bool want=link&&savedChoice(@"iosSpatialAudio",0,2)==1;
+    if(want==headFollowing)return;
+    headFollowing=want;
+    if(!headMotion)headMotion=[CMHeadphoneMotionManager new];
+    if(want&&headMotion.deviceMotionAvailable){
+        [headMotion startDeviceMotionUpdatesToQueue:NSOperationQueue.mainQueue withHandler:^(CMDeviceMotion* motion,NSError* error){
+            if(motion&&!error)bf::headTurnNow().store(float(-motion.attitude.yaw)); // counter-clockwise positive: right is negative
+        }];
+        std::cout<<"[audio] following the head (AirPods)"<<std::endl;
+    }else{[headMotion stopDeviceMotionUpdates];bf::headTurnNow().store(0);}
 }
 - (void)touchMenuPressed {
     __weak GameViewController* weakSelf=self;
@@ -1208,7 +1224,7 @@ static GCController* gyroController(){
     const CFTimeInterval now=CACurrentMediaTime();
     windowWorst=std::max(windowWorst,now-lastTick);bf::setDisplayFrame(now-lastTick);lastTick=now;
     try{
-        [self pollDevices];[self updateTouchControls];[self drainInput];
+        [self pollDevices];[self updateTouchControls];[self updateHeadMotion];[self drainInput];
         if(link)[gameView draw];
     }catch(const std::exception& e){inTick=false;[self stopWith:[NSString stringWithUTF8String:e.what()]?:@"Unknown error"];return;}
     inTick=false;
