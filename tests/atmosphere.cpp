@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
+#include <string>
 
 using namespace bf;
 static const char* current="";
@@ -15,7 +16,7 @@ static void theSettingChoosesTheTimeOfDay(){
     CHECK(chooseTimeOfDay(0,7)==TimeOfDay::Day);CHECK(chooseTimeOfDay(1,7)==TimeOfDay::Dawn);
     CHECK(chooseTimeOfDay(9,7)==TimeOfDay::Day); // nonsense: the map's own day
     int dawns=0;for(uint32_t seed=0;seed<3000;++seed)dawns+=chooseTimeOfDay(2,seed)==TimeOfDay::Dawn;
-    CHECK(dawns>850&&dawns<1150); // Random: one map in three
+    CHECK(dawns>350&&dawns<650); // Random: a dawn one map in six (and a dusk one in six, 0.18.0)
     CHECK(chooseTimeOfDay(1,7,true)==TimeOfDay::Day); // a night map keeps its night
     for(uint32_t seed=0;seed<300;++seed)CHECK(chooseTimeOfDay(2,seed,true)==TimeOfDay::Day);
 }
@@ -77,6 +78,22 @@ static void theSlopesHaveAHalvingForEachDistance(){
     const size_t inside=(2*4+2)*4; // away from the edges, which wrap
     CHECK(levels[2][inside+2]<100&&levels[2][inside]>=127&&levels[2][inside]<=128); // still leaning back from the rise, at a quarter size
 }
+// Dusk (0.18.0, setting 3: the earlier values keep their meaning): warmer and redder than dawn, a red
+// horizon, little mist. Random gives dawn or dusk a map in six each.
+static void duskIsRedderThanDawn(){
+    CHECK(chooseTimeOfDay(3,7)==TimeOfDay::Dusk);CHECK(chooseTimeOfDay(3,7,true)==TimeOfDay::Day);
+    int dawn=0,dusk=0;for(uint32_t seed=0;seed<3000;++seed){const auto t=chooseTimeOfDay(2,seed);dawn+=t==TimeOfDay::Dawn;dusk+=t==TimeOfDay::Dusk;}
+    CHECK(dawn>350&&dawn<650&&dusk>350&&dusk<650);
+    const auto d=atmosphereLook(TimeOfDay::Dusk,weatherLook(Weather::Clear)),a=atmosphereLook(TimeOfDay::Dawn,weatherLook(Weather::Clear));
+    CHECK(d.sunTint.y<a.sunTint.y&&d.skyHorizon.y<a.skyHorizon.y);CHECK(d.mistDensity<a.mistDensity&&d.skyAmount>0);
+    CHECK(std::string(timeOfDayName(TimeOfDay::Dusk))=="dusk");
+}
+// Storms lay a grey ground fog, rain a lighter one; a clear day none.
+static void stormsLayGroundFog(){
+    CHECK(atmosphereLook(TimeOfDay::Day,weatherLook(Weather::Clear)).mistDensity==0);
+    const auto rain=atmosphereLook(TimeOfDay::Day,weatherLook(Weather::Rain)),storm=atmosphereLook(TimeOfDay::Day,weatherLook(Weather::Storm));
+    CHECK(storm.mistDensity>rain.mistDensity&&rain.mistDensity>0);CHECK(storm.mistTint.x==storm.mistTint.z); // grey
+}
 int main(){
 #define RUN(test) current=#test;test()
     RUN(theSettingChoosesTheTimeOfDay);
@@ -88,5 +105,7 @@ int main(){
     RUN(theMistLiesOnTheWaterOrTheLowestGround);
     RUN(theGroundsSlopesComeFromItsHeights);
     RUN(theSlopesHaveAHalvingForEachDistance);
+    RUN(duskIsRedderThanDawn);
+    RUN(stormsLayGroundFog);
     std::cout<<"atmosphere tests passed"<<std::endl;
 }

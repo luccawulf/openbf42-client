@@ -158,7 +158,7 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
     cloudSky=[self choice:@[@"Painted",@"Clean"] key:@"iosCloudSky" fallback:0];
     cloudMaps=[self choice:@[@"Cloud maps",@"Every map"] key:@"iosCloudMaps" fallback:0];
     weather=[self choice:@[@"Clear",@"Rain",@"Storm",@"Random"] key:@"iosWeather" fallback:0];
-    timeOfDay=[self choice:@[@"Day",@"Dawn",@"Random"] key:@"iosTimeOfDay" fallback:0];
+    timeOfDay=[self choice:@[@"Day",@"Dawn",@"Random",@"Dusk"] key:@"iosTimeOfDay" fallback:0]; // saved 0-3: Dusk came last (0.18.0)
     lensFlare=[self choice:@[@"Off",@"On"] key:@"iosLensFlare" fallback:1];
     sunRays=[self choice:@[@"Off",@"On"] key:@"iosSunRays" fallback:1];
     wetLook=[self choice:@[@"Off",@"On"] key:@"iosWetLook" fallback:1];

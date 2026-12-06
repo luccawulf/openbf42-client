@@ -29,7 +29,7 @@ bool openbf42LongShadows();                  // long shadows (planes overhead to
 // and wind loops at these strengths (0 to 1; all 0 falls silent); and a thunder of kind 0 close, 1
 // distant, 2 in the clouds, heard after `delay` seconds, at `volume`, panned -1 left to 1 right.
 int openbf42WeatherChoice();
-// 0.15.0: the time of day (0 Day, the map's own; 1 Dawn; 2 Random), read when a map loads; the lens
+// 0.15.0: the time of day (0 Day, the map's own; 1 Dawn; 2 Random; 3 Dusk, 0.18.0), read when a map loads; the lens
 // flare and the sun rays, read every frame.
 int openbf42TimeOfDayChoice();
 bool openbf42LensFlare();

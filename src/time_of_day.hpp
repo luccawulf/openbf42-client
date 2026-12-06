@@ -18,14 +18,15 @@ using std::exp;using std::fabs;
 #undef OPENBF42_ATMOSPHERE
 }
 
-enum class TimeOfDay {Day,Dawn};
-inline const char* timeOfDayName(TimeOfDay t){return t==TimeOfDay::Dawn?"dawn":"day";}
-// The setting (0 Day, 1 Dawn, 2 Random) for a map: Random gives a dawn one map in three. A night map
-// keeps its night.
+enum class TimeOfDay {Day,Dawn,Dusk};
+inline const char* timeOfDayName(TimeOfDay t){return t==TimeOfDay::Dawn?"dawn":t==TimeOfDay::Dusk?"dusk":"day";}
+// The setting (0 Day, 1 Dawn, 2 Random, 3 Dusk: Dusk came later, 0.18.0) for a map: Random gives a dawn
+// one map in six and a dusk one in six. A night map keeps its night.
 inline TimeOfDay chooseTimeOfDay(int setting,uint32_t seed,bool nightMap=false){
     if(nightMap)return TimeOfDay::Day;
     if(setting==1)return TimeOfDay::Dawn;
-    if(setting==2)return weatherHash(seed^0x51ed270bu)%3==0?TimeOfDay::Dawn:TimeOfDay::Day;
+    if(setting==3)return TimeOfDay::Dusk;
+    if(setting==2){const uint32_t r=weatherHash(seed^0x51ed270bu)%6;return r==0?TimeOfDay::Dawn:r==1?TimeOfDay::Dusk:TimeOfDay::Day;}
     return TimeOfDay::Day;
 }
 
@@ -50,6 +51,16 @@ inline AtmosphereLook atmosphereLook(TimeOfDay t,const WeatherLook& w){
         a.mistDensity=.015f;a.mistFalloff=16;a.mistTint={1.15f,1.05f,1.f};
         a.skyHorizon={1.f,.6f,.4f};a.skyZenith={.32f,.36f,.55f};a.skyAmount=.5f*(1-.6f*std::clamp(w.overcast,0.f,1.f));
         a.sunTint={1.f,.72f,.5f};
+    }
+    if(t==TimeOfDay::Dusk){ // warmer and redder than dawn, a red horizon under a deep violet, little mist
+        a.tint={.92f,.7f,.6f};
+        a.fogTint={.95f,.55f,.45f};a.fogTintAmount=.5f;a.fogNear=.8f;
+        a.mistDensity=.005f;a.mistFalloff=12;a.mistTint={1.1f,.95f,.9f};
+        a.skyHorizon={1.f,.45f,.3f};a.skyZenith={.22f,.2f,.4f};a.skyAmount=.55f*(1-.6f*std::clamp(w.overcast,0.f,1.f));
+        a.sunTint={1.f,.6f,.4f};
+    }
+    if(a.mistDensity==0&&w.rain>0){ // ground fog under rain and storms, grey (0.18.0)
+        a.mistDensity=.004f+.008f*std::clamp(w.overcast,0.f,1.f)*std::clamp(w.rain,0.f,1.f);a.mistFalloff=12;a.mistTint={1.05f,1.05f,1.05f};
     }
     return a;
 }
