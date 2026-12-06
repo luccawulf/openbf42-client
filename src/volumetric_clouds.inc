@@ -75,10 +75,14 @@ inline float cloudRemap(float x,float from,float to){return cloudSaturate((x-fro
 // sits near the base in the middle and curves up towards the edge, so from below a cloud is rounded
 // rather than a cut-off disc. The shape noise makes both surfaces puffy, the detail noise wears the
 // soft fringe into wisps, and the hill's foot is cut so no thin haze spreads around a cloud.
+// How high a heap's top reaches through the slab, from its raw height: as it is up to .75, then easing in
+// towards .95, so the tallest heaps keep a rounded, billowing top instead of being cut off flat at the
+// slab's top (0.19.1).
+inline float cloudTopHeight(float raw){return raw<=.75f?raw:.75f+.2f*(1.f-exp(-(raw-.75f)/.2f));}
 inline float cloudDensity(float coverage,float shape,float detail,float h){
     if(coverage<=0.f||h<=0.f||h>=1.f)return 0.f;
     float heap=pow(cloudSaturate((coverage-.08f)/.92f),.6f); // a dome, not a cone
-    float above=heap*(.35f+1.3f*shape)-h;                     // below the puffy top
+    float above=cloudTopHeight(heap*(.35f+1.3f*shape))-h;     // below the puffy top
     float below=h-((1.f-heap)*.35f+(1.f-shape)*.14f);         // above the lumpy underside
     float body=cloudSaturate(cloudMin(above/.15f,below/.08f));
     return cloudRemap(body,(1.f-detail)*.4f,1.f);

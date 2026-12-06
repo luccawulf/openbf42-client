@@ -47,6 +47,15 @@ static void theMiddleOfAPatchMakesATallHeap(){
     CHECK(cloudDensity(1,.5f,.5f,.8f)>0);   // neutral noise: the heap rises most of the way up the slab
     CHECK(cloudDensity(.3f,.5f,.5f,.5f)==0); // a weak patch stays a low heap
 }
+// 0.19.1: the tallest heaps used to rise past the slab's top and were cut off flat there. Their tops now
+// ease in below it: unchanged up to .75, still rising (so the shape noise still billows them), never past .95.
+static void theTopsEaseInBelowTheCeiling(){
+    CHECK(near(cloudTopHeight(.5f),.5f));CHECK(near(cloudTopHeight(.75f),.75f));
+    CHECK(cloudTopHeight(1.65f)<.951f);CHECK(cloudTopHeight(1.4f)<cloudTopHeight(1.6f));CHECK(cloudTopHeight(1.f)<cloudTopHeight(1.2f));
+    CHECK(cloudTopHeight(.76f)-cloudTopHeight(.75f)>.009f); // no corner where the easing starts
+    CHECK(cloudDensity(1,1,.5f,.96f)==0);  // the tallest heap stops below the slab's top
+    CHECK(cloudDensity(1,1,.5f,.85f)>0);
+}
 static void theShapeNoiseBillowsTheTop(){CHECK(cloudDensity(.7f,.8f,.5f,.6f)>0);CHECK(cloudDensity(.7f,.2f,.5f,.6f)==0);}
 static void deepCloudStillGetsSomeLight(){
     CHECK(cloudMultipleScatter(10)>.05f);CHECK(cloudMultipleScatter(10)<cloudMultipleScatter(1));
@@ -230,6 +239,7 @@ int main(){
     RUN(farCloudsFade);
     RUN(theMiddleOfAPatchMakesATallHeap);
     RUN(theShapeNoiseBillowsTheTop);
+    RUN(theTopsEaseInBelowTheCeiling);
     RUN(deepCloudStillGetsSomeLight);
     RUN(noPictureMakesNoHills);
     RUN(aPatchBecomesASmoothHill);
