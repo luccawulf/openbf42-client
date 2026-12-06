@@ -243,6 +243,7 @@ StartupEvent readEvent(NetworkBitReader& bits,unsigned type) {
         event.playerId=uint8_t(bits.readUnsigned(8));
         return event;
     }
+    case 0x1e:return readServerFlagEvent(bits); // CTF flag taken or dropped (0.20.0)
     case 0x3a:return ServerRadioMessageEvent{uint16_t(bits.readUnsigned(16)),bits.readBool(),uint8_t(bits.readUnsigned(8))};
     default:throw std::runtime_error("Multiplayer startup event "+std::to_string(type)+" is not implemented yet");
     }

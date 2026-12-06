@@ -3,6 +3,7 @@
 #include "network_chat161.hpp"
 #include "player_weapon_statistics.hpp"
 #include "network_ghost.hpp"
+#include "ctf_events.hpp"
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -148,7 +149,7 @@ using StartupEvent=std::variant<ServerSpecialGameEvent,ServerChatFragment,Server
                                 ServerGameStatusEvent,ServerScoreMessageEvent,ServerWeaponStatisticsEvent,
                                 ServerDatabaseCompleteEvent,ServerSetTeamEvent,ServerCreateObjectEvent,
                                 ServerCreatePlayerEvent,ServerSetPlayerNameEvent,ServerSetVehicleEvent,ServerExitVehicleEvent,ServerTemporaryCameraEvent,ServerHandlePickupEvent,
-                                ServerCreateMultipleObjectsEvent,ServerDestroyObjectEvent,ServerDestroyPlayerEvent>;
+                                ServerCreateMultipleObjectsEvent,ServerDestroyObjectEvent,ServerDestroyPlayerEvent,ServerFlagEvent>;
 struct StartupEventBlock {
     uint8_t index{};
     bool resent{};

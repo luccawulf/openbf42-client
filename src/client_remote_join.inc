@@ -42,8 +42,13 @@
                 renderer->nameTags.players.erase(departed->playerId);
             if(auto* hit=std::get_if<bf::net::ServerHitFromPosEvent>(&event))
                 bf::bindDamageHudEvent(renderer->damageHudNumbers,{hit->hudDirection(),hit->hudAlpha()});
-            if(auto* score=std::get_if<bf::net::ServerScoreMessageEvent>(&event))
+            if(auto* score=std::get_if<bf::net::ServerScoreMessageEvent>(&event)){
                 renderer->remoteLevel->remoteWorld()->presentScore(*score,renderer->conquestMessages,renderer->lexicon);
+                const int mode=int(renderer->remoteLevel->runtime().content().level.gamePlayMode);
+                if(const auto ctf=bf::ctfScoreAnnouncement(score->reason,mode))[renderer presentCtf:*ctf player:score->playerId];
+            }
+            if(auto* flag=std::get_if<bf::net::ServerFlagEvent>(&event))
+                [renderer presentCtf:bf::ctfFlagAnnouncement(flag->taken) player:flag->playerId];
         });
         [renderer prepareRemoteModels];
         if(playing){

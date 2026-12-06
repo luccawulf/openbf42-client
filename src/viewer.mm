@@ -13,6 +13,7 @@
 #include <ctime>
 #include "aircraft_surface_wash.hpp"
 #include "game_mode_names.hpp"
+#include "ctf_events.hpp"
 #include "system_exact_time.hpp"
 static bf::SystemExactTime clientSystemClock(bf::nativeAiPerformanceCounter());
 #include <mach-o/dyld.h>
@@ -1190,6 +1191,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     std::map<int,bf::SoldierSoundProfile> teamSoldierSounds;
     std::map<int,std::string> radioPerformances;
     std::map<int,std::string> teamOutsidePerformances;
+    bool ctfSoundsLoaded; // bf1942/game/ctf.ssc, loaded for online CTF (0.20.0)
     int soldierVisualTeam;
     std::string outsideSoundPerformance;
     bool outsideWarningArmed;
@@ -1455,6 +1457,7 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
 - (void)sendConquestFeedback:(const bf::ConquestFeedbackOutput&)output;
 - (void)presentCapture:(const bf::ConquestControlPointDefinition&)point event:(const bf::ConquestControlEvent&)event;
 - (void)playGameplayPatch:(unsigned)patch;
+- (void)presentCtf:(bf::CtfAnnouncement)what player:(uint8_t)playerId;
 - (BOOL)showingRemoteResults;
 - (bf::SpawnMenuFrame)roundClockFrame;
 - (bf::SpawnMenuFrame)remoteResultsFrame;
@@ -2046,6 +2049,9 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
         }
         outsideSoundPerformance="bf1942/game/gameplay.ssc";outsideWarningArmed=true;
         bank.load(assets,outsideSoundPerformance,"USEnglish");
+        // Online games play announcements in UsEnglish, like the gameplay patches above.
+        ctfSoundsLoaded=remoteWorld&&bf::onlineModeStem(selectedLevelScript)=="ctf"&&assets.contains("bf1942/game/ctf.ssc");
+        if(ctfSoundsLoaded)bank.load(assets,"bf1942/game/ctf.ssc","USEnglish");
         if(collectibles)for(const auto& item:collectibles->definitions)bank.load(assets,item.performance,"");
         bank.load(assets,"bf1942/game/heartbeats.ssc","");
         // BfMenu getDefaultLanguage maps the current English UI to UsEnglish,
@@ -2729,6 +2735,24 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     auto team=jeepWorld?teamOutsidePerformances.find(jeepWorld->playerState().team):teamOutsidePerformances.end();
     event.performance=team==teamOutsidePerformances.end()?outsideSoundPerformance:team->second;
     event.patches={patch};event.attachToListener=true;vehicleAudio->sound(event);
+}
+// The original's flag announcement (0x6e4290): "<player> stole the flag" in the
+// game-info lines, and the CTF.ssc voice line for the player's team.
+- (void)presentCtf:(bf::CtfAnnouncement)what player:(uint8_t)playerId {
+    if(!remoteLevel)return;
+    const auto* who=remoteLevel->remoteWorld()->player(playerId);
+    if(!who){std::clog<<"CTF: "<<bf::ctfLexiconKey(what)<<" for unknown player "<<int(playerId)<<'
+';return;}
+    const int team=who->team()==1||who->team()==2?who->team():0;
+    const auto name=bf::menuByteStringUTF8(who->identity().name());
+    std::clog<<"CTF: "<<name<<' '<<bf::ctfLexiconKey(what)<<" (team "<<team<<")
+";
+    conquestMessages.gameInfo(name+" "+bf::menuUTF8(lexicon.at(bf::ctfLexiconKey(what))),team);
+    if(!ctfSoundsLoaded||!vehicleAudio)return;
+    try{
+        bf::GameplaySoundEvent event;event.owner=(uint64_t(4)<<60)+5;event.performance="bf1942/game/ctf.ssc";
+        event.patches={unsigned(bf::ctfSoundPatch(what,team))};event.attachToListener=true;vehicleAudio->sound(event);
+    }catch(const std::exception& error){audioProblem=error.what();vehicleAudio.reset();}
 }
 - (void)presentCapture:(const bf::ConquestControlPointDefinition&)point event:(const bf::ConquestControlEvent&)event {
     const auto context=[self conquestFeedbackContext];
