@@ -148,6 +148,8 @@ public:
     bool closedSeat()const; // as JeepLiveWorld::closedSeat: the rain is muffled there
     // Every aircraft in the world now (the player's own too), by its registry number: the clouds' holes.
     std::vector<std::pair<uint32_t,simd::float3>> aircraftPositions()const;
+    // Every vehicle of a category now (0 land, 1 sea, 2 air): the boats' wakes (0.18.0).
+    std::vector<std::pair<uint32_t,simd::float3>> vehiclePositions(int category)const;
     void finishLocalInfantryFrame(float seconds);
     bool bindLocalHud(HudView&,const KitMenuProfile* kits=nullptr)const;
     PlayerConstruction* localPlayer()const;

@@ -24,6 +24,41 @@
         fog.color=simd_mix(fog.color,airLook.fogTint*bright,simd::float3(airLook.fogTintAmount));
     }
 }
+// Rain splashes round the eye and the boats' wakes (0.18.0, splashes.hpp), drawn as the bolt is: lit as the
+// rain, depth-tested, see-through.
+- (void)drawSplashesAndWakes:(id<MTLRenderCommandEncoder>)enc view:(const float4x4&)view projection:(const float4x4&)projection eye:(simd::float3)eye active:(bool)active {
+    if(!active)return;
+    const double now=CACurrentMediaTime();const float4x4 viewProjection=projection*view;const simd::float3 half={extent/2,0,extent/2};
+    if(jeepWorld){for(size_t m=0;m<jeepWorld->modelCount();++m)if(!jeepWorld->modelRemoved(m)&&jeepWorld->modelIsShip(m))boatWakes.add(m,jeepWorld->modelWorld(m,0).columns[3].xyz,now);}
+    else if(remoteLevel&&remoteLevel->remoteWorld())for(const auto& [id,at]:remoteLevel->remoteWorld()->vehiclePositions(1))boatWakes.add(id,at,now);
+    boatWakes.forget(now);
+    const simd::float3 shade=standardMeshLighting.globalAmbient+standardMeshLighting.ambient+standardMeshLighting.diffuse*.6f;
+    const float level=std::clamp(.2126f*shade.x+.7152f*shade.y+.0722f*shade.z,.12f,1.f)*bf::weatherDim(weatherLook);
+    auto clip=[&](simd::float3 p){const simd::float3 r=p-half;return viewProjection*simd::float4{r.x,r.y,r.z,1};};
+    std::vector<HudVertex> tris;
+    auto quad=[&](simd::float3 a,simd::float3 b,simd::float3 c,simd::float3 d,simd::float4 colour){
+        const HudVertex q[6]={{clip(a),colour},{clip(b),colour},{clip(c),colour},{clip(a),colour},{clip(c),colour},{clip(d),colour}};tris.insert(tris.end(),q,q+6);
+    };
+    const float sea=terrain.waterLevel+.05f;
+    for(const auto& p:boatWakes.pieces(now)){ // foam flat on the water
+        simd::float3 a=p.a,b=p.b;a.y=b.y=sea;const simd::float3 d=b-a;
+        const simd::float3 side=simd_normalize(simd::float3{-d.z,0,d.x})*(p.width*.5f);
+        quad(a-side,a+side,b+side,b-side,simd::float4{.92f*level,.94f*level,.96f*level,p.alpha});
+    }
+    const float base=mapCloudDrawing==bf::CloudDrawing::Volumetric?cloudField.bottom():400.f;
+    if(weatherLook.rain>0&&bf::clientSwitches().rain&&eye.y<base){ // little bursts on the ground round the eye
+        const auto camera=bf::originalRigidInverse(view);const simd::float3 right=simd_normalize(camera.columns[0].xyz);
+        for(const auto& s:bf::rainSplashes(eye+half,now-weatherStart,weatherLook.rain,320,[&](float x,float z){return terrain.heightAt(x,z);},terrain.waterLevel)){
+            const float size=.06f+.18f*s.life,alpha=.55f*(1-s.life);
+            const simd::float3 at=s.at,r=right*size,up={0,size*1.3f,0};
+            quad(at-r,at+r,at+r+up,at-r+up,simd::float4{.85f*level,.88f*level,.92f*level,alpha});
+        }
+    }
+    if(tris.empty())return;
+    id<MTLBuffer> buffer=[device newBufferWithBytes:tris.data() length:tris.size()*sizeof(HudVertex) options:MTLResourceStorageModeShared];
+    [enc setRenderPipelineState:crosshairPipeline];[enc setDepthStencilState:transparentDepthState];[enc setCullMode:MTLCullModeNone];
+    [enc setVertexBuffer:buffer offset:0 atIndex:0];[enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:tris.size()];
+}
 - (void)drawWeather:(id<MTLRenderCommandEncoder>)enc view:(const float4x4&)view projection:(const float4x4&)projection eye:(simd::float3)eye active:(bool)active {
     const double clock=CACurrentMediaTime()-weatherStart;
     const auto strike=active?bf::lightningNear(clock,weatherLook.lightning):bf::LightningStrike{};
