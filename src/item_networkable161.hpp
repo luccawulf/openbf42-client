@@ -13,6 +13,7 @@ class ItemNetworkable161 final:public VehiclePartNetworkable150 {
     ObjectKitItem151& item_;
     uint8_t* allocation_;
     Ring* samples_=nullptr;
+    simd::float4x4 restPose_{}; // the pose before a pickup, restored on release (0.20.1)
     ItemNetworkable161(FreeCameraNetworkMemory&,ObjectNode&,ObjectKitItem151&);
 public:
     static constexpr uint32_t classId=0x985d;

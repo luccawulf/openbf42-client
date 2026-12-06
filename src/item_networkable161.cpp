@@ -28,6 +28,7 @@ std::unique_ptr<ItemNetworkable161> ItemNetworkable161::attach(ObjectNode& objec
     auto& seed=result->samples_->front();
     const auto& pose=object.parent?object.relativeTransform():object.worldTransform();
     for(unsigned i=0;i<3;++i)seed.position[i]=pose.columns[3][i];
+    result->restPose_=pose;
     seed.owner=item.ownerId;seed.enabled=item.enabled;seed.team=item.team;
     const auto* manager=services.infoManager();demand(manager,"Item declaration manager disappeared during initialization");
     result->state_.info=manager->getInfo(name);if(!result->state_.info)return {};
@@ -50,7 +51,18 @@ void ItemNetworkable161::receive(net::NetworkBitReader& bits,float time,bool ini
         for(unsigned i=0;i<3;++i)pose.columns[3][i]=sample.position[i];
         if(object_.parent)originalSetObjectRelativeTransformation(object_,pose);else object_.setRootAbsoluteTransformation(pose);
     }
-    if(mask&2)item_.ownerId=sample.owner;
+    if(mask&2){
+        const auto previousOwner=item_.ownerId;
+        auto& matrix=object_.parent?object_.relativeTransform():object_.worldTransform();
+        if(previousOwner<0&&sample.owner>=0)restPose_=matrix; // still where the server put it
+        if(itemReleasedWithoutPosition(mask,previousOwner,sample.owner)){
+            // The carry moved it on this client only; put it back.
+            auto pose=restPose_;
+            for(unsigned i=0;i<3;++i)pose.columns[3][i]=sample.position[i];
+            if(object_.parent)originalSetObjectRelativeTransformation(object_,pose);else object_.setRootAbsoluteTransformation(pose);
+        }
+        item_.ownerId=sample.owner;
+    }
     if((mask&8)&&item_.enabled!=sample.enabled){
         item_.enabled=sample.enabled;
         if(sample.enabled){object_.updateFlags(0,1);object_.updateFrequencyType=0;}

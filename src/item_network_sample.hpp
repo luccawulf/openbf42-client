@@ -29,6 +29,12 @@ template<class Reader> unsigned readItemNetworkSample(Reader& bits,ItemNetworkSa
     if(mask&16)sample.team=int32_t(bits.readUnsigned(32));
     return mask;
 }
+// A carried item follows its carrier on this client only. When an update frees
+// it without a position, the server never moved it (a captured flag goes back to
+// its pole), so it belongs at its last networked position again.
+inline bool itemReleasedWithoutPosition(unsigned mask,int32_t previousOwner,int32_t owner){
+    return (mask&2)&&previousOwner>=0&&owner<0&&!(mask&1);
+}
 inline bool itemNetworkPositionValid(const ItemNetworkSample& sample){
     for(float axis:sample.position)if(!std::isfinite(axis))return false;
     return true;

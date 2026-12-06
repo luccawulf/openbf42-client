@@ -39,6 +39,15 @@ static void aBrokenPositionIsRejected(){
     CHECK(!bf::itemNetworkPositionValid([&]{bf::readItemNetworkSample(b,s);return s;}()));
     bf::ItemNetworkSample fine;CHECK(bf::itemNetworkPositionValid(fine));
 }
+static void aReleasedFlagWithoutAPositionGoesBackToItsLastNetworkedPlace(){
+    // A capture: the server returns the flag to its pole, which it never left on
+    // the server, so the update carries only the owner (seen on a live server, 0.20.0).
+    CHECK(bf::itemReleasedWithoutPosition(2,7,-1));
+    CHECK(!bf::itemReleasedWithoutPosition(2|1,7,-1)); // a drop sends where it fell
+    CHECK(!bf::itemReleasedWithoutPosition(2,-1,-1));  // it was not carried
+    CHECK(!bf::itemReleasedWithoutPosition(2,-1,4));   // a pickup
+    CHECK(!bf::itemReleasedWithoutPosition(8,7,7));    // no owner news
+}
 int main(){
 #define RUN(test) current=#test;test()
     RUN(anEmptyUpdateChangesNothing);
@@ -46,5 +55,6 @@ int main(){
     RUN(aFreeFlagHasNoCarrier);
     RUN(onlyTheMarkedFieldsAreRead);
     RUN(aBrokenPositionIsRejected);
+    RUN(aReleasedFlagWithoutAPositionGoesBackToItsLastNetworkedPlace);
     std::printf("item network sample tests passed\n");
 }
