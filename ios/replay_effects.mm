@@ -233,7 +233,8 @@ class Loader {
     float lowestGround=-INFINITY;
     bf::ContactMaterials contactMaterials;bool contactKnown=false; // friction, elasticity, resistance (0.22.8)
     std::string recordingPath;std::unique_ptr<fx::RecordedFlights> recorded; // the paths the recording keeps (0.22.8)
-    std::map<int,size_t> startsShown;                   // effect → starts planned, for the log of what shows nothing
+    // The load's time for projectiles (0.22.8): reading the recording's paths and flying the shots share 12 s.
+    std::chrono::steady_clock::time_point budgetStart=std::chrono::steady_clock::now();
 
     void readModelKeys();
     void loadVehicles(const std::string& mode);
@@ -277,6 +278,7 @@ void Loader::run(const std::string& mode){
     loadMaterials();
     loadParticles();
     std::cout<<"[replay] effects: the game's catalogue read in "<<seconds()<<" s"<<std::endl;
+    budgetStart=clock::now();
     readRecording();
     measureVehicles();
     readArmor();
@@ -392,16 +394,27 @@ void Loader::loadMaterials(){
 void Loader::readRecording(){
     if(recordingPath.empty())return;
     using clock=std::chrono::steady_clock;const auto began=clock::now();
+    // Only what a recorded path changes (0.22.8): bodies that bounce, explosives (shells, rockets, bombs, grenades,
+    // mines, charges) and anything that lasts; a bullet's own flight finds what it strikes well enough.
     std::set<std::string> names;
-    if(weapons)for(const auto& entry:weapons->projectiles)names.insert(bf::canonical(entry.first));
+    if(weapons)for(const auto& [key,d]:weapons->projectiles){
+        const float life=fx::spreadOf(plain(d.lifetime)).mean;
+        if(!d.pointPhysics||d.damageType==1||d.damageType==4||life>float(lastingSeconds))names.insert(bf::canonical(key));
+    }
     if(names.empty())return;
     recorded=std::make_unique<fx::RecordedFlights>([names](const std::string& name){return names.count(name)!=0;});
     std::ifstream file(recordingPath,std::ios::binary);
     if(!file){std::cout<<"[replay] effects: the recording's projectile paths could not be read"<<std::endl;recorded.reset();return;}
-    std::string line;
+    std::string line;size_t lines=0;
     while(std::getline(file,line)){
         while(!line.empty()&&(line.back()=='\r'||line.back()==' '))line.pop_back();
         if(!line.empty())recorded->line(line);
+        // Half the projectiles' time at most: the rest is the shots'.
+        if((++lines&4095)==0&&clock::now()-budgetStart>std::chrono::seconds(6)){
+            recorded->cut();
+            std::cerr<<"[replay] effects: the recording's projectile paths read for its first "<<lines<<" lines only (over 6 s)"<<std::endl;
+            break;
+        }
     }
     recorded->finish();
     size_t paths=0,points=0,server=0;
@@ -580,8 +593,9 @@ void Loader::simulate(){
     Targets targets(replay,shapes);
     std::map<std::pair<uint32_t,std::string>,unsigned> rounds; // per firing object and weapon: rounds since its last tracer
     std::map<std::pair<uint32_t,std::string>,uint32_t> slots;  // muzzle effect slots
-    // A long, busy round must not hold the map's loading for minutes: after 12 s the rest only gets its muzzle effects.
-    const auto began=std::chrono::steady_clock::now();bool late=false;
+    // A long, busy round must not hold the map's loading for minutes: 12 s after reading the recording's paths
+    // began, the rest only gets its muzzle effects.
+    const auto began=budgetStart;bool late=false;
     for(int i=0;i<count;++i){
         OBRShotInfo shot{};openbf42ReplayShotAt(replay,i,&shot);
         const std::string name=bf::canonical(openbf42ReplayShotWeapon(replay,i));
@@ -660,26 +674,23 @@ void Loader::fly(const OBRShotInfo& shot,const bf::VehicleWeaponDefinition& weap
     const bf::V3 muzzle{shot.x,shot.y,shot.z};
 
     // Where it is flown from: the muzzle at the shot, or (0.22.8) where the path the recording keeps leaves off.
-    // A recorded flight that ended before its lifetime struck something after its last place: it is flown on
-    // from there only to find what (until a little after its recorded end); one that ran its time is not flown.
+    // A recorded flight that ended before its lifetime while still moving struck something after its last place:
+    // it is flown on from there only to find what (a moment, fx::flyOnSeconds). One that ran its time, or lay
+    // still before its end (a mine, a charge: a player's file writes nothing while it lies), is not flown on.
     fx::Vec3 origin=v3(muzzle),launch=v0;double start=shot.t;float flyFor=lifetime;
-    std::vector<fx::Vec3> before;double beforeStart=shot.t,recordedEnd=-1;bool early=false;
+    std::vector<fx::Vec3> before;double beforeStart=shot.t,recordedEnd=-1;bool early=false,moving=false;
     if(path&&!path->path.empty()){
         ++counts.recorded;
         const auto& p=path->path;
-        recordedEnd=path->end>=0?path->end:p.back().t;
+        const auto ending=fx::recordedEnding(*path,shot.t+double(lifetime));
+        recordedEnd=ending.end;early=ending.early;moving=ending.moving;
         beforeStart=p.front().t;
-        before=fx::resampled(p,stepSeconds,recordedEnd);
+        before=fx::resampled(p,stepSeconds,recordedEnd); // to its last movement
         start=beforeStart+double(before.size()-1)*stepSeconds;origin=before.back();
-        if(p.size()>=2){
-            const auto& a=p[p.size()-2];const auto& b=p.back();
-            if(b.t-a.t>1e-4)for(size_t k=0;k<3;++k)launch[k]=float((b.p[k]-a.p[k])/(b.t-a.t));
-        }else launch[1]+=worldGravity*d.gravityModifier*float(std::max(0.0,start-shot.t));
-        // Ended before its time: if it was moving it struck something after its last place (flown on to find
-        // what); if it lay still (a mine, a charge) it went off where it lay.
-        early=path->end>=0&&path->end<shot.t+double(lifetime)-.1;
-        const float moving=std::sqrt(launch[0]*launch[0]+launch[1]*launch[1]+launch[2]*launch[2]);
-        flyFor=early&&moving>2?float(std::max(0.0,path->end-start))+2*stepSeconds:0.f;
+        if(ending.known)launch=ending.velocity;
+        else launch[1]+=worldGravity*d.gravityModifier*float(std::max(0.0,start-shot.t));
+        if(!moving)launch={0,0,0};
+        flyFor=fx::flyOnSeconds(ending,start,stepSeconds);
         before.pop_back(); // the flight below starts with this place
     }
 
@@ -814,7 +825,8 @@ void Loader::fly(const OBRShotInfo& shot,const bf::VehicleWeaponDefinition& weap
         s={body.position.x,body.position.y,body.position.z,body.velocity.x,body.velocity.y,body.velocity.z};
         return true;
     };
-    const auto rest=[&](const std::array<float,6>& s){return sticking&&s[3]*s[3]+s[4]*s[4]+s[5]*s[5]<.0025f;};
+    // At rest when it sticks and no longer slides (its speed into the surface a low elasticity leaves it is not motion).
+    const auto rest=[&](const fx::Contact& c,const std::array<float,6>& s){return sticking&&fx::slideSpeed({s[3],s[4],s[5]},c.normal)<.05f;};
     fx::Flight flight;
     try{
         if(bounces)flight=fx::flyBouncing(origin,launch,start,flyFor,stepSeconds,step,hit,respond,rest,keep,bounced);
@@ -840,14 +852,15 @@ void Loader::fly(const OBRShotInfo& shot,const bf::VehicleWeaponDefinition& weap
         // known); otherwise its end effect, if it has one.
         end=recordedEnd;gone=true;
         const fx::Vec3 heading=launch;
-        const float moving=std::sqrt(heading[0]*heading[0]+heading[1]*heading[1]+heading[2]*heading[2]);
-        fx::Vec3 at=origin;const float ahead=moving>2?float(std::max(0.0,recordedEnd-start-stepSeconds/2)):0.f;
+        // where it was at its end: a moment along its last motion (never more than the fly-on's moment), or where it lay
+        fx::Vec3 at=origin;
+        const float ahead=moving?float(std::clamp(recordedEnd-start-double(stepSeconds)/2,0.0,double(flyFor))):0.f;
         for(size_t k=0;k<3;++k)at[k]+=launch[k]*ahead;
         bool resets=false;
         try{resets=bf::originalProjectileCollision(d,true,true,false,false,0).reset;}catch(const std::exception&){}
         flight.samples.erase(std::remove_if(flight.samples.begin(),flight.samples.end(),[&](const fx::FlightSample& s){return s.t>recordedEnd;}),flight.samples.end());
         if(keep&&!flight.samples.empty()&&ahead>0)flight.samples.push_back({recordedEnd,at});
-        if(resets&&(moving>2||d.endEffect.empty())){
+        if(resets&&(moving||d.endEffect.empty())){
             fx::Contact c;c.point=at;c.material=0;
             const float l=std::sqrt(heading[0]*heading[0]+heading[1]*heading[1]+heading[2]*heading[2]);
             c.normal=l>1e-4f?fx::Vec3{-heading[0]/l,-heading[1]/l,-heading[2]/l}:fx::Vec3{0,1,0};

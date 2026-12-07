@@ -13,6 +13,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <unordered_map>
 #include <set>
 #include <sstream>
 #include <string>
@@ -517,10 +518,20 @@ inline Vec3 bounceVelocity(Vec3 v,Vec3 normal,SurfaceMaterial a,SurfaceMaterial 
     for(size_t k=0;k<3;++k)out[k]+=correction[k];
     return out;
 }
+// Its speed along the surface (the normal's part taken off): a body that presses on the ground with a low
+// elasticity keeps some speed into it, so it is at rest when this, not its whole speed, is nothing.
+inline float slideSpeed(Vec3 v,Vec3 normal){
+    const float l2=normal[0]*normal[0]+normal[1]*normal[1]+normal[2]*normal[2];
+    const float along=l2>1e-12f?(v[0]*normal[0]+v[1]*normal[1]+v[2]*normal[2])/l2:0.f;
+    const Vec3 t{v[0]-normal[0]*along,v[1]-normal[1]*along,v[2]-normal[2]*along};
+    return std::sqrt(t[0]*t[0]+t[1]*t[1]+t[2]*t[2]);
+}
 // The engine's projectile loop for a body that bounces: as fly(), but a contact that respond(contact, state, t)
-// keeps going from (it moves the body off the surface and gives it its new velocity) is a bounce; one it does not is where the
-// flight ends. It also ends when the body comes to rest (rest() says so after a bounce): it lies there until its
-// lifetime runs out. bounces: how many it made; the contact kept is the last one.
+// keeps going from (it moves the body off the surface and gives it its new velocity) is a bounce; one it does not is
+// where the flight ends. It also ends when the body comes to rest (rest(contact, state) says so after a bounce), and
+// when its steps run out while it is still touching something (a body that never quite settles: a low elasticity
+// leaves it pressing on the ground): it lies there until its lifetime runs out. bounces: how many it made; the
+// contact kept is the last one.
 template<class Step,class Hit,class Respond,class Rest>
 Flight flyBouncing(Vec3 position,Vec3 velocity,double start,float lifetime,float dt,Step&& step,Hit&& hit,Respond&& respond,Rest&& rest,
                    bool keepSamples,int& bounces,int maxSteps=900){
@@ -529,6 +540,7 @@ Flight flyBouncing(Vec3 position,Vec3 velocity,double start,float lifetime,float
     if(!(lifetime>0)||!(dt>0)){f.end=Flight::End::TimedOut;f.t=start;return f;}
     const double wanted=std::floor(double(lifetime)/dt+1e-4);
     const int steps=int(std::min(wanted,double(maxSteps)));
+    int touching=-1000; // the last step it bounced on
     for(int i=1;i<=steps;++i){
         std::array<float,6> state=step();
         const double t=start+double(i)*dt;
@@ -541,16 +553,18 @@ Flight flyBouncing(Vec3 position,Vec3 velocity,double start,float lifetime,float
                 if(keepSamples)f.samples.push_back({t,c->point});
                 return f;
             }
-            ++bounces;
+            ++bounces;touching=i;
             f.last={state[0],state[1],state[2]};f.velocity={state[3],state[4],state[5]};
             if(keepSamples)f.samples.push_back({t,f.last});
-            if(rest(state)){f.end=Flight::End::TimedOut;f.t=start+double(lifetime);return f;}
+            if(rest(*c,state)){f.end=Flight::End::TimedOut;f.t=start+double(lifetime);return f;}
             continue;
         }
         f.last={state[0],state[1],state[2]};f.velocity={state[3],state[4],state[5]};
         if(keepSamples)f.samples.push_back({t,f.last});
     }
-    if(wanted>maxSteps){f.end=Flight::End::Lost;f.t=start+double(steps)*dt;return f;}
+    // out of steps: touching something in its last few (it bounces every other step as it presses down), it lies
+    // there; in the air, it is lost
+    if(wanted>maxSteps&&steps-touching>3){f.end=Flight::End::Lost;f.t=start+double(steps)*dt;return f;}
     f.end=Flight::End::TimedOut;f.t=start+double(lifetime);
     return f;
 }
@@ -561,6 +575,8 @@ Flight flyBouncing(Vec3 position,Vec3 velocity,double start,float lifetime,float
 // object: `o` names it (its template), `s` places it on change, `d` ends it. The server recorder writes every
 // projectile's flight: `pn` names it [[id, "template"]], `pj` places it each sample [[id, x, y, z]], `pd` ends it
 // [id] (its own ids, not the objects'). Read from the recording's lines; `wanted` picks the templates (lower case).
+// A place within stillMetres of the last one kept is not kept: a path keeps its movements, not a body's rest
+// (a mine's pj for minutes, a grenade's jitter on the ground), so its last place is where it last moved.
 struct RecordedPoint {double t=0;Vec3 p{0,0,0};};
 struct RecordedFlight {
     std::string tmpl;            // lower case
@@ -570,8 +586,9 @@ struct RecordedFlight {
 };
 class RecordedFlights {
     std::function<bool(const std::string&)> wanted_;
-    std::map<uint32_t,size_t> objects_,flights_; // open ones: id → index
+    std::unordered_map<uint32_t,size_t> objects_,flights_; // open ones: id → index
     std::map<std::string,std::vector<size_t>> byTemplate_; // by start, after finish()
+    static constexpr float stillMetres=.15f;
     static std::string keyOf(std::string_view line){
         const auto at=line.find("\"k\":\"");
         if(at==std::string_view::npos)return {};
@@ -583,30 +600,87 @@ class RecordedFlights {
         if(!v.isNumber()||!(v.number>=0&&v.number<4294967296.0))return false;
         id=uint32_t(v.number);return true;
     }
-    void close(std::map<uint32_t,size_t>& open,uint32_t id,double t){
+    // A number at text[i] (strtod's syntax), i moved past it; false when there is none.
+    static bool number(std::string_view text,size_t& i,double& out){
+        while(i<text.size()&&(text[i]==' '||text[i]==','))++i;
+        if(i>=text.size())return false;
+        const char c=text[i];
+        if(!(c=='-'||c=='+'||c=='.'||(c>='0'&&c<='9')))return false;
+        char buffer[40];size_t n=0;
+        while(i<text.size()&&n<sizeof(buffer)-1){
+            const char d=text[i];
+            if(!((d>='0'&&d<='9')||d=='-'||d=='+'||d=='.'||d=='e'||d=='E'))break;
+            buffer[n++]=d;++i;
+        }
+        buffer[n]=0;char* end=nullptr;out=std::strtod(buffer,&end);
+        return end!=buffer&&std::isfinite(out);
+    }
+    static bool idAt(std::string_view text,size_t& i,uint32_t& id){
+        double v;if(!number(text,i,v)||!(v>=0&&v<4294967296.0))return false;
+        id=uint32_t(v);return true;
+    }
+    // The record's time ("t") without reading the rest of it.
+    static double timeOf(std::string_view text){
+        const auto at=text.find("\"t\":");
+        if(at==std::string_view::npos)return 0;
+        size_t i=at+4;double t=0;
+        return number(text,i,t)?t:0;
+    }
+    void close(std::unordered_map<uint32_t,size_t>& open,uint32_t id,double t){
         auto found=open.find(id);if(found==open.end())return;
         flights[found->second].end=t;open.erase(found);
     }
-    void place(size_t index,double t,const JsonValue& entry,size_t first){
-        if(entry.items.size()<first+3)return;
-        Vec3 p;
-        for(size_t k=0;k<3;++k){const auto& v=entry.items[first+k];if(!v.isNumber()||!std::isfinite(v.number))return;p[k]=float(v.number);}
+    void place(size_t index,double t,Vec3 p){
         auto& path=flights[index].path;
-        if(!path.empty()&&t<=path.back().t){path.back().p=p;return;}
+        if(!path.empty()){
+            const Vec3 q=path.back().p;
+            const float d2=(p[0]-q[0])*(p[0]-q[0])+(p[1]-q[1])*(p[1]-q[1])+(p[2]-q[2])*(p[2]-q[2]);
+            if(d2<stillMetres*stillMetres)return; // at rest: it is where it last moved to
+            if(t<=path.back().t){path.back().p=p;return;}
+        }
         path.push_back({t,p});
     }
+    // One pass over a line's "o": [[id, ...], ...] (s, pj) or [id, ...] (pd): each entry whose id is open, the
+    // first three numbers after it placed. No full parse: a big server file has a pj line every sample.
+    void entries(std::string_view text,double t,std::unordered_map<uint32_t,size_t>& open,bool ends){
+        if(open.empty())return;
+        const auto at=text.find("\"o\":[");
+        if(at==std::string_view::npos)return;
+        size_t i=at+5;
+        while(i<text.size()){
+            while(i<text.size()&&(text[i]==' '||text[i]==','))++i;
+            if(i>=text.size()||text[i]==']')return;
+            uint32_t id=0;
+            if(ends){if(!idAt(text,i,id))return;close(open,id,t);continue;}
+            if(text[i]!='[')return;
+            ++i;
+            if(!idAt(text,i,id))return;
+            if(auto found=open.find(id);found!=open.end()){
+                Vec3 p;bool ok=true;
+                for(size_t k=0;k<3&&ok;++k){double v;ok=number(text,i,v);p[k]=float(v);}
+                if(ok)place(found->second,t,p);
+            }
+            const auto after=text.find(']',i);
+            if(after==std::string_view::npos)return;
+            i=after+1;
+        }
+    }
+    bool cut_=false;
 public:
     std::vector<RecordedFlight> flights;
     explicit RecordedFlights(std::function<bool(const std::string&)> wanted):wanted_(std::move(wanted)){}
     void line(std::string_view text){
         const auto k=keyOf(text);
-        if(k!="o"&&k!="s"&&k!="d"&&k!="pn"&&k!="pj"&&k!="pd")return;
-        if((k=="s"||k=="d")&&objects_.empty())return; // most lines: nothing of ours is in the air
-        if(k=="s"){ // read a pose line only when one of ours is in it
-            bool ours=false;
-            for(const auto& open:objects_)if(text.find("["+std::to_string(open.first)+",")!=std::string_view::npos){ours=true;break;}
-            if(!ours)return;
+        if(k=="s"){entries(text,timeOf(text),objects_,false);return;}  // most lines: nothing of ours is in them
+        if(k=="pj"){entries(text,timeOf(text),flights_,false);return;}
+        if(k=="pd"){entries(text,timeOf(text),flights_,true);return;}
+        if(k=="d"){
+            if(objects_.empty())return;
+            JsonValue r;uint32_t id;
+            if(parseJson(text,r)&&r.type==JsonValue::Type::Object)if(const auto* v=r.get("id");v&&idOf(*v,id))close(objects_,id,r.num("t"));
+            return;
         }
+        if(k!="o"&&k!="pn")return;
         JsonValue r;
         if(!parseJson(text,r)||r.type!=JsonValue::Type::Object)return;
         const double t=r.num("t");
@@ -618,25 +692,24 @@ public:
             RecordedFlight f;f.tmpl=name;flights.push_back(std::move(f));objects_[id]=flights.size()-1;
             return;
         }
-        if(k=="d"){uint32_t id;const auto* v=r.get("id");if(v&&idOf(*v,id))close(objects_,id,t);return;}
         const auto* list=r.get("o");
         if(!list||list->type!=JsonValue::Type::Array)return;
-        for(const auto& entry:list->items){
+        for(const auto& entry:list->items){ // pn
             uint32_t id;
-            if(k=="pd"){if(idOf(entry,id))close(flights_,id,t);continue;}
-            if(entry.type!=JsonValue::Type::Array||entry.items.empty()||!idOf(entry.items[0],id))continue;
-            if(k=="s"){auto found=objects_.find(id);if(found!=objects_.end())place(found->second,t,entry,1);continue;}
-            if(k=="pn"){
-                if(entry.items.size()<2||entry.items[1].type!=JsonValue::Type::String)continue;
-                close(flights_,id,t);
-                const auto name=lower(entry.items[1].text);
-                if(name.empty()||!wanted_(name))continue;
-                RecordedFlight f;f.tmpl=name;f.server=true;flights.push_back(std::move(f));flights_[id]=flights.size()-1;
-                continue;
-            }
-            auto found=flights_.find(id);if(found!=flights_.end())place(found->second,t,entry,1); // pj
+            if(entry.type!=JsonValue::Type::Array||entry.items.size()<2||!idOf(entry.items[0],id)||entry.items[1].type!=JsonValue::Type::String)continue;
+            close(flights_,id,t);
+            const auto name=lower(entry.items[1].text);
+            if(name.empty()||!wanted_(name))continue;
+            RecordedFlight f;f.tmpl=name;f.server=true;flights.push_back(std::move(f));flights_[id]=flights.size()-1;
         }
     }
+    // Reading stopped part-way (the load's time ran out): what was still in the air is left out, and nothing
+    // after `t` is known.
+    void cut(){
+        for(const auto* open:{&objects_,&flights_})for(const auto& entry:*open)flights[entry.second].path.clear();
+        cut_=true;
+    }
+    bool wasCut() const {return cut_;}
     // Once every line is read: the flights by template, in the order they started (none without a place).
     void finish(){
         objects_.clear();flights_.clear();byTemplate_.clear();
@@ -664,6 +737,33 @@ public:
         return best;
     }
 };
+// How a recorded path ends. end: when (its last place's time when the recording never ends it); early: before
+// its fuse (it struck something, or something set it off); moving: it was still moving at its end, so it is
+// flown on from its last place to find what it struck. A player's file writes a pose only on change and a path
+// keeps only movements: more than `still` seconds between its last place and its end means it lay there (a
+// mine, a charge) and is not flown on. velocity: from its last two places (known: there were two).
+struct RecordedEnding {double end=0;bool early=false,moving=false,known=false;Vec3 velocity{0,0,0};};
+inline RecordedEnding recordedEnding(const RecordedFlight& f,double fuse,double still=.25){
+    RecordedEnding e;
+    if(f.path.empty())return e;
+    const auto& last=f.path.back();
+    e.end=f.end>=0?f.end:last.t;
+    e.early=f.end>=0&&f.end<fuse-.1;
+    if(f.path.size()>=2){
+        const auto& before=f.path[f.path.size()-2];
+        const double span=last.t-before.t;
+        if(span>1e-4){e.known=true;for(size_t k=0;k<3;++k)e.velocity[k]=float((last.p[k]-before.p[k])/span);}
+    }
+    const float speed=std::sqrt(e.velocity[0]*e.velocity[0]+e.velocity[1]*e.velocity[1]+e.velocity[2]*e.velocity[2]);
+    e.moving=e.end-last.t<=still&&(!e.known||speed>2);
+    return e;
+}
+// How long a recorded flight is flown on from `start` (the last place on the even steps) to find what it struck:
+// to a little after its end, never more than `still` past its last place.
+inline float flyOnSeconds(const RecordedEnding& e,double start,float dt,double still=.25){
+    if(!e.early||!e.moving)return 0;
+    return float(std::clamp(e.end-start,0.0,still+double(dt)))+2*dt;
+}
 // A recorded path at even steps of dt from its first point to `until` (at most its last), straight between points.
 inline std::vector<Vec3> resampled(const std::vector<RecordedPoint>& path,float dt,double until){
     std::vector<Vec3> out;
