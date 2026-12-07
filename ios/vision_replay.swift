@@ -348,7 +348,7 @@ final class ReplayTable {
     let stage = Entity()         // fixed in the room: what the gestures measure against
     let root = Entity()          // where the map is in the room; moved by a one-hand drag
     private let pivot = Entity() // turned (turntable, always level) and sized by gestures
-    private let world = Entity() // the map in BF metres; scaled to fit
+    let world = Entity()         // the map in BF metres; scaled to fit (the first-person window clones it)
     private var worldSize: Float = 2048
     private var baseHeight: Float = 0
     private var fitScale: Float = 1
@@ -379,7 +379,7 @@ final class ReplayTable {
     private var smokeAt: [UInt32: SIMD3<Float>] = [:]                // in the map's own metres
     private var liveEffects: [(entity: Entity, at: SIMD3<Float>)] = [] // so they move with the map
     var showNames = true { didSet { placeLabels() } }
-    private var markers: [UInt32: ModelEntity] = [:]
+    private(set) var markers: [UInt32: ModelEntity] = [:]
     private var flags: [ModelEntity] = []
     private var shots: [ModelEntity] = []
     private var markerBuffer = [OBRMarker](repeating: OBRMarker(), count: 1024)
@@ -393,7 +393,7 @@ final class ReplayTable {
     private(set) var carriers: [Int32: Int32] = [:]        // pid -> the team whose flag they carry
     private(set) var ctfHomes: [SIMD3<Float>] = []         // the flags' first places (BF metres), for framing
     private var ctfBuffer = [OBRCtfFlag](repeating: OBRCtfFlag(), count: 8)
-    private var riderObject: [Int32: UInt32] = [:]
+    private(set) var riderObject: [Int32: UInt32] = [:] // pid -> the marker they are drawn on
     private var shotBuffer = [OBRShot](repeating: OBRShot(), count: 128)
     private lazy var meshes: [MeshResource] = [
         // Sized near the real thing (0.22.5: the 0.22.3 sizes hid the town on the headset).
@@ -905,7 +905,7 @@ final class ReplayTable {
         placeLabels()
     }
 
-    private func place(_ x: Float, _ y: Float, _ z: Float) -> SIMD3<Float> { [x - worldSize / 2, y - baseHeight, -(z - worldSize / 2)] }
+    func place(_ x: Float, _ y: Float, _ z: Float) -> SIMD3<Float> { [x - worldSize / 2, y - baseHeight, -(z - worldSize / 2)] }
 
     // MARK: Capture the Flag (0.22.7)
 
