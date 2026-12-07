@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Replay Table (0.22.7): the game's own effects (the mod's own in a mod's round) as RealityKit particle
+// Replay Table (0.22.7, 0.22.8): the game's own effects (the mod's own in a mod's round) as RealityKit particle
 // emitters, and its projectiles in flight, at true scale. The bridge (replay_effects.mm) reads the effects,
 // weapons and projectiles from the game files on the headset and flies every recorded shot up front; here its
 // emitters become ParticleEmitterComponents and its flights move meshes over the map.
 // Design: docs/superpowers/specs/2026-12-07-replay-table-0227-design.md ("The game's effects and projectiles").
+// 0.22.8: sprite textures arrive made ready for their blend (premultiplied, or opaque with the alpha in the colour:
+// the game's white, alpha-shaped sprites drew as squares), a one-shot's first particle comes at once as the game's
+// does, tiny particles are cut by what they measure at the current zoom, muzzle flashes are skipped only when the
+// replay runs fast, and live effects keep their size and heading on the map when it turns or zooms.
 import Foundation
 import QuartzCore
 import RealityKit
@@ -17,8 +21,11 @@ final class ReplayEffectsPlayer {
 
     static let maxLive = 150             // emitters alive at once
     static let maxStartsPerFrame = 48
-    static let smallest: Float = 0.0015  // particles never bigger than this on the table (m) are not worth an emitter
+    // Particles never bigger than this on the table (m) at the zoom they start at are not worth an emitter: about a
+    // pixel and a half at arm's length (0.22.8; 1.5 mm cut most of the game's sparks and flashes at the table's size).
+    static let smallest: Float = 0.0005
     static let longestLoop: Double = 8   // a looping effect its bundle does not end plays this long
+    static let fastRate: Double = 4.5    // replay seconds a real second above which muzzle flashes are left out
 
     private struct Template { let e: OBREmitter; let image: TextureResource? }
     private var templates: [[Template]] = []      // per effect
@@ -39,6 +46,7 @@ final class ReplayEffectsPlayer {
         var tail: Double                // real seconds its last particles live after it stops
         var anchor: SIMD3<Float>        // its place in the map's own metres (kept there when the map moves)
         var local = SIMD3<Float>(0, 0, 0) // a riding emitter's place on its carrier (BF metres, the carrier's axes)
+        var view = matrix_identity_float4x4 // the map's place in the root when it started (0.22.8): it turns and grows with it
         let priority: Int32
         let looping: Bool
         var emitting = true
@@ -74,9 +82,12 @@ final class ReplayEffectsPlayer {
         for i in 0..<textureCount {
             var width: UInt32 = 0, height: UInt32 = 0
             if let pixels = openbf42ReplayEffectTexture(effects, Int32(i), &width, &height), width > 0, height > 0 {
-                images[i] = try? await ReplayTable.texture(pixels, width: Int(width), height: Int(height), alpha: true)
+                images[i] = try? await ReplayEffectsPlayer.spriteTexture(pixels, width: Int(width), height: Int(height),
+                                                                         premultiplied: openbf42ReplayEffectTexturePremultiplied(effects, Int32(i)) != 0)
             }
         }
+        let missing = images.filter { $0 == nil }.count
+        if missing > 0 { replayLog("[replay] effects: \(missing) of \(textureCount) sprite textures could not be made") }
         var all: [[Template]] = []
         var emitterCount = 0
         for e in 0..<Int(openbf42ReplayEffectCount(effects)) {
@@ -122,9 +133,36 @@ final class ReplayEffectsPlayer {
         lastTime = -1
     }
 
-    // When the map turns, grows or moves: every live effect back on its spot of the map.
+    // When the map turns, grows or moves: every live effect back on its spot of the map, turned and grown with it
+    // since it started (0.22.8: an effect started at the table's size no longer stays tiny when you zoom in).
     func relayout(root: Entity, world: Entity) {
-        for l in live where !l.gone { l.entity.position = world.convert(position: l.anchor, to: root) }
+        let view = world.transformMatrix(relativeTo: root)
+        for l in live where !l.gone {
+            let delta = view * l.view.inverse
+            let x = SIMD3<Float>(delta.columns.0.x, delta.columns.0.y, delta.columns.0.z)
+            let y = SIMD3<Float>(delta.columns.1.x, delta.columns.1.y, delta.columns.1.z)
+            let z = SIMD3<Float>(delta.columns.2.x, delta.columns.2.y, delta.columns.2.z)
+            let scale = simd_length(x)
+            if scale > 1e-6, scale.isFinite {
+                l.entity.orientation = simd_quatf(simd_float3x3(columns: (x / scale, y / scale, z / scale)))
+                l.entity.scale = SIMD3(repeating: scale)
+            }
+            l.entity.position = world.convert(position: l.anchor, to: root)
+        }
+    }
+
+    // A sprite's texture as the bridge made it ready (0.22.8): premultiplied by its alpha, or opaque with the alpha
+    // worked into its colour, and said so to CoreGraphics so RealityKit takes it as it is.
+    private static func spriteTexture(_ pixels: UnsafePointer<UInt8>, width: Int, height: Int, premultiplied: Bool) async throws -> TextureResource {
+        let data = Data(bytes: pixels, count: width * height * 4)
+        let info = premultiplied ? CGImageAlphaInfo.premultipliedLast : CGImageAlphaInfo.noneSkipLast
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB), let provider = CGDataProvider(data: data as CFData),
+              let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
+                                  space: space, bitmapInfo: CGBitmapInfo(rawValue: info.rawValue),
+                                  provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent) else {
+            throw NSError(domain: "Replay", code: 2, userInfo: [NSLocalizedDescriptionKey: "A sprite texture could not be made"])
+        }
+        return try await TextureResource(image: image, options: .init(semantic: .color, mipmapsMode: .allocateAndGenerateAll))
     }
 
     // Each frame. Effects starting in [t0, t1) only while playing forward by less than 2 s (no burst after a
@@ -137,6 +175,9 @@ final class ReplayEffectsPlayer {
         guard enabled, let effects else { return }
         age(dt) // RealityKit runs the particles in real time
         let forward = playing && t1 > t0 && t1 - t0 < 2
+        // How fast the replay runs, in replay seconds a real second (0.22.8): a slow frame at normal speed keeps its
+        // muzzle flashes.
+        let rate = dt > 0 ? (t1 - t0) / max(dt, 1.0 / 120) : 1
         if !forward {
             pending.removeAll()
             if t1 != lastTime && lastTime >= 0 { resetArmor() } // a seek: damage effects are chosen again
@@ -158,7 +199,7 @@ final class ReplayEffectsPlayer {
             }
             // The effects that start now.
             let n = Int(eventBuffer.withUnsafeMutableBufferPointer { openbf42ReplayEffectEvents(effects, t0, t1, $0.baseAddress, Int32($0.count)) })
-            let fast = t1 - t0 > 0.1 // above about 4x: no muzzle flashes, the rest keeps up
+            let fast = rate > ReplayEffectsPlayer.fastRate // running fast: no muzzle flashes, the rest keeps up
             for i in 0..<n where budget > 0 {
                 let event = eventBuffer[i]
                 if fast && event.priority == 0 { continue }
@@ -192,7 +233,7 @@ final class ReplayEffectsPlayer {
     private func spawn(_ template: Template, frame: Frame, riding: Bool, priority: Int32, root: Entity, world: Entity, metres: Float,
                        place: (SIMD3<Float>) -> SIMD3<Float>) -> Live? {
         let e = template.e
-        guard metres > 0, e.size * max(1, e.sizeEnd) * metres >= ReplayEffectsPlayer.smallest else { return nil }
+        guard metres > 0, (e.size + e.sizeVariation) * max(1, e.sizeEnd) * metres >= ReplayEffectsPlayer.smallest else { return nil }
         if live.count >= ReplayEffectsPlayer.maxLive && !makeRoom(for: priority) { return nil }
         let origin = frame.at([e.x, e.y, e.z])
         let at = place(origin)
@@ -220,6 +261,16 @@ final class ReplayEffectsPlayer {
             c.timing = .once(warmUp: nil, emit: emit)
         }
         c.mainEmitter.birthRate = e.birthRate
+        if e.looping == 0 {
+            // The game's first particle comes the moment it starts (ParticleScene's schedule): a burst of one, the
+            // rest over the cycle (0.22.8; a short cycle's rate alone could round to nothing).
+            let count = Int((e.birthRate * e.emitDuration).rounded())
+            if count >= 1 {
+                c.burstCount = 1
+                c.mainEmitter.birthRate = Float(count - 1) / max(e.emitDuration, 1.0 / 60)
+                c.burst()
+            }
+        }
         c.mainEmitter.spreadingAngle = e.spreadingAngle
         c.mainEmitter.lifeSpan = Double(e.lifeSpan)
         c.mainEmitter.lifeSpanVariation = Double(e.lifeSpanVariation)
@@ -259,6 +310,7 @@ final class ReplayEffectsPlayer {
         let entity = pool.popLast() ?? Entity()
         entity.position = world.convert(position: at, to: root)
         entity.orientation = simd_quatf(ix: 0, iy: 0, iz: 0, r: 1)
+        entity.scale = SIMD3(repeating: 1)
         entity.components.set(c)
         root.addChild(entity)
         // How long it emits: a one-shot its cycle; a looping one its bundle's life, or for as long as it rides.
@@ -269,6 +321,7 @@ final class ReplayEffectsPlayer {
         let l = Live(entity: entity, component: c, emitLeft: emitting, tail: Double(e.lifeSpan + e.lifeSpanVariation) + 0.25,
                      anchor: at, priority: priority, looping: e.looping != 0)
         l.local = SIMD3<Float>(e.x, e.y, e.z)
+        l.view = world.transformMatrix(relativeTo: root)
         live.append(l)
         return l
     }

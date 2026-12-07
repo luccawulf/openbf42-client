@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Replay Table (0.22.7): the game's own effects (the mod's own in a mod's round) and its projectiles in flight,
+// Replay Table (0.22.7, 0.22.8): the game's own effects (the mod's own in a mod's round) and its projectiles in flight,
 // read on the headset from the game files imported into Documents/Data (nothing from the game ships with the app).
 // replay_effects.mm loads the round's effects, weapons and projectiles and simulates every recorded shot up front;
 // vision_replay_effects.swift plays them with RealityKit's particle emitters.
@@ -15,6 +15,11 @@ typedef struct OBREffects OBREffects;
 // samples, impacts and detonations) up front. Never throws; NULL (with a message in error) only if the level
 // cannot be mounted. hd: the HD texture archives while mounting. modeDirectory as openbf42ReplayLoadModels.
 OBREffects* openbf42ReplayLoadEffects(const char* mod,const char* level,const char* modeDirectory,const OBRReplay* replay,int hd,char* error,int errorSize);
+// 0.22.8: the same, given the recording's file (the path openbf42ReplayOpen read): the projectile paths it keeps
+// (a player's file's networked grenades, mines and charges; every projectile in a server recording) are used in
+// place of flying them, and end where and when the recording says. NULL or "": as openbf42ReplayLoadEffects.
+OBREffects* openbf42ReplayLoadEffectsFrom(const char* mod,const char* level,const char* modeDirectory,const OBRReplay* replay,
+                                          const char* recordingPath,int hd,char* error,int errorSize);
 void openbf42ReplayFreeEffects(OBREffects* effects);
 
 // ---- What each effect's emitters do, as RealityKit's ParticleEmitterComponent takes them ----
@@ -40,7 +45,7 @@ typedef struct {
     float damagedR,damagedG,damagedB;          // damageColour: the colour at damage 1 (birth colour at damage 0)
     float alpha,colourVariation; // the alpha curve's peak; colorVariation either way, 0..1
     int32_t opacity;             // 0 constant, 1 linear fade out, 2 linear fade in, 3 gradual in-out, 4 quick in-out, 5 ease in, 6 ease out
-    int32_t looping,additive,damageColour;
+    int32_t looping,additive,damageColour; // additive: RealityKit's additive mode (the game's One or DestAlpha, 0.22.8)
     int32_t texture;             // openbf42ReplayEffectTexture index, -1 none
     int32_t gridSide;            // animation frames: a gridSide x gridSide image sequence; 0 none
     float frameRate,frameRateVariation;
@@ -50,9 +55,12 @@ int openbf42ReplayEffectCount(const OBREffects* effects);
 const char* openbf42ReplayEffectName(const OBREffects* effects,int effect); // the game's template name
 int openbf42ReplayEffectEmitterCount(const OBREffects* effects,int effect);
 void openbf42ReplayEffectEmitter(const OBREffects* effects,int effect,int emitter,OBREmitter* out);
-// The sprites' textures, RGBA, 256 at most on a side.
+// The sprites' textures, RGBA, 256 at most on a side. 0.22.8: made ready for RealityKit's two blend modes
+// (replay_effects_math.hpp, spriteBlend): premultiplied by their alpha (1, an alpha-blended emitter's), or with the
+// alpha worked into the colour and opaque (0, an additive emitter's; a texture is made once for each way it is used).
 int openbf42ReplayEffectTextureCount(const OBREffects* effects);
 const uint8_t* openbf42ReplayEffectTexture(const OBREffects* effects,int texture,uint32_t* width,uint32_t* height);
+int openbf42ReplayEffectTexturePremultiplied(const OBREffects* effects,int texture);
 
 // ---- Effects that start in [t0, t1), in time order ----
 // BF world metres: where, and the effect frame's right, up and forward axes. priority: 0 a muzzle,
