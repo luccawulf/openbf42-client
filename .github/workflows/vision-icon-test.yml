@@ -10,7 +10,7 @@ permissions:
   contents: read
 jobs:
   icon:
-    runs-on: macos-26-intel
+    runs-on: macos-15 # Apple silicon: the visionOS simulator, which actool needs, does not run on Intel
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -24,7 +24,7 @@ jobs:
       - name: Compile the icon
         run: |
           set -o pipefail
-          sh ios/build_vision_icon.sh build/vision_icon 26.0 2>&1 | tee vision_icon.log
+          xcodebuild -version; sh ios/build_vision_icon.sh build/vision_icon 2.0 2>&1 | tee vision_icon.log
           xcrun --sdk xros assetutil --info build/vision_icon/compiled/Assets.car > build/vision_icon/assetutil.json || true
           head -c 3000 build/vision_icon/assetutil.json || true
       - uses: actions/upload-artifact@v4
