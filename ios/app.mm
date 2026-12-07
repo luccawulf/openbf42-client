@@ -1378,6 +1378,11 @@ int main(int argc,char** argv) {
         utsname machine{};uname(&machine);
         std::cout<<"OpenBF42 iOS "<<[[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] UTF8String]<<" on "<<machine.machine
             <<", iOS "<<UIDevice.currentDevice.systemVersion.UTF8String<<", main stack "<<pthread_get_stacksize_np(pthread_self())/1024<<" KB"<<std::endl;
+#if TARGET_OS_VISION
+        // The headset ignores the layer's HUD request in a window (0.20.2), so also ask Metal
+        // itself before it starts. Read at launch: the switch takes effect on the next start.
+        if(savedChoice(@"iosMetalHud",0,2)==1){setenv("MTL_HUD_ENABLED","1",1);std::cout<<"[graphics] Metal HUD asked for at launch"<<std::endl;}
+#endif
         logMemory("launch");
         return UIApplicationMain(argc,argv,nil,NSStringFromClass(AppDelegate.class));
     }
