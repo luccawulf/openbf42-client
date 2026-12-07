@@ -62,7 +62,8 @@ struct OBREffects {
     struct Flight {double t0=0,end=0;int32_t type=0;uint32_t first=0,count=0;};
     std::vector<Flight> flights;          // by t0
     std::vector<float> samples;
-    double longest=0;
+    double longest=0;                     // the longest flight but the lasting ones
+    std::vector<uint32_t> lasting;        // flights longer than lastingSeconds (a mine lying for minutes, 0.22.8), by index
     std::vector<std::map<int,std::vector<OBRAttachedEffect>>> armor; // per model key: threshold → effects
     // Per model key, the effects its springs carry (0.22.8): where each sits on its root and the materials it plays on.
     struct Wheel {OBRAttachedEffect at;std::vector<int> materials;};
@@ -74,6 +75,7 @@ struct OBREffects {
 namespace {
 constexpr float stepSeconds=1.f/30;                    // VehicleProjectileWorld::integrate
 constexpr float worldGravity=-14.729999542236328f;
+constexpr double lastingSeconds=30;                  // flights longer than this are looked up on their own (0.22.8)
 
 std::filesystem::path documentsPath(){
     NSURL* documents=[NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
@@ -631,6 +633,7 @@ void Loader::simulate(){
     }
     std::stable_sort(out.events.begin(),out.events.end(),[](const OBREffectEvent& a,const OBREffectEvent& b){return a.t<b.t;});
     std::stable_sort(out.flights.begin(),out.flights.end(),[](const auto& a,const auto& b){return a.t0<b.t0;});
+    for(size_t i=0;i<out.flights.size();++i)if(out.flights[i].end-out.flights[i].t0>lastingSeconds)out.lasting.push_back(uint32_t(i));
     std::cout<<"[replay] effects: "<<counts.fired<<" of "<<count<<" shots with a known weapon, "<<counts.flights<<" projectiles flown ("
         <<counts.kept<<" drawn, "<<counts.recorded<<" on their recorded paths, "<<counts.bounced<<" bounced), "<<counts.impacts<<" impacts ("
         <<counts.vehicleHits<<" on vehicles, "<<counts.soldierHits<<" on soldiers), "<<counts.detonations<<" detonations"
@@ -887,9 +890,9 @@ void Loader::fly(const OBRShotInfo& shot,const bf::VehicleWeaponDefinition& weap
         for(const auto& sample:flight.samples)out.samples.insert(out.samples.end(),{sample.position[0],sample.position[1],sample.position[2]});
         kept.count=uint32_t(out.samples.size()/3)-kept.first;
         const double flown=kept.t0+double(kept.count-1)*stepSeconds;
-        kept.end=gone?flown:std::max(flown,end);
+        kept.end=gone&&!path?flown:std::max(flown,end); // a recorded one is there until the recording ends it (a mine lies still)
         if(!gone&&d.onTimeEffect&&d.invisibleAtEndEffect)kept.end=std::min(kept.end,end); // gone with its blast
-        out.longest=std::max(out.longest,kept.end-kept.t0);
+        if(kept.end-kept.t0<=lastingSeconds)out.longest=std::max(out.longest,kept.end-kept.t0);
         out.flights.push_back(kept);++counts.kept;
     }
 }
@@ -1111,18 +1114,20 @@ int openbf42ReplayEffectEvents(const OBREffects* e,double t0,double t1,OBREffect
 }
 int openbf42ReplayProjectilesAt(const OBREffects* e,double t,OBRProjectile* out,int max){
     if(!e||!out||max<=0||!std::isfinite(t))return 0;
-    auto at=std::lower_bound(e->flights.begin(),e->flights.end(),t-e->longest-1e-6,[](const OBREffects::Flight& f,double v){return f.t0<v;});
     int n=0;
-    for(;at!=e->flights.end()&&at->t0<=t&&n<max;++at){
-        if(t>at->end||at->count==0)continue;
-        const double last=at->t0+double(at->count-1)*stepSeconds;
-        const auto point=fx::flightAt(&e->samples[size_t(at->first)*3],at->count,at->t0,stepSeconds,std::min(t,last));
-        if(!point)continue;
-        const auto& type=e->types[size_t(at->type)];
-        const float length=type.tracer?(t>last?0.f:fx::tracerLength(point->speed,t-at->t0,type.tracerScale)):1.f;
-        out[n++]={uint32_t(at-e->flights.begin()),at->type,point->position[0],point->position[1],point->position[2],
+    const auto add=[&](const OBREffects::Flight& f){
+        if(t<f.t0||t>f.end||f.count==0)return;
+        const double last=f.t0+double(f.count-1)*stepSeconds;
+        const auto point=fx::flightAt(&e->samples[size_t(f.first)*3],f.count,f.t0,stepSeconds,std::min(t,last));
+        if(!point)return;
+        const auto& type=e->types[size_t(f.type)];
+        const float length=type.tracer?(t>last?0.f:fx::tracerLength(point->speed,t-f.t0,type.tracerScale)):1.f;
+        out[n++]={uint32_t(&f-e->flights.data()),f.type,point->position[0],point->position[1],point->position[2],
                   point->direction[0],point->direction[1],point->direction[2],length};
-    }
+    };
+    auto at=std::lower_bound(e->flights.begin(),e->flights.end(),t-e->longest-1e-6,[](const OBREffects::Flight& f,double v){return f.t0<v;});
+    for(;at!=e->flights.end()&&at->t0<=t&&n<max;++at)if(at->end-at->t0<=lastingSeconds)add(*at);
+    for(const uint32_t i:e->lasting){if(n>=max)break;add(e->flights[i]);}
     return n;
 }
 int openbf42ReplayProjectileTypeCount(const OBREffects* e){return e?int(e->types.size()):0;}
