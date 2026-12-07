@@ -3,6 +3,7 @@
 #include "replay_ctf.hpp"
 #include <cmath>
 #include <cstdio>
+#include <optional>
 
 static int failures=0;
 static void check(bool ok,const char* what){if(!ok){std::printf("FAIL: %s\n",what);++failures;}}
@@ -52,9 +53,10 @@ R"({"k":"h","v":5,"hz":10}
 {"k":"s","t":40,"o":[[77,900,10,900,0,0,0,1]]}
 )";
 
-static const CtfFlag* flagOf(const std::vector<CtfFlag>& flags,int team){
-    for(const auto& f:flags)if(f.team==team)return &f;
-    return nullptr;
+// A copy: the list flagsAt returns is often a temporary.
+static std::optional<CtfFlag> flagOf(const std::vector<CtfFlag>& flags,int team){
+    for(const auto& f:flags)if(f.team==team)return f;
+    return std::nullopt;
 }
 
 int main(){
@@ -64,26 +66,26 @@ int main(){
     { // at home
         const auto flags=ctf.flagsAt(5);
         check(flags.size()==2,"two flags, not the ship's animated flag");
-        const auto* axis=flagOf(flags,1);const auto* allies=flagOf(flags,2);
+        const auto axis=flagOf(flags,1);const auto allies=flagOf(flags,2);
         check(axis&&axis->nation=="ger"&&axis->state==CtfState::Home&&near(axis->x,590)&&axis->carrier==-1,"the German flag at home");
         check(allies&&allies->nation=="us"&&near(allies->z,566),"the American flag at home");
     }
     { // taken by pid 26 (an Allied player takes the Axis flag)
         const auto flags=ctf.flagsAt(15);
-        const auto* axis=flagOf(flags,1);
+        const auto axis=flagOf(flags,1);
         check(axis&&axis->state==CtfState::Carried&&axis->carrier==26,"carried by 26");
         check(ctf.carrierOf(26,15)==1&&ctf.carrierOf(26,5)==0,"26 carries team 1's flag only while carrying");
     }
     { // dropped
-        const auto* axis=flagOf(ctf.flagsAt(22),1);
+        const auto axis=flagOf(ctf.flagsAt(22),1);
         check(axis&&axis->state==CtfState::Dropped&&near(axis->x,700)&&axis->carrier==-1,"dropped where it fell");
     }
     { // returned
-        const auto* axis=flagOf(ctf.flagsAt(27),1);
+        const auto axis=flagOf(ctf.flagsAt(27),1);
         check(axis&&axis->state==CtfState::Home&&near(axis->x,590),"returned home");
     }
     { // captured: home again
-        const auto* axis=flagOf(ctf.flagsAt(45),1);
+        const auto axis=flagOf(ctf.flagsAt(45),1);
         check(axis&&axis->state==CtfState::Home&&axis->carrier==-1&&ctf.carrierOf(26,45)==0,"captured, back home");
     }
     { // the log
@@ -96,13 +98,13 @@ int main(){
     { // the server file
         const auto server=CtfTimeline::parse(serverRound);
         check(server.active(),"Ctf in a server file");
-        const auto* ger=flagOf(server.flagsAt(6),1);
+        const auto ger=flagOf(server.flagsAt(6),1);
         check(ger&&ger->state==CtfState::Carried&&ger->carrier==3,"taken by the score alone");
-        const auto* red=flagOf(server.flagsAt(6),2);
+        const auto red=flagOf(server.flagsAt(6),2);
         check(red&&red->tmpl=="RedBannerFlag"&&red->state==CtfState::Home&&near(red->x,100),"an unnamed flag takes the other team");
-        const auto* dropped=flagOf(server.flagsAt(9.2),1);
+        const auto dropped=flagOf(server.flagsAt(9.2),1);
         check(dropped&&dropped->state==CtfState::Dropped&&dropped->lastCarrier==3&&dropped->placed&&near(dropped->x,500),"dropped when the carrier dies, placed by the next sample");
-        const auto* home=flagOf(server.flagsAt(41),1);
+        const auto home=flagOf(server.flagsAt(41),1);
         check(home&&home->state==CtfState::Home&&near(home->x,900),"home again after its time-out");
         const auto lines=server.linesUpTo(50);
         check(lines.size()==3&&lines[2].kind==CtfEvent::Returned&&lines[2].pid==-1,"took, dropped, went home");
