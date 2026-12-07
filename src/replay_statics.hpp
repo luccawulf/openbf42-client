@@ -33,35 +33,38 @@ struct LightmapTile {float u0=0,v0=0,size=0,texel=0;};
 // Where a vertex without a lightmap looks: inside tile 0, which is white (no darkening).
 constexpr float lightmapWhite=.005f;
 
-// The game lights a building with twice the palette colour of each shade (viewer.mm bakedLight):
-// as one light level per texel, 0 dark to 255 full light (brighter is clamped).
-inline std::vector<uint8_t> lightLevels(const std::vector<uint8_t>& shades,const std::vector<uint8_t>& palette){
-    std::vector<uint8_t> out(shades.size(),255);
-    if(palette.size()<1024)return out;
+// The game lights a building with twice the palette colour of each shade (viewer.mm bakedLight). The
+// palette is stored at half so light can brighten a texture; the atlas keeps it so (RGBA, colour kept),
+// and the replay's material doubles it (0.22.7: 0.22.6 kept a grey level and lost colour and brightness).
+inline std::vector<uint8_t> lightmapColours(const std::vector<uint8_t>& shades,const std::vector<uint8_t>& palette){
+    std::vector<uint8_t> out(shades.size()*4,128);
     for(size_t i=0;i<shades.size();++i){
+        out[i*4+3]=255;
+        if(palette.size()<1024)continue;
         const uint8_t* c=&palette[size_t(shades[i])*4];
-        const float level=2*(.299f*c[0]+.587f*c[1]+.114f*c[2]);
-        out[i]=uint8_t(std::lround(std::fmin(std::fmax(level,0.f),255.f)));
+        out[i*4]=c[0];out[i*4+1]=c[1];out[i*4+2]=c[2];
     }
     return out;
 }
-// The buildings' lightmaps side by side in one RGBA picture (grey), so all buildings of a texture stay
-// one batch. Tile 0 is white for buildings without a lightmap.
+// The buildings' lightmaps side by side in one RGBA picture, so all buildings of a texture stay one
+// batch. Tile 0 is plain light (128, which the material doubles to 1) for buildings without a lightmap.
 class LightmapAtlas {
     int across_,tile_;std::vector<uint8_t> pixels_;int next_=1;
 public:
-    LightmapAtlas(int across,int tile):across_(across),tile_(tile),pixels_(size_t(across*tile)*size_t(across*tile)*4,255){}
+    LightmapAtlas(int across,int tile):across_(across),tile_(tile),pixels_(size_t(across*tile)*size_t(across*tile)*4,128){
+        for(size_t i=3;i<pixels_.size();i+=4)pixels_[i]=255;
+    }
     int side() const {return across_*tile_;}
     const std::vector<uint8_t>& pixels() const {return pixels_;}
     int used() const {return next_-1;}
-    // Adds a square grey lightmap (srcSide x srcSide, top row first), down-sampled to one tile.
-    std::optional<LightmapTile> add(const std::vector<uint8_t>& grey,int srcSide){
-        if(next_>=across_*across_||srcSide<=0||grey.size()<size_t(srcSide)*srcSide)return std::nullopt;
+    // Adds a square RGBA lightmap (srcSide x srcSide, top row first), down-sampled to one tile.
+    std::optional<LightmapTile> add(const std::vector<uint8_t>& rgba,int srcSide){
+        if(next_>=across_*across_||srcSide<=0||rgba.size()<size_t(srcSide)*srcSide*4)return std::nullopt;
         const int col=next_%across_,row=next_/across_;++next_;
         for(int y=0;y<tile_;++y)for(int x=0;x<tile_;++x){
-            const uint8_t level=grey[size_t(y*srcSide/tile_)*srcSide+size_t(x*srcSide/tile_)];
+            const uint8_t* q=&rgba[(size_t(y*srcSide/tile_)*srcSide+size_t(x*srcSide/tile_))*4];
             uint8_t* p=&pixels_[(size_t(row*tile_+y)*side()+size_t(col*tile_+x))*4];
-            p[0]=p[1]=p[2]=level;p[3]=255;
+            p[0]=q[0];p[1]=q[1];p[2]=q[2];p[3]=255;
         }
         const float s=float(side());
         return LightmapTile{col*tile_/s,row*tile_/s,tile_/s,1/s};

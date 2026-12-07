@@ -56,6 +56,7 @@ struct OBRMap {
     float waterTile=32,waterRGB[3]={0.16f,0.36f,0.52f};
     bf::Bytes waterNormals;uint32_t waterNormalSide=0; // the Enhanced water's wave tile as a normal map
     bf::Bytes lightmap;uint32_t lightmapSide=0;        // the buildings' lightmaps in one atlas (0.22.6)
+    float fogStart=75,fogEnd=500,fogRGB[3]={1,1,1};    // the level's fog (init.con), for the Fog switch (0.22.7)
 };
 
 namespace {
@@ -95,7 +96,7 @@ struct LightmapReader {
             std::optional<bf::replay::LightmapTile> tile;
             if(assets.contains(file)){
                 const auto shades=bf::decodeObjectLightmap(assets.read(file),256);
-                if(!shades.empty())tile=atlas.add(bf::replay::lightLevels(shades,palette),256);
+                if(!shades.empty())tile=atlas.add(bf::replay::lightmapColours(shades,palette),256);
             }
             found=loaded.emplace(file,tile).first;
         }
@@ -238,6 +239,12 @@ OBRMap* openbf42ReplayLoadMap(const char* mod,const char* level,uint32_t gridSid
         try{loadStatics(*map,assets,terrain);}catch(const std::exception& e){std::cerr<<"[replay] no buildings: "<<e.what()<<std::endl;}
         try{loadWater(*map,assets,terrain);}catch(const std::exception& e){std::cerr<<"[replay] plain water: "<<e.what()<<std::endl;}
         loadWaterWaves(*map);
+        try{ // the level's fog as the game reads it (renderer.fogStart/End/Color, game.setViewDistance)
+            const auto fog=bf::WorldFog::load(assets.text(terrain.prefix+"/init.con"));
+            if(std::isfinite(fog.start)&&std::isfinite(fog.end)&&fog.end>fog.start){map->fogStart=fog.start;map->fogEnd=fog.end;}
+            map->fogRGB[0]=fog.color.x;map->fogRGB[1]=fog.color.y;map->fogRGB[2]=fog.color.z;
+            std::cout<<"[replay] fog "<<map->fogStart<<".."<<map->fogEnd<<" m"<<std::endl;
+        }catch(const std::exception& e){std::cerr<<"[replay] no fog settings: "<<e.what()<<std::endl;}
         std::cout<<"[replay] map "<<archive.stem().string()<<": world "<<terrain.worldSize<<" m, heights "<<lowest<<".."<<highest
             <<", water "<<terrain.waterLevel<<", colour map "<<map->info.atlasSide<<std::endl;
         return map.release();
@@ -265,6 +272,14 @@ const float* openbf42ReplayMapBatchNormals(const OBRMap* map,int batch){auto* b=
 const float* openbf42ReplayMapBatchUVs(const OBRMap* map,int batch){auto* b=batchAt(map,batch);return b?b->uvs.data():nullptr;}
 const uint32_t* openbf42ReplayMapBatchIndices(const OBRMap* map,int batch){auto* b=batchAt(map,batch);return b?b->indices.data():nullptr;}
 const float* openbf42ReplayMapBatchUV1s(const OBRMap* map,int batch){auto* b=batchAt(map,batch);return b&&!b->uv1s.empty()?b->uv1s.data():nullptr;}
+void openbf42ReplayMapFog(const OBRMap* map,float* start,float* end,float* red,float* green,float* blue){
+    if(!map)return;
+    if(start)*start=map->fogStart;
+    if(end)*end=map->fogEnd;
+    if(red)*red=map->fogRGB[0];
+    if(green)*green=map->fogRGB[1];
+    if(blue)*blue=map->fogRGB[2];
+}
 const uint8_t* openbf42ReplayMapLightmap(const OBRMap* map,uint32_t* side){
     if(!map||map->lightmap.empty())return nullptr;
     if(side)*side=map->lightmapSide;

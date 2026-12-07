@@ -77,6 +77,9 @@ final class ReplayModel: ObservableObject {
     @Published var showModels = ReplayModel.setting("replayModels", game: nil, fallback: 1) == 1 {
         didSet { UserDefaults.standard.set(showModels ? 1 : 0, forKey: "replayModels"); table.showModels = showModels }
     }
+    @Published var fog = ReplayModel.setting("replayFog", game: nil, fallback: 0) == 1 { // off by default, as the user asked
+        didSet { UserDefaults.standard.set(fog ? 1 : 0, forKey: "replayFog"); table.fogEnabled = fog }
+    }
     @Published var effects = ReplayModel.setting("replayEffects", game: nil, fallback: 1) == 1 {
         didSet { UserDefaults.standard.set(effects ? 1 : 0, forKey: "replayEffects"); table.effectsEnabled = effects }
     }
@@ -86,6 +89,7 @@ final class ReplayModel: ObservableObject {
         table.effectsEnabled = effects
         table.lightmapsEnabled = lightmaps
         table.showModels = showModels
+        table.fogEnabled = fog
         table.setWaterEnhanced(enhancedWater)
     }
 
@@ -310,6 +314,7 @@ final class ReplayModel: ObservableObject {
     func tick(_ dt: Double) {
         table.ease(dt)
         table.animateWater(dt)
+        table.updateFog(now: CACurrentMediaTime())
         guard let replay, phase == .playing else { return }
         if playing {
             time = min(time + dt * speed, duration)
@@ -467,9 +472,21 @@ final class ReplayTable {
         let mesh = try MeshResource.generate(from: [descriptor])
 
         let texture = try await ReplayTable.texture(atlas, width: atlasSide, height: atlasSide, alpha: false)
+        var fogR: Float = 1, fogG: Float = 1, fogB: Float = 1
+        openbf42ReplayMapFog(map, &fogStart, &fogEnd, &fogR, &fogG, &fogB)
+        fogColour = SIMD3(fogR, fogG, fogB)
         var ground = UnlitMaterial()
         ground.color = .init(tint: .white, texture: .init(texture))
         let terrain = ModelEntity(mesh: mesh, materials: [ground])
+        // With the game's lighting material the terrain also takes the fog (plain light: its colour map as it is).
+        var groundPixel: [UInt8] = [128, 128, 128, 255]
+        if let templates = await ReplayLitMaterial.load(),
+           let plain = try? await ReplayTable.texture(&groundPixel, width: 1, height: 1, alpha: false, mipmaps: false) {
+            let lit = ReplayLitMaterial.make(templates, texture: .init(texture), lightmap: ReplayTable.clamped(plain), cutRef: nil, twoSided: false)
+            terrain.model?.materials = [lit]
+            terrainSurface = litSurfaces.count
+            litSurfaces.append((terrain, lit))
+        }
         terrain.name = "terrain"
         world.addChild(terrain)
 
@@ -580,14 +597,16 @@ final class ReplayTable {
                 masks[i] = try? await ReplayTable.texture(mask, width: Int(width), height: Int(height), alpha: false)
             }
         }
-        // The buildings' lightmaps (0.22.6): one atlas, read through each vertex's second coordinates (uv1)
-        // as the material's ambient occlusion, which darkens them as the game's baked light does.
-        var lightmap: TextureResource?
+        // The buildings' lightmaps (0.22.7): one atlas of the game's palette colours, read through each vertex's
+        // second coordinates (uv1) by the game's own lighting material (vision_replay_material.swift).
         var lightmapSide: UInt32 = 0
         if let pixels = openbf42ReplayMapLightmap(map, &lightmapSide), lightmapSide > 0 {
-            // No mipmaps: small ones would blend neighbouring buildings' tiles.
-            lightmap = try? await ReplayTable.texture(pixels, width: Int(lightmapSide), height: Int(lightmapSide), alpha: false, linear: true, mipmaps: false)
+            // A colour (sRGB), no mipmaps: small ones would blend neighbouring buildings' tiles.
+            atlasLight = try? await ReplayTable.texture(pixels, width: Int(lightmapSide), height: Int(lightmapSide), alpha: false, mipmaps: false)
         }
+        var plainPixel: [UInt8] = [128, 128, 128, 255] // plain light: the game's "no lightmap", doubled to 1
+        plainLight = try? await ReplayTable.texture(&plainPixel, width: 1, height: 1, alpha: false, mipmaps: false)
+        litTemplates = await ReplayLitMaterial.load()
         let statics = Entity()
         statics.name = "statics"
         var triangles = 0
@@ -599,28 +618,30 @@ final class ReplayTable {
                   let uv = openbf42ReplayMapBatchUVs(map, Int32(b)), let idx = openbf42ReplayMapBatchIndices(map, Int32(b)) else { continue }
             guard let mesh = try? await ReplayTable.mesh(positions: p, normals: nm, uvs: uv, uv1s: openbf42ReplayMapBatchUV1s(map, Int32(b)),
                                                          vertexCount: n, indices: idx, indexCount: count) else { continue }
-            var material = PhysicallyBasedMaterial()
             let texture = info.texture >= 0 && Int(info.texture) < textures.count ? textures[Int(info.texture)] : nil
-            if let texture {
-                material.baseColor = .init(tint: .white, texture: ReplayTable.repeating(texture))
-                let mask = info.texture >= 0 && Int(info.texture) < masks.count ? masks[Int(info.texture)] : nil
-                // An alpha test with a reference of 0 cuts nothing (the alpha is a reflection mask): only a real
-                // cut-out or a transparent part reads the mask, else the part would look see-through.
-                let cuts = info.alphaTest != 0 && info.alphaRef > 0
-                if let mask, cuts || info.transparent != 0 {
-                    material.blending = .transparent(opacity: .init(texture: ReplayTable.repeating(mask)))
-                    if cuts { material.opacityThreshold = info.alphaRef } // a hard cut: trees, fences
-                }
+            // An alpha test with a reference of 0 cuts nothing (the alpha is a reflection mask): only a real
+            // cut-out reads the texture's alpha, else the part would look see-through.
+            let cuts = info.alphaTest != 0 && info.alphaRef > 0 && texture != nil
+            let entity: ModelEntity
+            if let templates = litTemplates, let light = (lightmapsEnabled ? atlasLight : nil) ?? plainLight {
+                // The game's lighting: texture x lightmap colour x its doubling, unlit, with the map's fog.
+                let material = ReplayLitMaterial.make(templates, texture: texture.map { ReplayTable.repeating($0) },
+                                                      lightmap: ReplayTable.clamped(light), cutRef: cuts ? info.alphaRef : nil,
+                                                      twoSided: info.twoSided != 0)
+                entity = ModelEntity(mesh: mesh, materials: [material])
+                litSurfaces.append((entity, material))
             } else {
-                material.baseColor = .init(tint: UIColor(white: 0.6, alpha: 1))
+                // Fallback: the texture as it is, unlit (brighter than 0.22.6's lit material).
+                var material = UnlitMaterial()
+                if let texture { material.color = .init(tint: .white, texture: ReplayTable.repeating(texture)) }
+                else { material.color = .init(tint: UIColor(white: 0.6, alpha: 1)) }
+                let mask = info.texture >= 0 && Int(info.texture) < masks.count ? masks[Int(info.texture)] : nil
+                if cuts, let mask {
+                    material.blending = .transparent(opacity: .init(texture: ReplayTable.repeating(mask)))
+                    material.opacityThreshold = info.alphaRef
+                }
+                entity = ModelEntity(mesh: mesh, materials: [material])
             }
-            material.roughness = 1.0
-            material.metallic = 0.0
-            if info.twoSided != 0 { material.faceCulling = .none }
-            var lit = material
-            if let lightmap { lit.ambientOcclusion = .init(texture: .init(lightmap)) }
-            let entity = ModelEntity(mesh: mesh, materials: [lightmapsEnabled ? lit : material])
-            staticMaterials.append((entity, material, lit))
             statics.addChild(entity)
             triangles += count / 3
             await Task.yield() // keeps the "Building the map" spinner turning on big maps
@@ -641,10 +662,43 @@ final class ReplayTable {
         markerModel = [:]
     }
 
-    // The buildings with and without their lightmaps, for the Look tab's switch.
-    private var staticMaterials: [(entity: ModelEntity, plain: PhysicallyBasedMaterial, lit: PhysicallyBasedMaterial)] = []
+    // The surfaces drawn with the game's lighting (buildings and terrain), for the Lightmaps and Fog switches.
+    private var litTemplates: ReplayLitMaterial.Templates?
+    private var atlasLight: TextureResource?, plainLight: TextureResource?
+    private var litSurfaces: [(entity: ModelEntity, material: ShaderGraphMaterial)] = []
+    private var terrainSurface = -1 // its index in litSurfaces: the terrain never takes the building lightmap
     var lightmapsEnabled = true {
-        didSet { for s in staticMaterials { s.entity.model?.materials = [lightmapsEnabled ? s.lit : s.plain] } }
+        didSet {
+            guard let plainLight else { return }
+            let light = ReplayTable.clamped((lightmapsEnabled ? atlasLight : nil) ?? plainLight)
+            for i in litSurfaces.indices where i != terrainSurface {
+                try? litSurfaces[i].material.setParameter(name: "Lightmap", value: .texture(light))
+                litSurfaces[i].entity.model?.materials = [litSurfaces[i].material]
+            }
+        }
+    }
+    // The map's fog (0.22.7), as in the game: from its start to its end distance, in its colour, seen from the
+    // followed player or else the table's centre. Off by default.
+    var fogEnabled = false { didSet { fogClock = -1 } }
+    private var fogStart: Float = 75, fogEnd: Float = 500, fogColour = SIMD3<Float>(1, 1, 1)
+    private var fogClock: Double = -1
+    func updateFog(now: Double) {
+        guard !litSurfaces.isEmpty, fogClock < 0 || now - fogClock > 0.2 else { return }
+        fogClock = now
+        let focusPoint = SIMD3<Float>(focus.x, 0, focus.y)
+        let centre = world.convert(position: focusPoint, to: nil) // the room's coordinates, as the material's world position
+        let metresPerUnit = 1 / max(fitScale * zoom, 1e-6)
+        for i in litSurfaces.indices {
+            ReplayLitMaterial.setFog(&litSurfaces[i].material, amount: fogEnabled ? 1 : 0, centre: centre, metresPerUnit: metresPerUnit,
+                                     start: fogStart, end: fogEnd, colour: fogColour)
+            litSurfaces[i].entity.model?.materials = [litSurfaces[i].material]
+        }
+    }
+    static func clamped(_ texture: TextureResource) -> MaterialParameters.Texture {
+        let sampler = MTLSamplerDescriptor()
+        sampler.sAddressMode = .clampToEdge; sampler.tAddressMode = .clampToEdge
+        sampler.minFilter = .linear; sampler.magFilter = .linear
+        return MaterialParameters.Texture(texture, sampler: .init(sampler))
     }
 
     // A mesh with a second set of texture coordinates (uv1) for the lightmap, which MeshDescriptor cannot
@@ -690,7 +744,8 @@ final class ReplayTable {
         markers = [:]; flags = []; shots = []; labels = [:]; labelAnchors = [:]; playerLabels = [:]; playerAnchors = [:]
         for effect in liveEffects { effect.entity.removeFromParent() }
         markerPid = [:]; smoke = [:]; smokeAt = [:]; liveEffects = []; flagTeams = []; water = nil; waterMaterial = nil; waterOriginal = nil
-        staticMaterials = []; prototypes = []; prototypeHeights = []; markerModel = [:]; followPid = nil; focus = .zero; focusTarget = nil; targetZoom = nil
+        litSurfaces = []; terrainSurface = -1; atlasLight = nil; fogClock = -1
+        prototypes = []; prototypeHeights = []; markerModel = [:]; followPid = nil; focus = .zero; focusTarget = nil; targetZoom = nil
         clearHome()
     }
 
@@ -1363,6 +1418,7 @@ struct ReplayControls: View {
             lookRow("Water", $model.enhancedWater, "Original", "Enhanced")
             lookRow("Players and vehicles", $model.showModels, "Dots", "Models")
             lookRow("Lightmaps", $model.lightmaps, "Off", "On")
+            lookRow("Fog", $model.fog, "Off", "On")
             lookRow("Effects", $model.effects, "Off", "On")
             Text("HD textures come from the HD Remaster archives added in OpenBF42; changing textures rebuilds the map and carries on where you were.")
                 .font(.caption).foregroundStyle(.secondary)

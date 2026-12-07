@@ -44,6 +44,8 @@ const uint32_t* openbf42ReplayMapBatchIndices(const OBRMap* map,int batch);
 const float* openbf42ReplayMapBatchUV1s(const OBRMap* map,int batch);
 // The level's building lightmaps in one grey RGBA atlas, side x side; NULL when the level has none.
 const uint8_t* openbf42ReplayMapLightmap(const OBRMap* map,uint32_t* side);
+// The level's fog (0.22.7): linear from start to end metres, in its colour (0..1).
+void openbf42ReplayMapFog(const OBRMap* map,float* start,float* end,float* red,float* green,float* blue);
 int openbf42ReplayMapTextureCount(const OBRMap* map);
 const uint8_t* openbf42ReplayMapTexture(const OBRMap* map,int texture,uint32_t* width,uint32_t* height); // RGBA
 // Its cut-out mask (colour = alpha), or NULL when the texture is opaque throughout.
