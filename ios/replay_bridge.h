@@ -63,8 +63,12 @@ const uint32_t* openbf42ReplayMapBatchIndices(const OBRMap* map,int batch);
 const float* openbf42ReplayMapBatchUV1s(const OBRMap* map,int batch);
 // A swaying tree batch's sway (0.22.8), 8 floats per vertex (src/replay_statics.hpp TreeSwayIn): the move at the full
 // range (table metres, 3), the rate (radians a second), the tree's origin (table metres, 3), the phase. NULL for the
-// other batches and when the level turns sway off (TreeRenderer.swayEnable 0).
+// other batches; a leaf-card batch always has it (no move when its tree does not sway).
 const float* openbf42ReplayMapBatchSways(const OBRMap* map,int batch);
+// A batch of leaf cards (0.22.8: TreeMesh sprites): per vertex the corner's offset right and up of the card's centre
+// (metres, 2 floats). The positions already stand each card at its corners facing the table's +z, so a card shows
+// even without the material that turns it to the viewer. NULL for the other batches.
+const float* openbf42ReplayMapBatchCards(const OBRMap* map,int batch);
 // The level's building lightmaps in one grey RGBA atlas, side x side; NULL when the level has none.
 const uint8_t* openbf42ReplayMapLightmap(const OBRMap* map,uint32_t* side);
 // The level's fog (0.22.7): linear from start to end metres, in its colour (0..1).
@@ -74,8 +78,10 @@ void openbf42ReplayMapFog(const OBRMap* map,float* start,float* end,float* red,f
 const uint8_t* openbf42ReplayMapFlagIcon(const OBRMap* map,int team,int carrier,uint32_t* width,uint32_t* height);
 int openbf42ReplayMapTextureCount(const OBRMap* map);
 const uint8_t* openbf42ReplayMapTexture(const OBRMap* map,int texture,uint32_t* width,uint32_t* height); // RGBA
-// Its cut-out mask (colour = alpha), or NULL when the texture is opaque throughout.
+// Its cut-out mask (colour = alpha), or NULL when the texture is opaque throughout. 0.22.8: made when first asked for.
 const uint8_t* openbf42ReplayMapTextureMask(const OBRMap* map,int texture,uint32_t* width,uint32_t* height);
+// 1 when some pixel of the texture is not opaque (0.22.8), without making its mask.
+int openbf42ReplayMapTextureHasAlpha(const OBRMap* map,int texture);
 // The level's water: its first texture (NULL when it has none), how many metres one copy covers, and its deep colour.
 const uint8_t* openbf42ReplayMapWaterTexture(const OBRMap* map,uint32_t* width,uint32_t* height);
 void openbf42ReplayMapWaterLook(const OBRMap* map,float* tile,float* red,float* green,float* blue);
