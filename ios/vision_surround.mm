@@ -2,9 +2,10 @@
 // Vision Pro surround mode, first slice (0.21.0, design docs/superpowers/specs/2026-12-06-visionos-native-design.md):
 // the battlefield all around, one picture per eye, the head looking around freely while the
 // stick still aims; menus and the HUD stay in the window. Included by app.mm on visionOS only.
-// Each window frame (Renderer drawInMTKView) also draws both eyes into the headset's layer:
-// the world at a reduced size with the game's own antialiasing, then copied into the layer's
-// textures with its depth, so the headset can re-project it to the latest head pose.
+// A thread of its own waits for each headset frame (as Apple's samples do; 0.21.1 waited on the
+// main thread and hung there), then has the main thread draw both eyes between the game's frames:
+// the world at a reduced size with the game's own antialiasing, copied into the layer's textures
+// with its depth, so the headset can re-project it to the latest head pose.
 #import <ARKit/ARKit.h>
 #import "vision_bridge.h"
 
@@ -21,6 +22,9 @@ struct Surround {
     id<MTLDepthStencilState> always;
     uint64_t frames=0;double since=0;
     bool wanted=false; // opening or open: the window's scene then loses "active", but the game must run on
+    __weak Renderer* world=nil; // the world the window drew last (Renderer drawInMTKView)
+    id<MTLCommandQueue> queue;
+    uint64_t loop=0; // which frame loop is current; an older one stops
     float scale=.75f; // of the headset's own resolution: phase 4 measures and tunes this
 };
 Surround surround;
@@ -83,10 +87,11 @@ void surroundTargets(id<MTLDevice> device,NSUInteger width,NSUInteger height,NSU
 
 void surroundStopTracking(){
     if(surround.session)ar_session_stop(surround.session);
-    surround.session=nil;surround.tracking=nil;surround.layer=nil;surround.haveStart=false;surround.wanted=false;
+    surround.session=nil;surround.tracking=nil;surround.layer=nil;surround.haveStart=false;surround.wanted=false;++surround.loop; // the frame loop stops
 }
 }
 
+static void surroundFrameLoop(cp_layer_renderer_t layer,uint64_t loop);
 void openbf42SurroundStarted(cp_layer_renderer_t layer){
     surround.layer=layer;surround.haveStart=false;surround.frames=0;surround.since=CACurrentMediaTime();
     if(!surround.session){
@@ -97,6 +102,10 @@ void openbf42SurroundStarted(cp_layer_renderer_t layer){
         ar_session_run(surround.session,providers);
     }
     std::cout<<"[surround] open: look around; click both sticks or press the Digital Crown to leave"<<std::endl;
+    if(!surround.queue)surround.queue=[cp_layer_renderer_get_device(layer) newCommandQueue];
+    const uint64_t loop=++surround.loop;
+    NSThread* thread=[[NSThread alloc] initWithBlock:^{surroundFrameLoop(layer,loop);}];
+    thread.name=@"OpenBF42 surround frames";thread.qualityOfService=NSQualityOfServiceUserInteractive;[thread start];
 }
 
 // Both sticks clicked together: open the surround, or close it.
@@ -117,17 +126,14 @@ static bool openbf42SurroundKeepsRunning(){
     return false;
 }
 
-static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command){
-    auto& s=surround;if(!s.layer)return;
-    const auto state=cp_layer_renderer_get_state(s.layer);
-    if(state==cp_layer_renderer_state_invalidated){std::cout<<"[surround] closed by the headset"<<std::endl;surroundStopTracking();return;}
-    if(state!=cp_layer_renderer_state_running)return;
-    cp_frame_t frame=cp_layer_renderer_query_next_frame(s.layer);if(!frame)return;
-    cp_frame_start_update(frame);cp_frame_end_update(frame); // the game moved on in the window's frame
-    cp_frame_start_submission(frame);
-    cp_drawable_array_t drawables=cp_frame_query_drawables(frame);
-    if(!drawables||cp_drawable_array_get_count(drawables)==0){cp_frame_end_submission(frame);return;}
-    cp_drawable_t drawable=cp_drawable_array_get_drawable(drawables,0);
+// The window's frame: remember its world for the eyes (the frame loop below asks for them).
+static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command){(void)command;surround.world=world;}
+
+// On the main thread, between the game's frames: both eyes into one headset drawable, presented.
+static void surroundDraw(cp_drawable_t drawable){
+    auto& s=surround;if(!s.layer||!s.queue)return;
+    Renderer* world=s.world;
+    id<MTLCommandBuffer> command=[s.queue commandBuffer];
     const CFTimeInterval shown=cp_time_to_cf_time_interval(cp_frame_timing_get_presentation_time(cp_drawable_get_frame_timing(drawable)));
     ar_device_anchor_t anchor=ar_device_anchor_create();
     if(s.tracking&&ar_world_tracking_provider_query_device_anchor_at_timestamp(s.tracking,shown,anchor)==ar_device_anchor_query_status_success){
@@ -135,10 +141,10 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command){
         s.head=ar_device_anchor_get_origin_from_anchor_transform(anchor);
         if(!s.haveStart){s.start=s.head;s.haveStart=true;} // the surround's forward is where the head looked first
     }
-    const float far=world->stereoFar>1?world->stereoFar:30000.f;
+    const float far=world&&world->stereoFar>1?world->stereoFar:30000.f;
     cp_drawable_set_depth_range(drawable,simd_make_float2(far,.05f)); // reverse Z, as the game draws
     id<MTLDevice> device=cp_layer_renderer_get_device(s.layer);
-    const bool gameplay=[world drawsGameplay];
+    const bool gameplay=world&&[world drawsGameplay];
     try{
         surroundPipelines(device,cp_layer_renderer_configuration_get_color_format(cp_layer_renderer_get_configuration(s.layer)));
         for(size_t i=0;i<cp_drawable_get_view_count(drawable);++i){
@@ -179,14 +185,41 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command){
         }
     }catch(const std::exception& e){
         std::cout<<"[surround] "<<e.what()<<"; closing it"<<std::endl;
-        cp_drawable_encode_present(drawable,command);cp_frame_end_submission(frame);
-        openbf42ToggleSurround();return;
+        cp_drawable_encode_present(drawable,command);[command commit];
+        dispatch_async(dispatch_get_main_queue(),^{openbf42ToggleSurround();});return;
     }
-    cp_drawable_encode_present(drawable,command);
-    cp_frame_end_submission(frame);
+    cp_drawable_encode_present(drawable,command);[command commit];
     ++s.frames;const double now=CACurrentMediaTime();
     if(now-s.since>=5){
         std::cout<<"[surround] "<<int(s.frames/(now-s.since)+.5)<<" fps to the headset"<<(gameplay?"":" (no battlefield: dark room)")<<std::endl;
         s.frames=0;s.since=now;
     }
+}
+
+// The headset's frame loop, on its own thread: wait for each frame, let the main thread draw it, hand it back.
+static void surroundFrameLoop(cp_layer_renderer_t layer,uint64_t loop){
+    std::cout<<"[surround] frame loop started"<<std::endl;
+    bool first=true;
+    while(surround.loop==loop){
+        @autoreleasepool{
+            const auto state=cp_layer_renderer_get_state(layer);
+            if(state==cp_layer_renderer_state_invalidated)break;
+            if(state==cp_layer_renderer_state_paused){cp_layer_renderer_wait_until_running(layer);continue;}
+            cp_frame_t frame=cp_layer_renderer_query_next_frame(layer);if(!frame)continue;
+            cp_frame_start_update(frame);cp_frame_end_update(frame); // the game moves on in the window's own frames
+            if(cp_frame_timing_t timing=cp_frame_predict_timing(frame))cp_time_wait_until(cp_frame_timing_get_optimal_input_time(timing));
+            cp_frame_start_submission(frame);
+            cp_drawable_array_t drawables=cp_frame_query_drawables(frame);
+            if(drawables&&cp_drawable_array_get_count(drawables)>0){
+                cp_drawable_t drawable=cp_drawable_array_get_drawable(drawables,0);
+                if(first){std::cout<<"[surround] first headset frame"<<std::endl;first=false;}
+                dispatch_sync(dispatch_get_main_queue(),^{if(surround.layer==layer)surroundDraw(drawable);});
+            }
+            cp_frame_end_submission(frame);
+        }
+    }
+    std::cout<<"[surround] frame loop ended"<<std::endl;
+    dispatch_async(dispatch_get_main_queue(),^{
+        if(surround.layer==layer){std::cout<<"[surround] closed by the headset"<<std::endl;surroundStopTracking();}
+    });
 }
