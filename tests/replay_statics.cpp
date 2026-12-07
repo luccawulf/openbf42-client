@@ -68,6 +68,26 @@ int main(){
         const auto& b=batches.begin()->second;
         check(b.indices.size()==3,"a triangle with a bad index and a short tail are dropped");
     }
+    { // mirrored_placement_keeps_winding: a mirrored placement has already turned the faces once
+        std::map<BatchKey,StaticBatch> batches;
+        const float mirrored[16]={-1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+        addStaticPart(batches,BatchKey{},triangle(),{0,1,2},mirrored,flat);
+        const auto& i=batches.begin()->second.indices;
+        check(i.size()==3&&i[0]==0&&i[1]==1&&i[2]==2,"mirrored placement keeps its order");
+    }
+    { // flags_carry_over
+        std::map<BatchKey,StaticBatch> batches;BatchKey key;key.texture="texture/glass.dds";key.twoSided=true;key.transparent=true;key.alphaRef=0.3f;
+        addStaticPart(batches,key,triangle(),{0,1,2},identity,flat);
+        const auto& k=batches.begin()->second.key;
+        check(k.twoSided&&k.transparent&&k.alphaRef==0.3f&&k.texture=="texture/glass.dds","material state carries over");
+    }
+    { // alpha_mask
+        const std::vector<uint8_t> opaque={10,20,30,255, 40,50,60,255};
+        check(alphaMask(opaque).empty(),"an opaque texture needs no mask");
+        const std::vector<uint8_t> cut={10,20,30,255, 40,50,60,0};
+        const auto mask=alphaMask(cut);
+        check(mask.size()==8&&mask[0]==255&&mask[1]==255&&mask[2]==255&&mask[4]==0&&mask[7]==255,"mask holds the alpha in its colour");
+    }
     if(failures){std::printf("replay_statics: %d failed\n",failures);return 1;}
     std::printf("replay_statics: all passed\n");return 0;
 }

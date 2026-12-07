@@ -46,6 +46,7 @@ struct OBRMap {
     std::vector<bf::replay::StaticBatch> batches;
     std::vector<int> batchTextures;   // index into textures, -1 untextured
     std::vector<bf::Image> textures;
+    std::vector<bf::Bytes> masks;     // per texture; empty when opaque
     bf::Image water;
     float waterTile=32,waterRGB[3]={0.16f,0.36f,0.52f};
 };
@@ -100,7 +101,8 @@ void loadStatics(OBRMap& map,bf::Vfs& assets,const bf::Terrain& terrain){
                 try{
                     auto image=decodeTexture(assets,key.texture,512);
                     if(image.width&&image.height&&image.rgba.size()==size_t(image.width)*image.height*4){
-                        textureBytes+=image.rgba.size();map.textures.push_back(std::move(image));index=int(map.textures.size())-1;
+                        textureBytes+=image.rgba.size();map.masks.push_back(bf::replay::alphaMask(image.rgba));textureBytes+=map.masks.back().size();
+                        map.textures.push_back(std::move(image));index=int(map.textures.size())-1;
                     }
                 }catch(const std::exception& e){std::cout<<"[replay] texture "<<key.texture<<": "<<e.what()<<std::endl;}
                 textureIndex.emplace(key.texture,index);
@@ -204,6 +206,13 @@ const uint8_t* openbf42ReplayMapTexture(const OBRMap* map,int texture,uint32_t* 
     if(width)*width=image.width;
     if(height)*height=image.height;
     return image.rgba.data();
+}
+const uint8_t* openbf42ReplayMapTextureMask(const OBRMap* map,int texture,uint32_t* width,uint32_t* height){
+    if(!map||texture<0||texture>=int(map->masks.size())||map->masks[size_t(texture)].empty())return nullptr;
+    const auto& image=map->textures[size_t(texture)];
+    if(width)*width=image.width;
+    if(height)*height=image.height;
+    return map->masks[size_t(texture)].data();
 }
 const uint8_t* openbf42ReplayMapWaterTexture(const OBRMap* map,uint32_t* width,uint32_t* height){
     if(!map||map->water.rgba.empty())return nullptr;

@@ -98,6 +98,7 @@ final class ReplayModel: ObservableObject {
         unload()
         title = listing.title ?? listing.slug
         phase = .loading("Downloading the recording…")
+        let started = Date()
         Task {
             do {
                 let cache = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
@@ -129,15 +130,20 @@ final class ReplayModel: ObservableObject {
                     if loaded.2.hasPrefix("The recording") { try? FileManager.default.removeItem(at: file) } // a bad download is fetched again
                     phase = .failed(loaded.2); return
                 }
-                try await table.build(map: map)
+                do { try await table.build(map: map) } catch {
+                    openbf42ReplayFreeMap(map); openbf42ReplayFree(replay)
+                    throw error
+                }
                 openbf42ReplayFreeMap(map)
+                replayLog(String(format: "[replay] ready in %.1f s", Date().timeIntervalSince(started)))
                 self.replay = replay
                 duration = openbf42ReplayDuration(replay)
                 var all = [OBRFlag](repeating: OBRFlag(), count: 64)
                 let flagCount = Int(all.withUnsafeMutableBufferPointer { openbf42ReplayFlags(replay, duration, $0.baseAddress, Int32($0.count)) })
+                var named = Set<UInt32>() // a restarted round can name a control point twice
                 flagNames = all.prefix(flagCount).compactMap { flag in
                     let name = String(cString: openbf42ReplayFlagName(replay, flag.id)).replacingOccurrences(of: "_", with: " ")
-                    return name.isEmpty ? nil : FlagName(id: flag.id, name: name)
+                    return name.isEmpty || !named.insert(flag.id).inserted ? nil : FlagName(id: flag.id, name: name)
                 }
                 time = 0; lastShown = -1; displayTime = 0; playing = true
                 phase = .playing
@@ -199,6 +205,7 @@ final class ReplayTable {
     // the map lies at table height, a little under a metre in front of them.
     static let home = SIMD3<Float>(0, 0.85, -0.9)
     private var labels: [UInt32: Entity] = [:]
+    private var labelAnchors: [UInt32: SIMD3<Float>] = [:] // above each flag, in the map's own metres
     private var markers: [UInt32: ModelEntity] = [:]
     private var flags: [ModelEntity] = []
     private var shots: [ModelEntity] = []
@@ -320,7 +327,7 @@ final class ReplayTable {
             water.color = .init(tint: tint, texture: ReplayTable.repeating(texture))
         }
         water.blending = .transparent(opacity: 0.7)
-        let h = worldSize / 2, r = worldSize / tile
+        let h = worldSize / 2, r = worldSize * tile / 16 // the game repeats the texture tile times every 16 m
         var sheet = MeshDescriptor(name: "water")
         sheet.positions = MeshBuffers.Positions([[-h, 0, -h], [-h, 0, h], [h, 0, h], [h, 0, -h]])
         sheet.normals = MeshBuffers.Normals([[0, 1, 0], [0, 1, 0], [0, 1, 0], [0, 1, 0]])
@@ -335,10 +342,14 @@ final class ReplayTable {
     private func addStatics(map: OpaquePointer) async throws {
         let textureCount = Int(openbf42ReplayMapTextureCount(map))
         var textures = [TextureResource?](repeating: nil, count: textureCount)
+        var masks = [TextureResource?](repeating: nil, count: textureCount) // cut-outs: RealityKit reads an opacity texture
         for i in 0..<textureCount {
             var width: UInt32 = 0, height: UInt32 = 0
             if let pixels = openbf42ReplayMapTexture(map, Int32(i), &width, &height), width > 0, height > 0 {
-                textures[i] = try? await ReplayTable.texture(pixels, width: Int(width), height: Int(height), alpha: true)
+                textures[i] = try? await ReplayTable.texture(pixels, width: Int(width), height: Int(height), alpha: false)
+            }
+            if let mask = openbf42ReplayMapTextureMask(map, Int32(i), &width, &height), width > 0, height > 0 {
+                masks[i] = try? await ReplayTable.texture(mask, width: Int(width), height: Int(height), alpha: false)
             }
         }
         let statics = Entity()
@@ -366,16 +377,21 @@ final class ReplayTable {
             let texture = info.texture >= 0 && Int(info.texture) < textures.count ? textures[Int(info.texture)] : nil
             if let texture {
                 material.baseColor = .init(tint: .white, texture: ReplayTable.repeating(texture))
-                if info.alphaTest != 0 { material.opacityThreshold = info.alphaRef }
+                let mask = info.texture >= 0 && Int(info.texture) < masks.count ? masks[Int(info.texture)] : nil
+                if let mask, info.alphaTest != 0 || info.transparent != 0 {
+                    material.blending = .transparent(opacity: .init(texture: ReplayTable.repeating(mask)))
+                    if info.alphaTest != 0 { material.opacityThreshold = info.alphaRef } // a hard cut: trees, fences
+                }
             } else {
                 material.baseColor = .init(tint: UIColor(white: 0.6, alpha: 1))
             }
-            material.roughness = 1
-            material.metallic = 0
+            material.roughness = 1.0
+            material.metallic = 0.0
             if info.twoSided != 0 { material.faceCulling = .none }
             guard let mesh = try? MeshResource.generate(from: [descriptor]) else { continue }
             statics.addChild(ModelEntity(mesh: mesh, materials: [material]))
             triangles += count / 3
+            await Task.yield() // keeps the "Building the map" spinner turning on big maps
         }
         world.addChild(statics)
         replayLog("[replay] buildings on the table: \(statics.children.count) parts, \(triangles) triangles, \(textureCount) textures")
@@ -385,7 +401,7 @@ final class ReplayTable {
         for child in Array(world.children) { child.removeFromParent() }
         world.components.remove(CollisionComponent.self)
         for label in labels.values { label.removeFromParent() }
-        markers = [:]; flags = []; shots = []; labels = [:]
+        markers = [:]; flags = []; shots = []; labels = [:]; labelAnchors = [:]
     }
 
     var gestureTarget: Entity { world }
@@ -397,6 +413,19 @@ final class ReplayTable {
         pivot.orientation = simd_quatf(angle: yaw, axis: [0, 1, 0]) // turntable only: the map stays level
         pivot.scale = SIMD3(repeating: zoom)
         world.scale = SIMD3(repeating: fitScale)
+        placeLabels()
+    }
+
+    // Labels hang under the unscaled root so they keep a readable size; they follow the map when it turns or grows.
+    private func placeLabels() {
+        for (id, label) in labels {
+            if let anchor = labelAnchors[id] {
+                label.isEnabled = true
+                label.position = world.convert(position: anchor, to: root)
+            } else {
+                label.isEnabled = false
+            }
+        }
     }
 
     func beginMove() { moveStart = root.position }
@@ -428,6 +457,7 @@ final class ReplayTable {
         entity.components.set(BillboardComponent())
         root.addChild(entity)
         labels[id] = entity
+        placeLabels()
     }
 
     private func place(_ x: Float, _ y: Float, _ z: Float) -> SIMD3<Float> { [x - worldSize / 2, y - baseHeight, -(z - worldSize / 2)] }
@@ -469,6 +499,7 @@ final class ReplayTable {
             world.addChild(pole)
             flags.append(pole)
         }
+        labelAnchors = [:]
         for (i, pole) in flags.enumerated() {
             pole.isEnabled = i < flagCount
             guard i < flagCount else { continue }
@@ -477,8 +508,9 @@ final class ReplayTable {
             pole.position = base + [0, 35, 0]
             let material: UnlitMaterial = f.team == 1 || f.team == 2 ? materials[Int(f.team)] : neutralFlag
             (pole.children.first as? ModelEntity)?.model?.materials = [material]
-            if let label = labels[f.id] { label.position = world.convert(position: base + [0, 90, 0], to: root) }
+            labelAnchors[f.id] = base + [0, 90, 0]
         }
+        placeLabels()
 
         // Shots of the last moments, as short tracers along the muzzle's direction.
         let shotCount = Int(shotBuffer.withUnsafeMutableBufferPointer { openbf42ReplayShots(replay, shotsSince, t + 0.0001, $0.baseAddress, Int32($0.count)) })

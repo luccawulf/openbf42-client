@@ -25,6 +25,17 @@ struct StaticBatch {BatchKey key;std::vector<float> positions,normals,uvs;std::v
 struct TableFrame {float half=0,base=0;};
 struct VertexIn {float px,py,pz,nx,ny,nz,u,v;};
 
+// RealityKit cuts out by an opacity texture, not the colour's alpha: an RGBA picture whose colour is the
+// alpha (opaque alpha 255). Empty when every pixel is opaque and nothing needs cutting out.
+inline std::vector<uint8_t> alphaMask(const std::vector<uint8_t>& rgba){
+    bool cut=false;
+    for(size_t i=3;i<rgba.size();i+=4)if(rgba[i]!=255){cut=true;break;}
+    if(!cut||rgba.size()%4)return {};
+    std::vector<uint8_t> mask(rgba.size());
+    for(size_t i=0;i+3<rgba.size();i+=4){mask[i]=mask[i+1]=mask[i+2]=rgba[i+3];mask[i+3]=255;}
+    return mask;
+}
+
 // matrix: column-major 4x4 (m[c*4+r]) placing the part in BF world metres.
 inline void addStaticPart(std::map<BatchKey,StaticBatch>& batches,const BatchKey& key,const std::vector<VertexIn>& vertices,
                           const std::vector<uint32_t>& indices,const float (&m)[16],const TableFrame& frame){

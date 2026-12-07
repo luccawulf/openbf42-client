@@ -35,6 +35,8 @@ const float* openbf42ReplayMapBatchUVs(const OBRMap* map,int batch);       // 2 
 const uint32_t* openbf42ReplayMapBatchIndices(const OBRMap* map,int batch);
 int openbf42ReplayMapTextureCount(const OBRMap* map);
 const uint8_t* openbf42ReplayMapTexture(const OBRMap* map,int texture,uint32_t* width,uint32_t* height); // RGBA
+// Its cut-out mask (colour = alpha), or NULL when the texture is opaque throughout.
+const uint8_t* openbf42ReplayMapTextureMask(const OBRMap* map,int texture,uint32_t* width,uint32_t* height);
 // The level's water: its first texture (NULL when it has none), how many metres one copy covers, and its deep colour.
 const uint8_t* openbf42ReplayMapWaterTexture(const OBRMap* map,uint32_t* width,uint32_t* height);
 void openbf42ReplayMapWaterLook(const OBRMap* map,float* tile,float* red,float* green,float* blue);
