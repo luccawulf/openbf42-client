@@ -472,7 +472,7 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
     bool modal;
     NSUInteger modifiers;
     CFTimeInterval lastTick,lastPoll,windowStart;
-    unsigned windowFrames,windowMoves;
+    unsigned windowFrames,windowMoves,windowHovers;
     double windowWorst,windowBusy;
     NSString* shownDetail;
 }
@@ -985,6 +985,11 @@ static NSUInteger modifierFor(unsigned short code){
 
 - (void)hover:(UIHoverGestureRecognizer*)gesture {
     if([self rawPointer]||![gameView wantsPointer])return;
+#if TARGET_OS_VISION
+    // The headset reports hovers that are not a real pointer; with a controller they kept
+    // pulling the menu pointer back from the stick (0.20.2). Counted in the status line.
+    ++windowHovers;if([self controllerConnected])return;
+#endif
     const CGPoint p=[gesture locationInView:gameView],point=CGPointMake(p.x,gameView.bounds.size.height-p.y);
     __weak GameViewController* weakSelf=self;
     pending.push_back([weakSelf,point]{
@@ -1307,8 +1312,8 @@ static GCController* gyroController(){
         line=[line stringByAppendingFormat:@"  clouds %.1f ms (%d steps)",cloudTime/1000./passes,cloudFewestSteps.exchange(1<<20)];
     if(const uint64_t passes=reflectionFrames.exchange(0),reflectTime=reflectionMicroseconds.exchange(0);passes)
         line=[line stringByAppendingFormat:@"  reflect %.1f ms",reflectTime/1000./passes];
-    NSString* devices=[NSString stringWithFormat:@"keyboard %@  mouse %@  controller %@  pointer %@  mouse %.0f moves/s",input.keyboardConnected?@"yes":@"no",
-        input.mouseConnected?@"yes":@"no",[self controllerConnected]?@"yes":@"no",[self pointerLocked]?@"locked":@"free",windowMoves/elapsed];
+    NSString* devices=[NSString stringWithFormat:@"keyboard %@  mouse %@  controller %@  pointer %@  mouse %.0f moves/s  hover %.0f/s",input.keyboardConnected?@"yes":@"no",
+        input.mouseConnected?@"yes":@"no",[self controllerConnected]?@"yes":@"no",[self pointerLocked]?@"locked":@"free",windowMoves/elapsed,windowHovers/elapsed];
     const std::string problem=gameView.renderer->previewProblem;
     NSString* detail=problem.empty()?(self.view.window.subtitle?:@""):[NSString stringWithUTF8String:problem.c_str()];
     // Problems and menu status always show; the numbers only when asked for.
@@ -1317,7 +1322,7 @@ static GCController* gyroController(){
     if(detail.length&&![detail isEqualToString:shownDetail?:@""]){shownDetail=detail;std::cout<<"[status] "<<detail.UTF8String<<std::endl;}
     const std::string off=bf::clientSwitches().offList(); // the console's test switches turned off, for comparing
     std::cout<<"[frame] "<<line.UTF8String<<(off.empty()?"":"  off: "+off)<<std::endl<<"[input] "<<devices.UTF8String<<std::endl;
-    windowMoves=0;windowFrames=0;windowBusy=windowWorst=0;windowStart=now;
+    windowMoves=0;windowHovers=0;windowFrames=0;windowBusy=windowWorst=0;windowStart=now;
 }
 - (void)didReceiveMemoryWarning { [super didReceiveMemoryWarning];logMemory("iOS LOW-MEMORY WARNING"); }
 @end
