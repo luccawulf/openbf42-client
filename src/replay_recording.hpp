@@ -21,7 +21,8 @@ namespace bf::replay {
 struct Pose {float x=0,y=0,z=0,qx=0,qy=0,qz=0,qw=1;};
 enum class Kind:int {Soldier=0,Ground=1,Air=2,Sea=3};
 // health: hit points over the most the object can have, 0..1; -1 when the recording does not say.
-struct Marker {uint32_t object=0;Pose pose;int team=0;Kind kind=Kind::Ground;int pid=-1;bool occupied=false;float health=-1;};
+// model: index into Recording::modelKeys() (0.22.6), -1 when none.
+struct Marker {uint32_t object=0;Pose pose;int team=0;Kind kind=Kind::Ground;int pid=-1;bool occupied=false;float health=-1;int model=-1;};
 struct Flag {uint32_t id=0;std::string name;float x=0,y=0,z=0;int team=-1;};
 struct Shot {double t=0;int pid=-1;float x=0,y=0,z=0,dx=0,dy=0,dz=0;};
 // A player drawn at t: the object they are shown on and their place among its crew (0 first).
@@ -129,6 +130,9 @@ class Recording {
     std::map<int,std::vector<std::pair<double,int>>> teamChanges_; // setTeam and createPlayer, in time order
     std::map<int,std::vector<std::pair<double,std::string>>> nameChanges_; // createPlayer: a freed pid can be someone new
     std::map<int,std::vector<std::pair<double,bool>>> presence_;  // joined (createPlayer) and left (destroyPlayer)
+    std::map<int,std::vector<std::pair<double,std::string>>> kits_; // pickupKit: the kit object's template
+    std::vector<std::string> modelKeys_;
+    std::map<std::string,int> modelIndex_;
     struct Flight {std::string tmpl;bool placed=false;float x=0,y=0,z=0;};
     std::map<uint32_t,Flight> flights_; // the server recorder's projectiles (pn/pj/pd)
     int status_=1;
@@ -308,6 +312,10 @@ class Recording {
         }else if(e=="radio"){
             RadioEvent radio;radio.t=t;radio.pid=int(r.num("pid",-1));radio.msg=int(r.num("msg",0));radio.global=r.num("global",1)!=0;
             radios_.push_back(radio);
+        }else if(e=="pickupKit"){
+            const double id=r.num("netId",-1);
+            if(id>=0&&id<4294967296.0)if(auto* open=openLife(uint32_t(id)))
+                if(!lives_[*open].tmpl.empty())kits_[int(r.num("pid",-1))].push_back({t,lives_[*open].tmpl});
         }else if(e=="enterVehicle"){
             const double id=r.num("netId",-1);
             if(id>=0&&id<4294967296.0)if(auto* open=openLife(uint32_t(id)))lives_[*open].vehicle=true;
@@ -343,6 +351,7 @@ public:
             }
         }
         std::stable_sort(rec.effects_.begin(),rec.effects_.end(),[](const Effect& a,const Effect& b){return a.t<b.t;});
+        rec.listModels();
         return rec;
     }
     const Header& header() const {return header_;}
@@ -397,6 +406,34 @@ public:
         return since;
     }
     std::string nameOr(int pid,double t,const char* fallback) const {auto n=nameAt(pid,t);return n.empty()?std::string(fallback):n;}
+    // The models a recording needs: every object used as a vehicle, and every soldier template with each
+    // kit it carried (and without one).
+    static std::string vehicleKey(const std::string& tmpl){return "vehicle:"+detail::lower(tmpl);}
+    static std::string soldierKey(const std::string& tmpl,const std::string& kit){return "soldier:"+detail::lower(tmpl)+":"+detail::lower(kit);}
+    void addModelKey(const std::string& key){
+        if(modelIndex_.emplace(key,int(modelKeys_.size())).second)modelKeys_.push_back(key);
+    }
+    void listModels(){
+        for(const auto& life:lives_){
+            if(life.tmpl.empty())continue;
+            if(life.vehicle)addModelKey(vehicleKey(life.tmpl));
+            else if(life.soldierEvidence())addModelKey(soldierKey(life.tmpl,""));
+        }
+        for(const auto& [pid,list]:kits_)for(const auto& [when,kit]:list){
+            Pose pose;const Seat* seat=nullptr;
+            auto found=seats_.find(pid);if(found==seats_.end())continue;
+            const Life* body=drawnLife(found->second,when,pose,seat);
+            if(body&&!body->tmpl.empty()&&!body->vehicle)addModelKey(soldierKey(body->tmpl,kit));
+        }
+    }
+    int modelFor(const Life& life,int pid,double t) const {
+        if(life.tmpl.empty())return -1;
+        const auto key=life.vehicle||kindForTemplate(life.tmpl,life.soldierEvidence())!=Kind::Soldier?vehicleKey(life.tmpl):soldierKey(life.tmpl,kitAt(pid,t));
+        auto found=modelIndex_.find(key);
+        if(found!=modelIndex_.end())return found->second;
+        if(key.rfind("soldier:",0)==0){found=modelIndex_.find(soldierKey(life.tmpl,""));if(found!=modelIndex_.end())return found->second;}
+        return -1;
+    }
     // Where a player is drawn at t: their hull if it has been seen, else what they control.
     const Life* drawnLife(const std::vector<Seat>& list,double t,Pose& pose,const Seat*& seatOut) const {
         const Seat* seat=nullptr;
@@ -418,13 +455,13 @@ public:
             if(!life)continue;
             if(std::find(drawn.begin(),drawn.end(),life)!=drawn.end())continue;
             drawn.push_back(life);
-            out.push_back({life->id,pose,seat->team,kindForTemplate(life->tmpl,life->soldierEvidence()),pid,true,healthAt(*life,t)});
+            out.push_back({life->id,pose,seat->team,kindForTemplate(life->tmpl,life->soldierEvidence()),pid,true,healthAt(*life,t),modelFor(*life,pid,t)});
         }
         for(const auto& life:lives_){
             if(!life.vehicle||t<life.open||t>=life.close)continue;
             if(std::find(drawn.begin(),drawn.end(),&life)!=drawn.end())continue;
             Pose pose;if(!poseAt(life,t,pose))continue;
-            out.push_back({life.id,pose,0,kindForTemplate(life.tmpl,life.soldierEvidence()),-1,false,healthAt(life,t)});
+            out.push_back({life.id,pose,0,kindForTemplate(life.tmpl,life.soldierEvidence()),-1,false,healthAt(life,t),modelFor(life,-1,t)});
         }
         return out;
     }
@@ -539,6 +576,13 @@ public:
         return drawnLife(found->second,t,pose,seat)!=nullptr;
     }
     int playerTeamAt(int pid,double t) const {return teamAt(pid,t);}
+    // The kit a player carries at t (its template, e.g. GB_Assault), "" when none is known.
+    std::string kitAt(int pid,double t) const {
+        auto found=kits_.find(pid);if(found==kits_.end())return {};
+        const auto* kit=latestAt(found->second,t);
+        return kit?kit->second:std::string();
+    }
+    const std::vector<std::string>& modelKeys() const {return modelKeys_;}
     // Every player the round names, by pid.
     std::vector<std::pair<int,std::string>> players() const {return {names_.begin(),names_.end()};}
     std::vector<Flag> flagsAt(double t) const {

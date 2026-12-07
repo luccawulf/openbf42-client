@@ -47,9 +47,19 @@ From the level, on the headset, once per recording, for every key:
 ### Drawing (Swift)
 
 A "Players and vehicles: Dots | Models" switch in the Look tab (Models by default). Each key gets one
-prototype entity; markers clone it and take the marker's pose. Models are drawn 2× real size so a
-tank reads on a table (about 1.5 cm at 1×); dots remain for keys without a model. Team colour stays
-as a thin ring under a model so sides read at a glance.
+prototype entity; markers clone it and take the marker's pose. Everything is at true scale (the
+user: "all of this stuff needs to be scaled properly"): models 1:1, effects at the game's own sizes,
+flags a 10 m pole; zooming or following brings them close. Dots remain for keys without a model.
+Team colour stays as a thin ring under a model so sides read at a glance.
+
+### Effects: the game's own, from the round's mod
+
+The user: "use the exact effects from the game and if it's a replay from a mod, the exact effects from
+that mod". The bridge reads the mod's own effect templates (the engine's particle import) and, for
+each event, the effect the game would play: the projectile's detonation effect, the weapon's firing
+effect, the vehicle's destruction and damage effects. Each emitter becomes a RealityKit emitter with
+the game's sprite texture and its own sizes, lifetimes, speeds, gravity, colours and fades. RealityKit
+draws particles its own way, so the look is the game's effect, not its renderer pixel for pixel.
 
 ### HD textures
 

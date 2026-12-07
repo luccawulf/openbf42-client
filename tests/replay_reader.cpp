@@ -202,6 +202,33 @@ int main(){
         const auto log=r.logAt(6,10);
         check(!log.empty()&&log[0].text.rfind("Old killed",0)==0,"old log lines keep the old name");
     }
+    { // model_keys: which model each marker shows (0.22.6): vehicles by template, soldiers by template and kit
+        const auto r=Recording::parse("{\"k\":\"h\",\"v\":5,\"hz\":10}\n"
+            "{\"k\":\"e\",\"t\":0,\"e\":\"createPlayer\",\"pid\":1,\"name\":\"A\",\"team\":2}\n"
+            "{\"k\":\"o\",\"t\":0,\"id\":10,\"tmpl\":\"BritishSoldier\"}\n"
+            "{\"k\":\"s\",\"t\":0,\"o\":[[10,1,0,1,0,0,0,1]]}\n"
+            "{\"k\":\"o\",\"t\":0,\"id\":11,\"tmpl\":\"GB_Assault\"}\n"
+            "{\"k\":\"o\",\"t\":0,\"id\":40,\"tmpl\":\"Sherman\"}\n"
+            "{\"k\":\"s\",\"t\":0,\"o\":[[40,9,0,9,0,0,0,1]]}\n"
+            "{\"k\":\"p\",\"t\":0,\"p\":[[1,2,10,10,0,0]]}\n"
+            "{\"k\":\"e\",\"t\":1,\"e\":\"pickupKit\",\"pid\":1,\"netId\":11}\n"
+            "{\"k\":\"e\",\"t\":2,\"e\":\"enterVehicle\",\"pid\":1,\"netId\":40}\n"
+            "{\"k\":\"p\",\"t\":2,\"p\":[[1,2,40,40,0,0]]}\n"
+            "{\"k\":\"p\",\"t\":3,\"p\":[[1,2,10,10,0,0]]}");
+        check(r.kitAt(1,0.5).empty()&&r.kitAt(1,1.5)=="GB_Assault","the kit from pickupKit");
+        const auto keys=r.modelKeys();
+        bool vehicle=false,soldierBare=false,soldierKit=false;
+        for(const auto& k:keys){vehicle|=k=="vehicle:sherman";soldierBare|=k=="soldier:britishsoldier:";soldierKit|=k=="soldier:britishsoldier:gb_assault";}
+        check(vehicle&&soldierBare&&soldierKit,"keys for the tank, the soldier without a kit and with it");
+        const auto index=[&](const std::string& key){for(size_t i=0;i<keys.size();++i)if(keys[i]==key)return int(i);return -1;};
+        const auto early=markerFor(r.markersAt(0.5),10),armed=markerFor(r.markersAt(1.5),10);
+        check(early&&early->model==index("soldier:britishsoldier:"),"no kit yet");
+        check(armed&&armed->model==index("soldier:britishsoldier:gb_assault"),"with the kit");
+        const auto driving=markerFor(r.markersAt(2.5),40);
+        check(driving&&driving->model==index("vehicle:sherman"),"the tank's model");
+        const auto empty=markerFor(r.markersAt(3.5),40);
+        check(empty&&empty->model==index("vehicle:sherman"),"an empty tank keeps its model");
+    }
     { // flags_change_team
         const auto before=rec.flagsAt(1.0),after=rec.flagsAt(5.6);
         check(before.size()==2&&after.size()==2,"two flags");

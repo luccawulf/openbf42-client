@@ -277,7 +277,7 @@ int openbf42ReplayMarkers(const OBRReplay* replay,double t,OBRMarker* out,int ma
     int n=0;
     for(const auto& m:replay->recording.markersAt(t)){
         if(n==max)break;
-        out[n++]={m.pose.x,m.pose.y,m.pose.z,m.pose.qx,m.pose.qy,m.pose.qz,m.pose.qw,m.team,int32_t(m.kind),m.pid,m.occupied?1:0,m.object,m.health};
+        out[n++]={m.pose.x,m.pose.y,m.pose.z,m.pose.qx,m.pose.qy,m.pose.qz,m.pose.qw,m.team,int32_t(m.kind),m.pid,m.occupied?1:0,m.object,m.health,m.model};
     }
     return n;
 }
@@ -412,5 +412,10 @@ int openbf42ReplayEffects(const OBRReplay* replay,double t0,double t1,OBREffect*
     int n=0;
     for(const auto& e:replay->recording.effectsBetween(t0,t1)){if(n==max)break;out[n++]={e.t,int32_t(e.kind),e.x,e.y,e.z,e.dx,e.dy,e.dz};}
     return n;
+}
+int openbf42ReplayModelKeyCount(const OBRReplay* replay){return replay?int(replay->recording.modelKeys().size()):0;}
+const char* openbf42ReplayModelKey(const OBRReplay* replay,int index){
+    if(!replay||index<0||index>=int(replay->recording.modelKeys().size()))return "";
+    return replay->recording.modelKeys()[size_t(index)].c_str();
 }
 void openbf42ReplayFree(OBRReplay* replay){delete replay;}

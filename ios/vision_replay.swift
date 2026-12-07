@@ -775,7 +775,7 @@ final class ReplayTable {
     }
 
     static func explosion(metres: Float, big: Bool) -> ParticleEmitterComponent {
-        let r = (big ? 30 : 12) * metres // the blast's size on the table
+        let r = (big ? 5 : 2) * metres // true scale (0.22.6): a grenade's blast about 4 m across, a vehicle's about 10 m
         var c = ParticleEmitterComponent()
         c.emitterShape = .sphere
         c.birthLocation = .volume
@@ -801,7 +801,7 @@ final class ReplayTable {
     }
 
     static func muzzle(metres: Float, direction: SIMD3<Float>) -> ParticleEmitterComponent {
-        let r = 7 * metres
+        let r = 1 * metres // true scale: a puff about 2 m long
         var c = ParticleEmitterComponent()
         c.emitterShape = .point
         c.birthDirection = .local
@@ -826,7 +826,7 @@ final class ReplayTable {
     }
 
     static func smokeTrail(metres: Float) -> ParticleEmitterComponent {
-        let r = 7 * metres
+        let r = 1.5 * metres // true scale: a column of smoke a few metres wide
         var c = ParticleEmitterComponent()
         c.emitterShape = .sphere
         c.birthLocation = .volume
@@ -908,9 +908,10 @@ final class ReplayTable {
         // Flags: a pole with a cloth in the owner's colour, and the control point's name above.
         let flagCount = Int(flagBuffer.withUnsafeMutableBufferPointer { openbf42ReplayFlags(replay, t, $0.baseAddress, Int32($0.count)) })
         while flags.count < flagCount {
-            let pole = ModelEntity(mesh: .generateCylinder(height: 24, radius: 0.8), materials: [poleMaterial])
-            let cloth = ModelEntity(mesh: .generateBox(width: 12, height: 8, depth: 0.3), materials: [neutralFlag])
-            cloth.name = "cloth"; cloth.position = [6, 8, 0]
+            // True scale (0.22.6): a 10 m pole with a 4.5 x 3 m cloth.
+            let pole = ModelEntity(mesh: .generateCylinder(height: 10, radius: 0.15), materials: [poleMaterial])
+            let cloth = ModelEntity(mesh: .generateBox(width: 4.5, height: 3, depth: 0.1), materials: [neutralFlag])
+            cloth.name = "cloth"; cloth.position = [2.25, 3.5, 0]
             pole.addChild(cloth)
             world.addChild(pole)
             flags.append(pole)
@@ -922,10 +923,10 @@ final class ReplayTable {
             guard i < flagCount else { continue }
             let f = flagBuffer[i]
             let base = place(f.x, f.y, f.z)
-            pole.position = base + [0, 12, 0]
+            pole.position = base + [0, 5, 0]
             let material: UnlitMaterial = f.team == 1 || f.team == 2 ? materials[Int(f.team)] : neutralFlag
             (pole.children.first as? ModelEntity)?.model?.materials = [material]
-            labelAnchors[f.id] = base + [0, 34, 0]
+            labelAnchors[f.id] = base + [0, 14, 0]
         }
         placeLabels()
 
