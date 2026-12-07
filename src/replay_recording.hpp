@@ -24,7 +24,8 @@ enum class Kind:int {Soldier=0,Ground=1,Air=2,Sea=3};
 // model: index into Recording::modelKeys() (0.22.6), -1 when none.
 struct Marker {uint32_t object=0;Pose pose;int team=0;Kind kind=Kind::Ground;int pid=-1;bool occupied=false;float health=-1;int model=-1;};
 struct Flag {uint32_t id=0;std::string name;float x=0,y=0,z=0;int team=-1;};
-struct Shot {double t=0;int pid=-1;float x=0,y=0,z=0,dx=0,dy=0,dz=0;};
+// object: the firing object's net id (the `f` record's id, 0.22.7); w: the weapon template.
+struct Shot {double t=0;int pid=-1;float x=0,y=0,z=0,dx=0,dy=0,dz=0;uint32_t object=0;std::string weapon;};
 // A player drawn at t: the object they are shown on and their place among its crew (0 first).
 struct Rider {int pid=-1;uint32_t object=0;int order=0;};
 
@@ -278,6 +279,8 @@ class Recording {
             const auto* p=r.get("p");const auto* d=r.get("d");
             if(!p||!d||!detail::finiteNumbers(*p,3)||!detail::finiteNumbers(*d,3))return;
             Shot shot;shot.t=t;shot.pid=int(r.num("pid",-1));
+            const double firer=r.num("id",-1);if(firer>=0&&firer<4294967296.0)shot.object=uint32_t(firer);
+            shot.weapon=r.str("w");
             shot.x=float(p->items[0].number);shot.y=float(p->items[1].number);shot.z=float(p->items[2].number);
             shot.dx=float(d->items[0].number);shot.dy=float(d->items[1].number);shot.dz=float(d->items[2].number);
             shots_.push_back(shot);
@@ -590,6 +593,22 @@ public:
         return kit?kit->second:std::string();
     }
     const std::vector<std::string>& modelKeys() const {return modelKeys_;}
+    // An object's pose at t, and its velocity (metres a second, from its samples around t), for the
+    // effects and projectiles (0.22.7). False when the object has no pose then.
+    bool objectPoseAt(uint32_t id,double t,Pose& pose) const {
+        const Life* life=lifeAt(id,t);
+        return life&&poseAt(*life,t,pose);
+    }
+    bool objectVelocityAt(uint32_t id,double t,float& vx,float& vy,float& vz) const {
+        const Life* life=lifeAt(id,t);Pose a,b;
+        const double dt=1.0/header_.hz;
+        if(!life||!poseAt(*life,std::max(life->open,t-dt),a)||!poseAt(*life,t,b))return false;
+        const double span=t-std::max(life->open,t-dt);
+        if(span<=0){vx=vy=vz=0;return true;}
+        vx=float((b.x-a.x)/span);vy=float((b.y-a.y)/span);vz=float((b.z-a.z)/span);
+        return true;
+    }
+    const std::vector<Shot>& shots() const {return shots_;}
     // Every player the round names, by pid.
     std::vector<std::pair<int,std::string>> players() const {return {names_.begin(),names_.end()};}
     std::vector<Flag> flagsAt(double t) const {

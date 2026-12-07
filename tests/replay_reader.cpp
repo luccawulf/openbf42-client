@@ -243,6 +243,17 @@ int main(){
         const auto m=markerFor(r.markersAt(1.5),10);
         check(m&&m->model==armed,"the soldier carries it");
     }
+    { // shooter_and_velocity (0.22.7): a shot knows its firing object and weapon; objects have a velocity
+        const auto r=Recording::parse("{\"k\":\"h\",\"v\":5,\"hz\":10}\n"
+            "{\"k\":\"o\",\"t\":0,\"id\":7,\"tmpl\":\"BF109\"}\n"
+            "{\"k\":\"s\",\"t\":0,\"o\":[[7,0,100,0,0,0,0,1]]}\n"
+            "{\"k\":\"s\",\"t\":0.1,\"o\":[[7,8,100,0,0,0,0,1]]}\n"
+            "{\"k\":\"f\",\"t\":0.1,\"id\":7,\"pid\":2,\"w\":\"BF109BombRack\",\"p\":[8,99,0],\"d\":[1,0,0]}");
+        check(r.shots().size()==1&&r.shots()[0].object==7&&r.shots()[0].weapon=="BF109BombRack","the shot's firer and weapon");
+        float vx=0,vy=0,vz=0;
+        check(r.objectVelocityAt(7,0.1,vx,vy,vz)&&near(vx,80)&&near(vy,0),"80 m/s along x");
+        Pose p;check(r.objectPoseAt(7,0.05,p)&&near(p.x,4),"the pose between samples");
+    }
     { // flags_change_team
         const auto before=rec.flagsAt(1.0),after=rec.flagsAt(5.6);
         check(before.size()==2&&after.size()==2,"two flags");
