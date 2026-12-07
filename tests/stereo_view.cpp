@@ -27,7 +27,7 @@ static float3 ndc(const float4x4& p,float3 v){const float4 c=p*float4{v.x,v.y,v.
 static void aHeadsetPoseBecomesTheGamesHandedness(){
     current="handedness";
     // One metre ahead of the headset (-z) is one metre ahead in the game (+z).
-    const auto pose=leftHandedPose(translation({.2f,1.5f,-1}));
+    const auto pose=leftHandedPose(translation(float3{.2f,1.5f,-1}));
     CHECK(near(pose.columns[3].x,.2f));CHECK(near(pose.columns[3].y,1.5f));CHECK(near(pose.columns[3].z,1));
     // Turning the head left keeps the game's forward axis (+z) turning left too (towards -x).
     const auto turned=leftHandedPose(yawRH(.5f));
@@ -38,17 +38,17 @@ static void theEyesProjectionWorksOnTheGamesForwardAxis(){
     const auto rh=eyeProjectionRH(1.2f,.9f,1,1.1f,.05f,1000);
     const auto lh=leftHandedProjection(rh);
     // A point the headset sees at (x,y,-z) is the game's (x,y,+z), and lands on the same pixel and depth.
-    const float3 a=ndc(rh,{.3f,-.2f,-7}),b=ndc(lh,{.3f,-.2f,7});
+    const float3 a=ndc(rh,float3{.3f,-.2f,-7}),b=ndc(lh,float3{.3f,-.2f,7});
     CHECK(near(a.x,b.x));CHECK(near(a.y,b.y));CHECK(near(a.z,b.z,1e-5f));
-    CHECK(near(ndc(lh,{0,0,.05f}).z,1));CHECK(near(ndc(lh,{0,0,1000}).z,0,1e-4f)); // reverse Z: near 1, far 0
+    CHECK(near(ndc(lh,float3{0,0,.05f}).z,1));CHECK(near(ndc(lh,float3{0,0,1000}).z,0,1e-4f)); // reverse Z: near 1, far 0
 }
 static void aNewDepthRangeKeepsThePictureAndMovesOnlyDepth(){
     current="depth range";
     const auto lh=leftHandedProjection(eyeProjectionRH(1.2f,.9f,1,1.1f,.05f,1000));
     const auto sky=withReverseDepthRange(lh,.05f,30000);
-    const float3 a=ndc(lh,{1,2,20}),b=ndc(sky,{1,2,20});
+    const float3 a=ndc(lh,float3{1,2,20}),b=ndc(sky,float3{1,2,20});
     CHECK(near(a.x,b.x));CHECK(near(a.y,b.y));
-    CHECK(near(ndc(sky,{0,0,.05f}).z,1));CHECK(near(ndc(sky,{0,0,30000}).z,0,1e-4f));
+    CHECK(near(ndc(sky,float3{0,0,.05f}).z,1));CHECK(near(ndc(sky,float3{0,0,30000}).z,0,1e-4f));
 }
 static void screenRaysFindTheViewDirectionOfAPixelInALopsidedView(){
     current="screen rays";
@@ -92,13 +92,13 @@ static void aLevelCameraKeepsItsHeadingAndPlaceButNotItsTilt(){
 static void theEyeSitsOnTheGameCameraAsTheHeadMovedSinceTheStart(){
     current="eye";
     // The surround started with the head 1.6 m up, turned 90 degrees left; it has since stepped 0.3 m ahead.
-    const auto start=translation({0,1.6f,0})*yawRH(1.5707963f);
-    const auto head=start*translation({0,0,-.3f}); // ahead along the head's own forward (-z)
-    const auto eye=translation({-.032f,0,0});      // the left eye
+    const auto start=translation(float3{0,1.6f,0})*yawRH(1.5707963f);
+    const auto head=start*translation(float3{0,0,-.3f}); // ahead along the head's own forward (-z)
+    const auto eye=translation(float3{-.032f,0,0});      // the left eye
     const auto relative=headRelativeEye(start,head,eye);
     CHECK(near(relative.columns[3].x,-.032f));CHECK(near(relative.columns[3].y,0));CHECK(near(relative.columns[3].z,.3f));
     // The yaw of the start is taken out, but a start that looked up is not: only the heading counts.
-    const auto lookingUp=translation({0,1.6f,0})*yawRH(.3f);
+    const auto lookingUp=translation(float3{0,1.6f,0})*yawRH(.3f);
     const auto same=headRelativeEye(lookingUp,lookingUp,matrix_identity_float4x4);
     CHECK(near(same.columns[2].z,1));CHECK(near(same.columns[3].y,0));
 }
@@ -107,7 +107,7 @@ static void startHeadingIgnoresTiltAndHeight(){
     float4x4 tilted=yawRH(.6f);
     const float c=std::cos(.4f),s=std::sin(.4f); // and pitched up
     float4x4 pitch=matrix_identity_float4x4;pitch.columns[1]=float4{0,c,s,0};pitch.columns[2]=float4{0,-s,c,0};
-    tilted=translation({1,1.7f,2})*tilted*pitch;
+    tilted=translation(float3{1,1.7f,2})*tilted*pitch;
     const auto start=startHeading(tilted);
     CHECK(near(start.columns[1].y,1)); // level
     CHECK(near(start.columns[3].x,1));CHECK(near(start.columns[3].y,1.7f));CHECK(near(start.columns[3].z,2)); // standing height is taken out later
