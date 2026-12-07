@@ -104,6 +104,79 @@ int main(){
         const auto players=r.players();
         check(players.size()==2&&players[0].first==2&&players[0].second=="Driver"&&players[1].first==4,"players by pid");
     }
+    { // scoreboard, battle log, radio and effects (0.22.5)
+        auto r=Recording::parse("{\"k\":\"h\",\"v\":5,\"hz\":10}\n"
+            "{\"k\":\"e\",\"t\":0,\"e\":\"createPlayer\",\"pid\":1,\"name\":\"Alpha\",\"team\":1}\n"
+            "{\"k\":\"e\",\"t\":0,\"e\":\"createPlayer\",\"pid\":2,\"name\":\"Bravo\",\"team\":2}\n"
+            "{\"k\":\"e\",\"t\":0,\"e\":\"gameStatus\",\"status\":1}\n"
+            "{\"k\":\"o\",\"t\":0,\"id\":40,\"tmpl\":\"Sherman\",\"maxhp\":100.0}\n"
+            "{\"k\":\"s\",\"t\":0,\"o\":[[40,50,1,60,0,0,0,1]]}\n"
+            "{\"k\":\"a\",\"t\":0,\"a\":[[40,100.0,-1]]}\n"
+            "{\"k\":\"e\",\"t\":0,\"e\":\"enterVehicle\",\"pid\":2,\"netId\":40}\n"
+            "{\"k\":\"p\",\"t\":0,\"p\":[[1,1,10,10,0,0],[2,2,40,40,0,0]]}\n"
+            "{\"k\":\"e\",\"t\":1,\"e\":\"score\",\"kind\":7,\"pid\":1,\"victim\":14,\"weapon\":1,\"bodypart\":0}\n"
+            "{\"k\":\"e\",\"t\":2,\"e\":\"score\",\"kind\":3,\"pid\":1,\"victim\":2,\"weapon\":5,\"bodypart\":0,\"weaponName\":\"K98\"}\n"
+            "{\"k\":\"e\",\"t\":2,\"e\":\"score\",\"kind\":4,\"pid\":2,\"victim\":2,\"weapon\":5,\"bodypart\":0}\n"
+            "{\"k\":\"chat\",\"t\":3,\"pid\":2,\"team\":2,\"text\":\"Bravo: hello\"}\n"
+            "{\"k\":\"e\",\"t\":4,\"e\":\"score\",\"kind\":0,\"pid\":2,\"victim\":0,\"weapon\":0,\"bodypart\":0}\n"
+            "{\"k\":\"e\",\"t\":5,\"e\":\"radio\",\"pid\":2,\"msg\":15,\"global\":1}\n"
+            "{\"k\":\"e\",\"t\":6,\"e\":\"score\",\"kind\":6,\"pid\":1,\"victim\":3,\"weapon\":5,\"bodypart\":0}\n"
+            "{\"k\":\"o\",\"t\":6,\"id\":60,\"tmpl\":\"GrenadeAlliesProjectile\"}\n"
+            "{\"k\":\"s\",\"t\":6,\"o\":[[60,10,2,10,0,0,0,1]]}\n"
+            "{\"k\":\"o\",\"t\":6,\"id\":61,\"tmpl\":\"BinocularsProjectile\"}\n"
+            "{\"k\":\"s\",\"t\":6,\"o\":[[61,5,2,5,0,0,0,1]]}\n"
+            "{\"k\":\"s\",\"t\":6.1,\"o\":[[60,12,2,10,0,0,0,1]]}\n"
+            "{\"k\":\"d\",\"t\":6.5,\"id\":60}\n"
+            "{\"k\":\"d\",\"t\":6.5,\"id\":61}\n"
+            "{\"k\":\"f\",\"t\":7,\"id\":40,\"pid\":2,\"w\":\"ShermanGunBarrel\",\"p\":[50,3,62],\"d\":[0,0,1]}\n"
+            "{\"k\":\"f\",\"t\":7,\"id\":40,\"pid\":2,\"w\":\"Coaxial_browning\",\"p\":[50,3,62],\"d\":[0,0,1]}\n"
+            "{\"k\":\"a\",\"t\":7.5,\"a\":[[40,25.0,1]]}\n"
+            "{\"k\":\"pn\",\"t\":8,\"o\":[[900,\"PanzerIVShell\"],[901,\"Mp40Bullet\"]]}\n"
+            "{\"k\":\"pj\",\"t\":8,\"o\":[[900,100,5,100],[901,1,1,1]]}\n"
+            "{\"k\":\"pj\",\"t\":8.1,\"o\":[[900,110,4,100]]}\n"
+            "{\"k\":\"pd\",\"t\":8.2,\"o\":[900,901]}\n"
+            "{\"k\":\"a\",\"t\":9,\"a\":[[40,0.0,1]]}\n"
+            "{\"k\":\"e\",\"t\":10,\"e\":\"gameStatus\",\"status\":2}\n"
+            "{\"k\":\"e\",\"t\":11,\"e\":\"score\",\"kind\":3,\"pid\":1,\"victim\":2,\"weapon\":5,\"bodypart\":0}");
+        r.setRadioText(0,"Armor spotted!");
+        const ScoreWeights weights; // the game's defaults: kill 3, death -1, team kill -3, capture 20
+        const auto board=r.scoreboardAt(12,weights);
+        check(board.players.size()==2,"two players on the board");
+        check(board.players.size()==2&&board.players[0].pid==2&&board.players[0].total==19&&board.players[0].captures==1&&board.players[0].deaths==1,
+              "Bravo first: a capture and a death");
+        check(board.players.size()==2&&board.players[1].pid==1&&board.players[1].kills==1&&board.players[1].teamKills==1&&board.players[1].total==0,
+              "Alpha: a kill and a team kill, spawns and the after-round kill not counted");
+        check(board.teams[1].total==0&&board.teams[2].total==19&&board.teams[1].kills==1,"team totals");
+        check(r.scoreboardAt(2.5,weights).players[0].pid==1,"at 2.5 s Alpha leads");
+        const auto log=r.logAt(12,10);
+        check(log.size()==5,"kill, chat, capture, radio and team kill lines (not the after-round kill)");
+        check(log.size()==5&&log[0].text=="Alpha killed Bravo (K98)"&&log[0].kind==LogKind::Kill,"kill line names the weapon");
+        check(log.size()==5&&log[1].text=="Bravo: hello"&&log[1].kind==LogKind::Chat&&log[1].team==2,"chat line");
+        check(log.size()==5&&log[2].kind==LogKind::Capture&&log[2].text=="Bravo captured a flag","capture line");
+        check(log.size()==5&&log[3].kind==LogKind::Radio&&log[3].text=="Bravo: Armor spotted!","radio line with its text");
+        check(r.logAt(12,2).size()==2&&r.logAt(12,2)[1].kind==LogKind::TeamKill,"the last lines only");
+        const auto said=r.radioSaidAt(6,3);
+        check(said.size()==1&&said[0].first==2&&said[0].second=="Armor spotted!","radio said in the last 3 s");
+        check(r.radioSaidAt(9,3).empty(),"and then gone");
+        const auto effects=r.effectsBetween(0,12);
+        int explosions=0,big=0,muzzles=0;
+        for(const auto& e:effects){
+            if(e.kind==EffectKind::Explosion){++explosions;}
+            if(e.kind==EffectKind::BigExplosion){++big;check(near(e.x,50)&&near(e.z,60),"the tank blows up where it is");}
+            if(e.kind==EffectKind::Muzzle){++muzzles;check(near(e.x,50)&&near(e.dz,1),"cannon smoke at the muzzle");}
+        }
+        check(explosions==2,"the grenade and the shell explode; binoculars and bullets do not");
+        bool grenadeAtLastPose=false,shellAtLastPlace=false;
+        for(const auto& e:effects)if(e.kind==EffectKind::Explosion){
+            if(near(e.t,6.5)&&near(e.x,12))grenadeAtLastPose=true;
+            if(near(e.t,8.2)&&near(e.x,110))shellAtLastPlace=true;
+        }
+        check(grenadeAtLastPose&&shellAtLastPlace,"explosions where the grenade and shell ended");
+        check(big==1,"one destroyed vehicle");
+        check(muzzles==1,"the cannon smokes, the coaxial MG does not");
+        const auto damaged=markerFor(r.markersAt(8),40);
+        check(damaged&&near(damaged->health,0.25f),"the tank's health is a quarter");
+    }
     { // flags_change_team
         const auto before=rec.flagsAt(1.0),after=rec.flagsAt(5.6);
         check(before.size()==2&&after.size()==2,"two flags");

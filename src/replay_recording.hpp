@@ -6,6 +6,7 @@
 #pragma once
 #include "replay_json.hpp"
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <cstdint>
@@ -19,11 +20,24 @@
 namespace bf::replay {
 struct Pose {float x=0,y=0,z=0,qx=0,qy=0,qz=0,qw=1;};
 enum class Kind:int {Soldier=0,Ground=1,Air=2,Sea=3};
-struct Marker {uint32_t object=0;Pose pose;int team=0;Kind kind=Kind::Ground;int pid=-1;bool occupied=false;};
+// health: hit points over the most the object can have, 0..1; -1 when the recording does not say.
+struct Marker {uint32_t object=0;Pose pose;int team=0;Kind kind=Kind::Ground;int pid=-1;bool occupied=false;float health=-1;};
 struct Flag {uint32_t id=0;std::string name;float x=0,y=0,z=0;int team=-1;};
 struct Shot {double t=0;int pid=-1;float x=0,y=0,z=0,dx=0,dy=0,dz=0;};
 // A player drawn at t: the object they are shown on and their place among its crew (0 first).
 struct Rider {int pid=-1;uint32_t object=0;int order=0;};
+
+// Scoring (0.22.5), as the game does it (PlayerScoreState::event): points per event come from the
+// round's mode script (the engine's PlayerScoreWeights; these are its defaults).
+struct ScoreWeights {int death=-1,kill=3,teamKill=-3,flagCapture=20,attack=5,defence=5,objective=5,objectiveTeamKill=-15;};
+struct PlayerScore {int pid=-1,team=0;std::string name;int kills=0,deaths=0,captures=0,attacks=0,defences=0,objectives=0,teamKills=0,total=0;};
+struct TeamScore {int kills=0,deaths=0,captures=0,attacks=0,defences=0,objectives=0,teamKills=0,total=0,players=0;};
+struct Scoreboard {std::vector<PlayerScore> players;std::array<TeamScore,3> teams{};}; // teams[1], teams[2]
+enum class LogKind:int {Chat=0,Server=1,Kill=2,TeamKill=3,Capture=4,Objective=5,Radio=6};
+struct LogLine {double t=0;LogKind kind=LogKind::Chat;int pid=-1,team=0;std::string text;};
+// Effects on the table: an explosion (grenade, mine, charge, shell), a destroyed vehicle, cannon smoke.
+enum class EffectKind:int {Explosion=0,BigExplosion=1,Muzzle=2};
+struct Effect {double t=0;EffectKind kind=EffectKind::Explosion;float x=0,y=0,z=0,dx=0,dy=0,dz=0;};
 struct Header {int version=0;double hz=10;std::string game="bf1942",mod,level,mode;double duration=0;};
 
 namespace detail {
@@ -74,6 +88,17 @@ inline Kind kindForTemplate(std::string_view tmpl,bool soldierEvidence){
     return Kind::Ground;
 }
 
+namespace detail {
+inline bool explosiveName(const std::string& lowerName){
+    return containsAny(lowerName,{"grenade","mine","exppack","dynamite","satchel","charge","tnt","shell","bomb","rocket","mortar",
+        "artiller","torpedo","bazooka","panzerschreck","piat","cannon","flak","howitzer"});
+}
+inline bool muzzleName(const std::string& lowerName){
+    if(containsAny(lowerName,{"coaxial","mg"}))return false;
+    return containsAny(lowerName,{"gunbarrel","cannon","flak","artiller","mortar","howitzer","bazooka","panzerschreck","piat","rocket"});
+}
+}
+
 class Recording {
     struct Life {
         uint32_t id=0;std::string tmpl;double open=0,close=std::numeric_limits<double>::infinity();
@@ -81,6 +106,7 @@ class Recording {
         // onFoot: some player's row had vehicle == root. A driver's row looks the same, so a vehicle is
         // known by being entered (enterVehicle) or by holding another seat (vehicle != root).
         bool onFoot=false,vehicle=false,animated=false;
+        float maxHp=0;std::vector<std::pair<double,float>> hp; // hit points over time
         bool soldierEvidence() const {return animated||(onFoot&&!vehicle);}
     };
     struct Seat {double t=0;bool present=true;int team=0;uint32_t vehicle=0,root=0;};
@@ -94,6 +120,16 @@ class Recording {
     std::vector<std::pair<double,std::pair<int,int>>> tickets_;
     std::vector<Shot> shots_;
     size_t skipped_=0;
+    struct ScoreEvent {double t=0;int kind=0,pid=-1,victim=-1;std::string weapon;bool counts=true;};
+    struct RadioEvent {double t=0;int pid=-1,msg=0;bool global=true;std::string text;};
+    std::vector<ScoreEvent> scores_;
+    std::vector<LogLine> chats_;
+    std::vector<RadioEvent> radios_;
+    std::vector<Effect> effects_;
+    std::map<int,std::vector<std::pair<double,int>>> teamChanges_; // setTeam and createPlayer
+    struct Flight {std::string tmpl;bool placed=false;float x=0,y=0,z=0;};
+    std::map<uint32_t,Flight> flights_; // the server recorder's projectiles (pn/pj/pd)
+    int status_=1;
 
     size_t* openLife(uint32_t id){
         auto found=livesById_.find(id);
@@ -144,7 +180,10 @@ class Recording {
             if(auto mod=r.str("mod");!mod.empty())header_.mod=mod;
         }else if(k=="e")readEvent(r,t);
         else if(k=="o"){
-            if(const auto* id=r.get("id");id&&id->isNumber())startLife(uint32_t(id->number),t,r.str("tmpl"));
+            if(const auto* id=r.get("id");id&&id->isNumber()){
+                const size_t index=startLife(uint32_t(id->number),t,r.str("tmpl"));
+                lives_[index].maxHp=float(r.num("maxhp",0));
+            }
         }else if(k=="s"){
             const auto* list=r.get("o");if(!list||list->type!=JsonValue::Type::Array)return;
             for(const auto& entry:list->items){
@@ -158,7 +197,46 @@ class Recording {
                 life.times.push_back(t);life.poses.push_back(p);
             }
         }else if(k=="d"){
-            if(const auto* id=r.get("id");id&&id->isNumber())if(auto* open=openLife(uint32_t(id->number)))lives_[*open].close=t;
+            if(const auto* id=r.get("id");id&&id->isNumber())if(auto* open=openLife(uint32_t(id->number))){
+                Life& life=lives_[*open];life.close=t;
+                // A networked grenade, mine or charge is gone: it went off where it last was.
+                const auto name=detail::lower(life.tmpl);
+                if(!life.poses.empty()&&name.find("projectile")!=std::string::npos&&detail::explosiveName(name)){
+                    const Pose& p=life.poses.back();
+                    effects_.push_back({t,EffectKind::Explosion,p.x,p.y,p.z});
+                }
+            }
+        }else if(k=="a"){
+            const auto* list=r.get("a");if(!list||list->type!=JsonValue::Type::Array)return;
+            for(const auto& entry:list->items){
+                if(!detail::finiteNumbers(entry,2)||entry.items[0].number<0)continue;
+                if(auto* open=openLife(uint32_t(entry.items[0].number)))lives_[*open].hp.push_back({t,float(entry.items[1].number)});
+            }
+        }else if(k=="pn"){
+            const auto* list=r.get("o");if(!list||list->type!=JsonValue::Type::Array)return;
+            for(const auto& entry:list->items)
+                if(entry.items.size()>=2&&entry.items[0].isNumber()&&entry.items[1].type==JsonValue::Type::String)
+                    flights_[uint32_t(entry.items[0].number)].tmpl=entry.items[1].text;
+        }else if(k=="pj"){
+            const auto* list=r.get("o");if(!list||list->type!=JsonValue::Type::Array)return;
+            for(const auto& entry:list->items){
+                if(!detail::finiteNumbers(entry,4))continue;
+                auto& f=flights_[uint32_t(entry.items[0].number)];
+                f.placed=true;f.x=float(entry.items[1].number);f.y=float(entry.items[2].number);f.z=float(entry.items[3].number);
+            }
+        }else if(k=="pd"){
+            const auto* list=r.get("o");if(!list||list->type!=JsonValue::Type::Array)return;
+            for(const auto& entry:list->items){
+                if(!entry.isNumber())continue;
+                auto found=flights_.find(uint32_t(entry.number));if(found==flights_.end())continue;
+                if(found->second.placed&&detail::explosiveName(detail::lower(found->second.tmpl)))
+                    effects_.push_back({t,EffectKind::Explosion,found->second.x,found->second.y,found->second.z});
+                flights_.erase(found);
+            }
+        }else if(k=="chat"){
+            LogLine line;line.t=t;line.pid=int(r.num("pid",-1));line.team=int(r.num("team",0));line.text=r.str("text");
+            line.kind=line.pid<0?LogKind::Server:LogKind::Chat;
+            if(!line.text.empty())chats_.push_back(std::move(line));
         }else if(k=="p"){
             const auto* list=r.get("p");if(!list||list->type!=JsonValue::Type::Array)return;
             for(const auto& entry:list->items){
@@ -197,6 +275,7 @@ class Recording {
             shot.x=float(p->items[0].number);shot.y=float(p->items[1].number);shot.z=float(p->items[2].number);
             shot.dx=float(d->items[0].number);shot.dy=float(d->items[1].number);shot.dz=float(d->items[2].number);
             shots_.push_back(shot);
+            if(detail::muzzleName(detail::lower(r.str("w"))))effects_.push_back({t,EffectKind::Muzzle,shot.x,shot.y,shot.z,shot.dx,shot.dy,shot.dz});
         }
     }
     void readEvent(const JsonValue& r,double t){
@@ -213,6 +292,18 @@ class Recording {
             if(auto mod=r.str("mod");!mod.empty())header_.mod=mod;
         }else if(e=="createPlayer"){
             const int pid=int(r.num("pid",-1));names_[pid]=r.str("name");
+            teamChanges_[pid].push_back({t,int(r.num("team",0))});
+        }else if(e=="setTeam"){
+            teamChanges_[int(r.num("pid",-1))].push_back({t,int(r.num("team",0))});
+        }else if(e=="gameStatus"){
+            status_=int(r.num("status",1));
+        }else if(e=="score"){
+            ScoreEvent score;score.t=t;score.kind=int(r.num("kind",-1));score.pid=int(r.num("pid",-1));score.victim=int(r.num("victim",-1));
+            score.weapon=r.str("weaponName");score.counts=status_!=2&&status_!=5; // not after the round is over
+            scores_.push_back(std::move(score));
+        }else if(e=="radio"){
+            RadioEvent radio;radio.t=t;radio.pid=int(r.num("pid",-1));radio.msg=int(r.num("msg",0));radio.global=r.num("global",1)!=0;
+            radios_.push_back(radio);
         }else if(e=="enterVehicle"){
             const double id=r.num("netId",-1);
             if(id>=0&&id<4294967296.0)if(auto* open=openLife(uint32_t(id)))lives_[*open].vehicle=true;
@@ -236,12 +327,38 @@ public:
         }
         for(auto& entry:rec.seats_)std::stable_sort(entry.second.begin(),entry.second.end(),[](const Seat& a,const Seat& b){return a.t<b.t;});
         std::stable_sort(rec.shots_.begin(),rec.shots_.end(),[](const Shot& a,const Shot& b){return a.t<b.t;});
+        // A vehicle whose hit points reach zero blows up where it is.
+        for(const auto& life:rec.lives_){
+            if(!life.vehicle)continue;
+            float before=1;
+            for(const auto& [when,hp]:life.hp){
+                Pose pose;
+                if(before>0&&hp<=0&&rec.poseAt(life,when,pose))rec.effects_.push_back({when,EffectKind::BigExplosion,pose.x,pose.y,pose.z});
+                before=hp;
+            }
+        }
+        std::stable_sort(rec.effects_.begin(),rec.effects_.end(),[](const Effect& a,const Effect& b){return a.t<b.t;});
         return rec;
     }
     const Header& header() const {return header_;}
     size_t skippedLines() const {return skipped_;}
     std::string playerName(int pid) const {auto found=names_.find(pid);return found==names_.end()?std::string():found->second;}
 
+    static float healthAt(const Life& life,double t){
+        if(life.maxHp<=0)return -1;
+        float hp=-1;
+        for(const auto& [when,value]:life.hp){if(when>t)break;hp=value;}
+        return hp<0?-1:std::clamp(hp/life.maxHp,0.0f,1.0f);
+    }
+    int teamAt(int pid,double t) const {
+        int team=0;double latest=-1;
+        if(auto found=teamChanges_.find(pid);found!=teamChanges_.end())
+            for(const auto& [when,value]:found->second)if(when<=t&&when>=latest){latest=when;team=value;}
+        if(auto found=seats_.find(pid);found!=seats_.end())
+            for(const auto& s:found->second)if(s.present&&s.t<=t&&s.t>=latest){latest=s.t;team=s.team;}
+        return team;
+    }
+    std::string nameOr(int pid,const char* fallback) const {auto n=playerName(pid);return n.empty()?std::string(fallback):n;}
     // Where a player is drawn at t: their hull if it has been seen, else what they control.
     const Life* drawnLife(const std::vector<Seat>& list,double t,Pose& pose,const Seat*& seatOut) const {
         const Seat* seat=nullptr;
@@ -263,13 +380,13 @@ public:
             if(!life)continue;
             if(std::find(drawn.begin(),drawn.end(),life)!=drawn.end())continue;
             drawn.push_back(life);
-            out.push_back({life->id,pose,seat->team,kindForTemplate(life->tmpl,life->soldierEvidence()),pid,true});
+            out.push_back({life->id,pose,seat->team,kindForTemplate(life->tmpl,life->soldierEvidence()),pid,true,healthAt(*life,t)});
         }
         for(const auto& life:lives_){
             if(!life.vehicle||t<life.open||t>=life.close)continue;
             if(std::find(drawn.begin(),drawn.end(),&life)!=drawn.end())continue;
             Pose pose;if(!poseAt(life,t,pose))continue;
-            out.push_back({life.id,pose,0,kindForTemplate(life.tmpl,life.soldierEvidence()),-1,false});
+            out.push_back({life.id,pose,0,kindForTemplate(life.tmpl,life.soldierEvidence()),-1,false,healthAt(life,t)});
         }
         return out;
     }
@@ -282,6 +399,93 @@ public:
             if(!life)continue;
             out.push_back({pid,life->id,crew[life]++});
         }
+        return out;
+    }
+    // The scoreboard at t: the game's counters and points, ranked as the game ranks them
+    // (points, then kills, then fewer deaths).
+    Scoreboard scoreboardAt(double t,const ScoreWeights& w) const {
+        Scoreboard board;
+        std::map<int,PlayerScore> players;
+        for(const auto& [pid,name]:names_){PlayerScore p;p.pid=pid;p.name=name;players[pid]=p;}
+        for(const auto& e:scores_){
+            if(e.t>t)break;
+            if(!e.counts)continue;
+            const int team=teamAt(e.pid,e.t);
+            if(team<1||team>2)continue;
+            auto& p=players[e.pid];p.pid=e.pid;
+            int* counter=nullptr;int* teamCounter=nullptr;int weight=0;
+            auto& ts=board.teams[size_t(team)];
+            switch(e.kind){
+            case 0:counter=&p.captures;teamCounter=&ts.captures;weight=w.flagCapture;break;
+            case 1:counter=&p.attacks;teamCounter=&ts.attacks;weight=w.attack;break;
+            case 2:counter=&p.defences;teamCounter=&ts.defences;weight=w.defence;break;
+            case 3:counter=&p.kills;teamCounter=&ts.kills;weight=w.kill;break;
+            case 4:case 5:counter=&p.deaths;teamCounter=&ts.deaths;weight=w.death;break;
+            case 6:counter=&p.teamKills;teamCounter=&ts.teamKills;weight=w.teamKill;break;
+            case 8:counter=&p.objectives;teamCounter=&ts.objectives;weight=w.objective;break;
+            case 9:counter=&p.teamKills;teamCounter=&ts.teamKills;weight=w.objectiveTeamKill;break;
+            default:continue; // 7: spawned
+            }
+            ++*counter;++*teamCounter;p.total+=weight;ts.total+=weight;
+        }
+        for(auto& [pid,p]:players){
+            p.team=teamAt(pid,t);
+            if(p.team<1||p.team>2)continue;
+            ++board.teams[size_t(p.team)].players;
+            board.players.push_back(p);
+        }
+        std::stable_sort(board.players.begin(),board.players.end(),[](const PlayerScore& a,const PlayerScore& b){
+            if(a.total!=b.total)return a.total>b.total;
+            if(a.kills!=b.kills)return a.kills>b.kills;
+            return a.deaths<b.deaths;
+        });
+        return board;
+    }
+    // The battle log's last n lines up to t: chat, kills, captures, objectives and radio, oldest first.
+    std::vector<LogLine> logAt(double t,size_t n) const {
+        std::vector<LogLine> lines;
+        for(const auto& c:chats_)if(c.t<=t)lines.push_back(c);
+        for(const auto& e:scores_){
+            if(e.t>t||!e.counts)continue;
+            LogLine line;line.t=e.t;line.pid=e.pid;line.team=teamAt(e.pid,e.t);
+            const auto who=nameOr(e.pid,"Someone");
+            if(e.kind==3){line.kind=LogKind::Kill;line.text=who+" killed "+nameOr(e.victim,"someone")+(e.weapon.empty()?"":" ("+e.weapon+")");}
+            else if(e.kind==6){line.kind=LogKind::TeamKill;line.text=who+" team-killed "+nameOr(e.victim,"a teammate");}
+            else if(e.kind==0){line.kind=LogKind::Capture;line.text=who+" captured a flag";}
+            else if(e.kind==8){line.kind=LogKind::Objective;line.text=who+" completed an objective";}
+            else continue;
+            lines.push_back(std::move(line));
+        }
+        for(const auto& r:radios_){
+            if(r.t>t)continue;
+            LogLine line;line.t=r.t;line.pid=r.pid;line.team=teamAt(r.pid,r.t);line.kind=LogKind::Radio;
+            line.text=nameOr(r.pid,"Someone")+": "+(r.text.empty()?"radio message "+std::to_string(r.msg):r.text);
+            lines.push_back(std::move(line));
+        }
+        std::stable_sort(lines.begin(),lines.end(),[](const LogLine& a,const LogLine& b){return a.t<b.t;});
+        if(lines.size()>n)lines.erase(lines.begin(),lines.end()-std::ptrdiff_t(n));
+        return lines;
+    }
+    // The radio calls, in order, for the bridge to word them; their text then shows in the log and on tags.
+    struct RadioCall {double t;int pid,msg;bool global;};
+    std::vector<RadioCall> radioCalls() const {
+        std::vector<RadioCall> out;
+        for(const auto& r:radios_)out.push_back({r.t,r.pid,r.msg,r.global});
+        return out;
+    }
+    void setRadioText(size_t index,std::string text){if(index<radios_.size())radios_[index].text=std::move(text);}
+    // Each player who used the radio in (t - window, t], with what they said (the latest call).
+    std::vector<std::pair<int,std::string>> radioSaidAt(double t,double window) const {
+        std::map<int,std::string> said;
+        for(const auto& r:radios_)
+            if(r.t>t-window&&r.t<=t)said[r.pid]=r.text.empty()?"radio message "+std::to_string(r.msg):r.text;
+        return {said.begin(),said.end()};
+    }
+    // Effects that start in [t0, t1).
+    std::vector<Effect> effectsBetween(double t0,double t1) const {
+        auto first=std::lower_bound(effects_.begin(),effects_.end(),t0,[](const Effect& e,double v){return e.t<v;});
+        std::vector<Effect> out;
+        for(auto it=first;it!=effects_.end()&&it->t<t1;++it)out.push_back(*it);
         return out;
     }
     // Every player the round names, by pid.
