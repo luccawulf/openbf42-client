@@ -59,6 +59,20 @@ player's eye into a DrawableQueue texture shown on a plane in a second window, a
 the soldier's camera height (setPoseCameraPos, defaults 1.65 m) and first-person field of view; in a
 vehicle, the seat's camera node and vehiclefov. A "First person" toggle, enabled while following.
 
-## Animations, CTF, missing vehicles (items 2, 4, 6)
+## Capture the Flag (item 4)
 
-From their research reports (appended below when done).
+A recording knows each CTF flag as a networked object named after its nation (GermanFlag,
+BrittishFlag...): `o`/`s` while it stands or lies somewhere, `d` while a player carries it. Client
+(bf42plus) files keep the game's flag-holder event 0x1E as `{"e":"raw","type":30,"raw":"<taken><pid>"}`;
+server files drop it, so the score events (kind 1 took, 0 captured, 2 returned) and the carrier's death
+carry the story there. `src/replay_ctf.hpp` follows each flag (home, carried, dropped, home again after its
+time-out) and writes the took/dropped/returned/captured lines into the battle log in place of "captured a
+flag". The table shows the game's own map flag icon (the team soldier's `setMinimapIcon`, flag_<nation>,
+read from the user's game files through SpawnMapProfile; nothing bundled) over each flag at a readable
+size. Retail BF1942 draws no icon beside a carrier's name tag; it pulses the tag towards light yellow
+(255,255,127). The table does both: the pulse, and the icon the game's HUD shows its own carrier
+(`setTeamFlagIcon`, Icon_flag_<nation>) beside the name, as the user asked.
+
+## Animations and missing vehicles (items 2, 6)
+
+From the builders' reports (appended below when done).
