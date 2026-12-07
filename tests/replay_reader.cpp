@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The Replay Table's reader of BattleView recordings (Skandia's bf42plus / server recorder format v5).
+// The fixture below is written for this test; it is not taken from a recording.
+#include "replay_recording.hpp"
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <optional>
+#include <string>
+
+static int failures=0;
+static void check(bool ok,const char* what){if(!ok){std::printf("FAIL: %s\n",what);++failures;}}
+static bool near(double a,double b,double e=1e-3){return std::fabs(a-b)<e;}
+
+static const char* fixture=
+R"({"k":"h","v":5,"plus":"2.0","hz":10}
+{"k":"e","t":0.000,"e":"serverInfo","mapId":"BF1942","mod":"bf1942","gameId":"BF1942"}
+{"k":"e","t":0.200,"e":"setLevel","level":"bf1942/levels/gazala/","mode":"conquest.con"}
+{"k":"e","t":0.500,"e":"createPlayer","pid":1,"name":"Alpha Å","team":1,"ai":1}
+{"k":"e","t":0.500,"e":"createPlayer","pid":2,"name":"Bravo","team":2,"ai":0}
+{"k":"cp","t":0.500,"id":900,"name":"Base","tmpl":"AXIS_BASE","pos":[100,10,200],"team":1}
+{"k":"cp","t":0.500,"id":901,"name":"Village","tmpl":"village","pos":[300,12,400],"team":-1}
+{"k":"o","t":1.000,"id":10,"gid":1,"tmpl":"GermanSoldier","tid":5,"team":1}
+{"k":"o","t":1.000,"id":20,"gid":2,"tmpl":"Willy","tid":6,"team":0,"maxhp":50.0}
+{"k":"s","t":1.000,"o":[[10,0,5,0,0,0,0,1],[20,50,5,50,0,0,0,1]]}
+{"k":"p","t":1.000,"p":[[1,1,10,10,0,0],[2,2,21,20,1,0]]}
+{"k":"tk","t":1.000,"v":[150,140]}
+{"k":"s","t":1.100,"o":[[10,10,5,0,0,0,0,1]]}
+{"k":"f","t":1.200,"id":10,"pid":1,"w":"Kar98","p":[10,6,0],"d":[1,0,0]}
+this line is not json
+{"k":"s","t":5.000,"o":[[20,90,5,50,0,0,0,1]]}
+{"k":"p","t":5.500,"p":[[2,2,30,30,0,0]]}
+{"k":"cp","t":5.500,"id":901,"team":2}
+{"k":"tk","t":5.500,"v":[120,139]}
+{"k":"d","t":6.000,"id":10}
+{"k":"o","t":6.000,"id":10,"gid":3,"tmpl":"BritishSoldier","tid":7,"team":2}
+{"k":"s","t":6.000,"o":[[10,500,5,500,0,0,0,1]]}
+{"k":"s","t":6.100,"o":[[10,510,5,500,0,0,0,1]]}
+{"k":"s","t":7.000,"o":[[10,52)";
+
+using namespace bf::replay;
+
+static std::optional<Marker> markerFor(const std::vector<Marker>& markers,uint32_t object){
+    for(const auto& m:markers)if(m.object==object)return m;
+    return std::nullopt;
+}
+
+int main(){
+    const auto rec=Recording::parse(fixture);
+    { // header_level_mod_duration
+        const auto& h=rec.header();
+        check(h.version==5,"header version");check(near(h.hz,10),"header hz");
+        check(h.level=="gazala","header level");check(h.mod=="bf1942","header mod");check(h.game=="bf1942","header game");
+        check(h.mode=="conquest.con","header mode");check(near(h.duration,6.1),"header duration");
+        check(rec.playerName(1)=="Alpha \xc3\x85","player name with escape");check(rec.playerName(7).empty(),"unknown player name");
+    }
+    { // lerp_between_samples
+        const auto markers=rec.markersAt(1.05);const auto soldier=markerFor(markers,10);
+        check(soldier&&near(soldier->pose.x,5),"lerp between samples");
+        check(soldier&&soldier->team==1&&soldier->pid==1&&soldier->occupied&&soldier->kind==Kind::Soldier,"soldier marker fields");
+        check(rec.markersAt(0.9).empty(),"nothing before the first sample");
+    }
+    { // gap_holds_then_moves
+        const auto atThree=markerFor(rec.markersAt(3.0),20);check(atThree&&near(atThree->pose.x,50),"gap holds the last pose");
+        const auto late=markerFor(rec.markersAt(4.95),20);check(late&&near(late->pose.x,70),"gap moves in the last period");
+    }
+    { // player_in_vehicle_uses_root
+        const auto jeep=markerFor(rec.markersAt(2.0),20);
+        check(jeep&&jeep->occupied&&jeep->team==2&&jeep->pid==2&&jeep->kind==Kind::Ground,"player in a vehicle is drawn at its root");
+        check(!markerFor(rec.markersAt(2.0),21),"the unseen seat is not drawn");
+    }
+    { // unseen_object_not_drawn + empty_vehicle_grey
+        const auto markers=rec.markersAt(5.6);
+        check(markers.size()==2,"unseen on-foot object is not drawn");
+        const auto jeep=markerFor(markers,20);
+        check(jeep&&!jeep->occupied&&jeep->team==0&&jeep->pid==-1&&near(jeep->pose.x,90),"an empty vehicle is grey");
+    }
+    { // reused_id_new_life
+        const auto old=markerFor(rec.markersAt(5.95),10);check(old&&near(old->pose.x,10),"old life holds until destroyed");
+        const auto fresh=markerFor(rec.markersAt(6.05),10);check(fresh&&near(fresh->pose.x,505),"new life interpolates on its own");
+    }
+    { // flags_change_team
+        const auto before=rec.flagsAt(1.0),after=rec.flagsAt(5.6);
+        check(before.size()==2&&after.size()==2,"two flags");
+        bool ok=false;for(const auto& f:before)if(f.id==901)ok=f.team==-1&&near(f.x,300)&&near(f.z,400)&&f.name=="Village";check(ok,"flag before capture");
+        ok=false;for(const auto& f:after)if(f.id==901)ok=f.team==2;check(ok,"flag after capture");
+        check(rec.flagsAt(0.1).empty(),"no flags before they are known");
+    }
+    { // tickets_at
+        check(rec.ticketsAt(0.5)==std::make_pair(-1,-1),"no tickets yet");
+        check(rec.ticketsAt(1.0)==std::make_pair(150,140),"first tickets");
+        check(rec.ticketsAt(6.0)==std::make_pair(120,139),"later tickets");
+    }
+    { // shots_between
+        const auto shots=rec.shotsBetween(1.0,1.3);
+        check(shots.size()==1&&shots[0].pid==1&&near(shots[0].x,10)&&near(shots[0].dx,1)&&near(shots[0].t,1.2),"one shot");
+        check(rec.shotsBetween(1.3,9).empty(),"no later shots");
+    }
+    { // bad_lines_skipped
+        check(rec.skippedLines()==2,"garbage and truncated lines are skipped");
+        check(Recording::parse("").markersAt(0).empty(),"empty input");
+        check(Recording::parse("{\"k\":\"s\",\"t\":1,\"o\":[[5,1,2]]}\n{\"k\":\"s\",\"t\":1,\"o\":[[5,1,2,3,0,0,0,1e999]]}").skippedLines()==0,"short or non-finite samples are dropped without failing");
+    }
+    { // kind_for_template
+        check(kindForTemplate("Spitfire",false)==Kind::Air,"plane");check(kindForTemplate("Bf109",false)==Kind::Air,"bf109");
+        check(kindForTemplate("Carrier",false)==Kind::Sea,"carrier");check(kindForTemplate("LCVP",false)==Kind::Sea,"lcvp");
+        check(kindForTemplate("Sherman",false)==Kind::Ground,"tank");check(kindForTemplate("Valentine",false)==Kind::Ground,"valentine is a tank");
+        check(kindForTemplate("USArmyA2",true)==Kind::Soldier,"on-foot object");check(kindForTemplate("GermanSoldier",false)==Kind::Soldier,"soldier name");
+    }
+    { // rotation slerp stays normalized
+        const auto r=Recording::parse("{\"k\":\"h\",\"v\":5,\"hz\":10}\n{\"k\":\"o\",\"t\":0,\"id\":1,\"tmpl\":\"Sherman\"}\n"
+            "{\"k\":\"s\",\"t\":0,\"o\":[[1,0,0,0,0,0,0,1]]}\n{\"k\":\"s\",\"t\":0.1,\"o\":[[1,0,0,0,0,1,0,0]]}\n{\"k\":\"p\",\"t\":0,\"p\":[[3,1,1,1,0,0]]}");
+        const auto m=markerFor(r.markersAt(0.05),1);
+        check(m&&near(m->pose.qy,std::sqrt(0.5))&&near(m->pose.qw,std::sqrt(0.5)),"slerp halfway");
+    }
+    if(failures){std::printf("replay_reader: %d failed\n",failures);return 1;}
+    std::printf("replay_reader: all passed\n");return 0;
+}
