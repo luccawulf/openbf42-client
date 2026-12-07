@@ -13,7 +13,8 @@ typedef struct {uint32_t side;float worldSize,waterLevel,minHeight,maxHeight;uin
 // kind: 0 soldier, 1 ground vehicle, 2 aircraft, 3 ship. team 0 with occupied 0: an empty vehicle.
 // health: hit points over the most it can have, 0..1, or -1 when unknown (0.22.5).
 // model: index into the recording's model keys (openbf42ReplayModelKey), -1 for none (0.22.6).
-typedef struct {float x,y,z,qx,qy,qz,qw;int32_t team,kind,pid,occupied;uint32_t object;float health;int32_t model;} OBRMarker;
+// hp: absolute hit points (0.22.7), -1 when unknown.
+typedef struct {float x,y,z,qx,qy,qz,qw;int32_t team,kind,pid,occupied;uint32_t object;float health;int32_t model;float hp;} OBRMarker;
 typedef struct {float x,y,z;int32_t team;uint32_t id;} OBRFlag;
 typedef struct {float x,y,z,dx,dy,dz;double t;} OBRShot;
 // A player drawn at t: the object (a marker) they are shown on and their place among its crew, 0 first.
@@ -91,6 +92,15 @@ int openbf42ReplayEffects(const OBRReplay* replay,double t0,double t1,OBREffect*
 // The models the recording needs (0.22.6): "vehicle:<template>" or "soldier:<template>:<kit>", lower case.
 int openbf42ReplayModelKeyCount(const OBRReplay* replay);
 const char* openbf42ReplayModelKey(const OBRReplay* replay,int index);
+// 0.22.7, for the game's effects and projectiles: every shot in time order (BF world coordinates, the
+// firing object's net id, the weapon template), and any object's pose and velocity at t.
+typedef struct {double t;float x,y,z,dx,dy,dz;uint32_t object;int32_t pid;} OBRShotInfo;
+int openbf42ReplayShotCount(const OBRReplay* replay);
+void openbf42ReplayShotAt(const OBRReplay* replay,int index,OBRShotInfo* shot);
+const char* openbf42ReplayShotWeapon(const OBRReplay* replay,int index);
+typedef struct {float x,y,z,qx,qy,qz,qw;} OBRPose;
+int openbf42ReplayObjectPose(const OBRReplay* replay,uint32_t object,double t,OBRPose* pose);         // 0 when it has none
+int openbf42ReplayObjectVelocity(const OBRReplay* replay,uint32_t object,double t,float* vx,float* vy,float* vz);
 void openbf42ReplayFree(OBRReplay* replay);
 #ifdef __cplusplus
 }

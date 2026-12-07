@@ -22,7 +22,8 @@ struct Pose {float x=0,y=0,z=0,qx=0,qy=0,qz=0,qw=1;};
 enum class Kind:int {Soldier=0,Ground=1,Air=2,Sea=3};
 // health: hit points over the most the object can have, 0..1; -1 when the recording does not say.
 // model: index into Recording::modelKeys() (0.22.6), -1 when none.
-struct Marker {uint32_t object=0;Pose pose;int team=0;Kind kind=Kind::Ground;int pid=-1;bool occupied=false;float health=-1;int model=-1;};
+// hp: the absolute hit points (0.22.7, for the game's damage stages), -1 when unknown.
+struct Marker {uint32_t object=0;Pose pose;int team=0;Kind kind=Kind::Ground;int pid=-1;bool occupied=false;float health=-1;int model=-1;float hp=-1;};
 struct Flag {uint32_t id=0;std::string name;float x=0,y=0,z=0;int team=-1;};
 // object: the firing object's net id (the `f` record's id, 0.22.7); w: the weapon template.
 struct Shot {double t=0;int pid=-1;float x=0,y=0,z=0,dx=0,dy=0,dz=0;uint32_t object=0;std::string weapon;};
@@ -361,6 +362,11 @@ public:
     size_t skippedLines() const {return skipped_;}
     std::string playerName(int pid) const {auto found=names_.find(pid);return found==names_.end()?std::string():found->second;}
 
+    static float hpAt(const Life& life,double t){
+        float hp=-1;
+        for(const auto& [when,value]:life.hp){if(when>t)break;hp=value;}
+        return hp;
+    }
     static float healthAt(const Life& life,double t){
         if(life.maxHp<=0)return -1;
         float hp=-1;
@@ -465,13 +471,13 @@ public:
             if(!life)continue;
             if(std::find(drawn.begin(),drawn.end(),life)!=drawn.end())continue;
             drawn.push_back(life);
-            out.push_back({life->id,pose,seat->team,kindForTemplate(life->tmpl,life->soldierEvidence()),pid,true,healthAt(*life,t),modelFor(*life,pid,t)});
+            out.push_back({life->id,pose,seat->team,kindForTemplate(life->tmpl,life->soldierEvidence()),pid,true,healthAt(*life,t),modelFor(*life,pid,t),hpAt(*life,t)});
         }
         for(const auto& life:lives_){
             if(!life.vehicle||t<life.open||t>=life.close)continue;
             if(std::find(drawn.begin(),drawn.end(),&life)!=drawn.end())continue;
             Pose pose;if(!poseAt(life,t,pose))continue;
-            out.push_back({life.id,pose,0,kindForTemplate(life.tmpl,life.soldierEvidence()),-1,false,healthAt(life,t),modelFor(life,-1,t)});
+            out.push_back({life.id,pose,0,kindForTemplate(life.tmpl,life.soldierEvidence()),-1,false,healthAt(life,t),modelFor(life,-1,t),hpAt(life,t)});
         }
         return out;
     }

@@ -96,16 +96,15 @@ int main(){
         std::vector<uint8_t> palette(1024,0);
         for(int i=0;i<256;++i){palette[i*4]=palette[i*4+1]=palette[i*4+2]=uint8_t(i/2);palette[i*4+3]=255;} // stored at half, as the game's
         const std::vector<uint8_t> shades={0,254,128,64};
-        const auto light=lightLevels(shades,palette);
-        check(light.size()==4&&light[0]==0&&light[1]==254&&light[2]==128&&light[3]==64,"twice the palette colour, as the game lights a building");
-        std::vector<uint8_t> bright(1024,0);for(int i=0;i<256;++i){bright[i*4]=bright[i*4+1]=bright[i*4+2]=200;}
-        check(lightLevels({7},bright)[0]==255,"brighter than full light is clamped");
-        LightmapAtlas atlas(4,8); // 8-texel tiles, 4 across: tile 0 is white
-        check(atlas.side()==32&&atlas.pixels()[0]==255&&atlas.pixels()[1]==255,"tile 0 is white");
-        const std::vector<uint8_t> dark(16*16,10);
+        const auto light=lightmapColours(shades,palette);
+        check(light.size()==16&&light[0]==0&&light[4]==127&&light[8]==64&&light[12]==32&&light[15]==255,
+              "the palette's own colours, kept at half as the game stores them (the material doubles them)");
+        LightmapAtlas atlas(4,8); // 8-texel tiles, 4 across: tile 0 is plain light (128, doubled to 1)
+        check(atlas.side()==32&&atlas.pixels()[0]==128&&atlas.pixels()[1]==128&&atlas.pixels()[3]==255,"tile 0 is plain light");
+        const std::vector<uint8_t> dark(16*16*4,10);
         const auto tile=atlas.add(dark,16);
         check(tile.has_value()&&near(tile->u0,8.0/32)&&near(tile->v0,0)&&near(tile->size,8.0/32),"the next tile");
-        check(atlas.pixels()[(0*32+8)*4]==10,"the shade is copied, down-sampled");
+        check(atlas.pixels()[(0*32+8)*4]==10&&atlas.pixels()[(0*32+8)*4+3]==255,"the colour is copied, down-sampled");
         for(int i=0;i<14;++i)atlas.add(dark,16);
         check(!atlas.add(dark,16).has_value(),"a full atlas says no");
         std::map<BatchKey,StaticBatch> batches;

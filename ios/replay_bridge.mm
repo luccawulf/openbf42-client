@@ -332,7 +332,7 @@ int openbf42ReplayMarkers(const OBRReplay* replay,double t,OBRMarker* out,int ma
     int n=0;
     for(const auto& m:replay->recording.markersAt(t)){
         if(n==max)break;
-        out[n++]={m.pose.x,m.pose.y,m.pose.z,m.pose.qx,m.pose.qy,m.pose.qz,m.pose.qw,m.team,int32_t(m.kind),m.pid,m.occupied?1:0,m.object,m.health,m.model};
+        out[n++]={m.pose.x,m.pose.y,m.pose.z,m.pose.qx,m.pose.qy,m.pose.qz,m.pose.qw,m.team,int32_t(m.kind),m.pid,m.occupied?1:0,m.object,m.health,m.model,m.hp};
     }
     return n;
 }
@@ -472,5 +472,29 @@ int openbf42ReplayModelKeyCount(const OBRReplay* replay){return replay?int(repla
 const char* openbf42ReplayModelKey(const OBRReplay* replay,int index){
     if(!replay||index<0||index>=int(replay->recording.modelKeys().size()))return "";
     return replay->recording.modelKeys()[size_t(index)].c_str();
+}
+int openbf42ReplayShotCount(const OBRReplay* replay){return replay?int(replay->recording.shots().size()):0;}
+void openbf42ReplayShotAt(const OBRReplay* replay,int index,OBRShotInfo* shot){
+    if(!replay||!shot||index<0||index>=int(replay->recording.shots().size()))return;
+    const auto& s=replay->recording.shots()[size_t(index)];
+    *shot={s.t,s.x,s.y,s.z,s.dx,s.dy,s.dz,s.object,s.pid};
+}
+const char* openbf42ReplayShotWeapon(const OBRReplay* replay,int index){
+    if(!replay||index<0||index>=int(replay->recording.shots().size()))return "";
+    return replay->recording.shots()[size_t(index)].weapon.c_str();
+}
+int openbf42ReplayObjectPose(const OBRReplay* replay,uint32_t object,double t,OBRPose* pose){
+    bf::replay::Pose p;
+    if(!replay||!pose||!replay->recording.objectPoseAt(object,t,p))return 0;
+    *pose={p.x,p.y,p.z,p.qx,p.qy,p.qz,p.qw};
+    return 1;
+}
+int openbf42ReplayObjectVelocity(const OBRReplay* replay,uint32_t object,double t,float* vx,float* vy,float* vz){
+    float x=0,y=0,z=0;
+    if(!replay||!replay->recording.objectVelocityAt(object,t,x,y,z))return 0;
+    if(vx)*vx=x;
+    if(vy)*vy=y;
+    if(vz)*vz=z;
+    return 1;
 }
 void openbf42ReplayFree(OBRReplay* replay){delete replay;}
