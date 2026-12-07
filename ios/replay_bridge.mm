@@ -62,7 +62,8 @@ struct OBRMap {
     std::vector<bf::replay::StaticBatch> batches;
     std::vector<int> batchTextures;   // index into textures, -1 untextured
     std::vector<bf::Image> textures;
-    std::vector<bf::Bytes> masks;     // per texture; empty when opaque
+    std::vector<uint8_t> textureAlpha; // per texture: 1 when some pixel is not opaque (0.22.8)
+    mutable std::vector<std::optional<bf::Bytes>> masks; // per texture, made when first asked for (0.22.8); empty when opaque
     bf::Image water;
     float waterTile=32,waterRGB[3]={0.16f,0.36f,0.52f};
     bf::Bytes waterNormals;uint32_t waterNormalSide=0; // the Enhanced water's wave tile as a normal map
@@ -72,8 +73,7 @@ struct OBRMap {
 };
 
 namespace {
-bf::Image decodeTexture(bf::Vfs& assets,const std::string& path,uint32_t largestSide){
-    const auto bytes=assets.read(path);
+bf::Image decodeTexture(const bf::Bytes& bytes,const std::string& path,uint32_t largestSide){
     if(path.size()>=4&&bf::canonical(path.substr(path.size()-4))==".tga"){
         auto image=bf::decodeMenuTGA(bytes);
         while(image.width>largestSide&&image.width%2==0&&image.height%2==0){ // halve by box filter
@@ -87,6 +87,16 @@ bf::Image decodeTexture(bf::Vfs& assets,const std::string& path,uint32_t largest
         return image;
     }
     return bf::decodeDDS(bytes,largestSide);
+}
+bf::Image decodeTexture(bf::Vfs& assets,const std::string& path,uint32_t largestSide){
+    return decodeTexture(assets.read(path),path,largestSide);
+}
+// A texture file's largest side from its header (DDS: height at 12, width at 16; TGA: width at 12, height at 14), 0 if unknown.
+uint32_t textureFileSide(const bf::Bytes& bytes,const std::string& path){
+    const auto u32=[&](size_t p){return uint32_t(bytes[p])|uint32_t(bytes[p+1])<<8|uint32_t(bytes[p+2])<<16|uint32_t(bytes[p+3])<<24;};
+    if(path.size()>=4&&bf::canonical(path.substr(path.size()-4))==".tga")
+        return bytes.size()>=18?std::max(uint32_t(bytes[12])|uint32_t(bytes[13])<<8,uint32_t(bytes[14])|uint32_t(bytes[15])<<8):0;
+    return bytes.size()>=128&&u32(0)==0x20534444?std::max(u32(12),u32(16)):0;
 }
 // The game's light baked onto each building (object_lightmaps.hpp, as viewer.mm loadObjectLightmaps
 // reads it): one shade picture per building and the level's palette, packed into one atlas.
@@ -120,7 +130,7 @@ void loadStatics(OBRMap& map,bf::Vfs& assets,const bf::Terrain& terrain){
     const auto scene=bf::Scene::load(assets,terrain.prefix,&terrain);
     std::map<bf::replay::BatchKey,bf::replay::StaticBatch> grouped;
     const bf::replay::TableFrame frame{terrain.worldSize/2,map.info.minHeight};
-    size_t instances=0,swaying=0,windy=0,trees=0;
+    size_t instances=0,swaying=0,windy=0,trees=0,cards=0;
     std::vector<bf::replay::VertexIn> vertices;
     LightmapReader lightmaps(assets,terrain);
     for(const auto& instance:scene.instances){
@@ -141,13 +151,20 @@ void loadStatics(OBRMap& map,bf::Vfs& assets,const bf::Terrain& terrain){
             if(sways)++swaying;
             if(sways&&s.hasSecondaryRate&&s.windFactor!=0)++windy;
         }
+        // A leaf card's corner is its sprite offset times the placement's x and y scale (viewer.mm sceneryVertices).
+        const float scaleX=std::sqrt(m[0]*m[0]+m[1]*m[1]+m[2]*m[2]),scaleY=std::sqrt(m[4]*m[4]+m[5]*m[5]+m[6]*m[6]);
         for(const auto& part:mesh->second.parts){
             vertices.clear();vertices.reserve(part.vertices.size());
-            for(const auto& v:part.vertices)
-                vertices.push_back({v.position.x,v.position.y,v.position.z,v.normal.x,v.normal.y,v.normal.z,v.uv.x,v.uv.y,v.lightmapUv.x,v.lightmapUv.y});
+            bool card=false;
+            for(const auto& v:part.vertices){
+                vertices.push_back({v.position.x,v.position.y,v.position.z,v.normal.x,v.normal.y,v.normal.z,v.uv.x,v.uv.y,v.lightmapUv.x,v.lightmapUv.y,
+                                    v.spriteOffset.x*scaleX,v.spriteOffset.y*scaleY});
+                card|=v.spriteOffset.x!=0||v.spriteOffset.y!=0;
+            }
             bf::replay::BatchKey key;key.texture=part.texture;key.alphaTest=part.alphaTest&&!part.texture.empty();
-            key.alphaRef=part.alphaTestRef;key.twoSided=part.twoSided;key.transparent=part.transparent;key.sway=sways;
+            key.alphaRef=part.alphaTestRef;key.twoSided=part.twoSided;key.transparent=part.transparent;key.sway=sways;key.card=card;
             bf::replay::addStaticPart(grouped,key,vertices,part.indices,m,frame,part.transparent?nullptr:tile,sways?&sway:nullptr);
+            if(card)cards+=part.indices.size()/6; // two triangles a card
         }
         ++instances;
     }
@@ -155,37 +172,61 @@ void loadStatics(OBRMap& map,bf::Vfs& assets,const bf::Terrain& terrain){
         map.lightmap=lightmaps.atlas.pixels();map.lightmapSide=uint32_t(lightmaps.atlas.side());
         std::cout<<"[replay] lightmaps: "<<lightmaps.atlas.used()<<" buildings"<<std::endl;
     }
-    if(trees>0){
+    if(trees>0||cards>0){
         std::cout<<"[replay] trees: "<<trees<<" that sway in the game, "<<swaying<<" swaying here"
             <<(scene.treeSwayEnabled?"":" (the level turns sway off: TreeRenderer.swayEnable 0)");
         if(windy)std::cout<<", "<<windy<<" without their wind's second wave";
-        std::cout<<std::endl;
+        std::cout<<"; "<<cards<<" leaf cards facing the viewer"<<std::endl;
     }
-    std::map<std::string,int> textureIndex;size_t triangles=0,textureBytes=0,swayBatches=0;
+    // The textures (0.22.8): each at its own size up to 1024 px while the level's total holds within the budget, those
+    // covering the most of the map first (replay_statics.hpp buildingTextureSide); 0.22.7 held all to 512.
+    std::map<std::string,double> area;
+    for(const auto& [key,batch]:grouped)if(!key.texture.empty()&&!batch.indices.empty())area[key.texture]+=bf::replay::batchArea(batch);
+    std::vector<std::pair<double,std::string>> order;
+    for(const auto& [name,metres]:area)order.emplace_back(metres,name);
+    std::sort(order.begin(),order.end(),[](const auto& a,const auto& b){return a.first!=b.first?a.first>b.first:a.second<b.second;});
+    std::map<std::string,int> textureIndex;
+    uint64_t spent=0,atFloor=0;size_t full=0,held=0,alphas=0;std::map<uint32_t,uint32_t> ownSides;
+    for(size_t i=0;i<order.size();++i){
+        const auto& name=order[i].second;
+        int index=-1;
+        try{
+            const auto bytes=assets.read(name);
+            const uint32_t own=textureFileSide(bytes,name);
+            ++ownSides[own];
+            const uint32_t side=own?bf::replay::buildingTextureSide(own,spent,order.size()-1-i):bf::replay::buildingTextureFloor;
+            auto image=decodeTexture(bytes,name,side);
+            if(image.width&&image.height&&image.rgba.size()==size_t(image.width)*image.height*4){
+                spent+=bf::replay::textureCost(image.width,image.height);
+                const uint32_t floorSide=std::min(own?own:side,bf::replay::buildingTextureFloor);
+                atFloor+=bf::replay::textureCost(std::min(image.width,floorSide),std::min(image.height,floorSide));
+                if(std::max(image.width,image.height)<std::min(own,bf::replay::buildingTextureMost))++held;
+                else if(std::max(image.width,image.height)>bf::replay::buildingTextureFloor)++full;
+                bool alpha=false;
+                for(size_t a=3;a<image.rgba.size();a+=4)if(image.rgba[a]!=255){alpha=true;break;}
+                alphas+=alpha?1:0;
+                map.textureAlpha.push_back(alpha?1:0);
+                map.masks.emplace_back();
+                map.textures.push_back(std::move(image));index=int(map.textures.size())-1;
+            }
+        }catch(const std::exception& e){std::cout<<"[replay] texture "<<name<<": "<<e.what()<<std::endl;}
+        textureIndex.emplace(name,index);
+    }
+    size_t triangles=0,swayBatches=0,cardBatches=0;
     for(auto& [key,batch]:grouped){
         if(batch.indices.empty())continue;
-        swayBatches+=key.sway?1:0;
-        int index=-1;
-        if(!key.texture.empty()){
-            auto found=textureIndex.find(key.texture);
-            if(found!=textureIndex.end())index=found->second;
-            else{
-                try{
-                    auto image=decodeTexture(assets,key.texture,512);
-                    if(image.width&&image.height&&image.rgba.size()==size_t(image.width)*image.height*4){
-                        textureBytes+=image.rgba.size();map.masks.push_back(bf::replay::alphaMask(image.rgba));textureBytes+=map.masks.back().size();
-                        map.textures.push_back(std::move(image));index=int(map.textures.size())-1;
-                    }
-                }catch(const std::exception& e){std::cout<<"[replay] texture "<<key.texture<<": "<<e.what()<<std::endl;}
-                textureIndex.emplace(key.texture,index);
-            }
-        }
+        swayBatches+=key.sway&&!key.card?1:0;cardBatches+=key.card?1:0;
+        const auto found=key.texture.empty()?textureIndex.end():textureIndex.find(key.texture);
         triangles+=batch.indices.size()/3;
-        map.batchTextures.push_back(index);
+        map.batchTextures.push_back(found==textureIndex.end()?-1:found->second);
         map.batches.push_back(std::move(batch));
     }
-    std::cout<<"[replay] statics: "<<instances<<" instances, "<<map.batches.size()<<" batches ("<<swayBatches<<" swaying), "
-        <<triangles<<" triangles, "<<map.textures.size()<<" textures ("<<textureBytes/1048576<<" MB)"<<std::endl;
+    std::cout<<"[replay] statics: "<<instances<<" instances, "<<map.batches.size()<<" batches ("<<swayBatches<<" swaying, "
+        <<cardBatches<<" of leaf cards), "<<triangles<<" triangles"<<std::endl;
+    std::cout<<"[replay] building textures: "<<map.textures.size()<<" ("<<alphas<<" with cut-outs), in the files";
+    for(const auto& [s,n]:ownSides)std::cout<<" "<<n<<"x"<<s;
+    std::cout<<"; "<<full<<" kept above 512 px, "<<held<<" held below their own size by the budget; "<<(spent>>20)<<" MB with mipmaps of a "
+        <<(bf::replay::buildingTextureBudget>>20)<<" MB budget (0.22.7's 512 px cap: "<<(atFloor>>20)<<" MB)"<<std::endl;
 }
 void loadWater(OBRMap& map,bf::Vfs& assets,const bf::Terrain& terrain){
     auto look=bf::WaterAppearance::load(assets.text(terrain.prefix+"/init.con"));
@@ -404,7 +445,11 @@ const uint32_t* openbf42ReplayMapBatchIndices(const OBRMap* map,int batch){auto*
 const float* openbf42ReplayMapBatchUV1s(const OBRMap* map,int batch){auto* b=batchAt(map,batch);return b&&!b->uv1s.empty()?b->uv1s.data():nullptr;}
 const float* openbf42ReplayMapBatchSways(const OBRMap* map,int batch){
     auto* b=batchAt(map,batch);
-    return b&&b->key.sway&&b->sways.size()==b->positions.size()/3*size_t(bf::replay::swayFloats)?b->sways.data():nullptr;
+    return b&&(b->key.sway||b->key.card)&&b->sways.size()==b->positions.size()/3*size_t(bf::replay::swayFloats)?b->sways.data():nullptr;
+}
+const float* openbf42ReplayMapBatchCards(const OBRMap* map,int batch){
+    auto* b=batchAt(map,batch);
+    return b&&b->key.card&&b->cards.size()==b->positions.size()/3*2?b->cards.data():nullptr;
 }
 void openbf42ReplayMapFog(const OBRMap* map,float* start,float* end,float* red,float* green,float* blue){
     if(!map)return;
@@ -436,11 +481,17 @@ const uint8_t* openbf42ReplayMapTexture(const OBRMap* map,int texture,uint32_t* 
     return image.rgba.data();
 }
 const uint8_t* openbf42ReplayMapTextureMask(const OBRMap* map,int texture,uint32_t* width,uint32_t* height){
-    if(!map||texture<0||texture>=int(map->masks.size())||map->masks[size_t(texture)].empty())return nullptr;
+    if(!map||texture<0||texture>=int(map->masks.size())||!map->textureAlpha[size_t(texture)])return nullptr;
     const auto& image=map->textures[size_t(texture)];
+    auto& mask=map->masks[size_t(texture)];
+    if(!mask)mask=bf::replay::alphaMask(image.rgba); // 0.22.8: only the unlit fallback asks, so only it pays
+    if(mask->empty())return nullptr;
     if(width)*width=image.width;
     if(height)*height=image.height;
-    return map->masks[size_t(texture)].data();
+    return mask->data();
+}
+int openbf42ReplayMapTextureHasAlpha(const OBRMap* map,int texture){
+    return map&&texture>=0&&texture<int(map->textureAlpha.size())?map->textureAlpha[size_t(texture)]:0;
 }
 const uint8_t* openbf42ReplayMapWaterTexture(const OBRMap* map,uint32_t* width,uint32_t* height){
     if(!map||map->water.rgba.empty())return nullptr;

@@ -163,6 +163,39 @@ int main(){
         BatchKey swayKey;swayKey.sway=true;BatchKey plainKey;
         check(plainKey<swayKey||swayKey<plainKey,"swaying parts get their own batch");
     }
+    { // leaf_cards (0.22.8): a card stands at its corner, keeps its offsets and its tree's origin
+        BatchKey key;key.texture="texture/pine_leaves.dds";key.card=true;key.alphaTest=true;
+        std::map<BatchKey,StaticBatch> batches;
+        const float placed[16]={1,0,0,0, 0,1,0,0, 0,0,1,0, 100,7,200,1};
+        VertexIn corner{0,10,0, 0,1,0, 0,0};corner.sx=-1.5f;corner.sy=2;
+        addStaticPart(batches,key,{corner},{},placed,TableFrame{512,2},nullptr,nullptr);
+        const auto& b=batches.begin()->second;
+        check(b.positions.size()==3&&near(b.positions[0],100-512-1.5)&&near(b.positions[1],10+7-2+2)&&near(b.positions[2],-(200-512)),
+              "a card's corner stands beside its centre, facing the table's +z");
+        check(b.cards.size()==2&&near(b.cards[0],-1.5)&&near(b.cards[1],2),"its offsets kept for the material");
+        check(b.sways.size()==size_t(swayFloats)&&near(b.sways[0],0)&&near(b.sways[3],0)&&near(b.sways[4],100-512)&&near(b.sways[6],-(200-512)),
+              "a card of a tree that does not sway: no move, its tree's origin");
+        TreeSwayIn sway;sway.dirX=1;sway.rangeDegrees=1.1f;
+        std::map<BatchKey,StaticBatch> swaying;BatchKey both=key;both.sway=true;
+        addStaticPart(swaying,both,{corner},{},placed,TableFrame{512,2},nullptr,&sway);
+        const auto& sw=swaying.begin()->second.sways;
+        check(near(sw[2],-10*1.1*0.0174532924,1e-4)&&sw[3]>0,"a swaying card moves with its centre, not its corner");
+        std::map<BatchKey,StaticBatch> plain;
+        addStaticPart(plain,BatchKey{},{corner},{},placed,TableFrame{512,2});
+        check(near(plain.begin()->second.positions[0],100-512)&&plain.begin()->second.cards.empty(),"offsets mean nothing outside a card batch");
+    }
+    { // building_textures (0.22.8): up to 1024 px while the level's budget holds, the most-seen first
+        check(buildingTextureSide(4096,0,0)==1024&&buildingTextureSide(512,0,0)==512&&buildingTextureSide(256,0,0)==256,"own size up to 1024");
+        check(buildingTextureSide(4096,buildingTextureBudget-textureCost(512,512),0)==512,"a full budget keeps 512");
+        check(buildingTextureSide(4096,0,400)==512,"400 more to come at 512 leave no room for 1024");
+        check(buildingTextureSide(2048,100ull<<20,100)==1024,"room for 1024 with 100 still to come");
+        check(buildingTextureSide(300,buildingTextureBudget,10)==300,"a small texture keeps its own size");
+        uint64_t spent=0;const size_t n=227; // Market Garden's statics in the HD Remaster: all big
+        for(size_t i=0;i<n;++i){const auto side=buildingTextureSide(4096,spent,n-1-i);spent+=textureCost(side,side);}
+        check(spent<=buildingTextureBudget&&spent>buildingTextureBudget-(8ull<<20),"227 big textures fill the budget, never past it");
+        StaticBatch quad;quad.positions={0,0,0, 2,0,0, 2,0,3, 0,0,3};quad.indices={0,1,2, 0,2,3, 0,1,9};
+        check(near(batchArea(quad),6),"a 2 x 3 m quad covers 6 square metres");
+    }
     { // ground_plan (0.22.8): chunks of cells at the tiles' own size, within the budget
         const std::vector<uint8_t> all8(64,1);
         const auto p8=groundPlan(8,all8,1024); // a 2048 m map: 64 tiles of 1024 px

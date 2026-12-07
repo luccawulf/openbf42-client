@@ -8,7 +8,8 @@
 // 0.22.8: the copies move as the table's do: each vehicle's turrets, guns, wheels and propeller levels ("part:" entities,
 // posed on the table by ReplayModelAnimator) and each soldier's skeleton (the skinned entity's joints) are copied every
 // frame; the ground is the table's new chunked ground (copied whole with "terrain"); trees within 40 m of the eye sway
-// as the game sways them (the swaying material's SwayTime and SwayCentre, set every frame drawn).
+// as the game sways them (the swaying material's SwayTime and SwayCentre, set every frame drawn); the trees' leaf cards
+// face the eye by themselves (their material reads the camera drawing them: this renderer's, here).
 import Foundation
 import Metal
 import QuartzCore
