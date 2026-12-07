@@ -86,7 +86,7 @@ $(OUT)/link-check: $(OUT)/link_check.o $(ADAPTERS) $(MOVIE) $(OUT)/libopenbf42co
 $(OUT)/OpenBF42Test: $(SHELL_OBJECTS) $(ADAPTERS) $(MOVIE) $(OUT)/libopenbf42core.a
 	$(CXX) $(TARGET) $(SHELL_OBJECTS) $(ADAPTERS) $(MOVIE) $(OUT)/libopenbf42core.a $(FRAMEWORKS) $(VISION_FRAMEWORKS) $(SWIFT_LIBS) -Wl,-dead_strip -Wl,-stack_size,0x800000 -o $@
 # Ad-hoc signed only. Sideloadly re-signs the app for the person installing it.
-$(OUT)/$(IPA_NAME).ipa: $(OUT)/OpenBF42Test ios/Info.plist LICENSE $(wildcard ios/icons/*.png) $(wildcard ios/weather/*.m4a) licenses/ZaliaS-BF1943-Reborn.txt
+$(OUT)/$(IPA_NAME).ipa: $(OUT)/OpenBF42Test ios/Info.plist $(wildcard ios/vision_icon/compiled/*) LICENSE $(wildcard ios/icons/*.png) $(wildcard ios/weather/*.m4a) licenses/ZaliaS-BF1943-Reborn.txt
 	rm -rf $(OUT)/Payload $@
 	mkdir -p $(APP)
 	cp $(OUT)/OpenBF42Test $(APP)/
@@ -97,9 +97,13 @@ ifeq ($(PLATFORM),xros)
 	plutil -replace DTPlatformName -string xros $(APP)/Info.plist
 	plutil -replace MinimumOSVersion -string $(OS_MIN) $(APP)/Info.plist
 	plutil -replace UIDeviceFamily -json '[7]' $(APP)/Info.plist
-	for key in LSRequiresIPhoneOS UIRequiresFullScreen UIStatusBarHidden UISupportedInterfaceOrientations CADisableMinimumFrameDurationOnPhone CFBundleIcons~ipad NSMotionUsageDescription; do plutil -remove $$key $(APP)/Info.plist; done
+	for key in LSRequiresIPhoneOS UIRequiresFullScreen UIStatusBarHidden UISupportedInterfaceOrientations CADisableMinimumFrameDurationOnPhone CFBundleIcons CFBundleIcons~ipad NSMotionUsageDescription; do plutil -remove $$key $(APP)/Info.plist; done
 	# Surround mode opens a second scene (the immersive space) and follows the head.
 	plutil -replace UIApplicationSceneManifest.UIApplicationSupportsMultipleScenes -bool YES $(APP)/Info.plist
+	# The layered 3D icon, compiled from ios/vision_icon by the "Vision Pro icon" workflow (actool needs
+	# Apple silicon); see ios/build_vision_icon.sh. Its Info.plist keys come with it.
+	cp ios/vision_icon/compiled/Assets.car $(APP)/
+	/usr/libexec/PlistBuddy -c "Merge ios/vision_icon/compiled/partial.plist" $(APP)/Info.plist
 	plutil -replace NSWorldSensingUsageDescription -string "Surround mode follows your head to show the battlefield all around you." $(APP)/Info.plist
 endif
 	cp ios/icons/*.png $(APP)/
