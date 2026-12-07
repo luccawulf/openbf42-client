@@ -30,8 +30,8 @@ struct Rider {int pid=-1;uint32_t object=0;int order=0;};
 // Scoring (0.22.5), as the game does it (PlayerScoreState::event): points per event come from the
 // round's mode script (the engine's PlayerScoreWeights; these are its defaults).
 struct ScoreWeights {int death=-1,kill=3,teamKill=-3,flagCapture=20,attack=5,defence=5,objective=5,objectiveTeamKill=-15;};
-struct PlayerScore {int pid=-1,team=0;std::string name;int kills=0,deaths=0,captures=0,attacks=0,defences=0,objectives=0,teamKills=0,total=0;};
-struct TeamScore {int kills=0,deaths=0,captures=0,attacks=0,defences=0,objectives=0,teamKills=0,total=0,players=0;};
+struct PlayerScore {int pid=-1,team=0;std::string name;int kills=0,deaths=0,captures=0,attacks=0,defences=0,objectives=0,teamKills=0,objectiveTeamKills=0,total=0;};
+struct TeamScore {int kills=0,deaths=0,captures=0,attacks=0,defences=0,objectives=0,teamKills=0,objectiveTeamKills=0,total=0,players=0;};
 struct Scoreboard {std::vector<PlayerScore> players;std::array<TeamScore,3> teams{};}; // teams[1], teams[2]
 enum class LogKind:int {Chat=0,Server=1,Kill=2,TeamKill=3,Capture=4,Objective=5,Radio=6};
 struct LogLine {double t=0;LogKind kind=LogKind::Chat;int pid=-1,team=0;std::string text;};
@@ -126,7 +126,9 @@ class Recording {
     std::vector<LogLine> chats_;
     std::vector<RadioEvent> radios_;
     std::vector<Effect> effects_;
-    std::map<int,std::vector<std::pair<double,int>>> teamChanges_; // setTeam and createPlayer
+    std::map<int,std::vector<std::pair<double,int>>> teamChanges_; // setTeam and createPlayer, in time order
+    std::map<int,std::vector<std::pair<double,std::string>>> nameChanges_; // createPlayer: a freed pid can be someone new
+    std::map<int,std::vector<std::pair<double,bool>>> presence_;  // joined (createPlayer) and left (destroyPlayer)
     struct Flight {std::string tmpl;bool placed=false;float x=0,y=0,z=0;};
     std::map<uint32_t,Flight> flights_; // the server recorder's projectiles (pn/pj/pd)
     int status_=1;
@@ -293,6 +295,8 @@ class Recording {
         }else if(e=="createPlayer"){
             const int pid=int(r.num("pid",-1));names_[pid]=r.str("name");
             teamChanges_[pid].push_back({t,int(r.num("team",0))});
+            nameChanges_[pid].push_back({t,r.str("name")});
+            presence_[pid].push_back({t,true});
         }else if(e=="setTeam"){
             teamChanges_[int(r.num("pid",-1))].push_back({t,int(r.num("team",0))});
         }else if(e=="gameStatus"){
@@ -310,6 +314,7 @@ class Recording {
         }else if(e=="destroyPlayer"){
             const int pid=int(r.num("pid",-1));
             auto& list=seats_[pid];Seat gone;gone.t=t;gone.present=false;list.push_back(gone);
+            presence_[pid].push_back({t,false});
         }
     }
 public:
@@ -330,7 +335,7 @@ public:
         // A vehicle whose hit points reach zero blows up where it is.
         for(const auto& life:rec.lives_){
             if(!life.vehicle)continue;
-            float before=1;
+            float before=-1; // unknown until the first sample: a wreck first seen at 0 does not blow up
             for(const auto& [when,hp]:life.hp){
                 Pose pose;
                 if(before>0&&hp<=0&&rec.poseAt(life,when,pose))rec.effects_.push_back({when,EffectKind::BigExplosion,pose.x,pose.y,pose.z});
@@ -350,15 +355,48 @@ public:
         for(const auto& [when,value]:life.hp){if(when>t)break;hp=value;}
         return hp<0?-1:std::clamp(hp/life.maxHp,0.0f,1.0f);
     }
+    // The latest of a time-ordered list at or before t (binary search: the scoreboard asks this a lot).
+    template<class T> static const std::pair<double,T>* latestAt(const std::vector<std::pair<double,T>>& list,double t){
+        auto after=std::upper_bound(list.begin(),list.end(),t,[](double v,const std::pair<double,T>& e){return v<e.first;});
+        return after==list.begin()?nullptr:&*(after-1);
+    }
     int teamAt(int pid,double t) const {
         int team=0;double latest=-1;
         if(auto found=teamChanges_.find(pid);found!=teamChanges_.end())
-            for(const auto& [when,value]:found->second)if(when<=t&&when>=latest){latest=when;team=value;}
-        if(auto found=seats_.find(pid);found!=seats_.end())
-            for(const auto& s:found->second)if(s.present&&s.t<=t&&s.t>=latest){latest=s.t;team=s.team;}
+            if(const auto* change=latestAt(found->second,t)){latest=change->first;team=change->second;}
+        if(auto found=seats_.find(pid);found!=seats_.end()){
+            const auto& list=found->second;
+            auto after=std::upper_bound(list.begin(),list.end(),t,[](double v,const Seat& s){return v<s.t;});
+            while(after!=list.begin()){
+                --after;
+                if(!after->present)continue;
+                if(after->t>=latest)team=after->team;
+                break;
+            }
+        }
         return team;
     }
-    std::string nameOr(int pid,const char* fallback) const {auto n=playerName(pid);return n.empty()?std::string(fallback):n;}
+    // Who had this pid at t (a freed pid can be given to someone new); the first name before any.
+    std::string nameAt(int pid,double t) const {
+        auto found=nameChanges_.find(pid);
+        if(found==nameChanges_.end()||found->second.empty())return playerName(pid);
+        const auto* change=latestAt(found->second,t);
+        return change?change->second:found->second.front().second;
+    }
+    bool presentAt(int pid,double t) const {
+        auto found=presence_.find(pid);
+        if(found==presence_.end())return true;
+        const auto* change=latestAt(found->second,t);
+        return change?change->second:false;
+    }
+    // When the player holding this pid at t joined: their own counters start there.
+    double joinedAt(int pid,double t) const {
+        auto found=presence_.find(pid);if(found==presence_.end())return -1;
+        double since=-1;
+        for(const auto& [when,joined]:found->second){if(when>t)break;if(joined)since=when;}
+        return since;
+    }
+    std::string nameOr(int pid,double t,const char* fallback) const {auto n=nameAt(pid,t);return n.empty()?std::string(fallback):n;}
     // Where a player is drawn at t: their hull if it has been seen, else what they control.
     const Life* drawnLife(const std::vector<Seat>& list,double t,Pose& pose,const Seat*& seatOut) const {
         const Seat* seat=nullptr;
@@ -406,13 +444,19 @@ public:
     Scoreboard scoreboardAt(double t,const ScoreWeights& w) const {
         Scoreboard board;
         std::map<int,PlayerScore> players;
-        for(const auto& [pid,name]:names_){PlayerScore p;p.pid=pid;p.name=name;players[pid]=p;}
+        std::map<int,double> since; // each pid's current holder joined then
+        for(const auto& [pid,name]:names_){
+            PlayerScore p;p.pid=pid;p.name=nameAt(pid,t);players[pid]=p;since[pid]=joinedAt(pid,t);
+        }
+        PlayerScore earlier; // counters of a pid's earlier holder: they count for the team only
         for(const auto& e:scores_){
             if(e.t>t)break;
             if(!e.counts)continue;
             const int team=teamAt(e.pid,e.t);
             if(team<1||team>2)continue;
-            auto& p=players[e.pid];p.pid=e.pid;
+            auto current=since.find(e.pid);
+            auto& p=current!=since.end()&&e.t<current->second?earlier:players[e.pid];
+            if(&p!=&earlier)p.pid=e.pid;
             int* counter=nullptr;int* teamCounter=nullptr;int weight=0;
             auto& ts=board.teams[size_t(team)];
             switch(e.kind){
@@ -423,14 +467,14 @@ public:
             case 4:case 5:counter=&p.deaths;teamCounter=&ts.deaths;weight=w.death;break;
             case 6:counter=&p.teamKills;teamCounter=&ts.teamKills;weight=w.teamKill;break;
             case 8:counter=&p.objectives;teamCounter=&ts.objectives;weight=w.objective;break;
-            case 9:counter=&p.teamKills;teamCounter=&ts.teamKills;weight=w.objectiveTeamKill;break;
+            case 9:counter=&p.objectiveTeamKills;teamCounter=&ts.objectiveTeamKills;weight=w.objectiveTeamKill;break;
             default:continue; // 7: spawned
             }
             ++*counter;++*teamCounter;p.total+=weight;ts.total+=weight;
         }
         for(auto& [pid,p]:players){
             p.team=teamAt(pid,t);
-            if(p.team<1||p.team>2)continue;
+            if(p.team<1||p.team>2||!presentAt(pid,t))continue; // a player who left is off the board
             ++board.teams[size_t(p.team)].players;
             board.players.push_back(p);
         }
@@ -448,9 +492,9 @@ public:
         for(const auto& e:scores_){
             if(e.t>t||!e.counts)continue;
             LogLine line;line.t=e.t;line.pid=e.pid;line.team=teamAt(e.pid,e.t);
-            const auto who=nameOr(e.pid,"Someone");
-            if(e.kind==3){line.kind=LogKind::Kill;line.text=who+" killed "+nameOr(e.victim,"someone")+(e.weapon.empty()?"":" ("+e.weapon+")");}
-            else if(e.kind==6){line.kind=LogKind::TeamKill;line.text=who+" team-killed "+nameOr(e.victim,"a teammate");}
+            const auto who=nameOr(e.pid,e.t,"Someone");
+            if(e.kind==3){line.kind=LogKind::Kill;line.text=who+" killed "+nameOr(e.victim,e.t,"someone")+(e.weapon.empty()?"":" ("+e.weapon+")");}
+            else if(e.kind==6){line.kind=LogKind::TeamKill;line.text=who+" team-killed "+nameOr(e.victim,e.t,"a teammate");}
             else if(e.kind==0){line.kind=LogKind::Capture;line.text=who+" captured a flag";}
             else if(e.kind==8){line.kind=LogKind::Objective;line.text=who+" completed an objective";}
             else continue;
@@ -459,7 +503,7 @@ public:
         for(const auto& r:radios_){
             if(r.t>t)continue;
             LogLine line;line.t=r.t;line.pid=r.pid;line.team=teamAt(r.pid,r.t);line.kind=LogKind::Radio;
-            line.text=nameOr(r.pid,"Someone")+": "+(r.text.empty()?"radio message "+std::to_string(r.msg):r.text);
+            line.text=nameOr(r.pid,r.t,"Someone")+": "+(r.text.empty()?"radio message "+std::to_string(r.msg):r.text);
             lines.push_back(std::move(line));
         }
         std::stable_sort(lines.begin(),lines.end(),[](const LogLine& a,const LogLine& b){return a.t<b.t;});

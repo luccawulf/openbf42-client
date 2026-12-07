@@ -177,6 +177,31 @@ int main(){
         const auto damaged=markerFor(r.markersAt(8),40);
         check(damaged&&near(damaged->health,0.25f),"the tank's health is a quarter");
     }
+    { // leavers_and_recycled_ids: a player who left is off the board; a new player on a freed pid starts at zero
+        const auto r=Recording::parse("{\"k\":\"h\",\"v\":5,\"hz\":10}\n"
+            "{\"k\":\"e\",\"t\":0,\"e\":\"createPlayer\",\"pid\":5,\"name\":\"Old\",\"team\":1}\n"
+            "{\"k\":\"e\",\"t\":0,\"e\":\"createPlayer\",\"pid\":6,\"name\":\"Stays\",\"team\":2}\n"
+            "{\"k\":\"e\",\"t\":1,\"e\":\"score\",\"kind\":3,\"pid\":5,\"victim\":6,\"weapon\":1}\n"
+            "{\"k\":\"e\",\"t\":1,\"e\":\"score\",\"kind\":8,\"pid\":6,\"victim\":0,\"weapon\":0}\n"
+            "{\"k\":\"e\",\"t\":1,\"e\":\"score\",\"kind\":9,\"pid\":6,\"victim\":0,\"weapon\":0}\n"
+            "{\"k\":\"e\",\"t\":2,\"e\":\"destroyPlayer\",\"pid\":5}\n"
+            "{\"k\":\"e\",\"t\":4,\"e\":\"createPlayer\",\"pid\":5,\"name\":\"New\",\"team\":2}\n"
+            "{\"k\":\"e\",\"t\":5,\"e\":\"score\",\"kind\":4,\"pid\":5,\"victim\":5,\"weapon\":1}");
+        const ScoreWeights w;
+        const auto during=r.scoreboardAt(1.5,w);
+        check(during.players.size()==2,"both on the board while playing");
+        const auto gone=r.scoreboardAt(3,w);
+        check(gone.players.size()==1&&gone.players[0].pid==6,"the leaver is off the board");
+        check(gone.teams[1].kills==1&&gone.teams[1].players==0,"the team keeps the leaver's kill but not the player");
+        check(gone.players.size()==1&&gone.players[0].objectives==1&&gone.players[0].teamKills==0&&gone.players[0].total==5-15,
+              "an objective team kill is not an ordinary team kill");
+        const auto later=r.scoreboardAt(6,w);
+        bool fresh=false;
+        for(const auto& p:later.players)if(p.pid==5)fresh=p.name=="New"&&p.kills==0&&p.deaths==1&&p.team==2;
+        check(later.players.size()==2&&fresh,"the new player on pid 5 starts from zero under their own name");
+        const auto log=r.logAt(6,10);
+        check(!log.empty()&&log[0].text.rfind("Old killed",0)==0,"old log lines keep the old name");
+    }
     { // flags_change_team
         const auto before=rec.flagsAt(1.0),after=rec.flagsAt(5.6);
         check(before.size()==2&&after.size()==2,"two flags");
