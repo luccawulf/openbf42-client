@@ -26,6 +26,7 @@ final class ReplayEffectsPlayer {
     static let smallest: Float = 0.0005
     static let longestLoop: Double = 8   // a looping effect its bundle does not end plays this long
     static let fastRate: Double = 4.5    // replay seconds a real second above which muzzle flashes are left out
+    static let mostParticles: Float = 1500 // one emitter's live particles at most
 
     private struct Template { let e: OBREmitter; let image: TextureResource? }
     private var templates: [[Template]] = []      // per effect
@@ -49,6 +50,7 @@ final class ReplayEffectsPlayer {
         var view = matrix_identity_float4x4 // the map's place in the root when it started (0.22.8): it turns and grows with it
         var rate: Float = 0             // its birth rate as made, and the carrier speed that rate is for (0: any; 0.22.8)
         var atSpeed: Float = 0
+        var life: Float = 0             // its particles' longest life (s), for the cap on how many live at once
         let priority: Int32
         let looping: Bool
         var emitting = true
@@ -282,7 +284,7 @@ final class ReplayEffectsPlayer {
         // Each live particle costs the headset a quad: one emitter keeps at most 1500 at once (0.22.8; the game's own
         // stay far under it, a mod's may not).
         let alive = c.mainEmitter.birthRate * (e.lifeSpan + e.lifeSpanVariation)
-        if alive > 1500 { c.mainEmitter.birthRate *= 1500 / alive }
+        if alive > ReplayEffectsPlayer.mostParticles { c.mainEmitter.birthRate *= ReplayEffectsPlayer.mostParticles / alive }
         c.mainEmitter.spreadingAngle = e.spreadingAngle
         c.mainEmitter.lifeSpan = Double(e.lifeSpan)
         c.mainEmitter.lifeSpanVariation = Double(e.lifeSpanVariation)
@@ -336,6 +338,7 @@ final class ReplayEffectsPlayer {
         l.view = world.transformMatrix(relativeTo: root)
         l.rate = c.mainEmitter.birthRate
         l.atSpeed = e.intensityAtSpeed
+        l.life = e.lifeSpan + e.lifeSpanVariation
         live.append(l)
         return l
     }
@@ -688,7 +691,8 @@ final class ReplayEffectsPlayer {
                     l.entity.position = world.convert(position: l.anchor, to: root)
                     // ParticleScene::interval: the rate times the carrier's speed over intensityAtSpeed
                     if l.atSpeed > 0, l.emitting {
-                        let wanted = l.rate * state.speed / l.atSpeed
+                        // no more than the cap on one emitter's live particles, however fast it goes
+                        let wanted = min(l.rate * state.speed / l.atSpeed, ReplayEffectsPlayer.mostParticles / max(l.life, 0.01))
                         let now = l.component.mainEmitter.birthRate
                         if abs(wanted - now) > max(0.25 * now, 0.5) {
                             l.component.mainEmitter.birthRate = wanted

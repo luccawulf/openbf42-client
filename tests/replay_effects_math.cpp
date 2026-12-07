@@ -282,7 +282,7 @@ int main(){
         auto respond=[&](const Contact& c,std::array<float,6>& s,double){
             v=bounceVelocity({s[3],s[4],s[5]},c.normal,grenade,grass,30,-14.73f,sticking);
             p={c.point[0],c.point[1]+.02f,c.point[2]};s={p[0],p[1],p[2],v[0],v[1],v[2]};return true;};
-        auto rest=[&](const std::array<float,6>& s){return s[3]*s[3]+s[4]*s[4]+s[5]*s[5]<.01f;};
+        auto rest=[&](const Contact&,const std::array<float,6>& s){return s[3]*s[3]+s[4]*s[4]+s[5]*s[5]<.01f;};
         int bounces=0;
         const auto f=flyBouncing({0,2,0},{6,4,0},0,3,dt,step,ground,respond,rest,true,bounces);
         check(f.end==Flight::End::TimedOut&&near(f.t,3)&&bounces>=1,"lands, slides, lies until its fuse is out");
@@ -290,6 +290,26 @@ int main(){
         auto stop=[&](const Contact&,std::array<float,6>&,double){return false;};
         p={0,2,0};v={6,4,0};
         check(flyBouncing({0,2,0},{6,4,0},0,3,dt,step,ground,stop,rest,false,bounces).end==Flight::End::Hit&&bounces==0,"a contact it does not bounce from ends it");
+        // 0.22.8 review: a body with no elasticity (half its speed into the ground taken off a contact) presses on
+        // the ground and never has its whole speed fall to nothing: at rest by its slide, and kept when its steps run out
+        const SurfaceMaterial dull{1,0,.02f};
+        auto pressing=[&](const Contact& c,std::array<float,6>& s,double){
+            v=bounceVelocity({s[3],s[4],s[5]},c.normal,dull,dull,30,-14.73f,sticking);
+            p={c.point[0],c.point[1]+.02f,c.point[2]};s={p[0],p[1],p[2],v[0],v[1],v[2]};return true;};
+        float lowest=1e9f;
+        auto whole=[&](const Contact&,const std::array<float,6>& s){lowest=std::min(lowest,s[3]*s[3]+s[4]*s[4]+s[5]*s[5]);return false;};
+        p={0,1,0};v={3,0,0};sticking=false;
+        const auto never=flyBouncing({0,1,0},{3,0,0},0,60,dt,step,ground,pressing,whole,false,bounces);
+        check(lowest>=.0025f,"pressing down, its whole speed never reaches the old test's .05 m/s");
+        check(never.end==Flight::End::TimedOut&&near(never.t,60)&&bounces>100,"out of steps while touching the ground: it lies there, not lost");
+        auto sliding=[&](const Contact& c,const std::array<float,6>& s){return sticking&&slideSpeed({s[3],s[4],s[5]},c.normal)<.05f;};
+        p={0,1,0};v={3,0,0};sticking=false;
+        const auto settled=flyBouncing({0,1,0},{3,0,0},0,60,dt,step,ground,pressing,sliding,true,bounces);
+        check(settled.end==Flight::End::TimedOut&&near(settled.t,60)&&settled.samples.size()<60,"at rest by its slide, soon after it lands");
+        auto air=[&](const std::array<float,6>&,double)->std::optional<Contact>{return std::nullopt;};
+        p={0,1000,0};v={3,0,0};
+        check(flyBouncing({0,1000,0},{3,0,0},0,60,dt,step,air,pressing,sliding,false,bounces).end==Flight::End::Lost,"out of steps in the air: lost");
+        check(near(slideSpeed({3,-4,0},{0,1,0}),3)&&near(slideSpeed({0,-4,0},{0,2,0}),0),"slide: the speed along the surface");
     }
     { // recorded paths (0.22.8): a player's file's networked grenade and the server recorder's flights
         RecordedFlights r([](const std::string& name){return name.find("projectile")!=std::string::npos;});
@@ -325,6 +345,48 @@ int main(){
         const std::vector<RecordedPoint> line{{0,{0,0,0}},{1,{30,0,0}}};
         const auto steps=resampled(line,1.f/30,.5);
         check(steps.size()==16&&near(steps[15][0],15,1e-3),"until a time");
+    }
+    { // how a recorded path ends (0.22.8 review): a body that lay still is not flown on
+        RecordedFlights r([](const std::string& name){return name=="satchelprojectile"||name=="grenadeaxisprojectile"||name=="shellprojectile";});
+        for(const char* line:{
+            // a player's file: a satchel thrown, landing, then nothing written until it goes off a minute later
+            "{\"k\":\"o\",\"t\":10,\"id\":71,\"tmpl\":\"SatchelProjectile\"}",
+            "{\"k\":\"s\",\"t\":10,\"o\":[[5,1,1,1,0,0,0,1],[71,100,12,100,0,0,0,1],[9,2,2,2,0,0,0,1]]}",
+            "{\"k\":\"s\",\"t\":10.1,\"o\":[[71,101,11,100,0,0,0,1]]}",
+            "{\"k\":\"s\",\"t\":10.2,\"o\":[[71,102,10,100,0,0,0,1]]}",
+            "{\"k\":\"s\",\"t\":10.3,\"o\":[[171,0,0,0,0,0,0,1],[71,102.05,10.02,100,0,0,0,1]]}",
+            "{\"k\":\"d\",\"t\":70,\"id\":71}",
+            // a server's grenade: in the air, then jittering on the ground until its fuse; and a shell that strikes
+            "{\"k\":\"pn\",\"t\":20,\"o\":[[900,\"GrenadeAxisProjectile\"],[901,\"ShellProjectile\"],[902,\"k98Projectile\"]]}",
+            "{\"k\":\"pj\",\"t\":20,\"o\":[[902,1,1,1],[900,0,10,0],[901,0,50,0]]}",
+            "{\"k\":\"pj\",\"t\":20.0333,\"o\":[[900,.5,9.5,0],[901,20,50,0]]}",
+            "{\"k\":\"pj\",\"t\":20.0667,\"o\":[[900,.55,9.45,0],[901,40,50,0]]}",
+            "{\"k\":\"pj\",\"t\":20.1,\"o\":[[900,.5,9.5,.05]]}",
+            "{\"k\":\"pd\",\"t\":20.1,\"o\":[901,902]}",
+            "{\"k\":\"pd\",\"t\":23.2,\"o\":[900]}"})r.line(line);
+        r.finish();
+        check(r.flights.size()==3,"the satchel, the grenade and the shell (the rifle's round is not wanted)");
+        const auto& satchel=r.flights[0];
+        check(satchel.path.size()==3&&near(satchel.path.back().t,10.2)&&near(satchel.end,70),"its places while it moved, not its rest; ended a minute on");
+        const auto lay=recordedEnding(satchel,10+3600);
+        check(lay.early&&!lay.moving&&flyOnSeconds(lay,10.2,1.f/30)==0,"a charge that lay still a minute is not flown on (300 m along its last fall)");
+        const auto& grenade=r.flights[1];
+        check(grenade.path.size()==2&&near(grenade.path.back().t,20.0333),"a grenade's jitter on the ground is not a movement");
+        const auto fuse=recordedEnding(grenade,20+3);
+        check(!fuse.early&&!fuse.moving,"it lay until its fuse");
+        const auto& shell=r.flights[2];
+        const auto struck=recordedEnding(shell,20+10);
+        check(struck.early&&struck.moving&&struck.known&&near(struck.velocity[0],600,3),"a shell ending a sample after its last place was moving");
+        const float on=flyOnSeconds(struck,20.0667,1.f/30);
+        check(on>0&&on<.25f+3.f/30,"flown on a moment from its last place, no further");
+        RecordedFlight one;one.path={{5,{0,0,0}}};one.end=5.02;
+        check(recordedEnding(one,9).moving&&!recordedEnding(one,9).known,"one place, ended at once: moving, its speed not known");
+        RecordedFlights partial([](const std::string&){return true;});
+        partial.line("{\"k\":\"pn\",\"t\":1,\"o\":[[1,\"a\"],[2,\"a\"]]}");
+        partial.line("{\"k\":\"pj\",\"t\":1,\"o\":[[1,0,0,0],[2,5,5,5]]}");
+        partial.line("{\"k\":\"pd\",\"t\":2,\"o\":[1]}");
+        partial.cut();partial.finish();
+        check(partial.wasCut()&&partial.flights[0].path.size()==1&&partial.flights[1].path.empty(),"read part-way: what was still in the air is left out");
     }
     if(failures==0)std::printf("replay effects math: all checks passed\n");
     return failures==0?0:1;
