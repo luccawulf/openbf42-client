@@ -1,0 +1,78 @@
+# Replay Table 0.22.6: real models, HD textures, lightmaps, Look settings
+
+2026-12-07. Build 2 and part of build 3 of `2026-12-07-replay-table-models-design.md` (approved),
+plus the user's requests after testing 0.22.5 on the headset.
+
+## The user's words (0.22.5 test)
+
+Effects, smoke and following look good; radio glow and stats are readable. They want: every
+player's stats (not only the top players); soldiers and vehicles on the map; the HD textures they
+installed and the upgraded water built into OpenBF42; settings to keep the original look or use the
+upgraded visuals, like OpenBF42's graphics settings; lightmaps; and the map to move only when they
+pinch and drag (it moved when a hand was near it).
+
+## Done before this doc (in the branch)
+
+- Every player on the scoreboard, in a scrolling list per team.
+- The map and markers accept look-and-pinch only (`InputTargetComponent(allowedInputTypes: .indirect)`),
+  so a hand near the table no longer moves it; a drag needs 8 points of movement to start.
+- Water after the app's Enhanced water: glossy, the level's deep colour, the Enhanced water's own
+  64-wave tile (`bf::waterWaveTile`) as a drifting normal map; the Original water kept beside it.
+- A **Look** tab (Scoreboard | Battle log | Look): Textures Original/HD, Water Original/Enhanced,
+  Effects On/Off, starting from the game's `iosTextureSet` and `iosWater`; changing textures rebuilds
+  the map and carries on at the same moment.
+
+## Design
+
+### Which model a marker shows
+
+The reader learns each player's kit from `pickupKit` (`pid`, the kit object's net id → its `o`
+template, e.g. `GB_Assault`). It lists the models a recording needs as keys:
+`vehicle:<template>` for every object ever used as a vehicle and `soldier:<template>:<kit>` for each
+soldier template and kit seen together. Each marker carries the index of its key (−1 none).
+
+### Building the models (bridge, `ios/replay_models.mm`)
+
+From the level, on the headset, once per recording, for every key:
+- **Vehicles:** `VehicleModels::load(assets, prefix, modeDir, ConquestCatalog{}, true)`; the template's
+  `spawnTemplates` entry (the recording's mode directory, then `conquest`). Nodes parent-first; only
+  the highest level of detail, no destroyed, distance or cockpit alternatives; each node's mesh placed
+  by `node.model` with `meshScale`. Moving parts are left at rest (turning them from `jn`/`j` is later).
+- **Soldiers:** `SoldierVisualDefinition::load`, the skeleton posed with the game's standing clips
+  (`Lb_Stand`, `Ub_StandAim`), skinned on the CPU (`SkinnedMesh`), normals recomputed; the kit's parts
+  (`SoldierKitVisualModel`) and its primary weapon (`HandheldModel` on `Bip01 R Hand`).
+- Each model becomes batches per texture in the table's handedness, with the object's origin at 0,
+  by the same `addStaticPart` the buildings use. Textures shared across models, with cut-out masks.
+
+### Drawing (Swift)
+
+A "Players and vehicles: Dots | Models" switch in the Look tab (Models by default). Each key gets one
+prototype entity; markers clone it and take the marker's pose. Models are drawn 2× real size so a
+tank reads on a table (about 1.5 cm at 1×); dots remain for keys without a model. Team colour stays
+as a thin ring under a model so sides read at a glance.
+
+### HD textures
+
+`openbf42ReplayLoadMap` takes the replay's texture choice, sets `bf::setTextureArchiveChoice` with
+`Documents/HD Textures` while it mounts, and restores the game's choice afterwards, so the game is
+untouched. Texture size stays capped (512 for buildings, models alike).
+
+### Lightmaps
+
+The level's object lightmaps (the game's "49 layers for 49 buildings") are packed into one atlas; each
+building's lightmap coordinates become a second texture-coordinate set (`uv1`) pointing into its tile,
+and buildings without a lightmap point at a white tile. The statics are built as `LowLevelMesh` with
+`uv1`, and the atlas is the material's ambient-occlusion map (which RealityKit reads through the
+secondary coordinates); in the room's image-based light this darkens surfaces as the lightmap does.
+A **Lightmaps On/Off** switch in the Look tab, starting from the game's `iosLightmaps`.
+
+## Not in this build
+
+Turrets and wheels turning, soldier animation beyond standing, sounds, the inside mode.
+
+## Testing
+
+Reader tests for kits per player and the model keys; the merger's tests cover the model batches;
+CI compiles the bridge and Swift; headset check: tanks, planes, jeeps, ships and soldiers with weapons
+on the map, HD textures on buildings when chosen, darker building interiors and shadows with
+lightmaps, the Look switches.

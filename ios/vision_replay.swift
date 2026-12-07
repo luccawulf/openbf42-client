@@ -63,6 +63,35 @@ final class ReplayModel: ObservableObject {
     @Published var panel = 0                 // 0 the scoreboard, 1 the battle log
     @Published var following: Int32? { didSet { table.follow(following); tags.setFollowed(following) } }
     let tags = TagStore()
+    // The Look settings (0.22.6): the original look or the app's upgraded visuals, starting from the game's own choices.
+    @Published var hdTextures = ReplayModel.setting("replayTextures", game: "iosTextureSet", fallback: 0) == 1 {
+        didSet { UserDefaults.standard.set(hdTextures ? 1 : 0, forKey: "replayTextures"); reloadForTextures() }
+    }
+    @Published var enhancedWater = ReplayModel.setting("replayWater", game: "iosWater", fallback: 0) == 1 {
+        didSet { UserDefaults.standard.set(enhancedWater ? 1 : 0, forKey: "replayWater"); table.setWaterEnhanced(enhancedWater) }
+    }
+    @Published var effects = ReplayModel.setting("replayEffects", game: nil, fallback: 1) == 1 {
+        didSet { UserDefaults.standard.set(effects ? 1 : 0, forKey: "replayEffects"); table.effectsEnabled = effects }
+    }
+    private var current: ReplayListing?
+
+    init() {
+        table.effectsEnabled = effects
+        table.setWaterEnhanced(enhancedWater)
+    }
+
+    static func setting(_ key: String, game: String?, fallback: Int) -> Int {
+        let defaults = UserDefaults.standard
+        if defaults.object(forKey: key) != nil { return defaults.integer(forKey: key) }
+        if let game, defaults.object(forKey: game) != nil { return defaults.integer(forKey: game) }
+        return fallback
+    }
+
+    // New textures mean a new map: rebuild it and carry on from the same moment.
+    private func reloadForTextures() {
+        guard let current, phase == .playing else { return }
+        open(current, resumeAt: time)
+    }
     private var lastBoard: Double = -10, lastRadio: Double = -10, lastEffects: Double = 0
     private var boardClock: CFTimeInterval = 0, radioClock: CFTimeInterval = 0 // real time of the last refresh
     private var rowBuffer = [OBRScoreRow](repeating: OBRScoreRow(), count: 256)
@@ -111,9 +140,11 @@ final class ReplayModel: ObservableObject {
         return "\((mod ?? "bf1942").lowercased())/\(name.lowercased())"
     }
 
-    func open(_ listing: ReplayListing) {
+    func open(_ listing: ReplayListing, resumeAt: Double = 0) {
         guard let path = listing.recordingUrl, let url = URL(string: path, relativeTo: replaySite) else { return }
         unload()
+        current = listing
+        let hd: Int32 = hdTextures ? 1 : 0
         title = listing.title ?? listing.slug
         phase = .loading("Downloading the recording…")
         let started = Date()
@@ -138,7 +169,7 @@ final class ReplayModel: ObservableObject {
                         return (nil, nil, String(cString: error))
                     }
                     let mod = String(cString: openbf42ReplayMod(replay)), level = String(cString: openbf42ReplayLevel(replay))
-                    guard let map = openbf42ReplayLoadMap(mod, level, 256, &error, Int32(error.count)) else {
+                    guard let map = openbf42ReplayLoadMap(mod, level, 256, hd, &error, Int32(error.count)) else {
                         openbf42ReplayFree(replay)
                         return (nil, nil, String(cString: error))
                     }
@@ -173,8 +204,8 @@ final class ReplayModel: ObservableObject {
                 }
                 modeName = ReplayModel.modeName(String(cString: openbf42ReplayMode(replay)))
                 table.frameBattle(points: all.prefix(flagCount).map { SIMD3<Float>($0.x, $0.y, $0.z) })
-                time = 0; lastShown = -1; displayTime = 0; playing = true
-                lastBoard = -10; lastRadio = -10; lastEffects = 0
+                time = min(max(resumeAt, 0), duration); lastShown = -1; displayTime = time; playing = true
+                lastBoard = -10; lastRadio = -10; lastEffects = time
                 phase = .playing
                 ReplaySpace.open()
             } catch {
@@ -194,7 +225,7 @@ final class ReplayModel: ObservableObject {
         tags.reset()
     }
 
-    func backToList() { unload(); phase = .picking }
+    func backToList() { unload(); current = nil; phase = .picking }
 
     func seek(_ t: Double) {
         time = min(max(t, 0), duration); displayTime = time; lastShown = -1
@@ -421,7 +452,8 @@ final class ReplayTable {
         // ground reaches it), and leaves the markers above it free to be tapped.
         world.components.set(CollisionComponent(shapes: [ShapeResource.generateBox(width: worldSize, height: 10, depth: worldSize)
             .offsetBy(translation: [0, -5, 0])]))
-        world.components.set(InputTargetComponent())
+        // Look and pinch only (0.22.6): a hand resting near the table must not move it.
+        world.components.set(InputTargetComponent(allowedInputTypes: .indirect))
         resetView()
     }
 
@@ -429,6 +461,35 @@ final class ReplayTable {
     // light glints on it, and the same 64-wave tile as ripples (a normal map) drifting downwind.
     private var water: ModelEntity?
     private var waterMaterial: PhysicallyBasedMaterial?
+    private var waterOriginal: ModelEntity?      // the level's own water texture, as in the game's Original water
+    private var waterEnhanced = true
+    var effectsEnabled = true {
+        didSet {
+            if !effectsEnabled {
+                for puff in smoke.values { puff.removeFromParent() }
+                for effect in liveEffects { effect.entity.removeFromParent() }
+                smoke = [:]; smokeAt = [:]; liveEffects = []
+            }
+        }
+    }
+    func setWaterEnhanced(_ on: Bool) {
+        waterEnhanced = on
+        water?.isEnabled = on
+        waterOriginal?.isEnabled = !on
+    }
+
+    // A flat sheet over the whole map at the water's height, its texture repeating `repeats` times across.
+    private func waterSheet(level: Float, repeats r: Float, material: any Material) throws -> ModelEntity {
+        let h = worldSize / 2
+        var sheet = MeshDescriptor(name: "water")
+        sheet.positions = MeshBuffers.Positions([[-h, 0, -h], [-h, 0, h], [h, 0, h], [h, 0, -h]])
+        sheet.normals = MeshBuffers.Normals([[0, 1, 0], [0, 1, 0], [0, 1, 0], [0, 1, 0]])
+        sheet.textureCoordinates = MeshBuffers.TextureCoordinates([[0, 0], [0, r], [r, r], [r, 0]])
+        sheet.primitives = .triangles([0, 1, 2, 0, 2, 3])
+        let entity = ModelEntity(mesh: try MeshResource.generate(from: [sheet]), materials: [material])
+        entity.position = [0, level, 0]
+        return entity
+    }
     private var waterDrift = SIMD2<Float>(0, 0)
     static let waveTileMetres: Float = 31 // the shader's third copy: the ripples that read at table size
 
@@ -449,21 +510,27 @@ final class ReplayTable {
         }
         material.blending = .transparent(opacity: 0.82)
         waterMaterial = material
-        let h = worldSize / 2, r = worldSize / ReplayTable.waveTileMetres
-        var sheet = MeshDescriptor(name: "water")
-        sheet.positions = MeshBuffers.Positions([[-h, 0, -h], [-h, 0, h], [h, 0, h], [h, 0, -h]])
-        sheet.normals = MeshBuffers.Normals([[0, 1, 0], [0, 1, 0], [0, 1, 0], [0, 1, 0]])
-        sheet.textureCoordinates = MeshBuffers.TextureCoordinates([[0, 0], [0, r], [r, r], [r, 0]])
-        sheet.primitives = .triangles([0, 1, 2, 0, 2, 3])
-        let entity = ModelEntity(mesh: try MeshResource.generate(from: [sheet]), materials: [material])
-        entity.position = [0, level, 0]
-        world.addChild(entity)
-        water = entity
+        // The Original water: the level's own texture, tiled as the game tiles it (tile1 copies every 16 m).
+        var original = UnlitMaterial(color: UIColor(red: CGFloat(red), green: CGFloat(green), blue: CGFloat(blue), alpha: 1))
+        var width: UInt32 = 0, height: UInt32 = 0
+        if let pixels = openbf42ReplayMapWaterTexture(map, &width, &height), width > 0, height > 0,
+           let texture = try? await ReplayTable.texture(pixels, width: Int(width), height: Int(height), alpha: false) {
+            original.color = .init(tint: UIColor(red: CGFloat(0.5 + red / 2), green: CGFloat(0.5 + green / 2), blue: CGFloat(0.5 + blue / 2), alpha: 1),
+                                   texture: ReplayTable.repeating(texture))
+        }
+        original.blending = .transparent(opacity: 0.7)
+        let originalSheet = try waterSheet(level: level, repeats: worldSize * max(tile, 0.01) / 16, material: original)
+        world.addChild(originalSheet)
+        waterOriginal = originalSheet
+        let enhancedSheet = try waterSheet(level: level, repeats: worldSize / ReplayTable.waveTileMetres, material: material)
+        world.addChild(enhancedSheet)
+        water = enhancedSheet
+        setWaterEnhanced(waterEnhanced)
     }
 
     // The ripples drift downwind at the speed the game's shader gives a 31 m copy (0.35·√size m/s).
     func animateWater(_ dt: Double) {
-        guard let water, var material = waterMaterial else { return }
+        guard waterEnhanced, let water, var material = waterMaterial else { return }
         let speed = 0.35 * ReplayTable.waveTileMetres.squareRoot() / ReplayTable.waveTileMetres // tiles a second
         waterDrift.x = (waterDrift.x + Float(dt) * speed).truncatingRemainder(dividingBy: 1)
         waterDrift.y = (waterDrift.y + Float(dt) * speed * 0.3).truncatingRemainder(dividingBy: 1)
@@ -540,7 +607,7 @@ final class ReplayTable {
         for puff in smoke.values { puff.removeFromParent() }
         markers = [:]; flags = []; shots = []; labels = [:]; labelAnchors = [:]; playerLabels = [:]; playerAnchors = [:]
         for effect in liveEffects { effect.entity.removeFromParent() }
-        markerPid = [:]; smoke = [:]; smokeAt = [:]; liveEffects = []; flagTeams = []; water = nil; waterMaterial = nil; followPid = nil; focus = .zero; focusTarget = nil; targetZoom = nil
+        markerPid = [:]; smoke = [:]; smokeAt = [:]; liveEffects = []; flagTeams = []; water = nil; waterMaterial = nil; waterOriginal = nil; followPid = nil; focus = .zero; focusTarget = nil; targetZoom = nil
         clearHome()
     }
 
@@ -680,6 +747,7 @@ final class ReplayTable {
     // Explosions where grenades, mines, charges and shells go off, a bigger one for a destroyed vehicle,
     // and smoke from a cannon's muzzle. Each lives under the room-fixed root for a few seconds.
     func spawnEffects(replay: OpaquePointer, from t0: Double, to t1: Double) {
+        guard effectsEnabled else { return }
         let n = Int(effectBuffer.withUnsafeMutableBufferPointer { openbf42ReplayEffects(replay, t0, t1, $0.baseAddress, Int32($0.count)) })
         let metres = fitScale * zoom
         for i in 0..<n {
@@ -793,7 +861,7 @@ final class ReplayTable {
                 entity = ModelEntity(mesh: meshes[kind], materials: [materials[colour]])
                 // Tap to follow: 2 cm across on the table at 1×, big enough to pick by looking.
                 entity.components.set(CollisionComponent(shapes: [.generateSphere(radius: 0.02 / fitScale)]))
-                entity.components.set(InputTargetComponent())
+                entity.components.set(InputTargetComponent(allowedInputTypes: .indirect))
                 world.addChild(entity)
                 markers[key] = entity
             }
@@ -805,7 +873,7 @@ final class ReplayTable {
             tops[key] = entity.position + [0, kind == 0 ? 6 : 8, 0]
             entity.orientation = simd_quatf(ix: -m.qx, iy: -m.qy, iz: m.qz, r: m.qw)
             // A badly damaged vehicle trails smoke.
-            if kind != 0 && m.health >= 0 && m.health < 0.34 {
+            if effectsEnabled && kind != 0 && m.health >= 0 && m.health < 0.34 {
                 let puff: Entity
                 if let existing = smoke[key] { puff = existing } else {
                     puff = Entity()
@@ -952,7 +1020,7 @@ struct ReplaySpaceView: View {
             }
         }
         // One hand: pinch and drag to move the map around the room.
-        .gesture(DragGesture(minimumDistance: 2).targetedToAnyEntity()
+        .gesture(DragGesture(minimumDistance: 8).targetedToAnyEntity()
             .onChanged { value in
                 if turnFrom != nil || zoomFrom != nil { return } // two hands are turning or sizing it
                 if model.following != nil { model.following = nil } // moving the map lets the player go
@@ -1086,14 +1154,16 @@ struct ReplayControls: View {
                     teamColumn(1)
                     teamColumn(2)
                 }
-            } else {
+            } else if model.panel == 1 {
                 battleLog
+            } else {
+                lookPanel
             }
             HStack(spacing: 16) {
                 Picker("Panel", selection: $model.panel) {
-                    Text("Scoreboard").tag(0); Text("Battle log").tag(1)
+                    Text("Scoreboard").tag(0); Text("Battle log").tag(1); Text("Look").tag(2)
                 }
-                .pickerStyle(.segmented).frame(width: 260)
+                .pickerStyle(.segmented).frame(width: 330)
                 Toggle("Names", isOn: $model.showNames).fixedSize()
                 Button("Recenter") { model.following = nil; model.table.resetView() }
                 Button("Recordings") { model.backToList() }
@@ -1169,6 +1239,28 @@ struct ReplayControls: View {
         .padding(12)
         .frame(width: 330, alignment: .topLeading)
         .background(Self.teamColours[team].opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    // The Look settings: keep the original look or use the app's upgraded visuals.
+    private var lookPanel: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            lookRow("Textures", $model.hdTextures, "Original", "HD")
+            lookRow("Water", $model.enhancedWater, "Original", "Enhanced")
+            lookRow("Effects", $model.effects, "Off", "On")
+            Text("HD textures come from the HD Remaster archives added in OpenBF42; changing textures rebuilds the map and carries on where you were.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(16)
+        .frame(width: 674, alignment: .leading)
+        .background(Color.black.opacity(0.15), in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    private func lookRow(_ title: String, _ value: Binding<Bool>, _ off: String, _ on: String) -> some View {
+        HStack(spacing: 16) {
+            Text(title).frame(width: 110, alignment: .leading)
+            Picker(title, selection: value) { Text(off).tag(false); Text(on).tag(true) }
+                .pickerStyle(.segmented).frame(width: 280)
+        }
     }
 
     // Chat, kills, captures and radio, newest at the bottom.
