@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The Replay Table's soldier states (0.22.7): the recording's `st` (lower and upper animation states, aim,
 // held item, state bits) found for a body at t within its own life, and its `anim` table naming the states.
-// Hand-written recordings in Skandia's format v5.
+// Hand-written recordings in Skandia's format v5. 0.22.8: the recorded states mapped onto this install's, as
+// replay_models.mm maps them (names as the game's own tables and a client recording's have them).
+#include "../ios/replay_models.h"
 #include "replay_recording.hpp"
 #include <cmath>
 #include <cstdio>
+#include <set>
 #include <string>
 
 static int failures=0;
@@ -77,6 +80,38 @@ int main(){
         check(rec.hasSoldierStates(),"the recording has soldier states");
         const auto none=Recording::parse("{\"k\":\"h\",\"v\":5}\n{\"k\":\"o\",\"t\":0,\"id\":3,\"tmpl\":\"USSoldier\"}\n");
         check(!none.hasSoldierStates()&&!none.soldierStateAt(3,1).valid,"a recording without st has none");
+    }
+    { // 0.22.8: a recording's states onto this install's. The install: a vanilla table's names (a part of it).
+        const std::vector<std::string> ours{"StopDummyState","Lb_Stand","Lb_StandRelax","Lb_WalkForward","Lb_WalkBackward",
+            "Lb_RunForward","Lb_RunBackward","Lb_RunJump","Lb_Crouch","Lb_Lie","Ub_StandAim","Ub_StandAimThompson",
+            "Ub_StandAimMp40","Ub_RunForwardThompson","Ub_RunForwardMp40","Ub_Fire","Ub_FireThompson","Ub_FireMp40",
+            "Ub_FireEndMp40","Ub_LieFire","Ub_LieFireMp40","Ub_StandReload","Ub_StandReloadMp40","Ub_CrouchMp40"};
+        std::set<std::string> lowered;
+        for(const auto& n:ours){std::string l;for(char c:n)l+=char(c>='A'&&c<='Z'?c-'A'+'a':c);lowered.insert(l);}
+        const auto exists=[&](const std::string& n){std::string l;for(char c:n)l+=char(c>='A'&&c<='Z'?c-'A'+'a':c);return lowered.count(l)!=0;};
+        // A client recording made with an expansion's weapons (its own numbering: Lb_RunForward 5, Ub_RunForwardStengun 195).
+        std::vector<std::string> recorded(200);
+        recorded[1]="Lb_Stand";recorded[5]="Lb_RunForward";recorded[80]="Ub_StandAimMp40";recorded[87]="Ub_StandAimStengun";
+        recorded[188]="Ub_RunForwardMp40";recorded[195]="Ub_RunForwardStengun";recorded[150]="Ub_FireEndStengun";
+        recorded[151]="Ub_CrouchForwardBrenLMG";recorded[152]="Lb_RunJumpBackwardSomething";recorded[153]="Ub_StandReloadGewehr43_zf4";
+        const auto map=mapStateNames(recorded,ours);
+        check(map[5]==5&&map[1]==1&&map[188]==14&&map[80]==12,"names the install has, by name whatever their numbers");
+        check(map[195]==-1&&map[87]==-1,"an expansion's weapon states: not here by name");
+        check(retargetState(recorded[195],"Mp40",exists)=="Ub_RunForwardMp40","its run, with the item in hand");
+        check(retargetState(recorded[87],"Thompson",exists)=="Ub_StandAimThompson","its aim, with the item in hand");
+        check(retargetState(recorded[150],"Mp40",exists)=="Ub_FireEndMp40","the longest action that fits (not Ub_Fire)");
+        check(retargetState(recorded[153],"Mp40",exists)=="Ub_StandReloadMp40","a reload");
+        check(retargetState(recorded[87],"",exists)=="Ub_StandAim","no item: the action's hub");
+        check(retargetState(recorded[152],"",exists)=="Lb_RunJump","legs: the longest state the name starts with");
+        check(retargetState(recorded[151],"Mp40",exists)=="Ub_CrouchMp40","an action this install lacks: the nearest it has");
+        check(retargetState("Ub_","",exists).empty()&&retargetState("Xx_Nothing","Mp40",exists).empty(),"nothing fits");
+        // Without a table the numbers are taken as ours only where they name the machine's own kind of state.
+        check(stateFitsMachine("Lb_RunForward",true)&&!stateFitsMachine("Lb_RunForward",false),"legs' states for the legs");
+        check(stateFitsMachine("ub_firemp40",false)&&!stateFitsMachine("Ub_FireMp40",true),"the torso's for the torso");
+        check(!stateFitsMachine("StopDummyState",true)&&!stateFitsMachine("FaceAim1",false),"neither");
+        // Firing states the shots need not start again.
+        check(firingState("Ub_FireMp40")&&firingState("UB_LIEFIREMP40")&&firingState("Ub_Fire")&&firingState("Ub_FireGrenadeAllies"),"firing");
+        check(!firingState("Ub_FireEndMp40")&&!firingState("Ub_LieFireEndMp40")&&!firingState("Ub_StandAimMp40"),"not firing");
     }
     if(failures){std::printf("replay_soldier_states: %d failed\n",failures);return 1;}
     std::printf("replay_soldier_states: all passed\n");

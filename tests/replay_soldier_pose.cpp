@@ -61,11 +61,12 @@ int main(){
     }
     { // the gait by speed (the engine's: 6 m/s forward, 4 back and sideways, a walk a third of each)
         check(gaitFor(0,0)==Gait::Idle&&gaitFor(.9f,0)==Gait::Idle,"standing, or slower than half a walk");
-        check(gaitFor(1.5f,.2f)==Gait::Walk&&gaitFor(3.9f,0)==Gait::Walk,"a forward walk");
-        check(gaitFor(4.2f,0)==Gait::Run&&gaitFor(6,1)==Gait::Run,"a forward run");
-        check(gaitFor(-1,0)==Gait::WalkBack&&gaitFor(-3,0)==Gait::RunBack,"backing up");
+        check(gaitFor(1.5f,.2f)==Gait::Walk&&gaitFor(1.9f,0)==Gait::Walk,"a forward walk");
+        // 0.22.8: players all but never walk and a recorded run is often under 4 m/s: a run from a walk's speed.
+        check(gaitFor(2.1f,0)==Gait::Run&&gaitFor(4.7f,0)==Gait::Run&&gaitFor(6,1)==Gait::Run,"a forward run");
+        check(gaitFor(-1,0)==Gait::WalkBack&&gaitFor(-1.5f,0)==Gait::RunBack,"backing up");
         check(gaitFor(0,-1)==Gait::WalkLeft&&gaitFor(.5f,-4)==Gait::RunLeft,"to the left");
-        check(gaitFor(0,1)==Gait::WalkRight&&gaitFor(0,4)==Gait::RunRight,"to the right");
+        check(gaitFor(0,1)==Gait::WalkRight&&gaitFor(0,1.4f)==Gait::RunRight,"to the right");
         check(gaitFor(0,.5f)==Gait::Idle,"too slow sideways");
         check(!gaitLowerStates(Gait::Walk).empty()&&std::string(gaitLowerStates(Gait::Walk).back())=="Lb_RunForward","a walk without its own clip runs");
         check(std::string(gaitLowerStates(Gait::Idle).front())=="Lb_Stand"&&std::string(gaitUpperStates(Gait::Idle).front())=="Ub_StandAim","standing aims");
@@ -78,6 +79,65 @@ int main(){
     }
     { // the held item: the recorded slot when the kit has it, else the kit's main weapon
         check(heldSlot(1,{1,2,3},3)==1&&heldSlot(7,{1,2,3},3)==3&&heldSlot(-1,{1,2,3},3)==3,"the recorded slot or the main one");
+    }
+    { // 0.22.8: a vertex's joints keep each joint's place for it; a joint named twice keeps their weighted mean
+        const std::vector<std::array<float,3>> places{{1,0,0},{0,2,0},{0,0,4}};
+        auto j=vertexJoints({{3,.2f},{7,.6f},{3,.2f}},0,&places);
+        check(j.placed&&j.joint[0]==7&&j.joint[1]==3&&near(j.weight[0],.6)&&near(j.weight[1],.4),"merged as before");
+        check(near(j.local[0][1],2)&&near(j.local[1][0],.5)&&near(j.local[1][2],2),"the places: the strongest's, and the twice-named one's mean");
+        check(!vertexJoints({{3,1}},0).placed,"without places none are kept");
+    }
+    { // 0.22.8: the skin's bind frames refitted so a GPU skin moves each vertex as the engine's SkinnedMesh does
+        uint32_t seed=12345;
+        auto rnd=[&seed]{seed=seed*1103515245u+12345u;return float((seed>>8)&0xffff)/65535.f*2-1;}; // -1..1
+        auto rigid=[](Quat q,std::array<float,3> t){Rigid r;r.q=quatNormalized(q);r.t=t;return r;};
+        // Where the skins were made (A) and the skeleton's rest (B): joints 1 and 2 turned and moved a little.
+        const std::vector<Rigid> made{rigid(quatAxisAngle({0,1,0},.3f),{0,.9f,0}),rigid(quatAxisAngle({1,0,0},-.4f),{.2f,.6f,.05f}),
+                                      rigid(quatAxisAngle({0,0,1},.7f),{.25f,.2f,.1f})};
+        std::vector<Rigid> rest=made;
+        rest[1]=rigid(quatMul(quatAxisAngle({0,0,1},float(15*pi/180)),made[1].q),{.21f,.63f,.04f});
+        rest[2]=rigid(quatMul(quatAxisAngle({1,1,0},float(10*pi/180)),made[2].q),{.26f,.18f,.12f});
+        std::vector<SkinVertex> shared;
+        for(int i=0;i<80;++i){
+            SkinVertex v;v.count=2;v.joint={i<40?0:1,i<40?1:2,0,0};
+            const float w=.2f+.6f*(rnd()*.5f+.5f);v.weight={w,1-w,0,0};
+            const auto& a=made[size_t(v.joint[0])];
+            const std::array<float,3> place{a.t[0]+.1f*rnd(),a.t[1]+.1f*rnd(),a.t[2]+.1f*rnd()};
+            for(int k=0;k<2;++k)v.local[size_t(k)]=rigidUnapply(made[size_t(v.joint[size_t(k)])],place);
+            shared.push_back(v);
+        }
+        float before=0;
+        for(const auto& v:shared)before=std::max(before,skinSpread(rest,v));
+        check(before>.01f,"at the skeleton's rest the bones' places disagree by centimetres (as the game's skins do)");
+        std::vector<Rigid> fitted=rest;
+        fitSkinBinds(fitted,shared);
+        float after=0;
+        for(const auto& v:shared)after=std::max(after,skinSpread(fitted,v));
+        check(after<2e-4f,"fitted, every shared vertex's places agree");
+        // Posed anyhow, the GPU's one-place skin is the engine's per-bone sum; 0.22.7's mean at rest was not.
+        const std::vector<Rigid> pose{rigid(quatAxisAngle({0,1,0},1.f),{1,.9f,-2}),rigid(quatAxisAngle({1,0,0},.8f),{1.3f,.5f,-2}),
+                                      rigid(quatAxisAngle({0,0,1},-1.1f),{1.1f,.1f,-1.7f})};
+        float worst=0,worstOld=0;
+        for(const auto& v:shared){
+            std::array<double,3> engine{0,0,0},gpu{0,0,0},old{0,0,0};
+            const auto place=skinPlace(fitted,v),mean=skinPlace(rest,v);
+            for(int k=0;k<2;++k){
+                const auto j=size_t(v.joint[size_t(k)]);const double w=v.weight[size_t(k)];
+                const auto e=rigidApply(pose[j],v.local[size_t(k)]);
+                const auto g=rigidApply(pose[j],rigidUnapply(fitted[j],place));
+                const auto o=rigidApply(pose[j],rigidUnapply(rest[j],mean));
+                for(int c=0;c<3;++c){engine[size_t(c)]+=w*e[size_t(c)];gpu[size_t(c)]+=w*g[size_t(c)];old[size_t(c)]+=w*o[size_t(c)];}
+            }
+            auto apart=[](const std::array<double,3>& a,const std::array<double,3>& b){return float(std::sqrt((a[0]-b[0])*(a[0]-b[0])+(a[1]-b[1])*(a[1]-b[1])+(a[2]-b[2])*(a[2]-b[2])));};
+            worst=std::max(worst,apart(engine,gpu));worstOld=std::max(worstOld,apart(engine,old));
+        }
+        check(worst<3e-4f,"posed, the fitted GPU skin is the engine's to a fraction of a millimetre");
+        check(worstOld>.003f,"(0.22.7's skin was millimetres to centimetres off)");
+        // A joint no shared vertex names keeps its frame; one with fewer than three only moves.
+        std::vector<Rigid> lone{rest[0],rest[1],rest[2],rigid(quatAxisAngle({0,1,0},.5f),{3,3,3})};
+        fitSkinBinds(lone,{shared[0]});
+        check(same(lone[3].q,quatAxisAngle({0,1,0},.5f))&&near(lone[3].t[0],3),"an unnamed joint stays");
+        check(same(lone[1].q,rest[1].q)&&skinSpread(lone,shared[0])<1e-4f,"two joints and one vertex: placed, not turned");
     }
     { // the bridge's copy of a body's state
         const auto rec=Recording::parse(

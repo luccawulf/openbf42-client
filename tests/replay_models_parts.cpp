@@ -71,6 +71,68 @@ int main(){
         check(out[5].visible&&!out[6].visible,"standing still the still propeller shows");
         check(same(out[3].local,Quat{}),"no travel, no roll");
     }
+    { // 0.22.8: a steered wheel turns about its own axle (its steering bundle's x), as SpinWheel turns it
+        std::vector<PoseGroup> groups(3);
+        groups[1].parent=0;groups[1].kind=GroupKind::Turret;                      // the steering bundle
+        groups[2].parent=1;groups[2].kind=GroupKind::Wheel;groups[2].radius=.5f;  // its spring
+        std::vector<std::pair<bool,Quat>> recorded(groups.size());
+        const Quat steer=quatAxisAngle({0,1,0},float(pi/6));                    // 30 degrees to the left
+        recorded[1]={true,steer};
+        std::vector<GroupPose> out;
+        const auto steeredX=quatRotate(steer,{1,0,0});
+        for(const double travel:{0.1,.5*pi/2,1.3,2.9}){
+            poseGroups(groups,recorded,travel,0,0,out);
+            const Quat wheel=quatMul(out[1].local,out[2].local); // in the vehicle's frame
+            const auto axle=quatRotate(wheel,{1,0,0});
+            check(at(axle,steeredX[0],steeredX[1],steeredX[2]),"the axle stays the steered one whatever the roll");
+        }
+        poseGroups(groups,recorded,.5*pi/2,0,0,out); // a quarter turn
+        const auto top=quatRotate(quatMul(out[1].local,out[2].local),{0,.5f,0});
+        const auto ahead=quatRotate(steer,{0,0,-.5f});
+        check(at(top,ahead[0],ahead[1],ahead[2]),"its top rolls where the wheel points");
+        // 0.22.7 turned it about the vehicle's x: the axle then left the steered one.
+        const Quat old=quatMul(steer,quatAxisAngle(quatRotate(quatConj(steer),{1,0,0}),float(-pi/2)));
+        const auto oldAxle=quatRotate(old,{1,0,0});
+        check(!at(oldAxle,steeredX[0],steeredX[1],steeredX[2]),"(the old way wobbled)");
+        // An axle given in the wheel's own frame (a spring turned on its node): it turns about that.
+        groups[2].rest=quatAxisAngle({0,0,1},float(pi/2));groups[2].axle={0,-1,0}; // its x along the bundle's y; the bundle's x is its -y
+        poseGroups(groups,recorded,.7,0,0,out);
+        const auto given=quatRotate(quatMul(out[1].local,out[2].local),{0,-1,0});
+        check(at(given,steeredX[0],steeredX[1],steeredX[2]),"a given axle is kept");
+    }
+    { // 0.22.8: fast playback turns a part at most so far a frame
+        PartMotion m;
+        m.advance(10,20,1,.45*.3,maxPropellerTurn);
+        m.advance(10+16.0/90,20,1,.45*.3,maxPropellerTurn); // a frame at 16x: 3.6 m and 107 degrees
+        check(near(m.travel,.45*.3),"a frame's travel capped at the smallest wheel's turn");
+        check(near(m.spin,maxPropellerTurn),"a frame's spin capped");
+        m.advance(10+17.0/90,-20,1,.45*.3,maxPropellerTurn);
+        check(near(m.travel,0,1e-6),"backwards too");
+        m.advance(10+18.0/90,2,1,.45*.3,maxPropellerTurn); // 1x: 2.2 cm, under the cap
+        check(near(m.travel,2.0/90,1e-6),"a frame under the cap is as recorded");
+    }
+    { // 0.22.8: a part's light in its batch key, and the level's light from init.con
+        PartLight blur;blur.lit=false;blur.depthWrite=false;
+        const auto key=withPartLight("texture/stka-bf109_propblr",blur);
+        check(key!="texture/stka-bf109_propblr","an unlit part keeps a batch of its own");
+        auto back=splitPartLight(key);
+        check(back.first=="texture/stka-bf109_propblr"&&!back.second.lit&&!back.second.depthWrite,"its texture and light come back");
+        PartLight dim;dim.diffuse={.4f,.4f,.4f};
+        back=splitPartLight(withPartLight("texture/a",dim));
+        check(back.first=="texture/a"&&back.second.lit&&near(back.second.diffuse[0],.4,.003)&&near(back.second.diffuse[2],.4,.003),"a material diffuse kept");
+        check(withPartLight("texture/b",PartLight{})=="texture/b","the common case keeps its plain name");
+        back=splitPartLight("texture/b");
+        check(back.first=="texture/b"&&back.second.lit&&back.second.depthWrite&&near(back.second.diffuse[1],1),"a plain name is lit");
+        auto c=consoleColour("0.14/0.12/0.11");
+        check(c&&near((*c)[0],.14)&&near((*c)[1],.12)&&near((*c)[2],.11),"r/g/b");
+        c=consoleColour("0.3");
+        check(c&&near((*c)[0],.3)&&near((*c)[2],.3),"one number for all three");
+        check(!consoleColour("")&&!consoleColour("1/2")&&!consoleColour("a/b/c")&&!consoleColour("1/2/3/4"),"not a colour");
+        const auto sun=tableSun(.628f,.661f,-.41f); // Midway's sky.sunLightDirectionVec
+        const double n=std::sqrt(.628*.628+.661*.661+.41*.41);
+        check(near(sun[0],.628/n)&&near(sun[1],.661/n)&&near(sun[2],.41/n),"the sun on the table: unit length, z turned round");
+        check(at(tableSun(0,0,0),0,.707,-.707),"no sun: the engine's default");
+    }
     { // the propeller law and turning between frames
         check(near(propellerDegreesPerSecond(.05f),600)&&near(propellerDegreesPerSecond(1),600)&&near(propellerDegreesPerSecond(-.5f),-300),
               "400 degrees a tick per rev below 0.08, 20 above, 30 ticks a second");
