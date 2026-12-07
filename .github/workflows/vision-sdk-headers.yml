@@ -1,0 +1,33 @@
+name: visionOS SDK headers
+# Copies the visionOS SDK's Compositor Services, ARKit and UIKit scene headers, so the
+# surround mode (phase 2) is written against the real API rather than from memory.
+on:
+  workflow_dispatch:
+  push:
+    branches: [ios-clouds]
+    paths: ['.github/workflows/vision-sdk-headers.yml']
+permissions:
+  contents: read
+jobs:
+  headers:
+    runs-on: macos-26-intel
+    timeout-minutes: 15
+    steps:
+      - name: Copy headers
+        run: |
+          SDK=$(xcrun --sdk xros --show-sdk-path); echo "$SDK"
+          mkdir -p out
+          F="$SDK/System/Library/Frameworks"
+          ls "$F" > out/frameworks.txt
+          for fw in CompositorServices ARKit; do
+            mkdir -p "out/$fw"; cp -R "$F/$fw.framework/Headers/." "out/$fw/" || true
+            find "$F/$fw.framework" -name '*.swiftinterface' -path '*arm64*' -exec cp {} "out/$fw/" \; || true
+          done
+          grep -rn -i "immersive\|SessionRole" "$F/UIKit.framework/Headers" > out/uikit-immersive.txt || true
+          grep -rn -i "immersive" "$F/CompositorServices.framework" > out/cs-immersive.txt || true
+          tar czf vision-sdk-headers.tgz out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vision-sdk-headers
+          path: vision-sdk-headers.tgz
+          retention-days: 7
