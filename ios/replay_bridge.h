@@ -9,6 +9,8 @@ extern "C" {
 #endif
 typedef struct OBRMap OBRMap;
 typedef struct OBRReplay OBRReplay;
+// side: the heights' grid (0.22.8: at least the side asked for, with the colour map's cells on grid lines);
+// atlasSide (0.22.8): the pixels the ground's pictures keep a cell (see openbf42ReplayMapGround).
 typedef struct {uint32_t side;float worldSize,waterLevel,minHeight,maxHeight;uint32_t atlasSide;} OBRMapInfo;
 // kind: 0 soldier, 1 ground vehicle, 2 aircraft, 3 ship. team 0 with occupied 0: an empty vehicle.
 // health: hit points over the most it can have, 0..1, or -1 when unknown (0.22.5).
@@ -27,9 +29,26 @@ int openbf42ReplayMapAvailable(const char* mod,const char* level);
 // hd != 0: the HD Remaster texture archives (Documents/HD Textures) for this map only (0.22.6).
 OBRMap* openbf42ReplayLoadMap(const char* mod,const char* level,uint32_t gridSide,int hd,char* error,int errorSize);
 void openbf42ReplayMapInfo(const OBRMap* map,OBRMapInfo* info);
-const float* openbf42ReplayMapHeights(const OBRMap* map);  // gridSide², row-major by z, metres
-const uint8_t* openbf42ReplayMapAtlas(const OBRMap* map);  // atlasSide² RGBA, row 0 at z 0
+const float* openbf42ReplayMapHeights(const OBRMap* map);  // side², row-major by z, metres
 void openbf42ReplayFreeMap(OBRMap* map);
+
+// The ground (0.22.8), in place of 0.22.7's one colour atlas: the level's colour map in chunks of its terrain cells
+// (cells a side: the heightmap's side / 64), each with its own picture at up to the files' own size (tileSide pixels a
+// cell) and its piece of the terrain mesh in table metres (uv0 across the picture, uv1 across the whole map, both with
+// image rows top first). A chunk whose picture is 1 x 1 is the flat green of the cells the files have no tile for.
+// The game draws colour x detail x 2 with the level's detail texture repeating every 16 m (detailRepeat times across
+// uv1). The pictures hold memory until the map is freed.
+typedef struct {uint32_t cells,chunks,tileSide,largestTile,tiles,missing;float cellMetres,detailRepeat;} OBRGroundInfo;
+typedef struct {uint32_t x0,z0,x1,z1,width,height,vertexCount,indexCount;} OBRGroundChunk;
+void openbf42ReplayMapGround(const OBRMap* map,OBRGroundInfo* info);
+void openbf42ReplayMapGroundChunk(const OBRMap* map,int chunk,OBRGroundChunk* out);
+const uint8_t* openbf42ReplayMapGroundPixels(const OBRMap* map,int chunk);  // width x height RGBA, row 0 at z0
+const float* openbf42ReplayMapGroundPositions(const OBRMap* map,int chunk); // 3 per vertex
+const float* openbf42ReplayMapGroundNormals(const OBRMap* map,int chunk);   // 3 per vertex
+const float* openbf42ReplayMapGroundUVs(const OBRMap* map,int chunk);       // 2 per vertex
+const float* openbf42ReplayMapGroundUV1s(const OBRMap* map,int chunk);      // 2 per vertex
+const uint32_t* openbf42ReplayMapGroundIndices(const OBRMap* map,int chunk);
+const uint8_t* openbf42ReplayMapGroundDetail(const OBRMap* map,uint32_t* width,uint32_t* height); // RGBA; NULL when none
 
 // The level's buildings, walls and trees (0.22.3): one batch per texture and material state, in table
 // metres (x - half the world, y above the lowest ground, -(z - half the world)), front faces outward.
@@ -42,6 +61,10 @@ const float* openbf42ReplayMapBatchUVs(const OBRMap* map,int batch);       // 2 
 const uint32_t* openbf42ReplayMapBatchIndices(const OBRMap* map,int batch);
 // Each vertex's place in the lightmap atlas (0.22.6), 2 per vertex, image rows top first.
 const float* openbf42ReplayMapBatchUV1s(const OBRMap* map,int batch);
+// A swaying tree batch's sway (0.22.8), 8 floats per vertex (src/replay_statics.hpp TreeSwayIn): the move at the full
+// range (table metres, 3), the rate (radians a second), the tree's origin (table metres, 3), the phase. NULL for the
+// other batches and when the level turns sway off (TreeRenderer.swayEnable 0).
+const float* openbf42ReplayMapBatchSways(const OBRMap* map,int batch);
 // The level's building lightmaps in one grey RGBA atlas, side x side; NULL when the level has none.
 const uint8_t* openbf42ReplayMapLightmap(const OBRMap* map,uint32_t* side);
 // The level's fog (0.22.7): linear from start to end metres, in its colour (0..1).
