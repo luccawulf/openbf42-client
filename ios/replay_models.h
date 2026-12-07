@@ -395,7 +395,7 @@ inline OBRJointPose tableJoint(const float (&m)[16]){
     return out;
 }
 // An item not in the hand: its joint shrunk to nothing where it is, so its vertices draw nothing.
-inline OBRJointPose hiddenJoint(OBRJointPose joint){joint.scale=0;return joint;}
+inline OBRJointPose hiddenJoint(OBRJointPose joint){joint.scale=1e-4f;return joint;} // not 0: its matrix stays invertible
 
 // A head's bone on the soldier's skeleton (AnimatedBundle's bound bones, BFSoldier's face): its first
 // boundCount bones are the soldier's from `first` on; a bone of its own (a jaw, an eye) rides its nearest bound

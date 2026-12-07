@@ -27,6 +27,7 @@
 #include "texture_archives.hpp"
 #include "vehicle_model.hpp"
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <iostream>
 #include <memory>
@@ -108,6 +109,13 @@ struct OBRModels {
     std::vector<int> stateMap;
     std::set<std::string> said; // what posing has logged, once each
     uint64_t poses=0;
+    // The torso's standing state when Ub_StandAim is a hub with no clip of its own (the whole authored set): the
+    // first Ub_StandAim<item> with a clip; and each hub and item, resolved once.
+    int upperFallback=-1;
+    std::map<std::pair<int,std::string>,int> hubs;
+    // Clips are read when first needed, on the main thread: at most two a frame, so a busy moment does not stall.
+    std::chrono::steady_clock::time_point decodeWindow{};
+    int decodes=0;
 };
 
 namespace {
@@ -859,9 +867,17 @@ OBRModels* openbf42ReplayLoadModels(const char* mod,const char* level,const char
             models->states=std::make_unique<bf::AnimationStates>(*states);
             models->fullStates=builder.soldierStatesComplete();
             const int lower=models->states->find("Lb_Stand"),upper=models->states->find("Ub_StandAim");
+            models->upperFallback=upper;
+            if(upper<0||models->states->states[size_t(upper)].clips.empty()){
+                const auto& all=models->states->states;
+                for(size_t i=0;i<all.size();++i){
+                    std::string name=all[i].name;for(auto& c:name)if(c>='A'&&c<='Z')c=char(c-'A'+'a');
+                    if(name.size()>11&&name.compare(0,11,"ub_standaim")==0&&!all[i].clips.empty()&&all[i].clips.front().present){models->upperFallback=int(i);break;}
+                }
+            }
             models->lowerStart.emplace(*models->states,std::max(lower,0));
             models->upperStart.emplace(*models->lowerStart); // a copy, so the table is checked once
-            models->upperStart->reset(std::max(upper,0));
+            models->upperStart->reset(std::max(models->upperFallback,0));
         }catch(const std::exception& e){
             models->lowerStart.reset();models->upperStart.reset();models->states.reset();
             std::cerr<<"[replay] the soldiers stand: their animation states are unusable: "<<e.what()<<std::endl;
@@ -1024,8 +1040,13 @@ void say(OBRModels& models,const std::string& message){ // once each: posing run
 }
 // A clip's values for every frame, decoded once (BoneAnimation::value); empty when it cannot be read.
 const obr::SoldierClip& soldierClip(OBRModels& models,const bf::AnimationClip& clip){
+    if(const auto found=models.clips.find(&clip);found!=models.clips.end()&&found->second)return *found->second;
+    const auto now=std::chrono::steady_clock::now();
+    if(now-models.decodeWindow>std::chrono::milliseconds(11)){models.decodeWindow=now;models.decodes=0;}
+    static const obr::SoldierClip notYet; // read on a later frame; the soldier keeps the rest of his pose meanwhile
+    if(models.decodes>=2)return notYet;
+    ++models.decodes;
     auto& slot=models.clips[&clip];
-    if(slot)return *slot;
     slot=std::make_unique<obr::SoldierClip>();
     try{
         if(!models.files)throw std::runtime_error("the level's files are gone");
@@ -1126,6 +1147,20 @@ int gaitState(const bf::AnimationStates& states,const std::vector<const char*>& 
     }
     return -1;
 }
+// The torso's state to show: a hub with no clip of its own (Ub_StandAim in the whole authored set) stays only
+// when the item has its own state for the engine's item transition to find; else the standing fallback, or the
+// arms would keep the bind pose and the machine search the table every frame.
+int playableUpper(OBRModels& models,int state,const std::string& item){
+    if(state<0||!models.states||size_t(state)>=models.states->states.size())return state;
+    const auto& hub=models.states->states[size_t(state)];
+    if(!hub.clips.empty())return state;
+    const auto key=std::make_pair(state,item);
+    if(const auto found=models.hubs.find(key);found!=models.hubs.end())return found->second;
+    int out=models.upperFallback>=0?models.upperFallback:state;
+    if(!item.empty())if(const int own=models.states->find(hub.name+item);own>=0&&!models.states->states[size_t(own)].clips.empty())out=state;
+    if(models.hubs.size()<4096)models.hubs.emplace(key,out);
+    return out;
+}
 // A state machine settled into `state` as if it had run for `elapsed` seconds: its clip chosen with nothing to
 // fade from (a seek, or a soldier first seen), then advanced as the engine advances it.
 void settle(bf::AnimationInstance& machine,int state,double elapsed,const bf::AnimationRandom& random,const std::string& item){
@@ -1170,6 +1205,7 @@ bool poseSoldier(OBRModels& models,obr::SoldierRig& rig,const OBRReplay* replay,
     static const std::string noItem;
     const auto named=rig.itemNames.find(held);
     const std::string& item=named!=rig.itemNames.end()?named->second:noItem;
+    if(driven)upper=playableUpper(models,upper,item);
     if(driven){
         // The recording's states, as the engine takes a soldier's states from the network: each set when it
         // changes, the state machine running on between (clips, fades, completion and item transitions).
@@ -1198,16 +1234,17 @@ bool poseSoldier(OBRModels& models,obr::SoldierRig& rig,const OBRReplay* replay,
         auto& upperState=rig.gaitUpper[size_t(gait)];
         if(lowerState==-2)lowerState=gaitState(*models.states,bf::replay::gaitLowerStates(bf::replay::Gait(gait)),item);
         if(upperState==-2)upperState=gaitState(*models.states,bf::replay::gaitUpperStates(bf::replay::Gait(gait)),item);
+        const int upperShown=playableUpper(models,upperState,item);
         if(seek||m.recorded){
             m.lower.emplace(*models.lowerStart);m.upper.emplace(*models.upperStart);
             const double offset=double(((object*2654435761u)>>16)&1023)/1024.0; // a step of his own: a squad is not in step
             settle(*m.lower,lowerState,offset,random,item);
             m.upper->synchronizedPhase=m.lower->phase;
-            settle(*m.upper,upperState,offset,random,item);
+            settle(*m.upper,upperShown,offset,random,item);
             m.twist=0;
         }else if(gait!=m.gaitShown){
             if(lowerState>=0)m.lower->setCurrent(lowerState);
-            if(upperState>=0)m.upper->setCurrent(upperState);
+            if(upperShown>=0)m.upper->setCurrent(upperShown);
         }
         m.gaitShown=gait;m.recordedLower=m.recordedUpper=-1;
     }
