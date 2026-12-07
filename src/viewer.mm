@@ -117,6 +117,7 @@ static bf::SystemExactTime clientSystemClock(bf::nativeAiPerformanceCounter());
 #include "jeep_terrain_trial.hpp"
 #include "player.hpp"
 #include "camera.hpp"
+#include "stereo_view.hpp"
 #include "environment.hpp"
 #include "soldier_preview.hpp"
 #include "animation_profile.hpp"
@@ -1037,6 +1038,9 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
 }
 
 
+// One headset eye being drawn (Vision Pro surround, 0.21.0): the head and eye relative to where
+// the surround began (game axes), and the eye's projection as the headset gives it (right-handed).
+struct StereoEyePass{bool active=false;simd::float4x4 headEye=matrix_identity_float4x4,projection=matrix_identity_float4x4;};
 @interface Renderer : NSObject<MTKViewDelegate> {
 @public
     std::shared_ptr<bf::Vfs> levelAssetsOwner; // Selected levels outlive all lazy readers.
@@ -1261,6 +1265,8 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
     std::optional<bf::SpawnMenuFrame> frontFrame;
     bool menuPointerVisible;
     size_t menuPointerDraws;
+    StereoEyePass stereoEye; // set only while a headset eye is drawn
+    float stereoFar;         // the far plane of the last frame drawn in the window, for the headset's depth range
     Renderer* frontBackdrop; // Selected loaded world behind the original Ready panel.
     std::vector<std::shared_ptr<bf::MenuEditState>> frontEditors;
     std::shared_ptr<bf::MenuEditState> frontFocusedEditor;
@@ -1540,6 +1546,9 @@ static bf::FrontAirSettings savedAirSettings(const bf::GameModActivation& mod){
 - (void)snapshot:(NSString*)path width:(NSUInteger)width height:(NSUInteger)height worldOnly:(BOOL)worldOnly;
 @end
 
+#if TARGET_OS_VISION
+static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command); // ios/vision_surround.mm
+#endif
 @implementation Renderer
 - (void)uploadFrontMovie {
     if(frontMovieName.empty())return;
@@ -5143,14 +5152,15 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
 - (bf::M4)partWorld:(size_t)model node:(size_t)node { return jeepWorld->modelWorld(model,node); } // the Mac draws each step as it is
 #endif
 - (void)encodeWorld:(id<MTLRenderCommandEncoder>)enc width:(float)width height:(float)height hud:(BOOL)hud {
-    if(photo.active){ // photo mode (0.18.0): the free camera, flown by the keys (TerrainView), the mouse or a stick
+    const bool eyePass=stereoEye.active; // a headset eye: the window's frame already moved the clocks and ran the effects
+    if(photo.active&&!eyePass){ // photo mode (0.18.0): the free camera, flown by the keys (TerrainView), the mouse or a stick
         const double now=CACurrentMediaTime();const float seconds=photoClock>0?float(std::min(now-photoClock,.1)):0;photoClock=now;
         photo.look(pendingControls.mouseX,pendingControls.mouseY,.003f);pendingControls.mouseX=pendingControls.mouseY=0;
         if(padMove.x!=0||padMove.y!=0){photo.stickX=padMove.x;photo.stickY=padMove.y;}
         photo.step(seconds);snapshotCamera=photo.camera();
     }
     [enc setFragmentSamplerState:worldSampler atIndex:0];
-    if(remoteWorld)++remoteRenderFrame;
+    if(remoteWorld&&!eyePass)++remoteRenderFrame;
     const char* renderStage="scene";
     try {
     float3 target={0,sea,0};
@@ -5236,7 +5246,15 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         }
     }
 #endif
-    auto projection=bf::metalReversedProjectionMatrix(width/height,fieldOfView,.05f,gameplay?fog.viewDistance:30000.f);
+    if(eyePass){ // the game's camera, kept level on foot, with the head and the eye on it
+        const auto camera=bf::originalRigidInverse(view);
+        const auto base=jeepWorld&&jeepWorld->driving()?camera:bf::stereo::levelCamera(camera);
+        view=simd::inverse(base*stereoEye.headEye);
+    }
+    const float farPlane=gameplay?fog.viewDistance:30000.f;
+    auto projection=eyePass?bf::stereo::withReverseDepthRange(bf::stereo::leftHandedProjection(stereoEye.projection),.05f,farPlane):
+        bf::metalReversedProjectionMatrix(width/height,fieldOfView,.05f,farPlane);
+    if(!eyePass)stereoFar=farPlane;
     float4x4 mvp=projection*view;
     std::vector<NightGlowDraw> nightGlows;
     [self bindNightLighting:enc view:view projection:projection eye:cameraWorldPosition width:width height:height glows:nightGlows];
@@ -5289,7 +5307,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
             }
         }
         air.east={view.columns[0].x,view.columns[0].y,view.columns[0].z,0};air.north={view.columns[2].x,view.columns[2].y,view.columns[2].z,0};
-        air.screen={2/(width*projection.columns[0].x),-2/(height*projection.columns[1].y),-1/projection.columns[0].x,1/projection.columns[1].y};
+        air.screen=bf::stereo::screenRays(projection,width,height); // also right for a lopsided eye
         air.up={view.columns[1].x,view.columns[1].y,view.columns[1].z,cameraWorldPosition.y};air.tint={1,1,1,1};
 #if TARGET_OS_IPHONE
         if(gameplay){
@@ -5330,31 +5348,31 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
     [enc setVertexBytes:&right4 length:sizeof(right4) atIndex:2];
     [enc setVertexBytes:&up4 length:sizeof(up4) atIndex:5];
     auto skyWorld=bf::transform(eye+float3{0,skyAppearance.heightOffset,0},float3{skyAppearance.rotationDegrees,0,0});
-    auto skyMvp=bf::metalReversedProjectionMatrix(width/height,fieldOfView)*view*skyWorld;
+    auto skyMvp=(eyePass?bf::stereo::withReverseDepthRange(projection,.05f,30000.f):bf::metalReversedProjectionMatrix(width/height,fieldOfView))*view*skyWorld;
     [enc setRenderPipelineState:skyPipeline];[enc setDepthStencilState:skyDepthState];
     [enc setVertexBytes:&skyMvp length:sizeof(skyMvp) atIndex:1];
     if(night){
-        const auto camera=bf::originalRigidInverse(view);
-        const float4 rays[]={camera.columns[0]/projection.columns[0].x,camera.columns[1]/projection.columns[1].y,camera.columns[2],{}};
+        const auto camera=bf::originalRigidInverse(view);const auto sky=bf::stereo::skyRays(camera,projection);
+        const float4 rays[]={sky[0],sky[1],sky[2],{}};
         [enc setRenderPipelineState:nightSkyPipeline];
         [enc setVertexBytes:rays length:sizeof(rays) atIndex:0];
         [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     }
 #if TARGET_OS_IPHONE
-    else if(cleanSky&&mapCloudDrawing==bf::CloudDrawing::Volumetric&&gameplay){ // Volumetric sky: Clean, instead of the painted sky box
+    else if(cleanSky&&mapCloudDrawing==bf::CloudDrawing::Volumetric&&gameplay&&!eyePass){ // the eyes: the painted sky for now // Volumetric sky: Clean, instead of the painted sky box
         auto camera=bf::originalRigidInverse(view);[self drawCleanSky:enc camera:camera projection:projection];
     }
 #endif
     else for(auto& batch:skyBatches){[enc setVertexBuffer:batch.vertices offset:0 atIndex:0];[enc setFragmentTexture:batch.texture atIndex:0];[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:batch.count indexType:MTLIndexTypeUInt32 indexBuffer:batch.indices indexBufferOffset:0];}
     [enc setRenderPipelineState:pipeline];[enc setDepthStencilState:depthState];
     [enc setVertexBytes:&mvp length:sizeof(mvp) atIndex:1];
-    if(!night&&cloudTexture&&immersion<1){
+    if(!night&&cloudTexture&&immersion<1&&!eyePass){
         auto camera=bf::originalRigidInverse(view);camera.columns[3].xyz=cameraWorldPosition;
         [self drawModClouds:enc camera:camera projection:projection];
         [enc setRenderPipelineState:pipeline];[enc setDepthStencilState:depthState];
     }
 #if TARGET_OS_IPHONE
-    if(mapCloudDrawing==bf::CloudDrawing::Original&&immersion<1){ // the map's own flat layer
+    if(mapCloudDrawing==bf::CloudDrawing::Original&&immersion<1&&!eyePass){ // the map's own flat layer
         auto camera=bf::originalRigidInverse(view);camera.columns[3].xyz=cameraWorldPosition;
         [self drawMapClouds:enc camera:camera projection:projection];
         [enc setRenderPipelineState:pipeline];[enc setDepthStencilState:depthState];
@@ -5363,7 +5381,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         // The weather's grey veil over the sky, and inside a cloud the whole sky is cloud, past the reach of the march too.
         if(airLook.skyAmount>0&&dawnSkyPipeline){ // dawn over the painted sky, before the weather's grey
             auto camera=bf::originalRigidInverse(view);
-            const simd::float4 frame[]={camera.columns[0]/projection.columns[0].x,camera.columns[1]/projection.columns[1].y,camera.columns[2],{0,0,0,0}};
+            const auto sky=bf::stereo::skyRays(camera,projection);const simd::float4 frame[]={sky[0],sky[1],sky[2],{0,0,0,0}};
             simd::float3 sun=standardMeshLighting.sunDirection;sun=simd_length(sun)>1e-4f?simd_normalize(sun):simd::float3{0,1,0};if(sun.y<0)sun=-sun;
             const struct {simd::float4 horizon,zenith,sun;} dawn={{airLook.skyHorizon.x,airLook.skyHorizon.y,airLook.skyHorizon.z,airLook.skyAmount},
                 {airLook.skyZenith.x,airLook.skyZenith.y,airLook.skyZenith.z,0},{sun.x,sun.y,sun.z,.8f}};
@@ -5414,7 +5432,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
             longShaded?bf::screenToShadow(farShadowMatrix,eye,projection,view):matrix_identity_float4x4,
             cloudShadows?bf::screenToShadow(cloudMatrix,eye,projection,view):matrix_identity_float4x4,
             {1/width,1/height,bf::shadowStrength(standardMeshLighting.globalAmbient+standardMeshLighting.ambient,standardMeshLighting.diffuse),0},
-            {2/(width*projection.columns[0].x),-2/(height*projection.columns[1].y),-1/projection.columns[0].x,1/projection.columns[1].y},
+            bf::stereo::screenRays(projection,width,height),
             {sunView.x,sunView.y,sunView.z,0},
             {bf::shadowDepthOffset(.12f,300),longShaded?bf::shadowDepthOffset(1.5f*longTexel,farShadowSpan):0.f,longShaded?1.f:0.f,
              cloudField.hillsPeriod/std::max(cloudField.fillPeriod,1.f)},
@@ -5717,7 +5735,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         if(moveWith)world=bf::originalMatrixMultiply(world,cockpit&&seatSmoothed&&!partsSmoothed?handsToView:*moveWith);
         world.columns[3].xyz+=float3{-extent/2,0,-extent/2};
         for(unsigned axis=0;axis<3;++axis)world.columns[axis].xyz*=scale[axis];
-        const auto selectedProjection=fov!=-1?bf::metalReversedProjectionMatrix(width/height,fov,.05f,gameplay?fog.viewDistance:30000.f):projection;
+        const auto selectedProjection=fov!=-1&&!eyePass?bf::metalReversedProjectionMatrix(width/height,fov,.05f,gameplay?fog.viewDistance:30000.f):projection;
         const auto clip=selectedProjection*view*world,modelView=view*world;
 #if TARGET_OS_IPHONE
         // With long shadows on, the near map takes only what casts wholly inside it and the long map the rest (planes
@@ -6124,7 +6142,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
     // PatchTerrain::drawWater temporarily raises a shorter far plane to200.
     // That gives water another depth scale than the ground. On maps with a short view,
     // such as Berlin (100 m), water several metres below the streets then shows from above.
-    auto waterProjection=gameplay?bf::metalReversedProjectionMatrix(width/height,fieldOfView,.05f,TARGET_OS_IPHONE?fog.viewDistance:std::max(fog.viewDistance,200.f)):projection;
+    auto waterProjection=gameplay&&!eyePass?bf::metalReversedProjectionMatrix(width/height,fieldOfView,.05f,TARGET_OS_IPHONE?fog.viewDistance:std::max(fog.viewDistance,200.f)):projection;
     // PatchShaderBuilder::beginDrawMesh halves and byte-packs fog RGB for
     // its two water passes; endDrawMesh restores the surrounding world state.
     // Enhanced water by day and from above; night and the view from below keep the original water.
@@ -6189,7 +6207,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
 #endif
         id<MTLTexture> tracedPicture=waterWaveTexture; // a stand-in where there is none
 #if TARGET_OS_IPHONE
-        if(reflectionWorld){ // 0.19.0: the ray-traced picture of the hills and buildings, made just before the water
+        if(reflectionWorld&&!eyePass){ // 0.19.0: the ray-traced picture of the hills and buildings, made just before the water
             const auto camera=bf::originalRigidInverse(view); // the eye in drawing space, as the water and the built world
             if([self traceWaterReflections:camera projection:projection width:width height:height fogRange:fogRange fogColor:fogColor]){
                 look.traced={1,.03f,1/width,1/height};tracedPicture=reflectionPicture;
@@ -6232,14 +6250,14 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
     }
 #if TARGET_OS_IPHONE
     // The sky's pixels marked for the sun rays (the solid world and the water drawn, the clouds not yet).
-    [self markSunRaySky:enc camera:bf::originalRigidInverse(view) projection:projection active:gameplay&&(hud||hudHidden||photo.active)&&!night&&immersion<=0]; // the HUD hidden or photo mode keep them
-    if(mapCloudDrawing==bf::CloudDrawing::Volumetric&&gameplay&&immersion<1&&bf::clientSwitches().volumetricClouds){ // after the solid world and the water: depth-tested
+    [self markSunRaySky:enc camera:bf::originalRigidInverse(view) projection:projection active:gameplay&&(hud||hudHidden||photo.active)&&!night&&immersion<=0&&!eyePass]; // the HUD hidden or photo mode keep them
+    if(mapCloudDrawing==bf::CloudDrawing::Volumetric&&gameplay&&immersion<1&&bf::clientSwitches().volumetricClouds&&!eyePass){ // the eyes: next slice // after the solid world and the water: depth-tested
         auto camera=bf::originalRigidInverse(view);camera.columns[3].xyz=cameraWorldPosition;
         [self drawVolumetricClouds:enc camera:camera projection:projection width:width height:height];
     }
-    [self drawWeather:enc view:view projection:projection eye:eye active:gameplay&&immersion<=0]; // rain, lightning, the weather's sounds
-    [self laySunRays:enc]; // last frame's, moved with the sun
-    [self drawSplashesAndWakes:enc view:view projection:projection eye:eye active:gameplay&&immersion<=0]; // 0.18.0
+    [self drawWeather:enc view:view projection:projection eye:eye active:gameplay&&immersion<=0&&!eyePass]; // rain, lightning, the weather's sounds
+    if(!eyePass)[self laySunRays:enc]; // last frame's, moved with the sun
+    [self drawSplashesAndWakes:enc view:view projection:projection eye:eye active:gameplay&&immersion<=0&&!eyePass]; // 0.18.0
 #endif
     // StandardMeshRenderer's transparent world phase follows water for static
     // scenery as well as vehicles. Material state remains authored per batch.
@@ -6282,9 +6300,9 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
 #else
     const bool flareOn=true,sunProbes=true;
 #endif
-    if(!night&&opticsTexture&&immersion<1&&sunProbes)[self drawModFlare:enc camera:particleCamera projection:projection width:width height:height opacity:flareOn?1.f-immersion:0.f];
-    if(goggles)[self probeNightLights:enc camera:particleCamera width:width height:height];
-    if(!hud){if(goggles)[self drawGoggles:enc width:width height:height];return;}
+    if(!night&&opticsTexture&&immersion<1&&sunProbes&&!eyePass)[self drawModFlare:enc camera:particleCamera projection:projection width:width height:height opacity:flareOn?1.f-immersion:0.f];
+    if(goggles&&!eyePass)[self probeNightLights:enc camera:particleCamera width:width height:height];
+    if(!hud){if(goggles&&!eyePass)[self drawGoggles:enc width:width height:height];return;}
     radioCamera=particleCamera;radioProjectionY=std::abs(projection.columns[1].y);
     if(radioWheel.open){
         if(![self canUseRadioWheel])radioWheel.open=false;
@@ -6497,6 +6515,9 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
 #if TARGET_OS_IPHONE
     [frameWorld finishSunRays:command]; // the sun rays for the next frame
 #endif
+#if TARGET_OS_VISION
+    openbf42SurroundFrame(frameWorld,command); // the headset's eyes, when the surround is open
+#endif
     if(auto history=frameMonitor){
         history->submit(CACurrentMediaTime());
         [drawable addPresentedHandler:^(id<MTLDrawable> shown){history->present(shown.presentedTime);}];
@@ -6529,6 +6550,18 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
 }
 - (void)snapshot:(NSString*)path width:(NSUInteger)width height:(NSUInteger)height {
     [self snapshot:path width:width height:height worldOnly:NO];
+}
+// Vision Pro surround (0.21.0): the world, without the HUD, for one headset eye. The window's
+// frame has already moved the game on; this only draws.
+- (BOOL)drawsGameplay { return remoteWorld||infantryEncounter||walking||physicsPreview; }
+- (void)encodeEye:(MTLRenderPassDescriptor*)pass command:(id<MTLCommandBuffer>)command width:(float)width height:(float)height
+          headEye:(simd::float4x4)headEye projection:(simd::float4x4)projection {
+    pass.depthAttachment.clearDepth=bf::metalDepthClearValue;
+    auto encoder=[command renderCommandEncoderWithDescriptor:pass];
+    stereoEye.active=true;stereoEye.headEye=headEye;stereoEye.projection=projection;
+    try{[self encodeWorld:encoder width:width height:height hud:NO];}
+    catch(...){stereoEye.active=false;[encoder endEncoding];throw;}
+    stereoEye.active=false;[encoder endEncoding];
 }
 - (void)snapshot:(NSString*)path width:(NSUInteger)width height:(NSUInteger)height worldOnly:(BOOL)worldOnly {
     if(!menuOnly){[self updateSoldierModels];[self updateCanopyModels];}

@@ -60,6 +60,14 @@ $(OUT)/minilzo.o: vendor/minilzo/minilzo.c | $(OUT)
 	$(CC) $(CPPFLAGS) $(TARGET) -O2 -c $< -o $@
 # app.mm includes src/viewer.mm, so it is compiled as one large unit.
 SHELL_OBJECTS = $(OUT)/app.o $(OUT)/desktop_input_reader.o $(OUT)/appkit_shim.o $(OUT)/game_importer.o $(OUT)/setup_view.o $(OUT)/haptics.o
+ifeq ($(PLATFORM),xros)
+# Surround mode (0.21.0): the SwiftUI immersive space is Swift; the rest is in app.mm.
+SHELL_OBJECTS += $(OUT)/vision_surround_swift.o
+SWIFT_LIBS = -L$(SDK)/usr/lib/swift -L$(dir $(shell xcrun --sdk xros --find swiftc))../lib/swift/xros -Wl,-rpath,/usr/lib/swift
+VISION_FRAMEWORKS = -framework CompositorServices -framework ARKit -framework SwiftUI
+$(OUT)/vision_surround_swift.o: ios/vision_surround.swift ios/vision_bridge.h | $(OUT)
+	xcrun --sdk xros swiftc -parse-as-library -O -target arm64-apple-xros$(OS_MIN) -sdk $(SDK) -module-name OpenBF42Surround 		-import-objc-header ios/vision_bridge.h -c ios/vision_surround.swift -o $@
+endif
 $(OUT)/app.o: ios/app.mm src/viewer.mm $(wildcard ios/*.h ios/*.hpp src/*.inc) | $(OUT)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -fobjc-arc -Wno-unused-function -MMD -MP -c $< -o $@
 $(OUT)/desktop_input_reader.o $(OUT)/appkit_shim.o $(OUT)/game_importer.o $(OUT)/setup_view.o $(OUT)/haptics.o: $(OUT)/%.o: ios/%.mm $(wildcard ios/*.h ios/*.hpp) | $(OUT)
@@ -72,7 +80,7 @@ $(OUT)/link-check: $(OUT)/link_check.o $(ADAPTERS) $(MOVIE) $(OUT)/libopenbf42co
 	$(CXX) $(TARGET) $(OUT)/link_check.o $(ADAPTERS) $(MOVIE) -Wl,-force_load,$(OUT)/libopenbf42core.a $(FRAMEWORKS) -o $@
 # The engine was written against the Mac's 8 MB main-thread stack; iOS defaults to 1 MB.
 $(OUT)/OpenBF42Test: $(SHELL_OBJECTS) $(ADAPTERS) $(MOVIE) $(OUT)/libopenbf42core.a
-	$(CXX) $(TARGET) $(SHELL_OBJECTS) $(ADAPTERS) $(MOVIE) $(OUT)/libopenbf42core.a $(FRAMEWORKS) -Wl,-dead_strip -Wl,-stack_size,0x800000 -o $@
+	$(CXX) $(TARGET) $(SHELL_OBJECTS) $(ADAPTERS) $(MOVIE) $(OUT)/libopenbf42core.a $(FRAMEWORKS) $(VISION_FRAMEWORKS) $(SWIFT_LIBS) -Wl,-dead_strip -Wl,-stack_size,0x800000 -o $@
 # Ad-hoc signed only. Sideloadly re-signs the app for the person installing it.
 $(OUT)/$(IPA_NAME).ipa: $(OUT)/OpenBF42Test ios/Info.plist LICENSE $(wildcard ios/icons/*.png) $(wildcard ios/weather/*.m4a) licenses/ZaliaS-BF1943-Reborn.txt
 	rm -rf $(OUT)/Payload $@
@@ -86,6 +94,9 @@ ifeq ($(PLATFORM),xros)
 	plutil -replace MinimumOSVersion -string $(OS_MIN) $(APP)/Info.plist
 	plutil -replace UIDeviceFamily -json '[7]' $(APP)/Info.plist
 	for key in LSRequiresIPhoneOS UIRequiresFullScreen UIStatusBarHidden UISupportedInterfaceOrientations CADisableMinimumFrameDurationOnPhone CFBundleIcons~ipad NSMotionUsageDescription; do plutil -remove $$key $(APP)/Info.plist; done
+	# Surround mode opens a second scene (the immersive space) and follows the head.
+	plutil -replace UIApplicationSceneManifest.UIApplicationSupportsMultipleScenes -bool YES $(APP)/Info.plist
+	plutil -replace NSWorldSensingUsageDescription -string "Surround mode follows your head to show the battlefield all around you." $(APP)/Info.plist
 endif
 	cp ios/icons/*.png $(APP)/
 	cp ios/weather/*.m4a $(APP)/ && cp ios/weather/LICENSE.txt $(APP)/weather-sounds-LICENSE.txt && cp licenses/ZaliaS-BF1943-Reborn.txt $(APP)/

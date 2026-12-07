@@ -26,6 +26,9 @@ static bool openbf42Headset(){
     return false;
 #endif
 }
+#if TARGET_OS_VISION
+#include "vision_surround.mm" // surround mode: the battlefield all around (0.21.0)
+#endif
 #import "desktop_input_reader.h"
 #import "game_importer.h"
 #import "setup_view.h"
@@ -472,7 +475,7 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
     bool modal;
     NSUInteger modifiers;
     CFTimeInterval lastTick,lastPoll,windowStart;
-    unsigned windowFrames,windowMoves,windowHovers;
+    unsigned windowFrames,windowMoves,windowHovers,windowTouches;float lastStickX,lastStickY;
     double windowWorst,windowBusy;
     NSString* shownDetail;
 }
@@ -999,6 +1002,7 @@ static NSUInteger modifierFor(unsigned short code){
 }
 // A finger, or an unlocked iPad pointer, works like the mouse in menus.
 - (void)touch:(UITouch*)touch phase:(UITouchPhase)phase {
+    ++windowTouches; // counted in the status line: on the headset a look and a pinch (or A) arrives here
     if(!link||(touch.type==UITouchTypeIndirectPointer&&[self pointerLocked]))return;
     const CGPoint p=[touch locationInView:gameView];const CGPoint point=CGPointMake(p.x,gameView.bounds.size.height-p.y);
     __weak GameViewController* weakSelf=self;
@@ -1132,11 +1136,16 @@ static std::array<bool,size_t(bf::ios::PadButton::Count)> padButtonsDown(GCExten
         if(b)[gameView setPhotoMode:NO];
         return;
     }
+#if TARGET_OS_VISION
+    // Both sticks clicked together open or close the surround (0.21.0).
+    if([self pressedNow:"surround" down:pad.leftThumbstickButton.pressed&&pad.rightThumbstickButton.pressed])openbf42ToggleSurround();
+#endif
     switch(menuButton.update(held(bf::ios::PadAction::Menu),CACurrentMediaTime())){ // tap: spawn menu, hold: main menu
         case bf::ios::TapOrHold::Result::Tap:[self tapKey:36];break;
         case bf::ios::TapOrHold::Result::Hold:[self tapKey:53];break;
         case bf::ios::TapOrHold::Result::None:break;
     }
+    lastStickX=pad.leftThumbstick.xAxis.value;lastStickY=pad.leftThumbstick.yAxis.value; // for the status line
     if(menu){
         [self look:CGVectorMake(curve(pad.leftThumbstick.xAxis.value)*dt*900,-curve(pad.leftThumbstick.yAxis.value)*dt*900)];
         if(pad.buttonA.pressed!=padFire){padFire=pad.buttonA.pressed;[self button:0 source:1 down:padFire];}
@@ -1312,8 +1321,8 @@ static GCController* gyroController(){
         line=[line stringByAppendingFormat:@"  clouds %.1f ms (%d steps)",cloudTime/1000./passes,cloudFewestSteps.exchange(1<<20)];
     if(const uint64_t passes=reflectionFrames.exchange(0),reflectTime=reflectionMicroseconds.exchange(0);passes)
         line=[line stringByAppendingFormat:@"  reflect %.1f ms",reflectTime/1000./passes];
-    NSString* devices=[NSString stringWithFormat:@"keyboard %@  mouse %@  controller %@  pointer %@  mouse %.0f moves/s  hover %.0f/s",input.keyboardConnected?@"yes":@"no",
-        input.mouseConnected?@"yes":@"no",[self controllerConnected]?@"yes":@"no",[self pointerLocked]?@"locked":@"free",windowMoves/elapsed,windowHovers/elapsed];
+    NSString* devices=[NSString stringWithFormat:@"keyboard %@  mouse %@  controller %@  pointer %@  mouse %.0f moves/s  hover %.0f/s  touches %.0f/s  stick %.2f,%.2f  at %.0f,%.0f",input.keyboardConnected?@"yes":@"no",
+        input.mouseConnected?@"yes":@"no",[self controllerConnected]?@"yes":@"no",[self pointerLocked]?@"locked":@"free",windowMoves/elapsed,windowHovers/elapsed,windowTouches/elapsed,lastStickX,lastStickY,openbf42PointerLocation.x,openbf42PointerLocation.y];
     const std::string problem=gameView.renderer->previewProblem;
     NSString* detail=problem.empty()?(self.view.window.subtitle?:@""):[NSString stringWithUTF8String:problem.c_str()];
     // Problems and menu status always show; the numbers only when asked for.
@@ -1322,7 +1331,7 @@ static GCController* gyroController(){
     if(detail.length&&![detail isEqualToString:shownDetail?:@""]){shownDetail=detail;std::cout<<"[status] "<<detail.UTF8String<<std::endl;}
     const std::string off=bf::clientSwitches().offList(); // the console's test switches turned off, for comparing
     std::cout<<"[frame] "<<line.UTF8String<<(off.empty()?"":"  off: "+off)<<std::endl<<"[input] "<<devices.UTF8String<<std::endl;
-    windowMoves=0;windowHovers=0;windowFrames=0;windowBusy=windowWorst=0;windowStart=now;
+    windowMoves=0;windowHovers=0;windowTouches=0;windowFrames=0;windowBusy=windowWorst=0;windowStart=now;
 }
 - (void)didReceiveMemoryWarning { [super didReceiveMemoryWarning];logMemory("iOS LOW-MEMORY WARNING"); }
 @end
