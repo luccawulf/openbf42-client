@@ -196,7 +196,8 @@ final class ReplayModel: ObservableObject {
                     let mode = ReplayModel.modeDirectory(String(cString: openbf42ReplayMode(replay)))
                     let models = openbf42ReplayLoadModels(mod, level, mode, replay, hd, &error, Int32(error.count))
                     // The game's own effects and projectiles (0.22.7), the mod's own in a mod's round; none is not an error.
-                    let effects = openbf42ReplayLoadEffects(mod, level, mode, replay, hd, &error, Int32(error.count))
+                    // 0.22.8: the projectile paths the recording keeps are used where it has them.
+                    let effects = openbf42ReplayLoadEffectsFrom(mod, level, mode, replay, file.path, hd, &error, Int32(error.count))
                     return (replay, map, "", models, effects)
                 }.value
                 guard let replay = loaded.0, let map = loaded.1 else {
