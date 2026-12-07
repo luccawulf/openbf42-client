@@ -6,6 +6,8 @@
 #include "environment.hpp"
 #include "game_mods.hpp"
 #include "menu_font.hpp"
+#include "object_lightmaps.hpp"
+#include "texture_archives.hpp"
 #include "player_score.hpp"
 #include "radio_message.hpp"
 #include "replay_recording.hpp"
@@ -53,6 +55,7 @@ struct OBRMap {
     bf::Image water;
     float waterTile=32,waterRGB[3]={0.16f,0.36f,0.52f};
     bf::Bytes waterNormals;uint32_t waterNormalSide=0; // the Enhanced water's wave tile as a normal map
+    bf::Bytes lightmap;uint32_t lightmapSide=0;        // the buildings' lightmaps in one atlas (0.22.6)
 };
 
 namespace {
@@ -72,6 +75,33 @@ bf::Image decodeTexture(bf::Vfs& assets,const std::string& path,uint32_t largest
     }
     return bf::decodeDDS(bytes,largestSide);
 }
+// The game's light baked onto each building (object_lightmaps.hpp, as viewer.mm loadObjectLightmaps
+// reads it): one shade picture per building and the level's palette, packed into one atlas.
+struct LightmapReader {
+    std::string prefix;std::vector<uint8_t> palette;
+    std::map<std::string,std::optional<bf::replay::LightmapTile>> loaded;
+    bf::replay::LightmapAtlas atlas{16,128}; // 255 buildings at 128 texels each, a 2048 atlas
+    LightmapReader(bf::Vfs& assets,const bf::Terrain& terrain){
+        prefix=bf::canonical(terrain.prefix);if(!prefix.empty()&&prefix.back()!='/')prefix+='/';
+        const auto base=prefix+"objectlightmaps/palette";const bool pal=assets.contains(base+".pal");
+        if(pal||assets.contains(base+".act"))palette=bf::decodeLightmapPalette(assets.read(base+(pal?".pal":".act")),pal);
+    }
+    const bf::replay::LightmapTile* tileFor(bf::Vfs& assets,const bf::Instance& instance,bool lit){
+        if(palette.empty()||!lit)return nullptr;
+        const auto at=instance.matrix.columns[3];
+        const auto file=bf::objectLightmapFile(prefix,instance.geometry,at.x,at.y,at.z);
+        auto found=loaded.find(file);
+        if(found==loaded.end()){
+            std::optional<bf::replay::LightmapTile> tile;
+            if(assets.contains(file)){
+                const auto shades=bf::decodeObjectLightmap(assets.read(file),256);
+                if(!shades.empty())tile=atlas.add(bf::replay::lightLevels(shades,palette),256);
+            }
+            found=loaded.emplace(file,tile).first;
+        }
+        return found->second?&*found->second:nullptr;
+    }
+};
 // The level's static objects as batches (Scene::load, as the game's renderer groups them).
 void loadStatics(OBRMap& map,bf::Vfs& assets,const bf::Terrain& terrain){
     const auto scene=bf::Scene::load(assets,terrain.prefix,&terrain);
@@ -79,20 +109,27 @@ void loadStatics(OBRMap& map,bf::Vfs& assets,const bf::Terrain& terrain){
     const bf::replay::TableFrame frame{terrain.worldSize/2,map.info.minHeight};
     size_t instances=0;
     std::vector<bf::replay::VertexIn> vertices;
+    LightmapReader lightmaps(assets,terrain);
     for(const auto& instance:scene.instances){
         if(instance.moving||instance.bfvForest)continue;
         const auto mesh=scene.meshes.find(instance.mesh);
         if(mesh==scene.meshes.end())continue;
         float m[16];
         for(int c=0;c<4;++c)for(int r=0;r<4;++r)m[c*4+r]=instance.matrix.columns[c][r];
+        const auto* tile=lightmaps.tileFor(assets,instance,mesh->second.objectLightmap);
         for(const auto& part:mesh->second.parts){
             vertices.clear();vertices.reserve(part.vertices.size());
-            for(const auto& v:part.vertices)vertices.push_back({v.position.x,v.position.y,v.position.z,v.normal.x,v.normal.y,v.normal.z,v.uv.x,v.uv.y});
+            for(const auto& v:part.vertices)
+                vertices.push_back({v.position.x,v.position.y,v.position.z,v.normal.x,v.normal.y,v.normal.z,v.uv.x,v.uv.y,v.lightmapUv.x,v.lightmapUv.y});
             bf::replay::BatchKey key;key.texture=part.texture;key.alphaTest=part.alphaTest&&!part.texture.empty();
             key.alphaRef=part.alphaTestRef;key.twoSided=part.twoSided;key.transparent=part.transparent;
-            bf::replay::addStaticPart(grouped,key,vertices,part.indices,m,frame);
+            bf::replay::addStaticPart(grouped,key,vertices,part.indices,m,frame,part.transparent?nullptr:tile);
         }
         ++instances;
+    }
+    if(lightmaps.atlas.used()>0){
+        map.lightmap=lightmaps.atlas.pixels();map.lightmapSide=uint32_t(lightmaps.atlas.side());
+        std::cout<<"[replay] lightmaps: "<<lightmaps.atlas.used()<<" buildings"<<std::endl;
     }
     std::map<std::string,int> textureIndex;size_t triangles=0,textureBytes=0;
     for(auto& [key,batch]:grouped){
@@ -153,7 +190,17 @@ int openbf42ReplayMapAvailable(const char* mod,const char* level){
     }catch(const std::exception&){return 0;}
 }
 
-OBRMap* openbf42ReplayLoadMap(const char* mod,const char* level,uint32_t gridSide,char* error,int errorSize){
+// The replay's own Original/HD choice while its archives mount; the game's choice is put back after.
+struct TextureChoiceScope {
+    bf::TextureArchiveChoice saved;
+    explicit TextureChoiceScope(bool hd):saved(bf::textureArchiveChoice()){
+        NSURL* documents=[NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
+        bf::setTextureArchiveChoice({std::filesystem::path(documents.fileSystemRepresentation)/"HD Textures",hd});
+    }
+    ~TextureChoiceScope(){bf::setTextureArchiveChoice(saved);}
+};
+
+OBRMap* openbf42ReplayLoadMap(const char* mod,const char* level,uint32_t gridSide,int hd,char* error,int errorSize){
     try{
         if(gridSide<2||gridSide>1024)throw std::runtime_error("Unsupported terrain grid size");
         const auto catalog=bf::GameModCatalog::discover(replayDataPath());
@@ -162,7 +209,9 @@ OBRMap* openbf42ReplayLoadMap(const char* mod,const char* level,uint32_t gridSid
         const auto active=catalog.activate(found->id);
         const auto archive=findLevel(active,level?level:"");
         if(archive.empty())throw std::runtime_error(std::string("The map ")+(level?level:"")+" is not installed on this device");
-        bf::Vfs assets;active.mountLevel(assets,archive);
+        bf::Vfs assets;
+        {TextureChoiceScope choice(hd!=0);active.mountLevel(assets,archive);}
+        std::cout<<"[replay] "<<(hd?"HD":"original")<<" textures"<<std::endl;
         const auto terrain=bf::Terrain::load(assets,archive.stem().string());
         auto map=std::make_unique<OBRMap>();
         map->info.side=gridSide;map->info.worldSize=terrain.worldSize;map->info.waterLevel=terrain.waterLevel;
@@ -215,6 +264,12 @@ const float* openbf42ReplayMapBatchPositions(const OBRMap* map,int batch){auto* 
 const float* openbf42ReplayMapBatchNormals(const OBRMap* map,int batch){auto* b=batchAt(map,batch);return b?b->normals.data():nullptr;}
 const float* openbf42ReplayMapBatchUVs(const OBRMap* map,int batch){auto* b=batchAt(map,batch);return b?b->uvs.data():nullptr;}
 const uint32_t* openbf42ReplayMapBatchIndices(const OBRMap* map,int batch){auto* b=batchAt(map,batch);return b?b->indices.data():nullptr;}
+const float* openbf42ReplayMapBatchUV1s(const OBRMap* map,int batch){auto* b=batchAt(map,batch);return b&&!b->uv1s.empty()?b->uv1s.data():nullptr;}
+const uint8_t* openbf42ReplayMapLightmap(const OBRMap* map,uint32_t* side){
+    if(!map||map->lightmap.empty())return nullptr;
+    if(side)*side=map->lightmapSide;
+    return map->lightmap.data();
+}
 int openbf42ReplayMapTextureCount(const OBRMap* map){return map?int(map->textures.size()):0;}
 const uint8_t* openbf42ReplayMapTexture(const OBRMap* map,int texture,uint32_t* width,uint32_t* height){
     if(!map||texture<0||texture>=int(map->textures.size()))return nullptr;

@@ -3,6 +3,7 @@
 #include "replay_statics.hpp"
 #include <cmath>
 #include <cstdio>
+#include <map>
 
 static int failures=0;
 static void check(bool ok,const char* what){if(!ok){std::printf("FAIL: %s\n",what);++failures;}}
@@ -90,6 +91,32 @@ int main(){
         const double nx=r[0]/127.5-1,nz=r[2]/127.5-1;
         check(r[0]<128&&std::fabs(nx/nz+0.4*(255/127.5-1))<0.03,"a rising slope tips the normal back along u");
         check(waterNormals({1,2,3},0.4f).empty(),"not RGBA: nothing");
+    }
+    { // lightmaps (0.22.6): the game's palette shades as light, packed into one atlas, reached through uv1
+        std::vector<uint8_t> palette(1024,0);
+        for(int i=0;i<256;++i){palette[i*4]=palette[i*4+1]=palette[i*4+2]=uint8_t(i/2);palette[i*4+3]=255;} // stored at half, as the game's
+        const std::vector<uint8_t> shades={0,254,128,64};
+        const auto light=lightLevels(shades,palette);
+        check(light.size()==4&&light[0]==0&&light[1]==254&&light[2]==128&&light[3]==64,"twice the palette colour, as the game lights a building");
+        std::vector<uint8_t> bright(1024,0);for(int i=0;i<256;++i){bright[i*4]=bright[i*4+1]=bright[i*4+2]=200;}
+        check(lightLevels({7},bright)[0]==255,"brighter than full light is clamped");
+        LightmapAtlas atlas(4,8); // 8-texel tiles, 4 across: tile 0 is white
+        check(atlas.side()==32&&atlas.pixels()[0]==255&&atlas.pixels()[1]==255,"tile 0 is white");
+        const std::vector<uint8_t> dark(16*16,10);
+        const auto tile=atlas.add(dark,16);
+        check(tile.has_value()&&near(tile->u0,8.0/32)&&near(tile->v0,0)&&near(tile->size,8.0/32),"the next tile");
+        check(atlas.pixels()[(0*32+8)*4]==10,"the shade is copied, down-sampled");
+        for(int i=0;i<14;++i)atlas.add(dark,16);
+        check(!atlas.add(dark,16).has_value(),"a full atlas says no");
+        std::map<BatchKey,StaticBatch> batches;
+        std::vector<VertexIn> v=triangle();v[1].lu=1;v[1].lv=0.5f;
+        addStaticPart(batches,BatchKey{},v,{0,1,2},identity,flat,&*tile);
+        const auto& uv1=batches.begin()->second.uv1s;
+        check(uv1.size()==6&&near(uv1[2],tile->u0+tile->size)&&near(uv1[3],tile->v0+tile->size*0.5f),"uv1 inside the building's tile");
+        std::map<BatchKey,StaticBatch> plain;
+        addStaticPart(plain,BatchKey{},triangle(),{0,1,2},identity,flat);
+        const auto& white=plain.begin()->second.uv1s;
+        check(white.size()==6&&white[0]<0.125f&&white[1]<0.125f&&white[0]>0&&white[1]>0,"no lightmap: inside the white tile");
     }
     { // alpha_mask
         const std::vector<uint8_t> opaque={10,20,30,255, 40,50,60,255};

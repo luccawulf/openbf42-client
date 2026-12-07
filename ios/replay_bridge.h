@@ -22,7 +22,8 @@ typedef struct {int32_t pid;uint32_t object;int32_t order;} OBRRider;
 // 1 when the mod is installed and holds the level's archive.
 int openbf42ReplayMapAvailable(const char* mod,const char* level);
 // Heights resampled to gridSide x gridSide; NULL with a message in error when it cannot be built.
-OBRMap* openbf42ReplayLoadMap(const char* mod,const char* level,uint32_t gridSide,char* error,int errorSize);
+// hd != 0: the HD Remaster texture archives (Documents/HD Textures) for this map only (0.22.6).
+OBRMap* openbf42ReplayLoadMap(const char* mod,const char* level,uint32_t gridSide,int hd,char* error,int errorSize);
 void openbf42ReplayMapInfo(const OBRMap* map,OBRMapInfo* info);
 const float* openbf42ReplayMapHeights(const OBRMap* map);  // gridSide², row-major by z, metres
 const uint8_t* openbf42ReplayMapAtlas(const OBRMap* map);  // atlasSide² RGBA, row 0 at z 0
@@ -37,6 +38,10 @@ const float* openbf42ReplayMapBatchPositions(const OBRMap* map,int batch); // 3 
 const float* openbf42ReplayMapBatchNormals(const OBRMap* map,int batch);   // 3 per vertex
 const float* openbf42ReplayMapBatchUVs(const OBRMap* map,int batch);       // 2 per vertex
 const uint32_t* openbf42ReplayMapBatchIndices(const OBRMap* map,int batch);
+// Each vertex's place in the lightmap atlas (0.22.6), 2 per vertex, image rows top first.
+const float* openbf42ReplayMapBatchUV1s(const OBRMap* map,int batch);
+// The level's building lightmaps in one grey RGBA atlas, side x side; NULL when the level has none.
+const uint8_t* openbf42ReplayMapLightmap(const OBRMap* map,uint32_t* side);
 int openbf42ReplayMapTextureCount(const OBRMap* map);
 const uint8_t* openbf42ReplayMapTexture(const OBRMap* map,int texture,uint32_t* width,uint32_t* height); // RGBA
 // Its cut-out mask (colour = alpha), or NULL when the texture is opaque throughout.

@@ -70,6 +70,9 @@ final class ReplayModel: ObservableObject {
     @Published var enhancedWater = ReplayModel.setting("replayWater", game: "iosWater", fallback: 0) == 1 {
         didSet { UserDefaults.standard.set(enhancedWater ? 1 : 0, forKey: "replayWater"); table.setWaterEnhanced(enhancedWater) }
     }
+    @Published var lightmaps = ReplayModel.setting("replayLightmaps", game: "iosLightmaps", fallback: 1) == 1 {
+        didSet { UserDefaults.standard.set(lightmaps ? 1 : 0, forKey: "replayLightmaps"); table.lightmapsEnabled = lightmaps }
+    }
     @Published var effects = ReplayModel.setting("replayEffects", game: nil, fallback: 1) == 1 {
         didSet { UserDefaults.standard.set(effects ? 1 : 0, forKey: "replayEffects"); table.effectsEnabled = effects }
     }
@@ -77,6 +80,7 @@ final class ReplayModel: ObservableObject {
 
     init() {
         table.effectsEnabled = effects
+        table.lightmapsEnabled = lightmaps
         table.setWaterEnhanced(enhancedWater)
     }
 
@@ -377,20 +381,21 @@ final class ReplayTable {
     }
 
     // RGBA pixels to a RealityKit texture; `alpha` keeps the alpha channel (cut-out trees and fences).
-    static func texture(_ pixels: UnsafePointer<UInt8>, width: Int, height: Int, alpha: Bool, normal: Bool = false) async throws -> TextureResource {
+    static func texture(_ pixels: UnsafePointer<UInt8>, width: Int, height: Int, alpha: Bool, normal: Bool = false, linear: Bool = false) async throws -> TextureResource {
         let data = Data(bytes: pixels, count: width * height * 4)
         let info = alpha ? CGImageAlphaInfo.last : CGImageAlphaInfo.noneSkipLast
-        let space = normal ? CGColorSpaceCreateDeviceRGB() : CGColorSpace(name: CGColorSpace.sRGB)! // a normal map is not a colour
+        // A normal map or a light level is data, not a colour.
+        let space = normal || linear ? CGColorSpaceCreateDeviceRGB() : CGColorSpace(name: CGColorSpace.sRGB)!
         guard let provider = CGDataProvider(data: data as CFData),
               let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
                                   space: space, bitmapInfo: CGBitmapInfo(rawValue: info.rawValue),
                                   provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent) else {
             throw NSError(domain: "Replay", code: 2, userInfo: [NSLocalizedDescriptionKey: "A texture could not be made"])
         }
-        return try await TextureResource(image: image, options: .init(semantic: normal ? .normal : .color))
+        return try await TextureResource(image: image, options: .init(semantic: normal ? .normal : linear ? .raw : .color))
     }
 
-    private static func repeating(_ texture: TextureResource) -> MaterialParameters.Texture {
+    static func repeating(_ texture: TextureResource) -> MaterialParameters.Texture {
         let sampler = MTLSamplerDescriptor()
         sampler.sAddressMode = .repeat; sampler.tAddressMode = .repeat
         sampler.minFilter = .linear; sampler.magFilter = .linear; sampler.mipFilter = .linear
@@ -552,6 +557,13 @@ final class ReplayTable {
                 masks[i] = try? await ReplayTable.texture(mask, width: Int(width), height: Int(height), alpha: false)
             }
         }
+        // The buildings' lightmaps (0.22.6): one atlas, read through each vertex's second coordinates (uv1)
+        // as the material's ambient occlusion, which darkens them as the game's baked light does.
+        var lightmap: TextureResource?
+        var lightmapSide: UInt32 = 0
+        if let pixels = openbf42ReplayMapLightmap(map, &lightmapSide), lightmapSide > 0 {
+            lightmap = try? await ReplayTable.texture(pixels, width: Int(lightmapSide), height: Int(lightmapSide), alpha: false, linear: true)
+        }
         let statics = Entity()
         statics.name = "statics"
         var triangles = 0
@@ -561,18 +573,8 @@ final class ReplayTable {
             let n = Int(info.vertexCount), count = Int(info.indexCount)
             guard n > 0, count >= 3, let p = openbf42ReplayMapBatchPositions(map, Int32(b)), let nm = openbf42ReplayMapBatchNormals(map, Int32(b)),
                   let uv = openbf42ReplayMapBatchUVs(map, Int32(b)), let idx = openbf42ReplayMapBatchIndices(map, Int32(b)) else { continue }
-            var positions = [SIMD3<Float>](), normals = [SIMD3<Float>](), uvs = [SIMD2<Float>]()
-            positions.reserveCapacity(n); normals.reserveCapacity(n); uvs.reserveCapacity(n)
-            for v in 0..<n {
-                positions.append([p[3 * v], p[3 * v + 1], p[3 * v + 2]])
-                normals.append([nm[3 * v], nm[3 * v + 1], nm[3 * v + 2]])
-                uvs.append([uv[2 * v], 1 - uv[2 * v + 1]]) // the game's v runs down the image, RealityKit's up
-            }
-            var descriptor = MeshDescriptor(name: "statics\(b)")
-            descriptor.positions = MeshBuffers.Positions(positions)
-            descriptor.normals = MeshBuffers.Normals(normals)
-            descriptor.textureCoordinates = MeshBuffers.TextureCoordinates(uvs)
-            descriptor.primitives = .triangles(Array(UnsafeBufferPointer(start: idx, count: count)))
+            guard let mesh = try? await ReplayTable.mesh(positions: p, normals: nm, uvs: uv, uv1s: openbf42ReplayMapBatchUV1s(map, Int32(b)),
+                                                         vertexCount: n, indices: idx, indexCount: count) else { continue }
             var material = PhysicallyBasedMaterial()
             let texture = info.texture >= 0 && Int(info.texture) < textures.count ? textures[Int(info.texture)] : nil
             if let texture {
@@ -588,13 +590,54 @@ final class ReplayTable {
             material.roughness = 1.0
             material.metallic = 0.0
             if info.twoSided != 0 { material.faceCulling = .none }
-            guard let mesh = try? MeshResource.generate(from: [descriptor]) else { continue }
-            statics.addChild(ModelEntity(mesh: mesh, materials: [material]))
+            var lit = material
+            if let lightmap { lit.ambientOcclusion = .init(texture: .init(lightmap)) }
+            let entity = ModelEntity(mesh: mesh, materials: [lightmapsEnabled ? lit : material])
+            staticMaterials.append((entity, material, lit))
+            statics.addChild(entity)
             triangles += count / 3
             await Task.yield() // keeps the "Building the map" spinner turning on big maps
         }
         world.addChild(statics)
         replayLog("[replay] buildings on the table: \(statics.children.count) parts, \(triangles) triangles, \(textureCount) textures")
+    }
+
+    // The buildings with and without their lightmaps, for the Look tab's switch.
+    private var staticMaterials: [(entity: ModelEntity, plain: PhysicallyBasedMaterial, lit: PhysicallyBasedMaterial)] = []
+    var lightmapsEnabled = true {
+        didSet { for s in staticMaterials { s.entity.model?.materials = [lightmapsEnabled ? s.lit : s.plain] } }
+    }
+
+    // A mesh with a second set of texture coordinates (uv1) for the lightmap, which MeshDescriptor cannot
+    // carry. Positions, normals in table metres; the game's v runs down the image, RealityKit's up.
+    static func mesh(positions p: UnsafePointer<Float>, normals nm: UnsafePointer<Float>, uvs uv: UnsafePointer<Float>, uv1s: UnsafePointer<Float>?,
+                     vertexCount n: Int, indices: UnsafePointer<UInt32>, indexCount: Int) async throws -> MeshResource {
+        let descriptor = LowLevelMesh.Descriptor(vertexCapacity: n, vertexAttributes: [
+            .init(semantic: .position, format: .float3, offset: 0),
+            .init(semantic: .normal, format: .float3, offset: 12),
+            .init(semantic: .uv0, format: .float2, offset: 24),
+            .init(semantic: .uv1, format: .float2, offset: 32),
+        ], vertexLayouts: [.init(bufferIndex: 0, bufferStride: 40)], indexCapacity: indexCount, indexType: .uint32)
+        let mesh = try LowLevelMesh(descriptor: descriptor)
+        var low = SIMD3<Float>(repeating: .infinity), high = SIMD3<Float>(repeating: -.infinity)
+        mesh.withUnsafeMutableBytes(bufferIndex: 0) { raw in
+            let out = raw.bindMemory(to: Float.self)
+            for v in 0..<n {
+                let o = v * 10
+                let point = SIMD3<Float>(p[3 * v], p[3 * v + 1], p[3 * v + 2])
+                low = simd_min(low, point); high = simd_max(high, point)
+                out[o] = point.x; out[o + 1] = point.y; out[o + 2] = point.z
+                out[o + 3] = nm[3 * v]; out[o + 4] = nm[3 * v + 1]; out[o + 5] = nm[3 * v + 2]
+                out[o + 6] = uv[2 * v]; out[o + 7] = 1 - uv[2 * v + 1]
+                out[o + 8] = uv1s?[2 * v] ?? 0.005; out[o + 9] = 1 - (uv1s?[2 * v + 1] ?? 0.005)
+            }
+        }
+        mesh.withUnsafeMutableIndices { raw in
+            let out = raw.bindMemory(to: UInt32.self)
+            for i in 0..<indexCount { out[i] = indices[i] }
+        }
+        mesh.parts.replaceAll([LowLevelMesh.Part(indexCount: indexCount, topology: .triangle, bounds: BoundingBox(min: low, max: high))])
+        return try await MeshResource(from: mesh)
     }
 
     func clearHome() { homeFocus = .zero; homeZoom = 1 }
@@ -607,7 +650,8 @@ final class ReplayTable {
         for puff in smoke.values { puff.removeFromParent() }
         markers = [:]; flags = []; shots = []; labels = [:]; labelAnchors = [:]; playerLabels = [:]; playerAnchors = [:]
         for effect in liveEffects { effect.entity.removeFromParent() }
-        markerPid = [:]; smoke = [:]; smokeAt = [:]; liveEffects = []; flagTeams = []; water = nil; waterMaterial = nil; waterOriginal = nil; followPid = nil; focus = .zero; focusTarget = nil; targetZoom = nil
+        markerPid = [:]; smoke = [:]; smokeAt = [:]; liveEffects = []; flagTeams = []; water = nil; waterMaterial = nil; waterOriginal = nil
+        staticMaterials = []; followPid = nil; focus = .zero; focusTarget = nil; targetZoom = nil
         clearHome()
     }
 
@@ -1247,6 +1291,7 @@ struct ReplayControls: View {
         VStack(alignment: .leading, spacing: 14) {
             lookRow("Textures", $model.hdTextures, "Original", "HD")
             lookRow("Water", $model.enhancedWater, "Original", "Enhanced")
+            lookRow("Lightmaps", $model.lightmaps, "Off", "On")
             lookRow("Effects", $model.effects, "Off", "On")
             Text("HD textures come from the HD Remaster archives added in OpenBF42; changing textures rebuilds the map and carries on where you were.")
                 .font(.caption).foregroundStyle(.secondary)

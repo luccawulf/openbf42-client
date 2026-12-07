@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -20,10 +21,51 @@ struct BatchKey {
         return std::tie(texture,alphaTest,alphaRef,twoSided,transparent)<std::tie(o.texture,o.alphaTest,o.alphaRef,o.twoSided,o.transparent);
     }
 };
-struct StaticBatch {BatchKey key;std::vector<float> positions,normals,uvs;std::vector<uint32_t> indices;};
+// uv1s: each vertex's place in the lightmap atlas (0.22.6), 2 per vertex, image rows top first.
+struct StaticBatch {BatchKey key;std::vector<float> positions,normals,uvs,uv1s;std::vector<uint32_t> indices;};
 // Table metres: x - half, y - base, -(z - half). The terrain uses the same frame.
 struct TableFrame {float half=0,base=0;};
-struct VertexIn {float px,py,pz,nx,ny,nz,u,v;};
+// lu, lv: the vertex's place in its building's own lightmap (0..1), when it has one.
+struct VertexIn {float px,py,pz,nx,ny,nz,u,v,lu=0,lv=0;};
+// A building's tile in the lightmap atlas, in atlas fractions.
+struct LightmapTile {float u0=0,v0=0,size=0;};
+// Where a vertex without a lightmap looks: inside tile 0, which is white (no darkening).
+constexpr float lightmapWhite=.005f;
+
+// The game lights a building with twice the palette colour of each shade (viewer.mm bakedLight):
+// as one light level per texel, 0 dark to 255 full light (brighter is clamped).
+inline std::vector<uint8_t> lightLevels(const std::vector<uint8_t>& shades,const std::vector<uint8_t>& palette){
+    std::vector<uint8_t> out(shades.size(),255);
+    if(palette.size()<1024)return out;
+    for(size_t i=0;i<shades.size();++i){
+        const uint8_t* c=&palette[size_t(shades[i])*4];
+        const float level=2*(.299f*c[0]+.587f*c[1]+.114f*c[2]);
+        out[i]=uint8_t(std::lround(std::fmin(std::fmax(level,0.f),255.f)));
+    }
+    return out;
+}
+// The buildings' lightmaps side by side in one RGBA picture (grey), so all buildings of a texture stay
+// one batch. Tile 0 is white for buildings without a lightmap.
+class LightmapAtlas {
+    int across_,tile_;std::vector<uint8_t> pixels_;int next_=1;
+public:
+    LightmapAtlas(int across,int tile):across_(across),tile_(tile),pixels_(size_t(across*tile)*size_t(across*tile)*4,255){}
+    int side() const {return across_*tile_;}
+    const std::vector<uint8_t>& pixels() const {return pixels_;}
+    int used() const {return next_-1;}
+    // Adds a square grey lightmap (srcSide x srcSide, top row first), down-sampled to one tile.
+    std::optional<LightmapTile> add(const std::vector<uint8_t>& grey,int srcSide){
+        if(next_>=across_*across_||srcSide<=0||grey.size()<size_t(srcSide)*srcSide)return std::nullopt;
+        const int col=next_%across_,row=next_/across_;++next_;
+        for(int y=0;y<tile_;++y)for(int x=0;x<tile_;++x){
+            const uint8_t level=grey[size_t(y*srcSide/tile_)*srcSide+size_t(x*srcSide/tile_)];
+            uint8_t* p=&pixels_[(size_t(row*tile_+y)*side()+size_t(col*tile_+x))*4];
+            p[0]=p[1]=p[2]=level;p[3]=255;
+        }
+        const float s=float(side());
+        return LightmapTile{col*tile_/s,row*tile_/s,tile_/s};
+    }
+};
 
 // RealityKit cuts out by an opacity texture, not the colour's alpha: an RGBA picture whose colour is the
 // alpha (opaque alpha 255). Empty when every pixel is opaque and nothing needs cutting out.
@@ -52,7 +94,8 @@ inline std::vector<uint8_t> waterNormals(const std::vector<uint8_t>& tile,float 
 
 // matrix: column-major 4x4 (m[c*4+r]) placing the part in BF world metres.
 inline void addStaticPart(std::map<BatchKey,StaticBatch>& batches,const BatchKey& key,const std::vector<VertexIn>& vertices,
-                          const std::vector<uint32_t>& indices,const float (&m)[16],const TableFrame& frame){
+                          const std::vector<uint32_t>& indices,const float (&m)[16],const TableFrame& frame,
+                          const LightmapTile* lightmap=nullptr){
     StaticBatch& batch=batches[key];
     batch.key=key;
     const auto base=uint32_t(batch.positions.size()/3);
@@ -74,6 +117,8 @@ inline void addStaticPart(std::map<BatchKey,StaticBatch>& batches,const BatchKey
         if(length>1e-12f&&std::isfinite(length)){nx/=length;ny/=length;nz/=length;}else{nx=0;ny=1;nz=0;}
         batch.normals.insert(batch.normals.end(),{nx,ny,-nz});
         batch.uvs.insert(batch.uvs.end(),{v.u,v.v});
+        if(lightmap)batch.uv1s.insert(batch.uv1s.end(),{lightmap->u0+v.lu*lightmap->size,lightmap->v0+v.lv*lightmap->size});
+        else batch.uv1s.insert(batch.uv1s.end(),{lightmapWhite,lightmapWhite});
     }
     // Flipping z mirrors the part, which turns each triangle's front face inward: reverse the order,
     // unless the placement itself is mirrored and has already turned it.
