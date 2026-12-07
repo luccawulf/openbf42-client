@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Runs on any machine: g++ -std=c++17 -Iios tests/device_graphics.cpp
 #include "device_graphics.hpp"
+#include <cmath>
 #include <cstdlib>
 #include <iostream>
 
@@ -66,6 +67,14 @@ static void aHeadsetRunsAtItsDisplayRate(){
     CHECK(frameRateCap(false,1,true,false,true)==30);CHECK(frameRateCap(false,0,false,true,true)==30);
     CHECK(frameRateCap(true,1,false,false)==120);
 }
+// A big headset window (0.21.1): the drawing keeps its shape but stops at a set number of pixels.
+static void aBigWindowIsDrawnSmallerAndScaledUp(){
+    const auto small=cappedDrawable(2560,1440,2560*1440);CHECK(small.width==2560);CHECK(small.height==1440);
+    const auto big=cappedDrawable(5400,2720,2560*1440);
+    CHECK(big.width*big.height<=2560.0*1440.0);CHECK(big.width*big.height>2560.0*1440.0*.99);
+    CHECK(std::fabs(big.width/big.height-5400.0/2720.0)<.01);
+    CHECK(big.width==std::floor(big.width));CHECK(big.height==std::floor(big.height));
+}
 // Ray-traced reflections (0.19.0): only GPUs that trace in hardware (Apple family 9: A17 Pro, M3 and later).
 static void onlyHardwareRayTracingReflects(){
     CHECK(rayTracedReflectionsAvailable({8*GiB,9,true,true,true,true}));   // iPhone 15 Pro Max
@@ -86,5 +95,6 @@ int main(){
     RUN(aTwoGigabyteIPadGetsLighterSettings);
     RUN(batterySaverAndLowPowerModeHoldThirty);
     RUN(aHeadsetRunsAtItsDisplayRate);
-    std::cout<<"8 device graphics tests passed"<<std::endl;
+    RUN(aBigWindowIsDrawnSmallerAndScaledUp);
+    std::cout<<"9 device graphics tests passed"<<std::endl;
 }

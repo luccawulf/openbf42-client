@@ -3,6 +3,7 @@
 // whether its screen runs at 120 Hz. Plain C++ so it can be tested on any machine.
 // docs/superpowers/specs/2026-12-03-ios-automatic-graphics-design.md
 #pragma once
+#include <cmath>
 #include <cstdint>
 
 namespace bf::ios {
@@ -40,6 +41,15 @@ inline bool lowMemory(const DeviceFacts& device){return device.memoryBytes<lowMe
 // The frame rate (0.18.0): 120 where chosen (choice 1) and the screen has it, else 60; 30 with Battery
 // saver or in Low Power Mode, whatever was chosen. A headset (the native Vision Pro app) runs at its
 // display's 90 Hz.
+// A window drawn at most maxPixels, same shape, whole pixels (0.21.1): a headset window can be
+// stretched far past what the GPU draws at 90 fps, so the picture is scaled up instead.
+struct DrawableSize{double width,height;};
+inline DrawableSize cappedDrawable(double width,double height,double maxPixels){
+    const double pixels=width*height;
+    if(pixels<=maxPixels||pixels<=0)return {std::floor(width),std::floor(height)};
+    const double shrink=std::sqrt(maxPixels/pixels);
+    return {std::floor(width*shrink),std::floor(height*shrink)};
+}
 inline int frameRateCap(bool fastScreen,int choice,bool batterySaver,bool lowPowerMode,bool headset=false){
     if(batterySaver||lowPowerMode)return 30;
     if(headset)return 90;

@@ -837,7 +837,13 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
 - (void)sizeDrawable {
     if(!gameView)return;
     const CGFloat scale=openbf42DisplayScale(self.view);
+#if TARGET_OS_VISION
+    // A stretched headset window drew up to 5400x2720 at 50 fps (0.20.3): stop at 2560x1440's pixels.
+    const auto size=bf::ios::cappedDrawable(gameView.bounds.size.width*scale*savedResolution(),gameView.bounds.size.height*scale*savedResolution(),2560.*1440.);
+    gameView.drawableSize=CGSizeMake(size.width,size.height);
+#else
     gameView.drawableSize=CGSizeMake(std::floor(gameView.bounds.size.width*scale*savedResolution()),std::floor(gameView.bounds.size.height*scale*savedResolution()));
+#endif
 }
 - (BOOL)fastScreen {
 #if TARGET_OS_VISION
