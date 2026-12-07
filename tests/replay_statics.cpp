@@ -3,7 +3,10 @@
 #include "replay_statics.hpp"
 #include <cmath>
 #include <cstdio>
+#include <fstream>
+#include <iterator>
 #include <map>
+#include <sstream>
 
 static int failures=0;
 static void check(bool ok,const char* what){if(!ok){std::printf("FAIL: %s\n",what);++failures;}}
@@ -12,6 +15,27 @@ static bool near(double a,double b,double e=1e-4){return std::fabs(a-b)<e;}
 using namespace bf::replay;
 
 static const float identity[16]={1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+
+// The source of an app file, from the repository's root (where the tests run).
+static std::string source(const char* path){
+    std::ifstream in(path,std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>());
+}
+// In a shader graph's USDA text: what feeds node's input, as "Node.output" ("" when it is not connected there).
+static std::string feeds(const std::string& text,const std::string& node,const std::string& input){
+    const auto at=text.find("def Shader \""+node+"\"");
+    if(at==std::string::npos)return "";
+    const auto end=text.find("def Shader",at+10);
+    const auto block=text.substr(at,end==std::string::npos?std::string::npos:end-at);
+    const auto line=block.find("inputs:"+input+".connect = <");
+    if(line==std::string::npos)return "";
+    const auto start=block.find('/',block.find('<',line))+1,stop=block.find('>',line);
+    std::string target=block.substr(start,stop-start); // "Sep4.outputs:outx"
+    const auto dot=target.find(".outputs:");
+    return dot==std::string::npos?target:target.substr(0,dot)+"."+target.substr(dot+9);
+}
+// Where the mesh puts sway float k (SwaySlot): uv(2 + k/2), x or y, read by the graph's Sep<n> node.
+static std::string slot(int k){return "Sep"+std::to_string(2+k/2)+(k%2?".outy":".outx");}
 
 static std::vector<VertexIn> triangle(){
     return {{0,0,0, 0,0,1, 0,0},{1,0,0, 0,0,1, 1,0},{0,1,0, 0,0,1, 0,1}};
@@ -183,6 +207,25 @@ int main(){
         std::map<BatchKey,StaticBatch> plain;
         addStaticPart(plain,BatchKey{},{corner},{},placed,TableFrame{512,2});
         check(near(plain.begin()->second.positions[0],100-512)&&plain.begin()->second.cards.empty(),"offsets mean nothing outside a card batch");
+    }
+    { // sway_wiring (0.22.8): the swaying material reads each sway float from the channel the mesh writes it to
+        const auto graph=source("ios/vision_replay_material.swift");
+        check(!graph.empty(),"the material's source is found (run the test from the repository's root)");
+        check(feeds(graph,"Move","in1")==slot(swayMoveX)&&feeds(graph,"Move","in2")==slot(swayMoveY)&&feeds(graph,"Move","in3")==slot(swayMoveZ),
+              "Move is built from the move's x, y, z");
+        check(feeds(graph,"Pivot","in1")==slot(swayOriginX)&&feeds(graph,"Pivot","in2")==slot(swayOriginY)&&feeds(graph,"Pivot","in3")==slot(swayOriginZ),
+              "Pivot is built from the origin's x, y, z (0.22.8's first build read x, z, y: no tree near the eye swayed)");
+        check(feeds(graph,"Turn","in1")==slot(swayRate)&&feeds(graph,"Angle","in2")==slot(swayPhase),"the rate and the phase");
+        const std::string card="Sep"+std::to_string(cardChannel);
+        check(feeds(graph,"Corner","in1")==card+".outx"&&feeds(graph,"Corner","in2")==card+".outy","the card's corner from its channel");
+        const auto offset=feeds(graph,"Modifier","modelPositionOffset");
+        check(offset.find("Total")!=std::string::npos&&offset.find("Push")!=std::string::npos,"the geometry modifier takes the cards' Total, else the sway's Push");
+        const auto table=source("ios/vision_replay.swift");
+        check(table.find("out[o + 10 + k] = sways[8 * v + k]")!=std::string::npos&&table.find("semantic: .uv2, format: .float2, offset: 40")!=std::string::npos&&
+              table.find("semantic: .uv4, format: .float2, offset: 56")!=std::string::npos&&table.find("semantic: .uv5, format: .float2, offset: 64")!=std::string::npos,
+              "the mesh writes sway float k at uv(2 + k/2)");
+        check(table.find("semantic: .uv6, format: .float2, offset: 72")!=std::string::npos&&table.find("out[o + 18] = cards[2 * v]; out[o + 19] = cards[2 * v + 1]")!=std::string::npos,
+              "and the card's corner at uv6");
     }
     { // building_textures (0.22.8): up to 1024 px while the level's budget holds, the most-seen first
         check(buildingTextureSide(4096,0,0)==1024&&buildingTextureSide(512,0,0)==512&&buildingTextureSide(256,0,0)==256,"own size up to 1024");

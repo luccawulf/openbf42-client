@@ -40,6 +40,10 @@ struct StaticBatch {BatchKey key;std::vector<float> positions,normals,uvs,uv1s,s
 // no retail or Desert Combat tree sets it.
 struct TreeSwayIn {float dirX=0,dirY=0,rangeDegrees=0,primaryRate=.2f,phase=0,speed=1;};
 constexpr int swayFloats=8;
+// Each sway float's place: float k of a vertex goes to uv(2 + k/2), its x for even k and y for odd (vision_replay.swift
+// mesh()), and the swaying material reads it from there (tests/replay_statics.cpp checks that graph's wiring).
+enum SwaySlot:int {swayMoveX,swayMoveY,swayMoveZ,swayRate,swayOriginX,swayOriginY,swayOriginZ,swayPhase};
+constexpr int cardChannel=6; // a leaf card's corner offsets: uv6 (x right, y up)
 constexpr float swayLodDistance=40,swayFadeFactor=.7f;
 // Table metres: x - half, y - base, -(z - half). The terrain uses the same frame.
 struct TableFrame {float half=0,base=0;};

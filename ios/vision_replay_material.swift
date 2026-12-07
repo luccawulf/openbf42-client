@@ -27,8 +27,12 @@
 //   stand where the bridge put them, facing the table's +z.
 // The geometry modifier's node is ND_realitykit_geometrymodifier_2_0_vertexshader, as Apple's ShaderGraph reference
 // names it (Geometry Modifier (RealityKit); its 0.22.8 first build also tried the older name, no longer needed). The
-// camera is ND_realitykit_cameraposition_vector3 (Camera Position (RealityKit)), the vertex ND_position_vector3, both
-// in "object" space, which those pages list.
+// camera is ND_realitykit_cameraposition_vector3 (Camera Position (RealityKit)). Its reference gives it a space input
+// whose default is world; rather than trust that "object" is honoured (a camera in the wrong space would still load
+// and turn the cards to a wrong point, which no fallback would catch), the cards take the camera in world space and
+// bring it into the cards' own space with Geometry Modifier World To Model, by whichever way of applying that matrix
+// takes the vertex's own world position (Position, "world") back to its object position (Position, "object"). Should
+// RealityKit refuse that graph, a second one asks Camera Position for "object" directly; refused too, cards stand fixed.
 import Foundation
 import RealityKit
 import UIKit
@@ -141,22 +145,26 @@ enum ReplayLitMaterial {
         }
     }
 
-    // The leaf cards' material (0.22.8): sway and the turn to the camera.
+    // The leaf cards' material (0.22.8): sway and the turn to the camera; the camera brought into the cards' space
+    // from world space first, else asked for in object space (see the header).
     static func loadCards() async -> Templates? {
         if let cards { return cards }
         if cardsFailed { return nil }
-        do {
-            let data = Data(cardUsda.utf8)
-            let made = Templates(cut: try await ShaderGraphMaterial(named: "/Root/CardCut", from: data),
-                                 solid: try await ShaderGraphMaterial(named: "/Root/CardSolid", from: data))
-            cards = made
-            replayLog("[replay] the leaf cards' material is ready (they face the viewer)")
-            return made
-        } catch {
-            cardsFailed = true
-            replayLog("[replay] the leaf cards' material did not load, the cards stand fixed: \(error)")
-            return nil
+        for (moves, how) in [(Moves.cards, "camera from world space"), (Moves.cardsObject, "camera asked for in object space")] {
+            do {
+                let data = Data(cardUsda(moves).utf8)
+                let made = Templates(cut: try await ShaderGraphMaterial(named: "/Root/CardCut", from: data),
+                                     solid: try await ShaderGraphMaterial(named: "/Root/CardSolid", from: data))
+                cards = made
+                replayLog("[replay] the leaf cards' material is ready, they face the viewer (\(how))")
+                return made
+            } catch {
+                replayLog("[replay] the leaf cards' material (\(how)) did not load: \(error)")
+            }
         }
+        cardsFailed = true
+        replayLog("[replay] the leaf cards stand fixed")
+        return nil
     }
 
     // The game sways a tree within lodDistance (40 m) of the camera, fading out from 0.7 of it (tree_sway.hpp).
@@ -187,10 +195,12 @@ enum ReplayLitMaterial {
     \(material("SwaySolid", opacity: false, moves: .sway))
     """)
 
-    static let cardUsda: String = document("""
-    \(material("CardCut", opacity: true, moves: .cards))
-    \(material("CardSolid", opacity: false, moves: .cards))
-    """)
+    static func cardUsda(_ moves: Moves) -> String {
+        document("""
+        \(material("CardCut", opacity: true, moves: moves))
+        \(material("CardSolid", opacity: false, moves: moves))
+        """)
+    }
 
     private static func document(_ materials: String) -> String {
         """
@@ -208,7 +218,8 @@ enum ReplayLitMaterial {
     }
 
     // What a material's geometry modifier does (0.22.8): nothing, sway, or sway and turn leaf cards to the camera.
-    enum Moves { case none, sway, cards }
+    // cardsObject: the cards' second try, the camera asked for in object space.
+    enum Moves { case none, sway, cards, cardsObject }
 
     // `opacity`: a cut-out material reads the texture's alpha against OpacityThreshold; a solid one never
     // connects opacity, so RealityKit keeps it in the opaque pass. `moves` (0.22.8): its geometry modifier.
@@ -322,7 +333,7 @@ enum ReplayLitMaterial {
                 color3f outputs:out
             }
         \(fogNodes(p, from: "Sat"))
-        \(moves == .none ? "" : swayNodes(p, cards: moves == .cards))
+        \(moves == .none ? "" : swayNodes(p, cards: moves == .cards || moves == .cardsObject, worldCamera: moves == .cards))
         }
         """
     }
@@ -502,14 +513,14 @@ enum ReplayLitMaterial {
         """
     }
 
-    // A swaying tree's vertex (0.22.8): uv2 (move x, y), uv3 (move z, rate), uv4 (origin x, z), uv5 (origin y, phase),
-    // as src/replay_statics.hpp keeps them. offset = move x sin(rate SwayTime + phase) x fade x SwayAmount, where fade
+    // A swaying tree's vertex (0.22.8): uv2 (move x, y), uv3 (move z, rate), uv4 (origin x, y), uv5 (origin z, phase),
+    // as src/replay_statics.hpp keeps them (SwaySlot; tests/replay_statics.cpp reads this graph's wiring back). offset = move x sin(rate SwayTime + phase) x fade x SwayAmount, where fade
     // = clamp((SwayLimit - d^2) / SwayBand, 0, 1) for the tree's origin d metres from SwayCentre (the game's own fade).
     // `cards`: a leaf card's vertex also has uv6 (its corner, right and up of its centre, in metres), and stands at
     // centre + corner facing +z; it turns to the camera: centre + right x corner.x + up x corner.y, with right and up
     // square to the line from the camera (up as near the map's up as that allows; a hair of +x keeps them defined
     // looking straight down).
-    private static func swayNodes(_ p: String, cards: Bool) -> String {
+    private static func swayNodes(_ p: String, cards: Bool, worldCamera: Bool) -> String {
         var uv = ""
         for i in 2...(cards ? 6 : 5) {
             uv += """
@@ -542,8 +553,8 @@ enum ReplayLitMaterial {
             {
                 uniform token info:id = "ND_combine3_vector3"
                 float inputs:in1.connect = <\(p)/Sep4.outputs:outx>
-                float inputs:in2.connect = <\(p)/Sep5.outputs:outx>
-                float inputs:in3.connect = <\(p)/Sep4.outputs:outy>
+                float inputs:in2.connect = <\(p)/Sep4.outputs:outy>
+                float inputs:in3.connect = <\(p)/Sep5.outputs:outx>
                 float3 outputs:out
             }
             def Shader "Turn"
@@ -630,7 +641,7 @@ enum ReplayLitMaterial {
                 float3 outputs:out
             }
 
-        """ + (cards ? cardNodes(p) : "") + """
+        """ + (cards ? cardNodes(p, worldCamera: worldCamera) : "") + """
             def Shader "Modifier"
             {
                 uniform token info:id = "\(geometryModifierNode)"
@@ -640,9 +651,17 @@ enum ReplayLitMaterial {
         """
     }
 
-    // The leaf card's turn (0.22.8), added to the sway (Push) as Total.
-    private static func cardNodes(_ p: String) -> String {
-        """
+    // The leaf card's turn (0.22.8), added to the sway (Push) as Total. worldCamera: the camera found as the header says.
+    private static func cardNodes(_ p: String, worldCamera: Bool) -> String {
+        (worldCamera ? worldEye(p) : """
+            def Shader "Eye"
+            {
+                uniform token info:id = "ND_realitykit_cameraposition_vector3"
+                string inputs:space = "object"
+                float3 outputs:out
+            }
+
+        """) + """
             def Shader "Here"
             {
                 uniform token info:id = "ND_position_vector3"
@@ -662,12 +681,6 @@ enum ReplayLitMaterial {
                 uniform token info:id = "ND_subtract_vector3"
                 float3 inputs:in1.connect = <\(p)/Here.outputs:out>
                 float3 inputs:in2.connect = <\(p)/Corner.outputs:out>
-                float3 outputs:out
-            }
-            def Shader "Eye"
-            {
-                uniform token info:id = "ND_realitykit_cameraposition_vector3"
-                string inputs:space = "object"
                 float3 outputs:out
             }
             def Shader "Look"
@@ -743,6 +756,105 @@ enum ReplayLitMaterial {
                 uniform token info:id = "ND_add_vector3"
                 float3 inputs:in1.connect = <\(p)/Push.outputs:out>
                 float3 inputs:in2.connect = <\(p)/Card.outputs:out>
+                float3 outputs:out
+            }
+
+        """
+    }
+
+    // The camera in the cards' own space (0.22.8), whatever space Camera Position is in by default or by request: its
+    // world position through World To Model, applied either way round (the matrix or its transpose); the way that takes
+    // this vertex's world position back to its object position (Here) is the right one. Should neither come within half
+    // a metre of it (the matrix applied some third way), the camera asked for in object space instead. As Eye.
+    private static func worldEye(_ p: String) -> String {
+        var nodes = """
+            def Shader "HereWorld"
+            {
+                uniform token info:id = "ND_position_vector3"
+                string inputs:space = "world"
+                float3 outputs:out
+            }
+            def Shader "EyeWorld"
+            {
+                uniform token info:id = "ND_realitykit_cameraposition_vector3"
+                string inputs:space = "world"
+                float3 outputs:out
+            }
+            def Shader "ToModel"
+            {
+                uniform token info:id = "ND_realitykit_geometry_modifier_world_to_model"
+                matrix4d outputs:out
+            }
+            def Shader "ToModelT"
+            {
+                uniform token info:id = "ND_transpose_matrix44"
+                matrix4d inputs:in.connect = <\(p)/ToModel.outputs:out>
+                matrix4d outputs:out
+            }
+
+        """
+        for (way, matrix) in [("A", "ToModel"), ("B", "ToModelT")] {
+            nodes += """
+                def Shader "Here\(way)"
+                {
+                    uniform token info:id = "ND_transformmatrix_vector3M4"
+                    float3 inputs:in.connect = <\(p)/HereWorld.outputs:out>
+                    matrix4d inputs:mat.connect = <\(p)/\(matrix).outputs:out>
+                    float3 outputs:out
+                }
+                def Shader "Miss\(way)"
+                {
+                    uniform token info:id = "ND_subtract_vector3"
+                    float3 inputs:in1.connect = <\(p)/Here\(way).outputs:out>
+                    float3 inputs:in2.connect = <\(p)/Here.outputs:out>
+                    float3 outputs:out
+                }
+                def Shader "MissLen\(way)"
+                {
+                    uniform token info:id = "ND_magnitude_vector3"
+                    float3 inputs:in.connect = <\(p)/Miss\(way).outputs:out>
+                    float outputs:out
+                }
+                def Shader "Eye\(way)"
+                {
+                    uniform token info:id = "ND_transformmatrix_vector3M4"
+                    float3 inputs:in.connect = <\(p)/EyeWorld.outputs:out>
+                    matrix4d inputs:mat.connect = <\(p)/\(matrix).outputs:out>
+                    float3 outputs:out
+                }
+
+            """
+        }
+        return nodes + """
+            def Shader "EyeChosen"
+            {
+                uniform token info:id = "ND_ifgreater_vector3"
+                float inputs:value1.connect = <\(p)/MissLenA.outputs:out>
+                float inputs:value2.connect = <\(p)/MissLenB.outputs:out>
+                float3 inputs:in1.connect = <\(p)/EyeB.outputs:out>
+                float3 inputs:in2.connect = <\(p)/EyeA.outputs:out>
+                float3 outputs:out
+            }
+            def Shader "MissLeast"
+            {
+                uniform token info:id = "ND_min_float"
+                float inputs:in1.connect = <\(p)/MissLenA.outputs:out>
+                float inputs:in2.connect = <\(p)/MissLenB.outputs:out>
+                float outputs:out
+            }
+            def Shader "EyeObject"
+            {
+                uniform token info:id = "ND_realitykit_cameraposition_vector3"
+                string inputs:space = "object"
+                float3 outputs:out
+            }
+            def Shader "Eye"
+            {
+                uniform token info:id = "ND_ifgreater_vector3"
+                float inputs:value1.connect = <\(p)/MissLeast.outputs:out>
+                float inputs:value2 = 0.5
+                float3 inputs:in1.connect = <\(p)/EyeObject.outputs:out>
+                float3 inputs:in2.connect = <\(p)/EyeChosen.outputs:out>
                 float3 outputs:out
             }
 
