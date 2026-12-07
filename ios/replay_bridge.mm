@@ -583,3 +583,15 @@ int openbf42ReplayRevsAt(const OBRReplay* replay,uint32_t root,double t,float* r
     if(revs)*revs=v;
     return 1;
 }
+
+// Soldiers that move (0.22.7): a body's recorded state and the recording's animation state table, for replay_models.mm.
+int openbf42ReplaySoldierStateAt(const OBRReplay* replay,uint32_t object,double t,OBRSoldierState* out){
+    return replay?bf::replay::copySoldierState(replay->recording,object,t,out):0;
+}
+int openbf42ReplayAnimationStateCount(const OBRReplay* replay){
+    return replay?int(replay->recording.animationStateNames().size()):0;
+}
+const char* openbf42ReplayAnimationStateName(const OBRReplay* replay,int index){
+    if(!replay||index<0||size_t(index)>=replay->recording.animationStateNames().size())return "";
+    return replay->recording.animationStateNames()[size_t(index)].c_str();
+}
