@@ -1,0 +1,34 @@
+name: Vision Pro icon
+# Compiles the Vision Pro app's layered icon on its own, in a minute or two, so the
+# asset catalog and actool options are checked before the main build uses them.
+on:
+  workflow_dispatch:
+  push:
+    branches: [ios-clouds]
+    paths: ['ios/vision_icon/**', 'ios/build_vision_icon.sh', 'tools/generate_vision_icon.swift', '.github/workflows/vision-icon-test.yml']
+permissions:
+  contents: read
+jobs:
+  icon:
+    runs-on: macos-26-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile the icon
+        run: |
+          set -o pipefail
+          sh ios/build_vision_icon.sh build/vision_icon 26.0 2>&1 | tee vision_icon.log
+          xcrun --sdk xros assetutil --info build/vision_icon/compiled/Assets.car > build/vision_icon/assetutil.json || true
+          head -c 3000 build/vision_icon/assetutil.json || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vision-icon
+          path: |
+            build/vision_icon/layers
+            build/vision_icon/partial.plist
+            build/vision_icon/assetutil.json
+            vision_icon.log
+          retention-days: 7
