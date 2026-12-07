@@ -1,0 +1,225 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The Replay Table's game effects (0.22.7): emitter parameters mapped for RealityKit, projectile flights,
+// object boxes and the material manager's effect matrix (src/replay_effects_math.hpp).
+#include "replay_effects_math.hpp"
+#include <cstdio>
+
+static int failures=0;
+static void check(bool ok,const char* what){if(!ok){std::printf("FAIL: %s\n",what);++failures;}}
+static bool near(double a,double b,double e=1e-4){return std::fabs(a-b)<e;}
+
+using namespace bf::replay::fx;
+
+static Curve ramp(float from,float to){Curve c;for(size_t i=0;i<=100;++i)c[i]=from+(to-from)*float(i)/100;return c;}
+
+int main(){
+    { // distributions
+        const auto none=spreadOf({Distribution::None,3,9,false});
+        check(near(none.mean,3)&&near(none.variation,0),"none keeps first");
+        const auto uniform=spreadOf({Distribution::Uniform,2,6,false});
+        check(near(uniform.mean,4)&&near(uniform.variation,2),"uniform: centre and half range");
+        const auto normal=spreadOf({Distribution::Normal,5,1.5f,false});
+        check(near(normal.mean,5)&&near(normal.variation,1.5),"normal: mean and deviation");
+        const auto exponential=spreadOf({Distribution::Exponential,2,0,false});
+        check(near(exponential.mean,2)&&near(exponential.variation,2),"exponential: mean either way");
+        const auto either=spreadOf({Distribution::Uniform,30,60,true});
+        check(near(either.mean,0)&&near(either.variation,60),"signed: centred on zero, up to the largest");
+        check(near(magnitudeOf({Distribution::None,-4,0,true}),4),"magnitude ignores the sign");
+    }
+    { // curves
+        const auto c=ramp(0,100);
+        check(near(curveAt(c,.255f),25.5,1e-3)&&near(curveAt(c,2),100),"curve sampled between keys, clamped");
+        check(near(curveMean(c),50,1e-3)&&near(curvePeak(c),100),"curve mean and peak");
+    }
+    { // sizes
+        const auto steady=sizeShape(flat(1));
+        check(near(steady.start,1)&&near(steady.endMultiplier,1)&&near(steady.power,1),"a flat size curve");
+        const auto grow=sizeShape(ramp(1,3));
+        check(near(grow.start,1)&&near(grow.endMultiplier,3)&&near(grow.power,1,1e-3),"growing linearly 1 to 3");
+        const auto fromNothing=sizeShape(ramp(0,1));
+        check(near(fromNothing.start,.1)&&near(fromNothing.endMultiplier,10,1e-3)&&fromNothing.power>1,"from nothing: a tenth of the peak");
+        Curve bump;for(size_t i=0;i<=100;++i)bump[i]=float(i<=50?i:100-i)/50;
+        const auto swell=sizeShape(bump);
+        check(near(swell.start,.5,1e-3)&&near(swell.endMultiplier,1),"swelling and shrinking: its mean size");
+        check(near(sizeShape(flat(0)).start,0),"no size");
+    }
+    { // opacity
+        const auto steady=opacityFit(flat(200));
+        check(steady.shape==Opacity::Constant&&near(steady.peak,200),"constant alpha");
+        const auto out=opacityFit(ramp(255,0));
+        check(out.shape==Opacity::LinearFadeOut&&near(out.peak,255),"linear fade out");
+        check(opacityFit(ramp(0,128)).shape==Opacity::LinearFadeIn,"linear fade in");
+        Curve triangle;for(size_t i=0;i<=100;++i)triangle[i]=255.f*float(i<=50?i:100-i)/50;
+        check(opacityFit(triangle).shape==Opacity::GradualFadeInOut,"triangle: gradual in and out");
+        Curve hold=flat(255);for(size_t i=0;i<5;++i){hold[i]=255.f*float(i)/5;hold[100-i]=255.f*float(i)/5;}
+        check(opacityFit(hold).shape==Opacity::QuickFadeInOut,"held: quick in and out");
+        Curve late=flat(255);for(size_t i=60;i<=100;++i)late[i]=255.f*float(100-i)/40;
+        check(opacityFit(late).shape==Opacity::EaseFadeOut,"held then faded: ease out");
+    }
+    { // emission direction
+        const auto forward=emission({0,0},{0,0},{10,0});
+        check(near(forward.direction[2],1)&&near(forward.speed,10)&&near(forward.spreadingAngle,0),"straight ahead");
+        const auto cone=emission({0,5},{0,0},{10,0});
+        check(near(cone.spreadingAngle,std::atan2(5.f,10.f))&&near(cone.speedVariation,0),"sideways variation: a cone");
+        const auto along=emission({0,0},{4,2},{0,0});
+        check(near(along.direction[1],1)&&near(along.speed,4)&&near(along.speedVariation,2)&&near(along.spreadingAngle,0),"variation along: speed varies");
+        const auto burst=emission({0,6},{0,6},{0,6});
+        check(near(burst.spreadingAngle,pi)&&burst.speed>0,"centred on zero: every way");
+        check(near(emission({0,0},{0,0},{0,0}).spreadingAngle,0),"no speed at all");
+    }
+    { // emission schedule
+        check(emissionCount(10,flat(1),1)==10,"ten a second for a second");
+        check(emissionCount(0,flat(1),1)==1,"no rate: the first particle only");
+        check(emissionCount(10,flat(1),0)==0,"no life: nothing");
+        check(emissionCount(1e9f,flat(1),1,500)==500,"capped");
+        check(emissionCount(-10,flat(1),.5f)==5,"a negative intensity emits by its size");
+    }
+    { // animation grid (originalParticleUV)
+        check(imageGrid(16,{4,0},1,{0,0}).side==4,"16 frames: 4 x 4");
+        check(imageGrid(6,{1,0},1,{0,0}).side==2,"6 frames: the engine's 2 x 2");
+        check(imageGrid(5,{1,0},1,{0,0}).side==3,"5 frames: 3 x 3");
+        check(imageGrid(1,{1,0},1,{0,0}).side==0&&imageGrid(0,{1,0},1,{0,0}).side==0,"one picture: no sequence");
+        const auto g=imageGrid(16,{8,2},.5f,{.5f,0});
+        check(near(g.frameRate,8*.5f*4/16.f)&&near(g.frameRateVariation,2*.5f*4/16.f),"cells a second");
+        check(g.initialFrame==2,"first cell: floor(frame x side)");
+        check(imageGrid(4,{1,0},1,{1,0}).initialFrame==2,"the default frame of 1 starts on the second row");
+    }
+    { // a whole emitter
+        EmitterSource s;
+        // turned to face +x: right is -z, up y, forward +x; at (1, 2, 3) in the effect
+        s.relative={0,0,-1, 0,1,0, 1,0,0, 1,2,3};
+        s.lifetime={Distribution::None,.5f,0,false};
+        s.intensity={Distribution::None,20,0,false};
+        s.speed[0]={Distribution::Uniform,8,12,false}; // forward 10 ± 2
+        s.position[1]={Distribution::Uniform,-1,1,false}; // up 0 ± 1
+        s.particleLifetime={Distribution::None,2,0,false};
+        s.size={Distribution::None,.5f,0,false};s.sizeCurve=ramp(1,4);
+        s.gravity={Distribution::None,.5f,0,false};
+        s.drag={Distribution::None,1.5f,0,false};
+        s.rotationSpeed={Distribution::Uniform,90,90,true};
+        s.color={flat(255),flat(128),flat(0),ramp(255,0)};
+        s.colorOffset={Distribution::Uniform,-20,20,false};
+        s.additive=true;s.frames=16;
+        s.bundleLifetimes={{Distribution::None,3,0,false},{Distribution::None,.25f,0,false}};
+        const auto n=mapEmitter(s);
+        check(n.visible,"visible");
+        check(near(n.origin[0],1)&&near(n.origin[1],2)&&near(n.origin[2],3),"origin from its placement");
+        check(near(n.direction[0],1)&&near(n.direction[2],0),"forward turned with its placement");
+        check(near(n.speed,10)&&near(n.speedVariation,2),"speed along");
+        check(near(n.box[1],1)&&near(n.box[0],0),"birth box along the effect's axes");
+        check(near(n.stopAfter,.25f),"the shortest bundle life caps it");
+        check(near(n.emitDuration,.25f)&&near(n.birthRate,5/.25f),"one cycle: five particles in a quarter second");
+        check(near(n.size,1)&&near(n.sizeEnd,4),"full width: twice the game's size");
+        check(near(n.accelerationY,-9.82f*.5f,1e-3)&&near(n.damping,1.5f),"gravity and drag");
+        check(near(n.angularSpeed,0)&&near(n.angularSpeedVariation,90*pi/180,1e-4),"spin either way");
+        check(near(n.start[0],1)&&near(n.start[1],128/255.f)&&near(n.colourVariation,20/255.f),"colour and its variation");
+        check(near(n.alpha,1)&&n.opacity==Opacity::LinearFadeOut&&n.additive,"alpha, fade and blend");
+        check(n.grid.side==4,"animated");
+        s.color[3]=flat(8);
+        check(!mapEmitter(s).visible,"alpha 8 or less is never drawn");
+        s.color[3]=flat(255);s.lifetime={Distribution::None,0,0,false};s.bundleLifetimes.clear();
+        check(!mapEmitter(s).visible,"no life, no particles");
+        s.looping=true;s.delay={Distribution::None,.3f,0,false};
+        const auto blink=mapEmitter(s);
+        check(blink.visible&&!blink.looping&&near(blink.birthRate*blink.emitDuration,1,1e-3),"a loop too short to emit again: its first particle only");
+        s.lifetime={Distribution::None,.5f,0,false};
+        const auto loop=mapEmitter(s);
+        check(loop.visible&&loop.looping&&near(loop.idle,.3f)&&near(loop.delay,.3f),"looping idles by its delay");
+        check(near(loop.emitDuration,.5f)&&near(loop.birthRate,9/.5f,1e-3),"a cycle's emissions after its first");
+        s.staticColor=true;s.overDamage=true;s.color[0]=ramp(0,255);
+        const auto damaged=mapEmitter(s);
+        check(damaged.damageColour&&near(damaged.start[0],0)&&near(damaged.damaged[0],1),"hasStaticColor: by damage");
+    }
+    { // launch
+        const auto plain=launchVelocity({0,0,2},100,{5,5,5},false);
+        check(near(plain[2],100)&&near(plain[0],0)&&near(plain[1],0),"barrel speed only");
+        const auto moving=launchVelocity({1,0,0},100,{0,0,10},true);
+        check(near(moving[0],100)&&near(moving[2],10)&&near(moving[1],2.f/30*14.73f,1e-4),"plus the vehicle, and two frames of gravity up");
+    }
+    { // axes
+        const auto ahead=basisFromForward({0,0,5});
+        check(near(ahead[0][0],1)&&near(ahead[1][1],1)&&near(ahead[2][2],1),"forward z: the world's axes");
+        const auto east=basisFromForward({1,0,0});
+        check(near(east[0][2],-1)&&near(east[1][1],1),"facing x: right is -z (left-handed)");
+        const auto down=basisFromForward({0,-1,0});
+        check(near(down[2][1],-1)&&std::isfinite(down[0][0])&&near(std::fabs(down[1][2]),1),"straight down keeps finite axes");
+        check(near(tracerLength(600,1,30),20)&&near(tracerLength(600,.001,30),12,1e-3)&&near(tracerLength(600,1,0),1),"tracer stretch: 20 x the distance, at most speed/scale");
+    }
+    { // flight: a shell fired level at 100 m/s from 10 m, falling at 14.73 m/s² onto flat ground at 0
+        const float dt=1.f/30;
+        Vec3 p{0,10,0},v{0,0,100};
+        auto step=[&]{for(int part=0;part<4;++part){v[1]+=-14.73f*dt/4;for(size_t k=0;k<3;++k)p[k]+=v[k]*dt/4;}return std::array<float,6>{p[0],p[1],p[2],v[0],v[1],v[2]};};
+        auto ground=[&](const std::array<float,6>& s,double)->std::optional<Contact>{
+            if(s[1]>0)return std::nullopt;
+            Contact c;const float back=s[1]/s[4]; // seconds back to y 0
+            c.point={s[0]-s[3]*back,0,s[2]-s[5]*back};c.material=7;return c;};
+        const auto f=fly({0,10,0},v,0,5,dt,step,ground,true);
+        check(f.end==Flight::End::Hit&&f.contact.material==7,"it lands");
+        check(near(f.t,std::ceil(std::sqrt(2*10/14.73)/dt)*dt,1e-6),"on the step it reaches the ground");
+        check(near(f.contact.point[2],100*std::sqrt(2*10/14.73),3),"about 116 m on");
+        check(f.samples.size()==size_t(std::lround(f.t/dt))+1&&near(f.samples.back().position[1],0),"a sample a step, the last at the ground");
+        p={0,1000,0};v={0,0,100};
+        const auto air=fly(p,v,2,1,dt,step,ground,false);
+        check(air.end==Flight::End::TimedOut&&near(air.t,3)&&air.samples.empty(),"timed out in the air");
+        auto never=[](const std::array<float,6>&,double)->std::optional<Contact>{return std::nullopt;};
+        const auto far=fly(p,v,0,60,dt,step,never,true,90);
+        check(far.end==Flight::End::Lost&&far.samples.size()==91&&near(far.t,3,1e-6),"still flying after the last step it may take: lost");
+        auto off=[&](const std::array<float,6>&,double)->std::optional<Contact>{Contact c;c.silent=true;return c;};
+        check(fly(p,v,0,1,dt,step,off,false).end==Flight::End::Lost,"a silent contact: lost");
+    }
+    { // flight samples
+        const float xyz[]={0,0,0, 0,0,10, 0,0,20};
+        const auto mid=flightAt(xyz,3,1,.5f,1.25);
+        check(mid&&near(mid->position[2],5)&&near(mid->direction[2],1)&&near(mid->speed,20),"between samples");
+        const auto end=flightAt(xyz,3,1,.5f,2);
+        check(end&&near(end->position[2],20)&&near(end->direction[2],1),"the last sample keeps the last heading");
+        check(!flightAt(xyz,3,1,.5f,.9)&&!flightAt(xyz,3,1,.5f,2.1),"outside the flight");
+    }
+    { // boxes
+        const std::array<float,4> level{0,0,0,1};
+        const auto hit=segmentBox({-5,0,0},{5,0,0},{0,0,0},level,{-1,-1,-1},{1,1,1});
+        check(hit&&near(hit->fraction,.4)&&near(hit->normal[0],-1),"enters the near face");
+        check(!segmentBox({-5,3,0},{5,3,0},{0,0,0},level,{-1,-1,-1},{1,1,1}),"passes over");
+        check(!segmentBox({-5,0,0},{-2,0,0},{0,0,0},level,{-1,-1,-1},{1,1,1}),"stops short");
+        // a long box (z -4..4) turned 90 degrees about y lies along x
+        const float s=std::sqrt(.5f);
+        const auto turned=segmentBox({-10,0,0},{10,0,0},{0,0,0},{0,s,0,s},{-1,-1,-4},{1,1,4});
+        check(turned&&near(turned->fraction,.3,1e-4)&&near(turned->normal[0],-1,1e-4),"turned box");
+        const auto inside=segmentBox({0,0,0},{2,0,0},{0,0,0},level,{-1,-1,-1},{1,1,1});
+        check(inside&&near(inside->fraction,0)&&near(inside->normal[0],-1),"starting inside: at once, facing back");
+        check(segmentBox({.5f,0,0},{.5f,0,0},{0,0,0},level,{-1,-1,-1},{1,1,1})&&!segmentBox({3,0,0},{3,0,0},{0,0,0},level,{-1,-1,-1},{1,1,1}),
+              "a point: inside or not (a muzzle in its own vehicle)");
+        const auto moved=segmentBox({0,10,-5},{0,10,5},{0,10,0},level,{-1,-1,-1},{1,1,1});
+        check(moved&&near(moved->fraction,.4)&&near(moved->normal[2],-1),"about its centre");
+    }
+    { // console lines
+        std::vector<std::pair<std::string,std::string>> seen;
+        conCommands("rem a comment\nObjectTemplate.Create Emitter \"Em_Fire\"\nbeginRem\nskip me\nendRem\n  MaterialManager.attGroup 3 \r\n",
+            [&](const std::string& k,const std::string& a){seen.push_back({k,a});});
+        check(seen.size()==2&&seen[0].first=="objecttemplate.create"&&seen[0].second=="Emitter \"Em_Fire\""&&seen[1].second=="3","commands, comments and blocks");
+        check(normalPath("bf1942/game/../game/./mm/x.con")=="bf1942/game/mm/x.con","paths");
+    }
+    { // the material manager's effect matrix
+        const std::map<std::string,std::string> files={
+            {"bf1942/game/materialmanagersettings.con",
+             "rem effects\nrun materialEffects\nMaterialManager.attGroup 9\nMaterialManager.defGroup 9\nMaterialManager.setEffectTemplate e_Metal 1\n"},
+            {"bf1942/game/materialeffects.con",
+             "MaterialManager.attGroup 2\nMaterialManager.defGroup 5\n"
+             "MaterialManager.setEffectTemplate e_Ricochet .3\nMaterialManager.setEffectTemplate e_Dust\n"
+             "MaterialManager.setEffectTemplate e_Missing .5\nMaterialManager.setEffectTemplate e_Second 1\n"
+             "run ../game/materialEffects\n"}};
+        MaterialMatrix m;
+        m.groups={{0,{9,9}},{40,{2,2}},{70,{5,5}}};
+        m.read([&](const std::string& path)->std::optional<std::string>{auto f=files.find(path);if(f==files.end())return std::nullopt;return f->second;},
+               [](const std::string& name){return name!="e_missing";});
+        check(m.effect(40,70,.1f)=="e_ricochet","a glancing hit: the first angle at or above");
+        check(m.effect(40,70,1)=="e_dust","head on: the first template at angle 1 stays");
+        check(m.effect(40,70,.5f)=="e_dust","a template that is not there is skipped");
+        check(m.effect(123,456,1)=="e_metal","unknown materials fall back to material 0");
+        check(m.effect(40,0,1).empty(),"an empty cell: no effect");
+        const auto names=m.names(40);
+        check(names.size()==2&&names[0]=="e_dust"&&names[1]=="e_ricochet","what a material can make");
+    }
+    if(failures==0)std::printf("replay effects math: all checks passed\n");
+    return failures==0?0:1;
+}

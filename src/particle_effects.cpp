@@ -297,6 +297,46 @@ bool ParticleEffects::startsAtCreation(const std::string& name)const{
     if(!data)return false;auto found=data->bundles.find(canonical(name));
     return found!=data->bundles.end()&&found->second.startsAtCreation;
 }
+// Replay Table (0.22.7): the emitters ParticleScene::start would create, walked as State::add walks them
+// (bundle children placed by child × parent, an emitter only when its target is known), without sampling.
+std::vector<ParticleEmitterSummary> ParticleEffects::describe(const std::string& effect)const{
+    std::vector<ParticleEmitterSummary> out;if(!data)return out;
+    std::function<void(const std::string&,const M4&,std::vector<ParticleDistribution>,unsigned)> visit=
+        [&](const std::string& name,const M4& relative,std::vector<ParticleDistribution> lifetimes,unsigned depth){
+        if(depth>=32)return; // State::add rejects deeper graphs as recursive
+        if(auto bundle=data->bundles.find(name);bundle!=data->bundles.end()){
+            if(bundle->second.minimumDepth>=0)return; // started only while under water
+            lifetimes.push_back(bundle->second.lifetime);
+            for(const auto& child:bundle->second.children)
+                visit(child.name,originalMatrixMultiply(placementTransform(child.position,child.rotation),relative),lifetimes,depth+1);
+            return;
+        }
+        auto found=data->emitters.find(name);if(found==data->emitters.end())return;
+        const auto& d=found->second;
+        const auto sprite=data->sprites.find(d.target);const auto mesh=data->meshes.find(d.target);
+        if(sprite==data->sprites.end()&&mesh==data->meshes.end()&&!data->objects.count(d.target))return;
+        ParticleEmitterSummary s;s.emitter=name;s.target=d.target;s.relative=relative;s.bundleLifetimes=std::move(lifetimes);
+        s.delay=d.delay;s.lifetime=d.lifetime;s.intensity=d.intensity;s.startRotation=d.startRotation;
+        s.position=d.position;s.speed=d.speed;s.intensityCurve=d.intensityCurve;
+        s.startProbability=d.startProbability;s.emitterSpeedScale=d.emitterSpeedScale;s.intensityAtSpeed=d.intensityAtSpeed;s.lodDistance=d.lodDistance;
+        s.looping=d.looping;s.inheritSpeed=d.inheritSpeed;s.overDamage=d.overDamage;
+        s.showInFirstPerson=d.showInFirstPerson;s.showInThirdPerson=d.showInThirdPerson;
+        if(sprite!=data->sprites.end()){const auto& p=sprite->second;s.sprite=true;s.texture=p.texture;
+            s.particleLifetime=p.lifetime;s.gravity=p.gravity;s.drag=p.drag;s.size=p.size;s.aspect=p.aspect;s.rotation=p.rotation;
+            s.rotationSpeed=p.rotationSpeed;s.frame=p.frame;s.animationSpeed=p.animationSpeed;s.colorOffset=p.colorOffset;
+            s.sizeCurve=p.sizeCurve;s.aspectCurve=p.aspectCurve;s.gravityCurve=p.gravityCurve;s.dragCurve=p.dragCurve;
+            s.rotationCurve=p.rotationCurve;s.animationCurve=p.animationCurve;s.color=p.color;s.frames=p.frames;
+            s.additive=p.additive;s.inverseSourceAlpha=p.inverseSourceAlpha;s.staticColor=p.staticColor;s.destinationAlpha=p.destinationAlpha;
+        }else if(mesh!=data->meshes.end())s.mesh=mesh->second.mesh;
+        out.push_back(std::move(s));
+    };
+    visit(canonical(effect),matrix_identity_float4x4,{},0);
+    return out;
+}
+std::map<int,std::vector<ParticleEffectPlacement>> ParticleEffects::armorStages(const std::string& name)const{
+    if(!data)return {};auto found=data->armor.find(canonical(name));
+    return found==data->armor.end()?std::map<int,std::vector<ParticleEffectPlacement>>{}:found->second;
+}
 size_t ParticleEffects::emittedObjectDefinitions()const{return data?data->objects.size():0;}
 size_t ParticleEffects::meshDefinitions()const{return data?data->meshes.size():0;}
 size_t ParticleEffects::emitterDefinitions()const{return data?data->emitters.size():0;}size_t ParticleEffects::spriteDefinitions()const{return data?data->sprites.size():0;}

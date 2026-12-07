@@ -178,15 +178,15 @@ final class ReplayModel: ObservableObject {
                     try FileManager.default.moveItem(at: downloaded, to: file)
                 }
                 phase = .loading("Building the map…")
-                let loaded = await Task.detached(priority: .userInitiated) { () -> (OpaquePointer?, OpaquePointer?, String, OpaquePointer?) in
+                let loaded = await Task.detached(priority: .userInitiated) { () -> (OpaquePointer?, OpaquePointer?, String, OpaquePointer?, OpaquePointer?) in
                     var error = [CChar](repeating: 0, count: 512)
                     guard let replay = openbf42ReplayOpen(file.path, &error, Int32(error.count)) else {
-                        return (nil, nil, String(cString: error), nil)
+                        return (nil, nil, String(cString: error), nil, nil)
                     }
                     let mod = String(cString: openbf42ReplayMod(replay)), level = String(cString: openbf42ReplayLevel(replay))
                     guard let map = openbf42ReplayLoadMap(mod, level, 256, hd, &error, Int32(error.count)) else {
                         openbf42ReplayFree(replay)
-                        return (nil, nil, String(cString: error), nil)
+                        return (nil, nil, String(cString: error), nil, nil)
                     }
                     var info = OBRMapInfo()
                     openbf42ReplayMapInfo(map, &info)
@@ -194,7 +194,9 @@ final class ReplayModel: ObservableObject {
                     // The soldiers' and vehicles' own models (0.22.6), from the level's game files; none is not an error.
                     let mode = ReplayModel.modeDirectory(String(cString: openbf42ReplayMode(replay)))
                     let models = openbf42ReplayLoadModels(mod, level, mode, replay, hd, &error, Int32(error.count))
-                    return (replay, map, "", models)
+                    // The game's own effects and projectiles (0.22.7), the mod's own in a mod's round; none is not an error.
+                    let effects = openbf42ReplayLoadEffects(mod, level, mode, replay, hd, &error, Int32(error.count))
+                    return (replay, map, "", models, effects)
                 }.value
                 guard let replay = loaded.0, let map = loaded.1 else {
                     if loaded.2.hasPrefix("The recording") { try? FileManager.default.removeItem(at: file) } // a bad download is fetched again
@@ -203,6 +205,7 @@ final class ReplayModel: ObservableObject {
                 do { try await table.build(map: map) } catch {
                     openbf42ReplayFreeMap(map); openbf42ReplayFree(replay)
                     if let models = loaded.3 { openbf42ReplayFreeModels(models) }
+                    if let effects = loaded.4 { openbf42ReplayFreeEffects(effects) }
                     throw error
                 }
                 openbf42ReplayFreeMap(map)
@@ -216,6 +219,12 @@ final class ReplayModel: ObservableObject {
                     self.animator = animator
                     table.animator = animator
                 }
+                if let effects = loaded.4 {
+                    phase = .loading("Making the game's effects…")
+                    let player = await ReplayEffectsPlayer(effects: effects) // frees them on close()
+                    player.enabled = self.effects
+                    table.effectsPlayer = player
+                } else { replayLog("[replay] the game's effects could not be read: stand-in effects") }
                 replayLog(String(format: "[replay] ready in %.1f s", Date().timeIntervalSince(started)))
                 self.replay = replay
                 duration = openbf42ReplayDuration(replay)
@@ -249,6 +258,7 @@ final class ReplayModel: ObservableObject {
         ReplaySpace.close()
         playing = false
         ReplayEyes.shared.enabled = false; ReplayEyes.shared.reset() // closes the first-person window
+        table.effectsPlayer?.close(); table.effectsPlayer = nil   // its emitters, flights and the bridge's effects
         table.clear()
         table.animator = nil; animator = nil         // they read the models and the recording: first out
         if let models { openbf42ReplayFreeModels(models) }
@@ -335,11 +345,11 @@ final class ReplayModel: ObservableObject {
             time = min(time + dt * speed, duration)
             if time >= duration { playing = false }
         }
+        table.updateEffects(replay: replay, from: lastEffects, to: time, playing: playing) // every frame: particles age in real time
+        lastEffects = time
         if time == lastShown && !playing { return }
         lastShown = time
         table.show(replay: replay, at: time, shotsSince: playing ? time - 0.3 : time)
-        if playing && time > lastEffects && time - lastEffects < 2 { table.spawnEffects(replay: replay, from: lastEffects, to: time) }
-        lastEffects = time
         // At most four scoreboards and five radio checks a second of real time, at 16× or while scrubbing too.
         let clock = CACurrentMediaTime()
         if abs(time - lastBoard) >= 0.5 && clock - boardClock >= 0.25 { boardClock = clock; refreshBoard(replay) }
@@ -536,8 +546,19 @@ final class ReplayTable {
     private var waterMaterial: PhysicallyBasedMaterial?
     private var waterOriginal: ModelEntity?      // the level's own water texture, as in the game's Original water
     private var waterEnhanced = true
+    // The game's own effects and projectiles (0.22.7); the 0.22.5 stand-ins only when they could not be read.
+    var effectsPlayer: ReplayEffectsPlayer? { didSet { effectsPlayer?.enabled = effectsEnabled } }
+    func updateEffects(replay: OpaquePointer, from t0: Double, to t1: Double, playing: Bool) {
+        if let effectsPlayer {
+            effectsPlayer.update(replay: replay, t0: t0, t1: t1, playing: playing, root: root, world: world, metres: fitScale * zoom,
+                                 place: { self.place($0.x, $0.y, $0.z) })
+        } else if playing && t1 > t0 && t1 - t0 < 2 {
+            spawnEffects(replay: replay, from: t0, to: t1)
+        }
+    }
     var effectsEnabled = true {
         didSet {
+            effectsPlayer?.enabled = effectsEnabled
             if !effectsEnabled {
                 for puff in smoke.values { puff.removeFromParent() }
                 for effect in liveEffects { effect.entity.removeFromParent() }
@@ -851,6 +872,7 @@ final class ReplayTable {
         // Effects and smoke stay on their spot of the map when it turns, grows or follows someone.
         for effect in liveEffects { effect.entity.position = world.convert(position: effect.at, to: root) }
         for (key, puff) in smoke { if let at = smokeAt[key] { puff.position = world.convert(position: at, to: root) } }
+        effectsPlayer?.relayout(root: root, world: world)
         for (team, icon) in ctfIcons {
             if let at = ctfAt[team] { icon.isEnabled = true; icon.position = world.convert(position: at, to: root) + [0, 0.016, 0] }
             else { icon.isEnabled = false }
@@ -1149,7 +1171,7 @@ final class ReplayTable {
             tops[key] = entity.position + [0, prototype != nil ? prototypeHeights[model] + 1.5 : (kind == 0 ? 6 : 8), 0]
             entity.orientation = simd_quatf(ix: -m.qx, iy: -m.qy, iz: m.qz, r: m.qw)
             // A badly damaged vehicle trails smoke.
-            if effectsEnabled && kind != 0 && m.health >= 0 && m.health < 0.34 {
+            if effectsPlayer == nil && effectsEnabled && kind != 0 && m.health >= 0 && m.health < 0.34 { // the game's armor effects do it now
                 let puff: Entity
                 if let existing = smoke[key] { puff = existing } else {
                     puff = Entity()
@@ -1213,7 +1235,8 @@ final class ReplayTable {
         placeLabels()
 
         // Shots of the last moments, as short tracers along the muzzle's direction.
-        let shotCount = Int(shotBuffer.withUnsafeMutableBufferPointer { openbf42ReplayShots(replay, shotsSince, t + 0.0001, $0.baseAddress, Int32($0.count)) })
+        // The game's projectiles and tracers fly instead when its effects could be read (0.22.7).
+        let shotCount = effectsPlayer != nil ? 0 : Int(shotBuffer.withUnsafeMutableBufferPointer { openbf42ReplayShots(replay, shotsSince, t + 0.0001, $0.baseAddress, Int32($0.count)) })
         while shots.count < shotCount {
             let tracer = ModelEntity(mesh: .generateBox(width: 1.6, height: 1.6, depth: 70), materials: [shotMaterial])
             world.addChild(tracer)

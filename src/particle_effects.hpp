@@ -53,6 +53,29 @@ std::array<V2,4> originalParticleUV(unsigned animationFrames,float frame);
 bool originalEmitterVisible(float firstPersonFov,bool showInFirstPerson,bool showInThirdPerson);
 struct ParticleEffectPlacement {std::string effect;M4 relative=matrix_identity_float4x4;};
 struct ArmorParticleSelection {std::optional<int> key;std::vector<ParticleEffectPlacement> effects;};
+// One emitter of an effect as ParticleScene::start would build it (Replay Table 0.22.7): effect bundles are
+// followed to their emitters as State::add does, so another renderer (RealityKit's emitters) can mirror the
+// recovered parameters. Underwater-gated bundles are left out (they only play under water).
+struct ParticleEmitterSummary {
+    std::string emitter,target; // the Emitter template and what it emits
+    M4 relative=matrix_identity_float4x4; // its place in the effect's frame
+    // timeToLive of each enclosing EffectBundle, outermost first: the shortest caps the emitter's life.
+    std::vector<ParticleDistribution> bundleLifetimes;
+    ParticleDistribution delay,lifetime,intensity,startRotation;
+    std::array<ParticleDistribution,3> position,speed; // relative position and speed in dof, up, right
+    ParticleCurve intensityCurve;
+    float startProbability=1,emitterSpeedScale=1,intensityAtSpeed=0,lodDistance=300;
+    bool looping=false,inheritSpeed=false,overDamage=false,showInFirstPerson=false,showInThirdPerson=false;
+    // A sprite particle target (false: a mesh particle or emitted object, described by name only).
+    bool sprite=false;
+    std::string texture; // the key into ParticleEffects::textures
+    ParticleDistribution particleLifetime,gravity,drag,size,aspect,rotation,rotationSpeed,frame,animationSpeed,colorOffset;
+    ParticleCurve sizeCurve,aspectCurve,gravityCurve,dragCurve,rotationCurve,animationCurve;
+    std::array<ParticleCurve,4> color; // RGBA 0..255 over the particle's life
+    unsigned frames=0;
+    bool additive=false,inverseSourceAlpha=false,staticColor=false,destinationAlpha=false;
+    std::string mesh; // a mesh particle's StandardMesh
+};
 struct ParticleDefinitions;
 class EmittedObjectWorld;
 class ParticleEffects {
@@ -73,6 +96,10 @@ public:
     std::vector<ParticleEffectPlacement> attached(const VehicleNode&) const;
     const std::vector<int>& workOnMaterials(const std::string& effect) const;
     bool startsAtCreation(const std::string& effect) const;
+    // Replay Table (0.22.7): every emitter an effect starts, flattened (empty when it is unknown).
+    std::vector<ParticleEmitterSummary> describe(const std::string& effect) const;
+    // An object template's addArmorEffect stages: hit-point threshold -> effects on its armored root.
+    std::map<int,std::vector<ParticleEffectPlacement>> armorStages(const std::string& templateName) const;
     size_t emitterDefinitions() const;
     size_t spriteDefinitions() const;
     size_t meshDefinitions() const;
