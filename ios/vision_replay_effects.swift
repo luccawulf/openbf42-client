@@ -47,6 +47,8 @@ final class ReplayEffectsPlayer {
         var anchor: SIMD3<Float>        // its place in the map's own metres (kept there when the map moves)
         var local = SIMD3<Float>(0, 0, 0) // a riding emitter's place on its carrier (BF metres, the carrier's axes)
         var view = matrix_identity_float4x4 // the map's place in the root when it started (0.22.8): it turns and grows with it
+        var rate: Float = 0             // its birth rate as made, and the carrier speed that rate is for (0: any; 0.22.8)
+        var atSpeed: Float = 0
         let priority: Int32
         let looping: Bool
         var emitting = true
@@ -66,6 +68,10 @@ final class ReplayEffectsPlayer {
     private var trails: [UInt32: [Live]] = [:]             // a projectile's own effects, riding on it
     private struct Armor { var stage: Int32 = .min; var known = false; var frozen = false; var emitters: [Live] = [] }
     private var armor: [UInt32: Armor] = [:]               // vehicles' damage effects, by object
+    // Vehicles' spring effects (0.22.8): per object, its speed over the replay and each spring's emitters.
+    private struct Wheels { var at = SIMD3<Float>(0, 0, 0); var t: Double = -1; var speed: Float = 0; var emitters: [Int: [Live]] = [:] }
+    private var wheels: [UInt32: Wheels] = [:]
+    static let maxWheelEmitters = 40
     private var lastClock: CFTimeInterval = 0
     private var lastTime: Double = -1
     private var eventBuffer = [OBREffectEvent](repeating: OBREffectEvent(), count: 256)
@@ -127,7 +133,7 @@ final class ReplayEffectsPlayer {
 
     func clear() {
         for l in live { recycle(l) }
-        live = []; pending = []; slots = [:]; trails = [:]; armor = [:]
+        live = []; pending = []; slots = [:]; trails = [:]; armor = [:]; wheels = [:]
         for (_, p) in projectiles { p.entity.removeFromParent() }
         projectiles = [:]; projectilePool = [:]
         lastTime = -1
@@ -225,7 +231,9 @@ final class ReplayEffectsPlayer {
             if slots.count > 512 { slots = slots.filter { entry in entry.value.contains { !$0.gone } } }
         }
         moveProjectiles(effects, t: t1, forward: forward, root: root, world: world, metres: metres, place: place)
-        keepArmor(effects, replay: replay, t: t1, forward: forward, root: root, world: world, metres: metres, place: place)
+        let count = Int(markerBuffer.withUnsafeMutableBufferPointer { openbf42ReplayMarkers(replay, t1, $0.baseAddress, Int32($0.count)) })
+        keepArmor(effects, markers: count, forward: forward, root: root, world: world, metres: metres, place: place)
+        keepWheels(effects, markers: count, t: t1, forward: forward, root: root, world: world, metres: metres, place: place)
     }
 
     // MARK: Emitters
@@ -322,6 +330,8 @@ final class ReplayEffectsPlayer {
                      anchor: at, priority: priority, looping: e.looping != 0)
         l.local = SIMD3<Float>(e.x, e.y, e.z)
         l.view = world.transformMatrix(relativeTo: root)
+        l.rate = c.mainEmitter.birthRate
+        l.atSpeed = e.intensityAtSpeed
         live.append(l)
         return l
     }
@@ -567,9 +577,8 @@ final class ReplayEffectsPlayer {
 
     // As viewer.mm's Armor effects: the stage restarts its effects only when it changes, they ride on the vehicle's
     // root, and the stage is frozen once it is destroyed. After a seek only the looping ones start (no replayed blasts).
-    private func keepArmor(_ effects: OpaquePointer, replay: OpaquePointer, t: Double, forward: Bool, root: Entity, world: Entity, metres: Float,
+    private func keepArmor(_ effects: OpaquePointer, markers count: Int, forward: Bool, root: Entity, world: Entity, metres: Float,
                            place: (SIMD3<Float>) -> SIMD3<Float>) {
-        let count = Int(markerBuffer.withUnsafeMutableBufferPointer { openbf42ReplayMarkers(replay, t, $0.baseAddress, Int32($0.count)) })
         var seen = Set<UInt32>()
         for i in 0..<count {
             let m = markerBuffer[i]
@@ -616,6 +625,80 @@ final class ReplayEffectsPlayer {
         for (key, state) in armor where !seen.contains(key) {
             for l in state.emitters { stop(l) }
             armor[key] = nil
+        }
+    }
+    // MARK: Vehicles' own effects (0.22.8)
+
+    // As the game plays its springs' effects (wheel dust): a spring's effect runs while the ground under it is one
+    // of the materials it works on and stops when it leaves them, and its emitters' rates go with the vehicle's
+    // speed (intensityAtSpeed). Here a spring is on the ground when its vehicle stands within 1.5 m of it; the speed
+    // is the vehicle's over the replay, smoothed. The emitters ride on the vehicle; the least of everything shown.
+    private func keepWheels(_ effects: OpaquePointer, markers count: Int, t: Double, forward: Bool, root: Entity, world: Entity, metres: Float,
+                            place: (SIMD3<Float>) -> SIMD3<Float>) {
+        var seen = Set<UInt32>()
+        var total = wheels.values.reduce(0) { sum, w in sum + w.emitters.values.reduce(0) { $0 + $1.count } }
+        for i in 0..<count {
+            let m = markerBuffer[i]
+            guard m.kind != 0, m.model >= 0 else { continue }
+            let n = Int(openbf42ReplayWheelEffectCount(effects, m.model))
+            guard n > 0 else { continue }
+            seen.insert(m.object)
+            var state = wheels[m.object] ?? Wheels()
+            let position = SIMD3<Float>(m.x, m.y, m.z)
+            if forward, state.t >= 0, t > state.t + 1e-4 {
+                let moved = simd_length(position - state.at) / Float(t - state.t)
+                state.speed = moved.isFinite && moved < 400 ? state.speed + (moved - state.speed) * 0.3 : state.speed
+            } else if !forward { state.speed = 0 }
+            state.at = position; state.t = t
+            let turn = simd_quatf(ix: m.qx, iy: m.qy, iz: m.qz, r: m.qw) // in the game's own axes
+            let base = Frame(position: position, right: turn.act([1, 0, 0]), up: turn.act([0, 1, 0]), forward: turn.act([0, 0, 1]))
+            for k in 0..<n {
+                var a = OBRAttachedEffect()
+                openbf42ReplayWheelEffect(effects, m.model, Int32(k), &a)
+                let offset = SIMD3<Float>(a.x, a.y, a.z)
+                let spot = base.at(offset)
+                var height: Float = 0, material: Int32 = -1
+                let ground = openbf42ReplayGroundAt(effects, spot.x, spot.z, &height, &material) != 0 && spot.y - height < 1.5
+                let plays = forward && state.speed > 0.5 && ground && a.effect >= 0 && Int(a.effect) < templates.count
+                    && openbf42ReplayWheelEffectWorksOn(effects, m.model, Int32(k), material) != 0
+                var running = (state.emitters[k] ?? []).filter { !$0.gone }
+                if !plays {
+                    for l in running { stop(l) }
+                    state.emitters[k] = nil
+                    continue
+                }
+                if running.isEmpty && total < ReplayEffectsPlayer.maxWheelEmitters {
+                    var frame = base
+                    frame.position = spot
+                    for template in templates[Int(a.effect)] {
+                        if template.e.probability < 1 && Float.random(in: 0..<1) >= template.e.probability { continue }
+                        if let l = spawn(template, frame: frame, riding: true, priority: -1, root: root, world: world, metres: metres, place: place) {
+                            l.local = offset + SIMD3<Float>(template.e.x, template.e.y, template.e.z)
+                            running.append(l)
+                            total += 1
+                        }
+                    }
+                }
+                for l in running {
+                    l.anchor = place(position + turn.act(l.local))
+                    l.entity.position = world.convert(position: l.anchor, to: root)
+                    // ParticleScene::interval: the rate times the carrier's speed over intensityAtSpeed
+                    if l.atSpeed > 0, l.emitting {
+                        let wanted = l.rate * state.speed / l.atSpeed
+                        let now = l.component.mainEmitter.birthRate
+                        if abs(wanted - now) > max(0.25 * now, 0.5) {
+                            l.component.mainEmitter.birthRate = wanted
+                            l.entity.components.set(l.component)
+                        }
+                    }
+                }
+                state.emitters[k] = running
+            }
+            wheels[m.object] = state
+        }
+        for (key, state) in wheels where !seen.contains(key) {
+            for list in state.emitters.values { for l in list { stop(l) } }
+            wheels[key] = nil
         }
     }
 }

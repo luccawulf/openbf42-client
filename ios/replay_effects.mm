@@ -64,6 +64,11 @@ struct OBREffects {
     std::vector<float> samples;
     double longest=0;
     std::vector<std::map<int,std::vector<OBRAttachedEffect>>> armor; // per model key: threshold → effects
+    // Per model key, the effects its springs carry (0.22.8): where each sits on its root and the materials it plays on.
+    struct Wheel {OBRAttachedEffect at;std::vector<int> materials;};
+    std::vector<std::vector<Wheel>> wheels;
+    // The ground, for them: heights and materials on a grid over the map, and the water.
+    uint32_t groundSide=0;float worldSize=0;std::vector<float> groundHeights;std::vector<uint8_t> groundMaterials,groundWet;
 };
 
 namespace {
@@ -237,6 +242,7 @@ class Loader {
     void readRecording();
     void measureVehicles();
     void readArmor();
+    void readWheels();
     void prepareTerrain();
     void simulate();
     int projectileType(const bf::VehicleProjectileDefinition&,bool tracer);
@@ -272,6 +278,7 @@ void Loader::run(const std::string& mode){
     readRecording();
     measureVehicles();
     readArmor();
+    readWheels();
     prepareTerrain();
     simulate();
     describeEffects();
@@ -480,8 +487,46 @@ void Loader::readArmor(){
     }
 }
 
-// The highest ground and water: a sweep entirely above it needs no terrain ray.
+// Each vehicle model key's spring effects (0.22.8): ParticleEffects::attached on each Spring, placed on the root
+// as viewer.mm starts them (the placement on the spring's model pose). One with no material to work on never plays
+// (Spring::init stops it; no contact starts it again).
+void Loader::readWheels(){
+    out.wheels.assign(modelKeys.size(),{});
+    if(!particles)return;
+    size_t count=0;
+    for(size_t i=0;i<modelKeys.size();++i){
+        if(modelKeys[i].rfind("vehicle:",0)!=0)continue;
+        const auto* model=findVehicle(models,modelKeys[i].substr(8));
+        if(!model)continue;
+        for(const auto& node:model->nodes){
+            if(node.type!="spring")continue;
+            for(const auto& placement:particles->attached(node)){
+                const auto& materials=particles->workOnMaterials(placement.effect);
+                if(materials.empty())continue;
+                const int effect=registry.intern(placement.effect);if(effect<0)continue;
+                const auto at=bf::originalMatrixMultiply(placement.relative,node.model).columns[3];
+                out.wheels[i].push_back({OBRAttachedEffect{effect,at.x,at.y,at.z},materials});++count;
+            }
+        }
+    }
+    std::cout<<"[replay] effects: "<<count<<" spring effects on the round's vehicles (wheel dust and the like)"<<std::endl;
+}
+
+// The highest ground and water: a sweep entirely above it needs no terrain ray. And (0.22.8) the ground on a grid,
+// for the springs' effects while the replay plays.
 void Loader::prepareTerrain(){
+    try{
+        const uint32_t side=256;const float cell=terrain.worldSize/float(side);
+        out.groundSide=side;out.worldSize=terrain.worldSize;
+        out.groundHeights.resize(size_t(side)*side);out.groundMaterials.resize(size_t(side)*side);out.groundWet.resize(size_t(side)*side);
+        for(uint32_t z=0;z<side;++z)for(uint32_t x=0;x<side;++x){
+            const float wx=(float(x)+.5f)*cell,wz=(float(z)+.5f)*cell;const size_t at=size_t(z)*side+x;
+            const float h=terrain.heightAt(wx,wz);
+            out.groundHeights[at]=std::isfinite(h)?h:0.f;
+            out.groundMaterials[at]=uint8_t(std::min(terrain.materialAt(wx,wz),255u));
+            out.groundWet[at]=terrain.waterLevelAt(wx,wz)>out.groundHeights[at]?1:0;
+        }
+    }catch(const std::exception& e){out.groundSide=0;std::cout<<"[replay] effects: no ground for the springs' effects: "<<e.what()<<std::endl;}
     try{
         float high=-INFINITY,low=INFINITY;
         for(const float h:terrain.heights)if(std::isfinite(h)){high=std::max(high,h);low=std::min(low,h);}
@@ -860,7 +905,7 @@ void Loader::describeEffects(){
             source.rotationCurve=plain(s.rotationCurve);source.animationCurve=plain(s.animationCurve);
             for(size_t k=0;k<4;++k)source.color[k]=plain(s.color[k]);
             source.frames=s.frames;source.additive=s.additive;source.staticColor=s.staticColor;
-            source.inverseSourceAlpha=s.inverseSourceAlpha;source.destinationAlpha=s.destinationAlpha;
+            source.inverseSourceAlpha=s.inverseSourceAlpha;source.destinationAlpha=s.destinationAlpha;source.intensityAtSpeed=s.intensityAtSpeed;
             const auto n=fx::mapEmitter(source);
             if(!n.visible){++unseen;continue;}
             // Its texture as its blend needs it (0.22.8): premultiplied, or its alpha worked into an opaque colour.
@@ -893,7 +938,7 @@ void Loader::describeEffects(){
             e.alpha=n.alpha;e.colourVariation=n.colourVariation;e.opacity=int32_t(n.opacity);
             e.looping=n.looping?1:0;e.additive=n.additive?1:0;e.damageColour=n.damageColour?1:0;e.texture=texture;
             e.gridSide=n.grid.side;e.frameRate=n.grid.frameRate;e.frameRateVariation=n.grid.frameRateVariation;
-            e.initialFrame=n.grid.initialFrame;e.initialFrameVariation=n.grid.initialFrameVariation;
+            e.initialFrame=n.grid.initialFrame;e.initialFrameVariation=n.grid.initialFrameVariation;e.intensityAtSpeed=n.intensityAtSpeed;
             effect.emitters.push_back(e);++emitters;
         }
     }
@@ -1113,6 +1158,32 @@ const uint8_t* openbf42ReplayProjectileTextureMask(const OBREffects* e,int textu
     if(width)*width=image.width;
     if(height)*height=image.height;
     return e->meshMasks[size_t(texture)].data();
+}
+static const OBREffects::Wheel* wheelEffect(const OBREffects* e,int32_t model,int index){
+    if(!e||model<0||size_t(model)>=e->wheels.size()||index<0||size_t(index)>=e->wheels[size_t(model)].size())return nullptr;
+    const auto& wheel=e->wheels[size_t(model)][size_t(index)];
+    return wheel.at.effect>=0&&size_t(wheel.at.effect)<e->effects.size()?&wheel:nullptr;
+}
+int openbf42ReplayWheelEffectCount(const OBREffects* e,int32_t model){
+    return e&&model>=0&&size_t(model)<e->wheels.size()?int(e->wheels[size_t(model)].size()):0;
+}
+void openbf42ReplayWheelEffect(const OBREffects* e,int32_t model,int index,OBRAttachedEffect* out){
+    if(!out)return;
+    if(const auto* wheel=wheelEffect(e,model,index))*out=wheel->at;else *out=OBRAttachedEffect{-1,0,0,0};
+}
+int openbf42ReplayWheelEffectWorksOn(const OBREffects* e,int32_t model,int index,int32_t material){
+    const auto* wheel=wheelEffect(e,model,index);
+    return wheel&&std::find(wheel->materials.begin(),wheel->materials.end(),int(material))!=wheel->materials.end()?1:0;
+}
+int openbf42ReplayGroundAt(const OBREffects* e,float x,float z,float* height,int32_t* material){
+    if(!e||e->groundSide==0||!(e->worldSize>0)||!std::isfinite(x)||!std::isfinite(z))return 0;
+    const float cell=e->worldSize/float(e->groundSide);
+    const long gx=long(std::floor(x/cell)),gz=long(std::floor(z/cell));
+    if(gx<0||gz<0||gx>=long(e->groundSide)||gz>=long(e->groundSide))return 0;
+    const size_t at=size_t(gz)*e->groundSide+size_t(gx);
+    if(height)*height=e->groundHeights[at];
+    if(material)*material=e->groundWet[at]?1:int32_t(e->groundMaterials[at]);
+    return 1;
 }
 int openbf42ReplayArmorEffects(const OBREffects* e,int32_t model,float hp,int32_t* stage,OBRAttachedEffect* out,int max){
     if(stage)*stage=INT32_MIN;

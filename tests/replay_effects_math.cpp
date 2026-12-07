@@ -236,6 +236,8 @@ int main(){
         EmitterSource s;s.lifetime={Distribution::None,1,0,false};s.destinationAlpha=true;
         const auto n=mapEmitter(s);
         check(n.additive&&n.texture==SpriteTexture::Additive,"a DestAlpha emitter draws additive");
+        s.intensityAtSpeed=20;
+        check(near(mapEmitter(s).intensityAtSpeed,20)&&near(n.intensityAtSpeed,0),"wheel dust: its rate is for a speed");
     }
     { // soldiers (0.22.8)
         check(postureOf("lb_stand")==Posture::Standing&&postureOf("lb_crouchforward")==Posture::Crouching&&postureOf("lb_lieforward")==Posture::Prone,"postures");

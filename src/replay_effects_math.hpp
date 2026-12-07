@@ -184,6 +184,7 @@ struct EmitterSource {
     std::array<Curve,4> color{flat(255),flat(255),flat(255),flat(255)}; // RGBA 0..255
     unsigned frames=0;bool additive=false,staticColor=false;
     bool inverseSourceAlpha=false,destinationAlpha=false; // srcBlendMode BMInvSourceAlpha, destBlendMode BMDestAlpha (0.22.8)
+    float intensityAtSpeed=0;    // its rate is times the carrier's speed over this (0: none; wheel dust, 0.22.8)
 };
 // The emitter as RealityKit takes it, in BF metres and seconds, in the effect's frame (x right, y up, z forward).
 struct EmitterNumbers {
@@ -207,6 +208,7 @@ struct EmitterNumbers {
     Opacity opacity=Opacity::Constant;
     bool additive=false;              // RealityKit's additive mode (spriteBlend)
     SpriteTexture texture=SpriteTexture::Premultiplied; // how its texture is made ready (0.22.8)
+    float intensityAtSpeed=0;         // birthRate is for this speed of its carrier (m/s; 0: any speed)
     ImageGrid grid;
 };
 inline Vec3 axisTimes(const std::array<float,12>& m,float right,float up,float forward){
@@ -273,6 +275,8 @@ inline EmitterNumbers mapEmitter(const EmitterSource& s){
     if(opacity.peak<=8||!(n.size>0))n.visible=false; // ParticleScene::sprites skips alpha 8 or less
     const SpriteBlend blend=spriteBlend(s.additive,s.inverseSourceAlpha,s.destinationAlpha);
     n.additive=blend.additive;n.texture=blend.texture;
+    // ParticleScene::interval: the rate scales by the carrier's speed over intensityAtSpeed when it is set.
+    n.intensityAtSpeed=s.intensityAtSpeed>=1.1920928955078125e-7f?s.intensityAtSpeed:0.f;
     n.grid=imageGrid(s.frames,spreadOf(s.animationSpeed),curveMean(s.animationCurve),spreadOf(s.frame));
     return n;
 }

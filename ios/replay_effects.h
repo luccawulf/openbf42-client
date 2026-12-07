@@ -50,6 +50,7 @@ typedef struct {
     int32_t gridSide;            // animation frames: a gridSide x gridSide image sequence; 0 none
     float frameRate,frameRateVariation;
     int32_t initialFrame,initialFrameVariation;
+    float intensityAtSpeed;      // 0.22.8: birthRate is for a carrier this fast (m/s), in proportion to its speed; 0 any speed
 } OBREmitter;
 int openbf42ReplayEffectCount(const OBREffects* effects);
 const char* openbf42ReplayEffectName(const OBREffects* effects,int effect); // the game's template name
@@ -94,6 +95,17 @@ const uint32_t* openbf42ReplayProjectileBatchIndices(const OBREffects* effects,i
 int openbf42ReplayProjectileTextureCount(const OBREffects* effects);
 const uint8_t* openbf42ReplayProjectileTexture(const OBREffects* effects,int texture,uint32_t* width,uint32_t* height);     // RGBA
 const uint8_t* openbf42ReplayProjectileTextureMask(const OBREffects* effects,int texture,uint32_t* width,uint32_t* height); // NULL: opaque
+
+// ---- Vehicles' own effects on their springs (0.22.8) ----
+// What a vehicle's springs carry (wheel dust, a plane's wheels on the runway, its floats on the water:
+// ParticleEffects::attached), as the game plays them: while the ground under the spring is one of the materials the
+// effect works on (Spring's contact messages, originalSpringEffectMessage) and, through each emitter's
+// intensityAtSpeed, as fast as the vehicle moves. model: the marker's model key index; offsets on its root, BF metres.
+int openbf42ReplayWheelEffectCount(const OBREffects* effects,int32_t model);
+void openbf42ReplayWheelEffect(const OBREffects* effects,int32_t model,int index,OBRAttachedEffect* out);
+int openbf42ReplayWheelEffectWorksOn(const OBREffects* effects,int32_t model,int index,int32_t material); // 1: it plays there
+// The ground at a BF place: its height and material (1, water, where the water is above it). 0 off the map.
+int openbf42ReplayGroundAt(const OBREffects* effects,float x,float z,float* height,int32_t* material);
 
 // ---- Vehicles' damage effects (addArmorEffect) ----
 // The effects a vehicle shows with `hp` absolute hit points (OBRMarker.hp): model is the marker's model key
