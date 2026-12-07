@@ -5,6 +5,7 @@
 // The map is built on the device from the game files imported into OpenBF42 (replay_bridge.mm);
 // nothing taken from the game ships with the app.
 import Foundation
+import Metal
 import RealityKit
 import SwiftUI
 import UIKit
@@ -45,6 +46,8 @@ final class ReplayModel: ObservableObject {
     @Published var playing = false
     @Published var speed: Double = 1
     @Published var tickets: (Int32, Int32) = (-1, -1)
+    struct FlagName: Identifiable, Hashable { let id: UInt32; let name: String }
+    @Published var flagNames: [FlagName] = []  // the round's control points, for the labels above the flags
     var dismiss: (() -> Void)?
 
     var time: Double = 0
@@ -130,6 +133,12 @@ final class ReplayModel: ObservableObject {
                 openbf42ReplayFreeMap(map)
                 self.replay = replay
                 duration = openbf42ReplayDuration(replay)
+                var all = [OBRFlag](repeating: OBRFlag(), count: 64)
+                let flagCount = Int(all.withUnsafeMutableBufferPointer { openbf42ReplayFlags(replay, duration, $0.baseAddress, Int32($0.count)) })
+                flagNames = all.prefix(flagCount).compactMap { flag in
+                    let name = String(cString: openbf42ReplayFlagName(replay, flag.id)).replacingOccurrences(of: "_", with: " ")
+                    return name.isEmpty ? nil : FlagName(id: flag.id, name: name)
+                }
                 time = 0; lastShown = -1; displayTime = 0; playing = true
                 phase = .playing
                 ReplaySpace.open()
@@ -145,7 +154,7 @@ final class ReplayModel: ObservableObject {
         table.clear()
         if let replay { openbf42ReplayFree(replay) }
         replay = nil
-        duration = 0; time = 0; displayTime = 0; tickets = (-1, -1)
+        duration = 0; time = 0; displayTime = 0; tickets = (-1, -1); flagNames = []
     }
 
     func backToList() { unload(); phase = .picking }
@@ -154,6 +163,7 @@ final class ReplayModel: ObservableObject {
 
     // Every frame, from RealityKit.
     func tick(_ dt: Double) {
+        table.ease(dt)
         guard let replay, phase == .playing else { return }
         if playing {
             time = min(time + dt * speed, duration)
@@ -175,14 +185,20 @@ final class ReplayModel: ObservableObject {
 
 @MainActor
 final class ReplayTable {
-    let root = Entity()          // placed in the room
-    private let pivot = Entity() // turned, tilted and zoomed by gestures
+    let stage = Entity()         // fixed in the room: what the gestures measure against
+    let root = Entity()          // where the map is in the room; moved by a one-hand drag
+    private let pivot = Entity() // turned (turntable, always level) and sized by gestures
     private let world = Entity() // the map in BF metres; scaled to fit
     private var worldSize: Float = 2048
     private var baseHeight: Float = 0
     private var fitScale: Float = 1
-    private var focus = SIMD2<Float>(0, 0)
-    var yaw: Float = 0, tilt: Float = 0, zoom: Float = 1
+    var yaw: Float = 0, zoom: Float = 1
+    private var targetYaw: Float?
+    private var moveStart = SIMD3<Float>(0, 0, 0)
+    // In the immersive space the origin is the floor where the wearer stood when it opened:
+    // the map lies at table height, a little under a metre in front of them.
+    static let home = SIMD3<Float>(0, 0.85, -0.9)
+    private var labels: [UInt32: Entity] = [:]
     private var markers: [UInt32: ModelEntity] = [:]
     private var flags: [ModelEntity] = []
     private var shots: [ModelEntity] = []
@@ -202,14 +218,34 @@ final class ReplayTable {
     ]
     private lazy var materials: [UnlitMaterial] = ReplayTable.teamColours.map { UnlitMaterial(color: $0) }
     private lazy var neutralFlag = UnlitMaterial(color: UIColor(white: 0.95, alpha: 1))
+    private lazy var poleMaterial = UnlitMaterial(color: UIColor(white: 0.35, alpha: 1))
     private lazy var shotMaterial = UnlitMaterial(color: UIColor(red: 1, green: 0.85, blue: 0.35, alpha: 1))
 
     init() {
+        stage.addChild(root)
         root.addChild(pivot)
         pivot.addChild(world)
-        // In the immersive space (0.22.2) the origin is the floor where the wearer stood when it opened:
-        // the map lies at table height, a little under a metre in front of them.
-        root.position = [0, 0.85, -0.9]
+        root.position = ReplayTable.home
+    }
+
+    // RGBA pixels to a RealityKit texture; `alpha` keeps the alpha channel (cut-out trees and fences).
+    static func texture(_ pixels: UnsafePointer<UInt8>, width: Int, height: Int, alpha: Bool) async throws -> TextureResource {
+        let data = Data(bytes: pixels, count: width * height * 4)
+        let info = alpha ? CGImageAlphaInfo.last : CGImageAlphaInfo.noneSkipLast
+        guard let provider = CGDataProvider(data: data as CFData),
+              let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGBitmapInfo(rawValue: info.rawValue),
+                                  provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent) else {
+            throw NSError(domain: "Replay", code: 2, userInfo: [NSLocalizedDescriptionKey: "A texture could not be made"])
+        }
+        return try await TextureResource(image: image, options: .init(semantic: .color))
+    }
+
+    private static func repeating(_ texture: TextureResource) -> MaterialParameters.Texture {
+        let sampler = MTLSamplerDescriptor()
+        sampler.sAddressMode = .repeat; sampler.tAddressMode = .repeat
+        sampler.minFilter = .linear; sampler.magFilter = .linear; sampler.mipFilter = .linear
+        return MaterialParameters.Texture(texture, sampler: .init(sampler))
     }
 
     func build(map: OpaquePointer) async throws {
@@ -253,27 +289,15 @@ final class ReplayTable {
         descriptor.primitives = .triangles(indices)
         let mesh = try MeshResource.generate(from: [descriptor])
 
-        let data = Data(bytes: atlas, count: atlasSide * atlasSide * 4)
-        guard let provider = CGDataProvider(data: data as CFData),
-              let image = CGImage(width: atlasSide, height: atlasSide, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: atlasSide * 4,
-                                  space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
-                                  provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent) else {
-            throw NSError(domain: "Replay", code: 2, userInfo: [NSLocalizedDescriptionKey: "The colour map could not be made"])
-        }
-        let texture = try await TextureResource(image: image, options: .init(semantic: .color))
+        let texture = try await ReplayTable.texture(atlas, width: atlasSide, height: atlasSide, alpha: false)
         var ground = UnlitMaterial()
         ground.color = .init(tint: .white, texture: .init(texture))
         let terrain = ModelEntity(mesh: mesh, materials: [ground])
         terrain.name = "terrain"
         world.addChild(terrain)
 
-        if info.waterLevel > info.minHeight {
-            var water = UnlitMaterial(color: UIColor(red: 0.16, green: 0.36, blue: 0.52, alpha: 1))
-            water.blending = .transparent(opacity: 0.55)
-            let sheet = ModelEntity(mesh: .generatePlane(width: worldSize, depth: worldSize), materials: [water])
-            sheet.position = [0, info.waterLevel - baseHeight, 0]
-            world.addChild(sheet)
-        }
+        if info.waterLevel > info.minHeight { try await addWater(map: map, level: info.waterLevel - baseHeight) }
+        try await addStatics(map: map)
 
         // Something to point at: the whole map is the gestures' target.
         let height = max(info.maxHeight - info.minHeight, 10)
@@ -283,27 +307,127 @@ final class ReplayTable {
         resetView()
     }
 
+    // The level's water: its own texture, repeated every `tile` metres, tinted towards its deep colour.
+    private func addWater(map: OpaquePointer, level: Float) async throws {
+        var tile: Float = 32, red: Float = 0.16, green: Float = 0.36, blue: Float = 0.52
+        openbf42ReplayMapWaterLook(map, &tile, &red, &green, &blue)
+        if !(tile > 0) { tile = 32 }
+        let tint = UIColor(red: CGFloat(0.5 + red / 2), green: CGFloat(0.5 + green / 2), blue: CGFloat(0.5 + blue / 2), alpha: 1)
+        var water = UnlitMaterial(color: UIColor(red: CGFloat(red), green: CGFloat(green), blue: CGFloat(blue), alpha: 1))
+        var width: UInt32 = 0, height: UInt32 = 0
+        if let pixels = openbf42ReplayMapWaterTexture(map, &width, &height), width > 0, height > 0,
+           let texture = try? await ReplayTable.texture(pixels, width: Int(width), height: Int(height), alpha: false) {
+            water.color = .init(tint: tint, texture: ReplayTable.repeating(texture))
+        }
+        water.blending = .transparent(opacity: 0.7)
+        let h = worldSize / 2, r = worldSize / tile
+        var sheet = MeshDescriptor(name: "water")
+        sheet.positions = MeshBuffers.Positions([[-h, 0, -h], [-h, 0, h], [h, 0, h], [h, 0, -h]])
+        sheet.normals = MeshBuffers.Normals([[0, 1, 0], [0, 1, 0], [0, 1, 0], [0, 1, 0]])
+        sheet.textureCoordinates = MeshBuffers.TextureCoordinates([[0, 0], [0, r], [r, r], [r, 0]])
+        sheet.primitives = .triangles([0, 1, 2, 0, 2, 3])
+        let entity = ModelEntity(mesh: try MeshResource.generate(from: [sheet]), materials: [water])
+        entity.position = [0, level, 0]
+        world.addChild(entity)
+    }
+
+    // Buildings, bridges, walls and trees: one entity per batch the bridge made (already in table metres).
+    private func addStatics(map: OpaquePointer) async throws {
+        let textureCount = Int(openbf42ReplayMapTextureCount(map))
+        var textures = [TextureResource?](repeating: nil, count: textureCount)
+        for i in 0..<textureCount {
+            var width: UInt32 = 0, height: UInt32 = 0
+            if let pixels = openbf42ReplayMapTexture(map, Int32(i), &width, &height), width > 0, height > 0 {
+                textures[i] = try? await ReplayTable.texture(pixels, width: Int(width), height: Int(height), alpha: true)
+            }
+        }
+        let statics = Entity()
+        statics.name = "statics"
+        var triangles = 0
+        for b in 0..<Int(openbf42ReplayMapBatchCount(map)) {
+            var info = OBRBatchInfo()
+            openbf42ReplayMapBatchInfo(map, Int32(b), &info)
+            let n = Int(info.vertexCount), count = Int(info.indexCount)
+            guard n > 0, count >= 3, let p = openbf42ReplayMapBatchPositions(map, Int32(b)), let nm = openbf42ReplayMapBatchNormals(map, Int32(b)),
+                  let uv = openbf42ReplayMapBatchUVs(map, Int32(b)), let idx = openbf42ReplayMapBatchIndices(map, Int32(b)) else { continue }
+            var positions = [SIMD3<Float>](), normals = [SIMD3<Float>](), uvs = [SIMD2<Float>]()
+            positions.reserveCapacity(n); normals.reserveCapacity(n); uvs.reserveCapacity(n)
+            for v in 0..<n {
+                positions.append([p[3 * v], p[3 * v + 1], p[3 * v + 2]])
+                normals.append([nm[3 * v], nm[3 * v + 1], nm[3 * v + 2]])
+                uvs.append([uv[2 * v], 1 - uv[2 * v + 1]]) // the game's v runs down the image, RealityKit's up
+            }
+            var descriptor = MeshDescriptor(name: "statics\(b)")
+            descriptor.positions = MeshBuffers.Positions(positions)
+            descriptor.normals = MeshBuffers.Normals(normals)
+            descriptor.textureCoordinates = MeshBuffers.TextureCoordinates(uvs)
+            descriptor.primitives = .triangles(Array(UnsafeBufferPointer(start: idx, count: count)))
+            var material = PhysicallyBasedMaterial()
+            let texture = info.texture >= 0 && Int(info.texture) < textures.count ? textures[Int(info.texture)] : nil
+            if let texture {
+                material.baseColor = .init(tint: .white, texture: ReplayTable.repeating(texture))
+                if info.alphaTest != 0 { material.opacityThreshold = info.alphaRef }
+            } else {
+                material.baseColor = .init(tint: UIColor(white: 0.6, alpha: 1))
+            }
+            material.roughness = 1
+            material.metallic = 0
+            if info.twoSided != 0 { material.faceCulling = .none }
+            guard let mesh = try? MeshResource.generate(from: [descriptor]) else { continue }
+            statics.addChild(ModelEntity(mesh: mesh, materials: [material]))
+            triangles += count / 3
+        }
+        world.addChild(statics)
+        replayLog("[replay] buildings on the table: \(statics.children.count) parts, \(triangles) triangles, \(textureCount) textures")
+    }
+
     func clear() {
         for child in Array(world.children) { child.removeFromParent() }
         world.components.remove(CollisionComponent.self)
-        markers = [:]; flags = []; shots = []
+        for label in labels.values { label.removeFromParent() }
+        markers = [:]; flags = []; shots = []; labels = [:]
     }
 
     var gestureTarget: Entity { world }
 
-    func resetView() { yaw = 0; tilt = 0; zoom = 1; focus = .zero; applyView() }
+    // Back in front of the wearer, facing them as it first did, at its first size.
+    func resetView() { root.position = ReplayTable.home; yaw = 0; zoom = 1; targetYaw = nil; applyView() }
 
     func applyView() {
-        pivot.orientation = simd_quatf(angle: tilt, axis: [1, 0, 0]) * simd_quatf(angle: yaw, axis: [0, 1, 0])
+        pivot.orientation = simd_quatf(angle: yaw, axis: [0, 1, 0]) // turntable only: the map stays level
         pivot.scale = SIMD3(repeating: zoom)
         world.scale = SIMD3(repeating: fitScale)
-        world.position = SIMD3(-focus.x * fitScale, 0, -focus.y * fitScale)
     }
 
-    // Centre the view on a point of the map (in the world entity's own metres).
-    func focus(on point: SIMD3<Float>) {
-        focus = SIMD2(min(max(point.x, -worldSize / 2), worldSize / 2), min(max(point.z, -worldSize / 2), worldSize / 2))
+    func beginMove() { moveStart = root.position }
+    func move(by offset: SIMD3<Float>) { root.position = moveStart + offset }
+
+    // The side of the map to face the wearer: the map's south edge (BF z 0) faces them at yaw 0.
+    enum Side { case south, west, north, east }
+    func face(_ side: Side) {
+        switch side {
+        case .south: targetYaw = 0
+        case .west: targetYaw = .pi / 2
+        case .north: targetYaw = .pi
+        case .east: targetYaw = -.pi / 2
+        }
+    }
+    // Eases the turntable to the chosen side over about 0.4 s.
+    func ease(_ dt: Double) {
+        guard let target = targetYaw else { return }
+        var delta = (target - yaw).truncatingRemainder(dividingBy: 2 * .pi)
+        if delta > .pi { delta -= 2 * .pi } else if delta < -.pi { delta += 2 * .pi }
+        if abs(delta) < 0.002 { yaw = target; targetYaw = nil } else { yaw += delta * min(1, Float(dt) * 10) }
         applyView()
+    }
+
+    // A control point's name above its flag, always turned to the wearer (a RealityView attachment).
+    func attachLabel(_ id: UInt32, _ entity: Entity) {
+        guard labels[id] !== entity else { return }
+        labels[id]?.removeFromParent()
+        entity.components.set(BillboardComponent())
+        root.addChild(entity)
+        labels[id] = entity
     }
 
     private func place(_ x: Float, _ y: Float, _ z: Float) -> SIMD3<Float> { [x - worldSize / 2, y - baseHeight, -(z - worldSize / 2)] }
@@ -335,13 +459,13 @@ final class ReplayTable {
             markers[key] = nil
         }
 
-        // Flags: a pole and a disc in the owner's colour.
+        // Flags: a pole with a cloth in the owner's colour, and the control point's name above.
         let flagCount = Int(flagBuffer.withUnsafeMutableBufferPointer { openbf42ReplayFlags(replay, t, $0.baseAddress, Int32($0.count)) })
         while flags.count < flagCount {
-            let pole = ModelEntity(mesh: .generateCylinder(height: 70, radius: 2.5), materials: [neutralFlag])
-            let disc = ModelEntity(mesh: .generateCylinder(height: 4, radius: 22), materials: [neutralFlag])
-            disc.name = "disc"; disc.position = [0, 35, 0]
-            pole.addChild(disc)
+            let pole = ModelEntity(mesh: .generateCylinder(height: 70, radius: 2.5), materials: [poleMaterial])
+            let cloth = ModelEntity(mesh: .generateBox(width: 40, height: 26, depth: 0.6), materials: [neutralFlag])
+            cloth.name = "cloth"; cloth.position = [20, 22, 0]
+            pole.addChild(cloth)
             world.addChild(pole)
             flags.append(pole)
         }
@@ -349,9 +473,11 @@ final class ReplayTable {
             pole.isEnabled = i < flagCount
             guard i < flagCount else { continue }
             let f = flagBuffer[i]
-            pole.position = place(f.x, f.y, f.z) + [0, 35, 0]
+            let base = place(f.x, f.y, f.z)
+            pole.position = base + [0, 35, 0]
             let material: UnlitMaterial = f.team == 1 || f.team == 2 ? materials[Int(f.team)] : neutralFlag
             (pole.children.first as? ModelEntity)?.model?.materials = [material]
+            if let label = labels[f.id] { label.position = world.convert(position: base + [0, 90, 0], to: root) }
         }
 
         // Shots of the last moments, as short tracers along the muzzle's direction.
@@ -413,40 +539,59 @@ struct ReplayRoot: View {
 // volume, 0.22.0) clipped the map away.
 struct ReplaySpaceView: View {
     @ObservedObject private var model = ReplayModel.shared
-    @State private var dragStart: (Float, Float)?
-    @State private var zoomStart: Float?
+    @State private var dragFrom: SIMD3<Float>?
+    @State private var turnFrom: Float?
+    @State private var zoomFrom: Float?
 
     var body: some View {
-        RealityView { content in
-            content.add(model.table.root)
+        RealityView { content, attachments in
+            content.add(model.table.stage)
             ReplaySpaceView.updates = content.subscribe(to: SceneEvents.Update.self) { event in
                 let dt = event.deltaTime
                 MainActor.assumeIsolated { ReplayModel.shared.tick(dt) }
             }
             replayLog("[replay] the map is in the room")
+        } update: { content, attachments in
+            for flag in model.flagNames {
+                if let label = attachments.entity(for: flag.id) { model.table.attachLabel(flag.id, label) }
+            }
+        } attachments: {
+            ForEach(model.flagNames) { flag in
+                Attachment(id: flag.id) {
+                    Text(flag.name).font(.caption).padding(.horizontal, 10).padding(.vertical, 4).glassBackgroundEffect()
+                }
+            }
         }
-        .gesture(DragGesture(minimumDistance: 4).targetedToAnyEntity()
+        // One hand: pinch and drag to move the map around the room.
+        .gesture(DragGesture(minimumDistance: 2).targetedToAnyEntity()
             .onChanged { value in
-                let start = dragStart ?? (model.table.yaw, model.table.tilt)
-                if dragStart == nil { dragStart = start }
-                model.table.yaw = start.0 + Float(value.translation.width) * 0.006
-                model.table.tilt = min(max(start.1 + Float(value.translation.height) * 0.004, -0.2), 1.3)
+                if turnFrom != nil || zoomFrom != nil { return } // two hands are turning or sizing it
+                let stage = model.table.stage
+                let now = value.convert(value.location3D, from: .local, to: stage)
+                if dragFrom == nil {
+                    dragFrom = value.convert(value.startLocation3D, from: .local, to: stage)
+                    model.table.beginMove()
+                }
+                if let from = dragFrom { model.table.move(by: now - from) }
+            }
+            .onEnded { _ in dragFrom = nil })
+        // Two hands: twist to turn it like a turntable (it stays level)...
+        .simultaneousGesture(RotateGesture3D(constrainedToAxis: .y).targetedToAnyEntity()
+            .onChanged { value in
+                if turnFrom == nil { turnFrom = model.table.yaw }
+                let q = value.rotation.quaternion
+                model.table.yaw = (turnFrom ?? 0) + Float(2 * atan2(q.imag.y, q.real))
                 model.table.applyView()
             }
-            .onEnded { _ in dragStart = nil })
+            .onEnded { _ in turnFrom = nil })
+        // ...and pinch apart or together to make it bigger or smaller.
         .simultaneousGesture(MagnifyGesture().targetedToAnyEntity()
             .onChanged { value in
-                let start = zoomStart ?? model.table.zoom
-                if zoomStart == nil { zoomStart = start }
-                model.table.zoom = min(max(start * Float(value.magnification), 1), 8)
+                if zoomFrom == nil { zoomFrom = model.table.zoom }
+                model.table.zoom = min(max((zoomFrom ?? 1) * Float(value.magnification), 0.3), 8)
                 model.table.applyView()
             }
-            .onEnded { _ in zoomStart = nil })
-        .simultaneousGesture(SpatialTapGesture().targetedToAnyEntity()
-            .onEnded { value in
-                let point = value.convert(value.location3D, from: .local, to: model.table.gestureTarget)
-                model.table.focus(on: point)
-            })
+            .onEnded { _ in zoomFrom = nil })
         .onDisappear {
             ReplaySpaceView.updates?.cancel(); ReplaySpaceView.updates = nil
             replayLog("[replay] the map left the room")
@@ -483,6 +628,14 @@ struct ReplayControls: View {
                 if model.tickets.0 >= 0 { Text("Axis \(model.tickets.0)  ·  Allies \(model.tickets.1)").monospacedDigit() }
                 Button("Recenter") { model.table.resetView() }
                 Button("Recordings") { model.backToList() }
+            }
+            // Turns the map so that side faces you (its south edge faces you at first).
+            HStack(spacing: 12) {
+                Text("View from").foregroundStyle(.secondary)
+                Button("South") { model.table.face(.south) }
+                Button("West") { model.table.face(.west) }
+                Button("North") { model.table.face(.north) }
+                Button("East") { model.table.face(.east) }
             }
             Text("Replays: BattleView by Skandia · play.bfstats.io").font(.caption).foregroundStyle(.secondary)
         }
