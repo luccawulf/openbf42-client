@@ -32,6 +32,7 @@ jobs:
             find "$fw" -name '*.swiftinterface' -path '*arm64*' -exec cp {} out/ \; || true
           done
           grep -rln "CompositorLayer" "$F" --include='*.swiftinterface' > out/compositorlayer-where.txt || true
+          mkdir -p out/GameController; cp -R "$F/GameController.framework/Headers/." out/GameController/ || true
           tar czf vision-sdk-headers.tgz out
       - uses: actions/upload-artifact@v4
         with:
