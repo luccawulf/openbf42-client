@@ -11,11 +11,16 @@ permissions:
 jobs:
   icon:
     runs-on: macos-26-intel
-    timeout-minutes: 15
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Get the visionOS simulator (actool renders headset icons with it)
+        run: |
+          xcrun simctl runtime list || true
+          time xcodebuild -downloadPlatform visionOS
+          xcrun simctl runtime list || true
       - name: Compile the icon
         run: |
           set -o pipefail
@@ -28,6 +33,7 @@ jobs:
           name: vision-icon
           path: |
             build/vision_icon/layers
+            build/vision_icon/compiled
             build/vision_icon/partial.plist
             build/vision_icon/assetutil.json
             vision_icon.log
