@@ -20,6 +20,7 @@ struct Surround {
     id<MTLRenderPipelineState> eyeCopy,voidCopy;MTLPixelFormat copyFormat=MTLPixelFormatInvalid;
     id<MTLDepthStencilState> always;
     uint64_t frames=0;double since=0;
+    bool wanted=false; // opening or open: the window's scene then loses "active", but the game must run on
     float scale=.75f; // of the headset's own resolution: phase 4 measures and tunes this
 };
 Surround surround;
@@ -82,7 +83,7 @@ void surroundTargets(id<MTLDevice> device,NSUInteger width,NSUInteger height,NSU
 
 void surroundStopTracking(){
     if(surround.session)ar_session_stop(surround.session);
-    surround.session=nil;surround.tracking=nil;surround.layer=nil;surround.haveStart=false;
+    surround.session=nil;surround.tracking=nil;surround.layer=nil;surround.haveStart=false;surround.wanted=false;
 }
 }
 
@@ -106,7 +107,14 @@ static void openbf42ToggleSurround(){
             [UIApplication.sharedApplication requestSceneSessionDestruction:session options:nil errorHandler:nil];closed=true;
         }
     if(closed){std::cout<<"[surround] closed"<<std::endl;surroundStopTracking();return;}
-    std::cout<<"[surround] opening"<<std::endl;openbf42OpenSurround();
+    std::cout<<"[surround] opening"<<std::endl;surround.wanted=true;openbf42OpenSurround();
+}
+// While the surround is open the window is no longer the active scene (0.21.0 paused there and drew nothing).
+static bool openbf42SurroundKeepsRunning(){
+    if(surround.wanted)return true;
+    for(UISceneSession* session in UIApplication.sharedApplication.openSessions)
+        if([session.role isEqualToString:UISceneSessionRoleImmersiveSpaceApplication])return true;
+    return false;
 }
 
 static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command){

@@ -820,6 +820,12 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
         gameView.renderer=home;gameView.delegate=home;
         [self.view insertSubview:gameView belowSubview:stats];setupView.hidden=YES;setupView.busy=NO;
         [gameView addGestureRecognizer:[[UIHoverGestureRecognizer alloc] initWithTarget:self action:@selector(hover:)]];
+#if TARGET_OS_VISION
+        // visionOS turns controller input into look-and-pinch events unless the game claims it (0.21.1): the stick only
+        // moved the menu pointer while A (a held pinch) was down, and read 0 otherwise.
+        GCEventInteraction* controllerToGame=[GCEventInteraction new];controllerToGame.handledEventTypes=GCUIEventTypeGamepad;
+        [gameView addInteraction:controllerToGame];
+#endif
         [self sizeDrawable];
         openbf42PointerLocation=CGPointMake(gameView.bounds.size.width/2,gameView.bounds.size.height/2);
         [gameView bindDeploymentControls];[gameView showStartupMenu];
@@ -1287,6 +1293,9 @@ static GCController* gyroController(){
 #pragma mark Frames
 
 - (void)setActiveState:(BOOL)active {
+#if TARGET_OS_VISION
+    if(!active&&openbf42SurroundKeepsRunning()){std::cout<<"[surround] the window is in the background; the game runs on"<<std::endl;return;}
+#endif
     link.paused=!active;
     if(!gameView)return;
     Renderer* world=gameView.renderer->frontBackdrop?gameView.renderer->frontBackdrop:gameView.renderer;
