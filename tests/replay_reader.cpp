@@ -254,6 +254,128 @@ int main(){
         check(r.objectVelocityAt(7,0.1,vx,vy,vz)&&near(vx,80)&&near(vy,0),"80 m/s along x");
         Pose p;check(r.objectPoseAt(7,0.05,p)&&near(p.x,4),"the pose between samples");
     }
+    { // moving_parts (0.22.7): jn names a part and places it on its root, j turns it, g gives the engine's revs
+        const auto r=Recording::parse("{\"k\":\"h\",\"v\":5,\"hz\":10}\n"
+            "{\"k\":\"o\",\"t\":0,\"id\":40,\"tmpl\":\"PanzerIV\",\"maxhp\":100.0}\n"
+            "{\"k\":\"s\",\"t\":0,\"o\":[[40,100,5,100,0,0,0,1]]}\n"
+            "{\"k\":\"jn\",\"t\":0,\"o\":[[40,7,\"PanzerIV_Turret\",0,1.5,-0.2],[40,8,\"PanzerIV_Gun\"]]}\n"
+            "{\"k\":\"j\",\"t\":0,\"o\":[[40,7,0,0,0,1]]}\n"
+            "{\"k\":\"j\",\"t\":0.1,\"o\":[[40,7,0,0.7071068,0,0.7071068]]}\n"
+            "{\"k\":\"g\",\"t\":0,\"o\":[[40,0.5,0.4,1,1,9]]}\n"
+            "{\"k\":\"g\",\"t\":1,\"o\":[[40,-1.1,1,1,2,9],[40,0.2,1,1,2,10]]}\n"
+            "{\"k\":\"d\",\"t\":2,\"id\":40}\n"
+            "{\"k\":\"jn\",\"t\":3,\"o\":[[40,20,\"Sherman_Turret\",0,1,0]]}\n"
+            "{\"k\":\"o\",\"t\":3,\"id\":40,\"tmpl\":\"Sherman\",\"maxhp\":100.0}\n"
+            "{\"k\":\"s\",\"t\":3,\"o\":[[40,0,0,0,0,0,0,1]]}");
+        const auto early=r.partsAt(40,0.05);
+        const PartPose* turret=nullptr;const PartPose* gun=nullptr;
+        for(const auto& p:early){if(p.id==7)turret=&p;if(p.id==8)gun=&p;}
+        check(early.size()==2&&turret&&gun,"two parts on the tank");
+        check(turret&&turret->name=="PanzerIV_Turret"&&turret->placed&&near(turret->y,1.5)&&near(turret->z,-0.2),"the turret named and placed");
+        check(turret&&turret->valid&&near(turret->qy,0.3826834)&&near(turret->qw,0.9238795),"the turret halfway round between samples");
+        check(gun&&!gun->valid&&!gun->placed,"the gun named without a place or rotation");
+        const auto later=r.partsAt(40,0.5);
+        bool held=false;for(const auto& p:later)if(p.id==7)held=p.valid&&near(p.qy,0.7071068);
+        check(held,"the turret holds its last rotation");
+        check(near(r.revsAt(40,0.5),0.5)&&near(r.revsAt(40,1.5),-1.1),"revs: the fastest engine, with its sign");
+        check(std::isnan(r.revsAt(40,3.5))&&std::isnan(r.revsAt(41,0.5)),"no revs for a new life or an unknown object");
+        check(r.partsAt(40,2.5).empty(),"no parts while the object is gone");
+        const auto sherman=r.partsAt(40,3.5);
+        check(sherman.size()==1&&sherman[0].name=="Sherman_Turret"&&!sherman[0].valid,"a reused id brings its own parts");
+        const auto quick=Recording::parse("{\"k\":\"h\",\"v\":5,\"hz\":10}\n"
+            "{\"k\":\"o\",\"t\":0,\"id\":5,\"tmpl\":\"Tiger\"}\n{\"k\":\"s\",\"t\":0,\"o\":[[5,0,0,0,0,0,0,1]]}\n"
+            "{\"k\":\"jn\",\"t\":0.8,\"o\":[[5,1,\"Tiger_Turret\"]]}\n{\"k\":\"d\",\"t\":1,\"id\":5}\n"
+            "{\"k\":\"o\",\"t\":1.5,\"id\":5,\"tmpl\":\"Tiger\"}\n{\"k\":\"s\",\"t\":1.5,\"o\":[[5,9,0,9,0,0,0,1]]}");
+        check(quick.partsAt(5,0.9).size()==1&&quick.partsAt(5,1.6).empty(),"a part of the life before a quick respawn stays with it");
+        const auto tank=markerFor(r.markersAt(0.5),40);
+        bool keyed=false;for(const auto& k:r.modelKeys())keyed|=k=="vehicle:panzeriv";
+        check(tank&&!tank->occupied&&!tank->entered&&tank->kind==Kind::Ground&&keyed,"an unentered tank with parts is drawn with its model");
+    }
+    { // parked_and_single_seat (0.22.7): a server recording (st) with parked vehicles, kits, a lone pilot and gunner
+        const auto r=Recording::parse("{\"k\":\"h\",\"v\":5,\"hz\":30}\n"
+            "{\"k\":\"e\",\"t\":0,\"e\":\"createPlayer\",\"pid\":1,\"name\":\"A\",\"team\":1}\n"
+            "{\"k\":\"e\",\"t\":0,\"e\":\"createPlayer\",\"pid\":2,\"name\":\"B\",\"team\":2}\n"
+            "{\"k\":\"e\",\"t\":0,\"e\":\"createPlayer\",\"pid\":3,\"name\":\"C\",\"team\":1}\n"
+            "{\"k\":\"o\",\"t\":0,\"id\":1,\"tmpl\":\"USArmyA2\",\"maxhp\":100.0}\n"
+            "{\"k\":\"s\",\"t\":0,\"o\":[[1,0,0,0,0,0,0,1]]}\n"
+            "{\"k\":\"st\",\"t\":0,\"o\":[[1,3,4,0,0,0,0]]}\n"
+            "{\"k\":\"o\",\"t\":0,\"id\":2,\"tmpl\":\"USArmyA2\",\"maxhp\":100.0}\n"
+            "{\"k\":\"s\",\"t\":0,\"o\":[[2,5,0,5,0,0,0,1]]}\n"
+            "{\"k\":\"o\",\"t\":0,\"id\":3,\"tmpl\":\"Wespe\",\"maxhp\":200.0}\n"
+            "{\"k\":\"s\",\"t\":0,\"o\":[[3,50,0,50,0,0,0,1]]}\n"
+            "{\"k\":\"a\",\"t\":0,\"a\":[[3,200.0,-1]]}\n"
+            "{\"k\":\"o\",\"t\":0,\"id\":4,\"tmpl\":\"GB_Assault\",\"maxhp\":10.0}\n"
+            "{\"k\":\"s\",\"t\":0,\"o\":[[4,6,0,6,0,0,0,1]]}\n"
+            "{\"k\":\"o\",\"t\":0,\"id\":5,\"tmpl\":\"GrenadeProjectile\",\"maxhp\":1.0}\n"
+            "{\"k\":\"s\",\"t\":0,\"o\":[[5,7,0,7,0,0,0,1]]}\n"
+            "{\"k\":\"o\",\"t\":0,\"id\":6,\"tmpl\":\"Bf109\",\"maxhp\":80.0}\n"
+            "{\"k\":\"s\",\"t\":0,\"o\":[[6,100,50,100,0,0,0,1]]}\n"
+            "{\"k\":\"o\",\"t\":0,\"id\":7,\"tmpl\":\"Flak38\",\"maxhp\":60.0}\n"
+            "{\"k\":\"s\",\"t\":0,\"o\":[[7,30,0,30,0,0,0,1]]}\n"
+            "{\"k\":\"o\",\"t\":0,\"id\":8,\"tmpl\":\"Bridge_Wood\",\"maxhp\":500.0}\n"
+            "{\"k\":\"s\",\"t\":0,\"o\":[[8,70,0,70,0,0,0,1]]}\n"
+            "{\"k\":\"o\",\"t\":0,\"id\":9,\"tmpl\":\"Camera\",\"maxhp\":1.0}\n"
+            "{\"k\":\"s\",\"t\":0,\"o\":[[9,1,1,1,0,0,0,1]]}\n"
+            "{\"k\":\"p\",\"t\":0,\"p\":[[1,1,1,1,0,0],[2,2,6,6,0,0],[3,1,7,7,0,0]]}\n"
+            "{\"k\":\"e\",\"t\":1,\"e\":\"pickupKit\",\"pid\":1,\"netId\":4}\n"
+            "{\"k\":\"a\",\"t\":2,\"a\":[[3,0.0,1]]}");
+        const auto& keys=r.modelKeys();
+        const auto index=[&](const std::string& key){for(size_t i=0;i<keys.size();++i)if(keys[i]==key)return int(i);return -1;};
+        const auto markers=r.markersAt(0.5);
+        const auto soldier=markerFor(markers,1);
+        check(soldier&&soldier->kind==Kind::Soldier&&soldier->occupied&&soldier->entered&&soldier->model==index("soldier:usarmya2:"),"the soldier");
+        check(!markerFor(markers,2),"a soldier body nobody is in is not drawn");
+        const auto parked=markerFor(markers,3);
+        check(parked&&!parked->occupied&&!parked->entered&&parked->team==0&&parked->kind==Kind::Ground&&parked->model==index("vehicle:wespe")&&parked->model>=0,
+              "a parked vehicle is drawn unoccupied with its model");
+        check(!markerFor(markers,4)&&!markerFor(markers,5)&&!markerFor(markers,9),"kits, projectiles and cameras are not vehicles");
+        const auto plane=markerFor(markers,6);
+        check(plane&&plane->kind==Kind::Air&&plane->occupied&&plane->pid==2&&plane->entered&&plane->model==index("vehicle:bf109")&&plane->model>=0,
+              "a lone pilot without enterVehicle flies a plane");
+        const auto gun=markerFor(markers,7);
+        check(gun&&gun->kind==Kind::Ground&&gun->occupied&&gun->pid==3&&gun->model==index("vehicle:flak38")&&gun->model>=0,
+              "a lone gunner mans a gun, not a soldier: a server recording gives soldiers st");
+        const auto bridge=markerFor(markers,8);
+        check(bridge&&!bridge->entered,"a bridge with hit points is an unentered marker (no model: the table leaves it off)");
+        check(index("vehicle:usarmya2")<0&&index("vehicle:gb_assault")<0&&index("vehicle:grenadeprojectile")<0&&index("soldier:flak38:")<0,
+              "no vehicle keys for soldiers, kits or projectiles; no soldier key for the gun");
+        int big=0;for(const auto& e:r.effectsBetween(0,3))if(e.kind==EffectKind::BigExplosion&&near(e.x,50))++big;
+        check(big==1,"a parked vehicle destroyed blows up");
+    }
+    { // driven_and_back (0.22.7): a client recording (no st): a player leaves his body for a gun and comes back
+        const auto r=Recording::parse("{\"k\":\"h\",\"v\":5,\"hz\":10}\n"
+            "{\"k\":\"e\",\"t\":0,\"e\":\"createPlayer\",\"pid\":1,\"name\":\"A\",\"team\":1}\n"
+            "{\"k\":\"o\",\"t\":0,\"id\":10,\"tmpl\":\"USArmyA2\",\"maxhp\":100.0}\n"
+            "{\"k\":\"s\",\"t\":0,\"o\":[[10,0,0,0,0,0,0,1]]}\n"
+            "{\"k\":\"o\",\"t\":0,\"id\":11,\"tmpl\":\"M2_Static\",\"maxhp\":50.0}\n"
+            "{\"k\":\"s\",\"t\":0,\"o\":[[11,1,0,1,0,0,0,1]]}\n"
+            "{\"k\":\"p\",\"t\":0,\"p\":[[1,1,10,10,0,0]]}\n"
+            "{\"k\":\"p\",\"t\":1,\"p\":[[1,1,11,11,0,0]]}\n"
+            "{\"k\":\"p\",\"t\":2,\"p\":[[1,1,10,10,0,0]]}");
+        const auto& keys=r.modelKeys();
+        bool gunKey=false,bodyKey=false,wrong=false;
+        for(const auto& k:keys){gunKey|=k=="vehicle:m2_static";bodyKey|=k=="soldier:usarmya2:";wrong|=k=="soldier:m2_static:"||k=="vehicle:usarmya2";}
+        check(gunKey&&bodyKey&&!wrong,"the gun is a vehicle, the body a soldier");
+        const auto manned=markerFor(r.markersAt(1.5),11);
+        check(manned&&manned->kind==Kind::Ground&&manned->occupied,"the gun manned");
+        const auto after=r.markersAt(2.5);
+        const auto body=markerFor(after,10),gun=markerFor(after,11);
+        check(body&&body->kind==Kind::Soldier&&gun&&!gun->occupied&&gun->entered,"back on foot; the gun stays, entered");
+    }
+    { // seat_of_root (0.22.7): a seat object is drawn as part of its root's model, not again on its own
+        const auto r=Recording::parse("{\"k\":\"h\",\"v\":5,\"hz\":10}\n"
+            "{\"k\":\"e\",\"t\":0,\"e\":\"createPlayer\",\"pid\":1,\"name\":\"A\",\"team\":1}\n"
+            "{\"k\":\"o\",\"t\":0,\"id\":50,\"tmpl\":\"Bismarck\",\"maxhp\":1000.0}\n"
+            "{\"k\":\"s\",\"t\":0,\"o\":[[50,0,0,0,0,0,0,1]]}\n"
+            "{\"k\":\"o\",\"t\":0,\"id\":51,\"tmpl\":\"Bismarck_AAGun\",\"maxhp\":100.0}\n"
+            "{\"k\":\"s\",\"t\":0,\"o\":[[51,0,10,5,0,0,0,1]]}\n"
+            "{\"k\":\"p\",\"t\":0,\"p\":[[1,1,51,50,2,0]]}\n"
+            "{\"k\":\"e\",\"t\":1,\"e\":\"destroyPlayer\",\"pid\":1}");
+        const auto crewed=r.markersAt(0.5);
+        check(crewed.size()==1&&crewed[0].object==50&&crewed[0].occupied&&crewed[0].kind==Kind::Sea,"the gunner is drawn on the ship");
+        const auto empty=r.markersAt(1.5);
+        check(empty.size()==1&&empty[0].object==50&&!empty[0].occupied&&empty[0].entered,"the empty ship alone, its seat not again");
+    }
     { // flags_change_team
         const auto before=rec.flagsAt(1.0),after=rec.flagsAt(5.6);
         check(before.size()==2&&after.size()==2,"two flags");

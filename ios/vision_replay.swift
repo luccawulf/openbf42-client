@@ -112,6 +112,8 @@ final class ReplayModel: ObservableObject {
 
     var time: Double = 0
     private var replay: OpaquePointer?
+    private var models: OpaquePointer?             // kept for the animator (0.22.7)
+    private var animator: ReplayModelAnimator?
     let table = ReplayTable()
     private var lastShown: Double = -1
     private var listLoaded = false
@@ -207,7 +209,12 @@ final class ReplayModel: ObservableObject {
                 if let models = loaded.3 {
                     phase = .loading("Making the soldiers and vehicles…")
                     table.setModels(await ReplayModelPrototypes.build(models))
-                    openbf42ReplayFreeModels(models)
+                    // Keep what posing the moving parts needs; the meshes and textures are in RealityKit now (0.22.7).
+                    openbf42ReplayModelsReleaseGeometry(models)
+                    self.models = models
+                    let animator = ReplayModelAnimator(replay: replay, models: models)
+                    self.animator = animator
+                    table.animator = animator
                 }
                 replayLog(String(format: "[replay] ready in %.1f s", Date().timeIntervalSince(started)))
                 self.replay = replay
@@ -242,6 +249,9 @@ final class ReplayModel: ObservableObject {
         ReplaySpace.close()
         playing = false
         table.clear()
+        table.animator = nil; animator = nil         // they read the models and the recording: first out
+        if let models { openbf42ReplayFreeModels(models) }
+        models = nil
         if let replay { openbf42ReplayFree(replay) }
         replay = nil
         duration = 0; time = 0; displayTime = 0; tickets = (-1, -1); flagNames = []; playerNames = []
@@ -380,6 +390,8 @@ final class ReplayTable {
     private var liveEffects: [(entity: Entity, at: SIMD3<Float>)] = [] // so they move with the map
     var showNames = true { didSet { placeLabels() } }
     private(set) var markers: [UInt32: ModelEntity] = [:]
+    var animator: ReplayModelAnimator?               // turns the models' moving parts (0.22.7)
+    private var dressedModels: [UInt32: Entity] = [:] // each marker's model clone
     private var flags: [ModelEntity] = []
     private var shots: [ModelEntity] = []
     private var markerBuffer = [OBRMarker](repeating: OBRMarker(), count: 1024)
@@ -761,7 +773,7 @@ final class ReplayTable {
         litSurfaces = []; terrainSurface = -1; atlasLight = nil; fogClock = -1
         for icon in ctfIcons.values { icon.removeFromParent() }
         ctfActive = false; ctfIcons = [:]; ctfAt = [:]; ctfIconTextures = [:]; carrierImages = [:]; carriers = [:]; ctfHomes = []; riderObject = [:]
-        prototypes = []; prototypeHeights = []; markerModel = [:]; followPid = nil; focus = .zero; focusTarget = nil; targetZoom = nil
+        prototypes = []; prototypeHeights = []; markerModel = [:]; dressedModels = [:]; followPid = nil; focus = .zero; focusTarget = nil; targetZoom = nil
         clearHome()
     }
 
@@ -1096,6 +1108,7 @@ final class ReplayTable {
         var tops: [UInt32: SIMD3<Float>] = [:]
         for i in 0..<count {
             let m = markerBuffer[i]
+            if m.entered == 0 && m.model < 0 { continue } // a parked object with no model of its own: not drawn as a dot
             let kind = Int(min(max(m.kind, 0), 3))
             let colour = m.occupied != 0 ? Int(min(max(m.team, 0), 2)) : 0
             let key = m.object
@@ -1116,13 +1129,16 @@ final class ReplayTable {
             let prototype = model >= 0 ? prototypes[model] : nil
             if markerModel[key] != (prototype != nil ? model : -1) {
                 for child in Array(entity.children) where child.name == "model" { child.removeFromParent() }
+                dressedModels[key] = nil
                 if let prototype {
                     let dressed = prototype.clone(recursive: true)
                     dressed.name = "model"
                     entity.addChild(dressed)
+                    dressedModels[key] = dressed
                 }
                 markerModel[key] = prototype != nil ? model : -1
             }
+            if model >= 0, let animator, let dressed = dressedModels[key] { animator.pose(dressed, model: model, object: m.object, t: t) }
             let mesh = prototype != nil ? ring : meshes[kind]
             if entity.model?.mesh !== mesh { entity.model?.mesh = mesh }
             entity.model?.materials = [materials[colour]]
@@ -1151,6 +1167,7 @@ final class ReplayTable {
             markers[key] = nil
             markerPid[key] = nil
             markerModel[key] = nil // a new entity with this id (out of a vehicle, after a seek) is dressed again
+            dressedModels[key] = nil
             smoke.removeValue(forKey: key)?.removeFromParent()
             smokeAt[key] = nil
         }

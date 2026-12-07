@@ -190,7 +190,11 @@ struct VehicleModels {
     std::map<std::string,ce::WheelSettings> importedWheelSettings;
     static VehicleModels load(Vfs&,const std::string& levelPrefix);
     static VehicleModels load(Vfs&,const std::string& levelPrefix,const std::string& modeDirectory);
-    static VehicleModels load(Vfs&,const std::string& levelPrefix,const std::string& modeDirectory,const ConquestCatalog& initialMode,bool hosting=true);
+    // extraTemplates (the Replay Table's objects): further templates of the catalogue, built at identity as
+    // weaponTargets are, whatever the mode's spawners name (an ObjectSpawner name adds its alternatives to
+    // spawnTemplates). A name that is not declared or cannot be built is left out and counted in omitted.
+    static VehicleModels load(Vfs&,const std::string& levelPrefix,const std::string& modeDirectory,const ConquestCatalog& initialMode,bool hosting=true,
+                              const std::set<std::string>& extraTemplates={});
 };
 // Shared retail StandardMesh/RS loading for dynamically created object trees.
 Mesh loadVehicleMesh(Vfs&,const std::string& path,bool partial=false);

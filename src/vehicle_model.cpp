@@ -440,7 +440,8 @@ VehicleModels VehicleModels::load(Vfs& assets,const std::string& prefix) {
 VehicleModels VehicleModels::load(Vfs& assets,const std::string& prefix,const std::string& modeDirectory) {
     return load(assets,prefix,modeDirectory,ConquestCatalog{});
 }
-VehicleModels VehicleModels::load(Vfs& assets,const std::string& prefix,const std::string& modeDirectory,const ConquestCatalog& initialMode,bool hosting) {
+VehicleModels VehicleModels::load(Vfs& assets,const std::string& prefix,const std::string& modeDirectory,const ConquestCatalog& initialMode,bool hosting,
+                                  const std::set<std::string>& extraTemplates) {
     Catalog catalog(assets);
     readLevelObjects(catalog,assets,prefix);
     const LevelTexturePaths levelTextures(assets,prefix);
@@ -1082,6 +1083,17 @@ VehicleModels VehicleModels::load(Vfs& assets,const std::string& prefix,const st
         const auto words=originalConsoleArguments(args);
         demand(words.size()==3,"Invalid level Kit reference while collecting projectile spawners");
         kitChildren(canonical(words[2]));
+    }
+    // Requested templates (the Replay Table's parked vehicles, ships and unmanned guns of any mode), built at
+    // identity on the weapon-target path; nested spawners and weapon targets follow below as for the others.
+    for(const auto& requested:extraTemplates){
+        const auto name=canonical(requested);
+        const auto found=catalog.objects.find(name);
+        if(found==catalog.objects.end()){++out.omitted["requested template not declared: "+name];continue;}
+        if(found->second.type=="objectspawner"){pendingSpawnTemplates.insert(name);continue;}
+        if(out.spawnTemplates.count(name)||out.weaponTargets.count(name))continue;
+        try{spawn({},matrix_identity_float4x4,0,name,"",0);}
+        catch(const std::exception& e){out.weaponTargets.erase(name);++out.omitted["requested template "+name+": "+e.what()];}
     }
     // Preload only alternatives referenced by the already loaded original
     // ObjectSpawner catalogue. This does not add initial world instances or

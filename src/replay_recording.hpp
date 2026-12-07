@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <limits>
 #include <map>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -23,13 +24,18 @@ enum class Kind:int {Soldier=0,Ground=1,Air=2,Sea=3};
 // health: hit points over the most the object can have, 0..1; -1 when the recording does not say.
 // model: index into Recording::modelKeys() (0.22.6), -1 when none.
 // hp: the absolute hit points (0.22.7, for the game's damage stages), -1 when unknown.
-// entered: a player ever entered or crewed this object (0.22.7); unentered objects may be parked vehicles.
+// entered: a player ever sat in this object, as its driver, crew or soldier (0.22.7); an unentered one is a
+// parked vehicle, a ship, an unmanned gun, or something else with hit points (a bridge) that has no model.
 struct Marker {uint32_t object=0;Pose pose;int team=0;Kind kind=Kind::Ground;int pid=-1;bool occupied=false;float health=-1;int model=-1;float hp=-1;bool entered=false;};
 struct Flag {uint32_t id=0;std::string name;float x=0,y=0,z=0;int team=-1;};
 // object: the firing object's net id (the `f` record's id, 0.22.7); w: the weapon template.
 struct Shot {double t=0;int pid=-1;float x=0,y=0,z=0,dx=0,dy=0,dz=0;uint32_t object=0;std::string weapon;};
 // A player drawn at t: the object they are shown on and their place among its crew (0 first).
 struct Rider {int pid=-1;uint32_t object=0;int order=0;};
+// A vehicle's moving part at t (0.22.7, the server recorder's `jn` and `j`): a RotationalBundle (turret, gun
+// mount, ...) by its template name as recorded, where it sits in its root object's frame (BF metres; placed
+// when the recording says) and its rotation relative to the root (BF's quaternion; valid once one is known).
+struct PartPose {int32_t id=0;std::string name;float x=0,y=0,z=0;bool placed=false;float qx=0,qy=0,qz=0,qw=1;bool valid=false;};
 
 // Scoring (0.22.5), as the game does it (PlayerScoreState::event): points per event come from the
 // round's mode script (the engine's PlayerScoreWeights; these are its defaults).
@@ -88,7 +94,7 @@ inline Kind kindForTemplate(std::string_view tmpl,bool soldierEvidence){
         "lancaster","mosquito","mitchell","b25","aichi","kate","betty","sbd","dauntless","avenger","me262","ho229","fw190",
         "a6m","plane","heli","uh1","mig"}))return Kind::Air;
     if(detail::containsAny(name,{"carrier","destroyer","sub","uboat","lcvp","higgins","boat","ship","yamato","battleship",
-        "landing","ptboat"}))return Kind::Sea;
+        "landing","ptboat","bismarck","prinz"}))return Kind::Sea;
     return Kind::Ground;
 }
 
@@ -101,6 +107,10 @@ inline bool muzzleName(const std::string& lowerName){
     if(containsAny(lowerName,{"coaxial","mg"}))return false;
     return containsAny(lowerName,{"gunbarrel","cannon","flak","artiller","mortar","howitzer","bazooka","panzerschreck","piat","rocket"});
 }
+// Objects that are not parked vehicles even with hit points (a kit is known by its pickup instead).
+inline bool neverVehicleName(const std::string& lowerName){
+    return containsAny(lowerName,{"projectile","camera","flag","controlpoint","spawnpoint","parachute"});
+}
 }
 
 class Recording {
@@ -110,9 +120,20 @@ class Recording {
         // onFoot: some player's row had vehicle == root. A driver's row looks the same, so a vehicle is
         // known by being entered (enterVehicle) or by holding another seat (vehicle != root).
         bool onFoot=false,vehicle=false,animated=false;
+        // 0.22.7, more evidence: driven, a player left their body for it and came back to that body (a single
+        // seat: fighters, guns); parts, it has moving parts or an engine (jn, j, g); kitted, a player on foot
+        // in it picked a kit up; seat, it was a seat of the root seatOf. classify() decides soldier and drawn
+        // (a vehicle on the table, crewed or not) from all of it once the recording is read.
+        bool driven=false,parts=false,kitted=false,seat=false,soldier=false,drawn=false;
+        uint32_t seatOf=0;
         float maxHp=0;std::vector<std::pair<double,float>> hp; // hit points over time
-        bool soldierEvidence() const {return animated||(onFoot&&!vehicle);}
+        bool entered() const {return vehicle||driven||onFoot;}
     };
+    // A moving part of a root (`jn` names it on first sight, `j` turns it on change), and an engine (`g`).
+    struct PartTrack {uint32_t root=0;int32_t id=0;std::string name;float x=0,y=0,z=0;bool placed=false;double since=0;
+                      std::vector<float> times;std::vector<std::array<float,4>> rotations;
+                      size_t life=std::numeric_limits<size_t>::max();}; // its root's life (classify)
+    struct EngineTrack {int32_t id=-1;double since=0;std::vector<std::pair<float,float>> revs;}; // (t, revs)
     struct Seat {double t=0;bool present=true;int team=0;uint32_t vehicle=0,root=0;};
     struct FlagTrack {uint32_t id=0;std::string name;float x=0,y=0,z=0;double since=0;std::vector<std::pair<double,int>> teams;};
     Header header_;
@@ -139,6 +160,30 @@ class Recording {
     struct Flight {std::string tmpl;bool placed=false;float x=0,y=0,z=0;};
     std::map<uint32_t,Flight> flights_; // the server recorder's projectiles (pn/pj/pd)
     int status_=1;
+    std::vector<PartTrack> partTracks_;
+    std::map<std::pair<uint32_t,int32_t>,size_t> partIndex_; // (root, part id)
+    std::map<uint32_t,std::vector<size_t>> partsByRoot_;
+    std::map<uint32_t,std::vector<EngineTrack>> engines_;     // by root
+    std::set<std::string> kitTemplates_;                      // lower case, from pickupKit
+    bool stances_=false;                                      // st records: every soldier has them
+
+    PartTrack& partTrack(uint32_t root,int32_t id,double t){
+        const auto key=std::make_pair(root,id);
+        if(auto found=partIndex_.find(key);found!=partIndex_.end())return partTracks_[found->second];
+        PartTrack track;track.root=root;track.id=id;track.since=t;
+        partTracks_.push_back(std::move(track));
+        partIndex_.emplace(key,partTracks_.size()-1);partsByRoot_[root].push_back(partTracks_.size()-1);
+        return partTracks_.back();
+    }
+    // The life of root a part seen first at `since` belongs to: the one open then, else one opening within the
+    // next second (a part's first sight may come before its root's `o`; Skandia's viewer allows a second).
+    size_t partLife(uint32_t root,double since) const {
+        if(const size_t open=lifeIndexAt(root,since);open<lives_.size())return open;
+        auto found=livesById_.find(root);
+        if(found==livesById_.end())return lives_.size();
+        for(const size_t index:found->second)if(lives_[index].open>=since&&lives_[index].open-1<=since)return index;
+        return lives_.size();
+    }
 
     size_t* openLife(uint32_t id){
         auto found=livesById_.find(id);
@@ -153,16 +198,20 @@ class Recording {
         livesById_[id].push_back(lives_.size()-1);
         return lives_.size()-1;
     }
-    // The life of `id` that holds `t`, if any.
-    const Life* lifeAt(uint32_t id,double t) const {
+    // The life of `id` that holds `t`, if any (its index; lives_.size() when none).
+    size_t lifeIndexAt(uint32_t id,double t) const {
         auto found=livesById_.find(id);
-        if(found==livesById_.end())return nullptr;
+        if(found==livesById_.end())return lives_.size();
         for(auto it=found->second.rbegin();it!=found->second.rend();++it){
             const Life& life=lives_[*it];
-            if(t>=life.open&&t<life.close)return &life;
-            if(t>=life.open)return nullptr;
+            if(t>=life.open&&t<life.close)return *it;
+            if(t>=life.open)return lives_.size();
         }
-        return nullptr;
+        return lives_.size();
+    }
+    const Life* lifeAt(uint32_t id,double t) const {
+        const size_t index=lifeIndexAt(id,t);
+        return index<lives_.size()?&lives_[index]:nullptr;
     }
     bool poseAt(const Life& life,double t,Pose& out) const {
         if(life.times.empty()||t<life.times.front())return false;
@@ -255,9 +304,51 @@ class Recording {
                 seat.root=entry.items.size()>=4&&v[3].isNumber()&&v[3].number>=0?uint32_t(v[3].number):seat.vehicle;
                 seats_[int(v[0].number)].push_back(seat);
                 if(seat.vehicle==seat.root){if(auto* open=openLife(seat.vehicle))lives_[*open].onFoot=true;}
-                else if(auto* open=openLife(seat.root))lives_[*open].vehicle=true;
+                else{
+                    if(auto* open=openLife(seat.root))lives_[*open].vehicle=true;
+                    if(auto* open=openLife(seat.vehicle)){lives_[*open].seat=true;lives_[*open].seatOf=seat.root;}
+                }
+            }
+        }else if(k=="jn"||k=="j"){ // moving parts (0.22.7): [[root, part, "template", x, y, z]], [[root, part, qx, qy, qz, qw]]
+            if(header_.version==4)return; // a v4 recorder keyed every part 0: they cannot be told apart
+            const auto* list=r.get("o");if(!list||list->type!=JsonValue::Type::Array)return;
+            for(const auto& entry:list->items){
+                if(!detail::finiteNumbers(entry,2)||entry.items[0].number<0||entry.items[0].number>=4294967296.0)continue;
+                const auto& v=entry.items;
+                const uint32_t root=uint32_t(v[0].number);const int32_t id=int32_t(v[1].number);
+                if(k=="jn"){
+                    if(v.size()<3||v[2].type!=JsonValue::Type::String)continue;
+                    auto& track=partTrack(root,id,t);
+                    track.name=v[2].text;track.since=std::min(track.since,t);
+                    if(v.size()>=6&&v[3].isNumber()&&v[4].isNumber()&&v[5].isNumber()&&
+                       std::isfinite(v[3].number)&&std::isfinite(v[4].number)&&std::isfinite(v[5].number)){
+                        track.placed=true;track.x=float(v[3].number);track.y=float(v[4].number);track.z=float(v[5].number);
+                    }
+                    continue;
+                }
+                if(!detail::finiteNumbers(entry,6))continue;
+                std::array<float,4> q{float(v[2].number),float(v[3].number),float(v[4].number),float(v[5].number)};
+                const float n=std::sqrt(q[0]*q[0]+q[1]*q[1]+q[2]*q[2]+q[3]*q[3]);
+                if(!(n>1e-6f)||!std::isfinite(n))continue;
+                for(auto& c:q)c/=n;
+                auto& track=partTrack(root,id,t);
+                if(!track.times.empty()&&float(t)<=track.times.back()){track.rotations.back()=q;continue;}
+                track.times.push_back(float(t));track.rotations.push_back(q);
+            }
+        }else if(k=="g"){ // an engine (0.22.7): [[root, revs, throttle, flags, gear, part]]
+            const auto* list=r.get("o");if(!list||list->type!=JsonValue::Type::Array)return;
+            for(const auto& entry:list->items){
+                if(!detail::finiteNumbers(entry,2)||entry.items[0].number<0||entry.items[0].number>=4294967296.0)continue;
+                const auto& v=entry.items;
+                const int32_t id=v.size()>=6&&v[5].isNumber()&&std::isfinite(v[5].number)?int32_t(v[5].number):-1;
+                auto& tracks=engines_[uint32_t(v[0].number)];
+                auto found=std::find_if(tracks.begin(),tracks.end(),[&](const EngineTrack& e){return e.id==id;});
+                if(found==tracks.end()){EngineTrack e;e.id=id;e.since=t;tracks.push_back(e);found=tracks.end()-1;}
+                if(!found->revs.empty()&&float(t)<=found->revs.back().first)found->revs.back().second=float(v[1].number);
+                else found->revs.push_back({float(t),float(v[1].number)});
             }
         }else if(k=="st"){ // the server recorder's soldier animation states: [[id, ...], ...]
+            stances_=true;
             for(const auto& field:r.fields){
                 if(field.second.type!=JsonValue::Type::Array)continue;
                 for(const auto& entry:field.second.items)
@@ -320,7 +411,10 @@ class Recording {
         }else if(e=="pickupKit"){
             const double id=r.num("netId",-1);
             if(id>=0&&id<4294967296.0)if(auto* open=openLife(uint32_t(id)))
-                if(!lives_[*open].tmpl.empty())kits_[int(r.num("pid",-1))].push_back({t,lives_[*open].tmpl});
+                if(!lives_[*open].tmpl.empty()){
+                    kits_[int(r.num("pid",-1))].push_back({t,lives_[*open].tmpl});
+                    kitTemplates_.insert(detail::lower(lives_[*open].tmpl));
+                }
         }else if(e=="enterVehicle"){
             const double id=r.num("netId",-1);
             if(id>=0&&id<4294967296.0)if(auto* open=openLife(uint32_t(id)))lives_[*open].vehicle=true;
@@ -329,6 +423,99 @@ class Recording {
             auto& list=seats_[pid];Seat gone;gone.t=t;gone.present=false;list.push_back(gone);
             presence_[pid].push_back({t,false});
         }
+    }
+    // Soldier or vehicle (0.22.7). A driver's row looks like a soldier's (vehicle == root), so a lone pilot
+    // or gunner who never sent enterVehicle looked like a man on foot. The evidence, strongest first: soldier
+    // animation records; being entered, crewed, driven (left the body for it and came back) or having moving
+    // parts; the name; a kit picked up in it; what other objects of its template were; and in a server
+    // recording, which gives every soldier st records, having none.
+    bool decideSoldier(const Life& life,const std::set<std::string>& soldierTemplates,const std::set<std::string>& vehicleTemplates) const {
+        if(life.animated)return true;
+        if(life.vehicle||life.driven||life.parts)return false;
+        const auto name=detail::lower(life.tmpl);
+        if(name.empty())return life.onFoot;
+        const Kind byName=kindForTemplate(name,false);
+        if(byName==Kind::Soldier)return true;
+        if(byName!=Kind::Ground)return false; // a known plane or ship
+        if(life.kitted||soldierTemplates.count(name))return true;
+        if(vehicleTemplates.count(name))return false;
+        if(stances_)return false;
+        return life.onFoot;
+    }
+    void classify(){
+        // A player who goes from their body X to another object Y and back to the same X was in a vehicle.
+        for(const auto& [pid,list]:seats_){
+            (void)pid;
+            std::vector<size_t> visits; // the lives each player's on-foot rows name, repeats merged
+            for(const auto& s:list){
+                if(!s.present){visits.clear();continue;}
+                if(s.vehicle!=s.root)continue;
+                const size_t life=lifeIndexAt(s.root,s.t);
+                if(life>=lives_.size())continue;
+                if(visits.empty()||visits.back()!=life)visits.push_back(life);
+            }
+            for(size_t i=1;i+1<visits.size();++i)if(visits[i-1]==visits[i+1])lives_[visits[i]].driven=true;
+        }
+        for(auto& track:partTracks_){
+            track.life=partLife(track.root,track.since);
+            if(track.life<lives_.size())lives_[track.life].parts=true;
+        }
+        for(const auto& [root,tracks]:engines_)for(const auto& e:tracks)
+            if(const size_t life=partLife(root,e.since);life<lives_.size())lives_[life].parts=true;
+        // A kit picked up while on foot in an object: a soldier.
+        for(const auto& [pid,list]:kits_){
+            auto found=seats_.find(pid);if(found==seats_.end())continue;
+            for(const auto& [when,kit]:list){
+                (void)kit;
+                const Seat* seat=nullptr;
+                for(const auto& s:found->second){if(s.t>when)break;seat=&s;}
+                if(!seat||!seat->present||seat->vehicle!=seat->root)continue;
+                if(const size_t life=lifeIndexAt(seat->root,when);life<lives_.size())lives_[life].kitted=true;
+            }
+        }
+        std::set<std::string> soldierTemplates,vehicleTemplates;
+        for(const auto& life:lives_){
+            const auto name=detail::lower(life.tmpl);if(name.empty())continue;
+            if(life.animated||life.kitted)soldierTemplates.insert(name);
+            if(life.vehicle||life.driven||life.parts)vehicleTemplates.insert(name);
+        }
+        std::set<std::string> soldiers;
+        for(auto& life:lives_){
+            life.soldier=decideSoldier(life,soldierTemplates,vehicleTemplates);
+            if(life.soldier&&!life.tmpl.empty())soldiers.insert(detail::lower(life.tmpl));
+        }
+        // On the table as a vehicle: one somebody used, or an unentered object with hit points that is not a
+        // soldier, kit, projectile, camera or flag (parked vehicles, ships, unmanned guns; also bridges and
+        // other things with hit points, which have no model and are left off by the table).
+        for(auto& life:lives_){
+            const auto name=detail::lower(life.tmpl);
+            const bool used=life.vehicle||life.driven||life.parts||(life.onFoot&&!name.empty());
+            const bool parked=life.maxHp>0&&!name.empty()&&!soldiers.count(name)&&!kitTemplates_.count(name)&&!detail::neverVehicleName(name);
+            life.drawn=!life.soldier&&(used||parked);
+        }
+    }
+    static Kind kindOf(const Life& life){
+        if(life.soldier)return Kind::Soldier;
+        const Kind kind=kindForTemplate(life.tmpl,false);
+        return kind==Kind::Soldier?Kind::Ground:kind;
+    }
+    bool rotationAt(const PartTrack& track,double t,std::array<float,4>& q) const {
+        if(track.times.empty()||t<double(track.times.front()))return false;
+        const auto after=std::upper_bound(track.times.begin(),track.times.end(),t,[](double v,float s){return v<double(s);});
+        if(after==track.times.end()){q=track.rotations.back();return true;}
+        const size_t b=size_t(after-track.times.begin()),a=b-1;
+        const double period=1.0/header_.hz,start=track.times[a],end=track.times[b];
+        double f;
+        if(end-start>2.5*period){ // written on change only: it held still until the last period
+            if(t<end-period){q=track.rotations[a];return true;}
+            f=(t-(end-period))/period;
+        }else f=(t-start)/(end-start);
+        Pose pa,pb;
+        pa.qx=track.rotations[a][0];pa.qy=track.rotations[a][1];pa.qz=track.rotations[a][2];pa.qw=track.rotations[a][3];
+        pb.qx=track.rotations[b][0];pb.qy=track.rotations[b][1];pb.qz=track.rotations[b][2];pb.qw=track.rotations[b][3];
+        const Pose p=detail::slerp(pa,pb,float(std::clamp(f,0.0,1.0)));
+        q={p.qx,p.qy,p.qz,p.qw};
+        return true;
     }
 public:
     static Recording parse(std::string_view ndjson){
@@ -345,9 +532,10 @@ public:
         }
         for(auto& entry:rec.seats_)std::stable_sort(entry.second.begin(),entry.second.end(),[](const Seat& a,const Seat& b){return a.t<b.t;});
         std::stable_sort(rec.shots_.begin(),rec.shots_.end(),[](const Shot& a,const Shot& b){return a.t<b.t;});
+        rec.classify();
         // A vehicle whose hit points reach zero blows up where it is.
         for(const auto& life:rec.lives_){
-            if(!life.vehicle)continue;
+            if(!life.drawn)continue;
             float before=-1; // unknown until the first sample: a wreck first seen at 0 does not blow up
             for(const auto& [when,hp]:life.hp){
                 Pose pose;
@@ -416,8 +604,8 @@ public:
         return since;
     }
     std::string nameOr(int pid,double t,const char* fallback) const {auto n=nameAt(pid,t);return n.empty()?std::string(fallback):n;}
-    // The models a recording needs: every object used as a vehicle, and every soldier template with each
-    // kit it carried (and without one).
+    // The models a recording needs: every object drawn as a vehicle (0.22.7: parked ones too), and every
+    // soldier template with each kit it carried (and without one).
     static std::string vehicleKey(const std::string& tmpl){return "vehicle:"+detail::lower(tmpl);}
     static std::string soldierKey(const std::string& tmpl,const std::string& kit){return "soldier:"+detail::lower(tmpl)+":"+detail::lower(kit);}
     void addModelKey(const std::string& key){
@@ -426,8 +614,8 @@ public:
     void listModels(){
         for(const auto& life:lives_){
             if(life.tmpl.empty())continue;
-            if(life.vehicle)addModelKey(vehicleKey(life.tmpl));
-            else if(life.soldierEvidence())addModelKey(soldierKey(life.tmpl,""));
+            if(life.drawn)addModelKey(vehicleKey(life.tmpl));
+            else if(life.soldier)addModelKey(soldierKey(life.tmpl,""));
         }
         // Every soldier body a player uses, with every kit that player picks up: a kit is often picked up
         // before the new body's first sample, so pairing by time would miss it.
@@ -437,7 +625,7 @@ public:
             for(const auto& seat:found->second){
                 if(!seat.present||seat.vehicle!=seat.root)continue;
                 const Life* life=lifeAt(seat.root,seat.t);
-                if(!life||life->tmpl.empty()||life->vehicle)continue;
+                if(!life||life->tmpl.empty()||!life->soldier)continue;
                 if(std::find(bodies.begin(),bodies.end(),life->tmpl)==bodies.end())bodies.push_back(life->tmpl);
             }
             for(const auto& body:bodies)for(const auto& [when,kit]:list)addModelKey(soldierKey(body,kit));
@@ -445,7 +633,7 @@ public:
     }
     int modelFor(const Life& life,int pid,double t) const {
         if(life.tmpl.empty())return -1;
-        const auto key=life.vehicle||kindForTemplate(life.tmpl,life.soldierEvidence())!=Kind::Soldier?vehicleKey(life.tmpl):soldierKey(life.tmpl,kitAt(pid,t));
+        const auto key=life.soldier?soldierKey(life.tmpl,kitAt(pid,t)):vehicleKey(life.tmpl);
         auto found=modelIndex_.find(key);
         if(found!=modelIndex_.end())return found->second;
         if(key.rfind("soldier:",0)==0){found=modelIndex_.find(soldierKey(life.tmpl,""));if(found!=modelIndex_.end())return found->second;}
@@ -472,13 +660,17 @@ public:
             if(!life)continue;
             if(std::find(drawn.begin(),drawn.end(),life)!=drawn.end())continue;
             drawn.push_back(life);
-            out.push_back({life->id,pose,seat->team,kindForTemplate(life->tmpl,life->soldierEvidence()),pid,true,healthAt(*life,t),modelFor(*life,pid,t),hpAt(*life,t),life->vehicle});
+            out.push_back({life->id,pose,seat->team,kindOf(*life),pid,true,healthAt(*life,t),modelFor(*life,pid,t),hpAt(*life,t),life->entered()});
         }
         for(const auto& life:lives_){
-            if(!life.vehicle||t<life.open||t>=life.close)continue;
+            if(!life.drawn||t<life.open||t>=life.close)continue;
             if(std::find(drawn.begin(),drawn.end(),&life)!=drawn.end())continue;
             Pose pose;if(!poseAt(life,t,pose))continue;
-            out.push_back({life.id,pose,0,kindForTemplate(life.tmpl,life.soldierEvidence()),-1,false,healthAt(life,t),modelFor(life,-1,t),hpAt(life,t),life.vehicle});
+            if(life.seat&&life.seatOf!=life.id){ // a seat is drawn as part of its root's model while the root shows
+                Pose root;const Life* holder=lifeAt(life.seatOf,t);
+                if(holder&&holder->drawn&&poseAt(*holder,t,root))continue;
+            }
+            out.push_back({life.id,pose,0,kindOf(life),-1,false,healthAt(life,t),modelFor(life,-1,t),hpAt(life,t),life.entered()});
         }
         return out;
     }
@@ -614,6 +806,41 @@ public:
         if(span<=0){vx=vy=vz=0;return true;}
         vx=float((b.x-a.x)/span);vy=float((b.y-a.y)/span);vz=float((b.z-a.z)/span);
         return true;
+    }
+    // A root object's moving parts at t (0.22.7): those of its life then (a reused id brings new parts), each
+    // with its rotation relative to the root eased between samples as poses are; valid once one is recorded.
+    std::vector<PartPose> partsAt(uint32_t root,double t) const {
+        std::vector<PartPose> out;
+        const size_t life=lifeIndexAt(root,t);
+        auto found=partsByRoot_.find(root);
+        if(life>=lives_.size()||found==partsByRoot_.end())return out;
+        for(const size_t index:found->second){
+            const PartTrack& track=partTracks_[index];
+            if(track.life!=life)continue;
+            PartPose p;p.id=track.id;p.name=track.name;p.x=track.x;p.y=track.y;p.z=track.z;p.placed=track.placed;
+            std::array<float,4> q{0,0,0,1};
+            p.valid=rotationAt(track,t,q);
+            p.qx=q[0];p.qy=q[1];p.qz=q[2];p.qw=q[3];
+            out.push_back(std::move(p));
+        }
+        return out;
+    }
+    // The revs of a root's engines at t (`g`; PhysicsEngine's, about -1..1.2), the one turning fastest when it
+    // has several; NaN when the recording has none for its life then.
+    float revsAt(uint32_t root,double t) const {
+        const Life* life=lifeAt(root,t);
+        auto found=engines_.find(root);
+        if(!life||found==engines_.end())return std::numeric_limits<float>::quiet_NaN();
+        bool any=false;float best=0;
+        for(const auto& engine:found->second){
+            auto after=std::upper_bound(engine.revs.begin(),engine.revs.end(),t,
+                [](double v,const std::pair<float,float>& s){return v<double(s.first);});
+            if(after==engine.revs.begin())continue;
+            const auto& sample=*(after-1);
+            if(double(sample.first)<life->open-1)continue; // an earlier life's
+            if(!any||std::fabs(sample.second)>std::fabs(best)){best=sample.second;any=true;}
+        }
+        return any?best:std::numeric_limits<float>::quiet_NaN();
     }
     const std::vector<Shot>& shots() const {return shots_;}
     // Every player the round names, by pid.

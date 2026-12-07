@@ -2,6 +2,7 @@
 // Replay Table (0.22.0): the C side of the Vision Pro replay volume. See replay_bridge.h.
 #import <Foundation/Foundation.h>
 #include "replay_bridge.h"
+#include "replay_models.h"
 #include "dds.hpp"
 #include "environment.hpp"
 #include "game_mods.hpp"
@@ -18,6 +19,8 @@
 #include "terrain.hpp"
 #include "water_tile.hpp"
 #include <algorithm>
+#include <cmath>
+#include <limits>
 #include <cstring>
 #include <fstream>
 #include <iostream>
@@ -570,3 +573,13 @@ int openbf42ReplayObjectVelocity(const OBRReplay* replay,uint32_t object,double 
     return 1;
 }
 void openbf42ReplayFree(OBRReplay* replay){delete replay;}
+// A root object's moving parts and engine revs at t, for replay_models.mm (0.22.7).
+int openbf42ReplayPartsAt(const OBRReplay* replay,uint32_t root,double t,OBRPartPose* out,int max){
+    return replay&&out&&max>0?bf::replay::copyPartPoses(replay->recording.partsAt(root,t),out,max):0;
+}
+int openbf42ReplayRevsAt(const OBRReplay* replay,uint32_t root,double t,float* revs){
+    const float v=replay?replay->recording.revsAt(root,t):std::numeric_limits<float>::quiet_NaN();
+    if(!std::isfinite(v))return 0;
+    if(revs)*revs=v;
+    return 1;
+}
