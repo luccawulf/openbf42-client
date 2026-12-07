@@ -2,8 +2,13 @@
 // Replay Table (0.22.0): the C side of the Vision Pro replay volume. See replay_bridge.h.
 #import <Foundation/Foundation.h>
 #include "replay_bridge.h"
+#include "dds.hpp"
+#include "environment.hpp"
 #include "game_mods.hpp"
+#include "menu_font.hpp"
 #include "replay_recording.hpp"
+#include "replay_statics.hpp"
+#include "scene.hpp"
 #include "terrain.hpp"
 #include <algorithm>
 #include <cstring>
@@ -38,10 +43,91 @@ struct OBRMap {
     OBRMapInfo info{};
     std::vector<float> heights;
     bf::Bytes atlas;
+    std::vector<bf::replay::StaticBatch> batches;
+    std::vector<int> batchTextures;   // index into textures, -1 untextured
+    std::vector<bf::Image> textures;
+    std::vector<bf::Bytes> masks;     // per texture; empty when opaque
+    bf::Image water;
+    float waterTile=32,waterRGB[3]={0.16f,0.36f,0.52f};
 };
+
+namespace {
+bf::Image decodeTexture(bf::Vfs& assets,const std::string& path,uint32_t largestSide){
+    const auto bytes=assets.read(path);
+    if(path.size()>=4&&bf::canonical(path.substr(path.size()-4))==".tga"){
+        auto image=bf::decodeMenuTGA(bytes);
+        while(image.width>largestSide&&image.width%2==0&&image.height%2==0){ // halve by box filter
+            bf::Image half{image.width/2,image.height/2,bf::Bytes(size_t(image.width/2)*(image.height/2)*4)};
+            for(uint32_t y=0;y<half.height;++y)for(uint32_t x=0;x<half.width;++x)for(int c=0;c<4;++c){
+                const auto at=[&](uint32_t px,uint32_t py){return unsigned(image.rgba[(size_t(py)*image.width+px)*4+c]);};
+                half.rgba[(size_t(y)*half.width+x)*4+c]=uint8_t((at(x*2,y*2)+at(x*2+1,y*2)+at(x*2,y*2+1)+at(x*2+1,y*2+1)+2)/4);
+            }
+            image=std::move(half);
+        }
+        return image;
+    }
+    return bf::decodeDDS(bytes,largestSide);
+}
+// The level's static objects as batches (Scene::load, as the game's renderer groups them).
+void loadStatics(OBRMap& map,bf::Vfs& assets,const bf::Terrain& terrain){
+    const auto scene=bf::Scene::load(assets,terrain.prefix,&terrain);
+    std::map<bf::replay::BatchKey,bf::replay::StaticBatch> grouped;
+    const bf::replay::TableFrame frame{terrain.worldSize/2,map.info.minHeight};
+    size_t instances=0;
+    std::vector<bf::replay::VertexIn> vertices;
+    for(const auto& instance:scene.instances){
+        if(instance.moving||instance.bfvForest)continue;
+        const auto mesh=scene.meshes.find(instance.mesh);
+        if(mesh==scene.meshes.end())continue;
+        float m[16];
+        for(int c=0;c<4;++c)for(int r=0;r<4;++r)m[c*4+r]=instance.matrix.columns[c][r];
+        for(const auto& part:mesh->second.parts){
+            vertices.clear();vertices.reserve(part.vertices.size());
+            for(const auto& v:part.vertices)vertices.push_back({v.position.x,v.position.y,v.position.z,v.normal.x,v.normal.y,v.normal.z,v.uv.x,v.uv.y});
+            bf::replay::BatchKey key;key.texture=part.texture;key.alphaTest=part.alphaTest&&!part.texture.empty();
+            key.alphaRef=part.alphaTestRef;key.twoSided=part.twoSided;key.transparent=part.transparent;
+            bf::replay::addStaticPart(grouped,key,vertices,part.indices,m,frame);
+        }
+        ++instances;
+    }
+    std::map<std::string,int> textureIndex;size_t triangles=0,textureBytes=0;
+    for(auto& [key,batch]:grouped){
+        if(batch.indices.empty())continue;
+        int index=-1;
+        if(!key.texture.empty()){
+            auto found=textureIndex.find(key.texture);
+            if(found!=textureIndex.end())index=found->second;
+            else{
+                try{
+                    auto image=decodeTexture(assets,key.texture,512);
+                    if(image.width&&image.height&&image.rgba.size()==size_t(image.width)*image.height*4){
+                        textureBytes+=image.rgba.size();map.masks.push_back(bf::replay::alphaMask(image.rgba));textureBytes+=map.masks.back().size();
+                        map.textures.push_back(std::move(image));index=int(map.textures.size())-1;
+                    }
+                }catch(const std::exception& e){std::cout<<"[replay] texture "<<key.texture<<": "<<e.what()<<std::endl;}
+                textureIndex.emplace(key.texture,index);
+            }
+        }
+        triangles+=batch.indices.size()/3;
+        map.batchTextures.push_back(index);
+        map.batches.push_back(std::move(batch));
+    }
+    std::cout<<"[replay] statics: "<<instances<<" instances, "<<map.batches.size()<<" batches, "<<triangles<<" triangles, "
+        <<map.textures.size()<<" textures ("<<textureBytes/1048576<<" MB)"<<std::endl;
+}
+void loadWater(OBRMap& map,bf::Vfs& assets,const bf::Terrain& terrain){
+    auto look=bf::WaterAppearance::load(assets.text(terrain.prefix+"/init.con"));
+    look.resolveTextures(assets,terrain.prefix);
+    if(std::isfinite(look.tile1)&&look.tile1>0)map.waterTile=look.tile1;
+    map.waterRGB[0]=look.deep.x;map.waterRGB[1]=look.deep.y;map.waterRGB[2]=look.deep.z;
+    if(!look.layer1.empty())map.water=decodeTexture(assets,look.layer1,256);
+}
+}
 struct OBRReplay {
     bf::replay::Recording recording;
     std::string level,mod;
+    std::vector<std::pair<uint32_t,std::string>> flagNames; // every control point the round names
+    std::vector<std::pair<int,std::string>> players;        // every player the round names, by pid
 };
 
 int openbf42ReplayMapAvailable(const char* mod,const char* level){
@@ -85,6 +171,9 @@ OBRMap* openbf42ReplayLoadMap(const char* mod,const char* level,uint32_t gridSid
         }
         if(atlas.width!=atlas.height)throw std::runtime_error("The terrain colour map is not square");
         map->info.atlasSide=atlas.width;map->atlas=std::move(atlas.rgba);
+        // Buildings and water are extras: a level they fail on still plays on its terrain.
+        try{loadStatics(*map,assets,terrain);}catch(const std::exception& e){std::cerr<<"[replay] no buildings: "<<e.what()<<std::endl;}
+        try{loadWater(*map,assets,terrain);}catch(const std::exception& e){std::cerr<<"[replay] plain water: "<<e.what()<<std::endl;}
         std::cout<<"[replay] map "<<archive.stem().string()<<": world "<<terrain.worldSize<<" m, heights "<<lowest<<".."<<highest
             <<", water "<<terrain.waterLevel<<", colour map "<<map->info.atlasSide<<std::endl;
         return map.release();
@@ -97,6 +186,48 @@ void openbf42ReplayMapInfo(const OBRMap* map,OBRMapInfo* info){if(map&&info)*inf
 const float* openbf42ReplayMapHeights(const OBRMap* map){return map?map->heights.data():nullptr;}
 const uint8_t* openbf42ReplayMapAtlas(const OBRMap* map){return map?map->atlas.data():nullptr;}
 void openbf42ReplayFreeMap(OBRMap* map){delete map;}
+int openbf42ReplayMapBatchCount(const OBRMap* map){return map?int(map->batches.size()):0;}
+void openbf42ReplayMapBatchInfo(const OBRMap* map,int batch,OBRBatchInfo* info){
+    if(!map||!info||batch<0||batch>=int(map->batches.size()))return;
+    const auto& b=map->batches[size_t(batch)];
+    *info={uint32_t(b.positions.size()/3),uint32_t(b.indices.size()),map->batchTextures[size_t(batch)],
+        b.key.alphaTest?1:0,b.key.twoSided?1:0,b.key.transparent?1:0,b.key.alphaRef};
+}
+static const bf::replay::StaticBatch* batchAt(const OBRMap* map,int batch){
+    return map&&batch>=0&&batch<int(map->batches.size())?&map->batches[size_t(batch)]:nullptr;
+}
+const float* openbf42ReplayMapBatchPositions(const OBRMap* map,int batch){auto* b=batchAt(map,batch);return b?b->positions.data():nullptr;}
+const float* openbf42ReplayMapBatchNormals(const OBRMap* map,int batch){auto* b=batchAt(map,batch);return b?b->normals.data():nullptr;}
+const float* openbf42ReplayMapBatchUVs(const OBRMap* map,int batch){auto* b=batchAt(map,batch);return b?b->uvs.data():nullptr;}
+const uint32_t* openbf42ReplayMapBatchIndices(const OBRMap* map,int batch){auto* b=batchAt(map,batch);return b?b->indices.data():nullptr;}
+int openbf42ReplayMapTextureCount(const OBRMap* map){return map?int(map->textures.size()):0;}
+const uint8_t* openbf42ReplayMapTexture(const OBRMap* map,int texture,uint32_t* width,uint32_t* height){
+    if(!map||texture<0||texture>=int(map->textures.size()))return nullptr;
+    const auto& image=map->textures[size_t(texture)];
+    if(width)*width=image.width;
+    if(height)*height=image.height;
+    return image.rgba.data();
+}
+const uint8_t* openbf42ReplayMapTextureMask(const OBRMap* map,int texture,uint32_t* width,uint32_t* height){
+    if(!map||texture<0||texture>=int(map->masks.size())||map->masks[size_t(texture)].empty())return nullptr;
+    const auto& image=map->textures[size_t(texture)];
+    if(width)*width=image.width;
+    if(height)*height=image.height;
+    return map->masks[size_t(texture)].data();
+}
+const uint8_t* openbf42ReplayMapWaterTexture(const OBRMap* map,uint32_t* width,uint32_t* height){
+    if(!map||map->water.rgba.empty())return nullptr;
+    if(width)*width=map->water.width;
+    if(height)*height=map->water.height;
+    return map->water.rgba.data();
+}
+void openbf42ReplayMapWaterLook(const OBRMap* map,float* tile,float* red,float* green,float* blue){
+    if(!map)return;
+    if(tile)*tile=map->waterTile;
+    if(red)*red=map->waterRGB[0];
+    if(green)*green=map->waterRGB[1];
+    if(blue)*blue=map->waterRGB[2];
+}
 
 OBRReplay* openbf42ReplayOpen(const char* path,char* error,int errorSize){
     try{
@@ -108,6 +239,8 @@ OBRReplay* openbf42ReplayOpen(const char* path,char* error,int errorSize){
         const auto& header=replay->recording.header();
         if(header.level.empty())throw std::runtime_error("The recording names no map");
         replay->level=header.level;replay->mod=header.mod;
+        for(const auto& f:replay->recording.flagsAt(header.duration))replay->flagNames.emplace_back(f.id,f.name);
+        replay->players=replay->recording.players();
         std::cout<<"[replay] "<<header.level<<" ("<<header.mod<<", "<<header.game<<"), "<<header.duration<<" s at "<<header.hz
             <<" Hz, "<<replay->recording.skippedLines()<<" lines skipped"<<std::endl;
         return replay.release();
@@ -131,8 +264,28 @@ int openbf42ReplayMarkers(const OBRReplay* replay,double t,OBRMarker* out,int ma
 int openbf42ReplayFlags(const OBRReplay* replay,double t,OBRFlag* out,int max){
     if(!replay||!out||max<=0)return 0;
     int n=0;
-    for(const auto& f:replay->recording.flagsAt(t)){if(n==max)break;out[n++]={f.x,f.y,f.z,f.team};}
+    for(const auto& f:replay->recording.flagsAt(t)){if(n==max)break;out[n++]={f.x,f.y,f.z,f.team,f.id};}
     return n;
+}
+const char* openbf42ReplayFlagName(const OBRReplay* replay,uint32_t id){
+    if(!replay)return "";
+    for(const auto& f:replay->flagNames)if(f.first==id)return f.second.c_str();
+    return "";
+}
+int openbf42ReplayRiders(const OBRReplay* replay,double t,OBRRider* out,int max){
+    if(!replay||!out||max<=0)return 0;
+    int n=0;
+    for(const auto& r:replay->recording.ridersAt(t)){if(n==max)break;out[n++]={r.pid,r.object,r.order};}
+    return n;
+}
+int openbf42ReplayPlayerCount(const OBRReplay* replay){return replay?int(replay->players.size()):0;}
+int32_t openbf42ReplayPlayerAt(const OBRReplay* replay,int index){
+    return replay&&index>=0&&index<int(replay->players.size())?replay->players[size_t(index)].first:-1;
+}
+const char* openbf42ReplayPlayerName(const OBRReplay* replay,int32_t pid){
+    if(!replay)return "";
+    for(const auto& p:replay->players)if(p.first==pid)return p.second.c_str();
+    return "";
 }
 void openbf42ReplayTickets(const OBRReplay* replay,double t,int32_t* team1,int32_t* team2){
     const auto tickets=replay?replay->recording.ticketsAt(t):std::pair<int,int>{-1,-1};
