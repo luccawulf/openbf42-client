@@ -220,6 +220,112 @@ int main(){
         const auto names=m.names(40);
         check(names.size()==2&&names[0]=="e_dust"&&names[1]=="e_ricochet","what a material can make");
     }
+    { // blends (0.22.8): the game's source and destination factors as RealityKit's two modes
+        check(!spriteBlend(false,false,false).additive&&spriteBlend(false,false,false).texture==SpriteTexture::Premultiplied,"InvSrcAlpha: alpha, premultiplied");
+        check(spriteBlend(true,false,false).additive&&spriteBlend(true,false,false).texture==SpriteTexture::Additive,"One: additive, alpha in the colour");
+        check(spriteBlend(false,false,true).additive,"DestAlpha adds");
+        check(spriteBlend(false,true,false).texture==SpriteTexture::InverseAdditive&&spriteBlend(true,true,false).additive,"InvSrcAlpha source: weighted by one less the alpha");
+        // white throughout, the shape in the alpha (as e_richoGitt_I, e_muz1_I, e_smoke5...)
+        std::vector<uint8_t> white{255,255,255,0, 255,255,255,128, 255,255,255,255};
+        auto pre=white;prepareSpriteTexture(pre,SpriteTexture::Premultiplied);
+        check(pre[0]==0&&pre[3]==0&&pre[4]==128&&pre[7]==128&&pre[8]==255,"premultiplied: clear stays clear, alpha kept");
+        auto add=white;prepareSpriteTexture(add,SpriteTexture::Additive);
+        check(add[0]==0&&add[3]==255&&add[4]==128&&add[8]==255&&add[11]==255,"additive: the alpha in the colour, opaque (no square)");
+        auto inverse=white;prepareSpriteTexture(inverse,SpriteTexture::InverseAdditive);
+        check(inverse[0]==0&&inverse[4]==127&&inverse[8]==0&&inverse[3]==255,"inverse: clear texels discarded, solid ones add nothing");
+        EmitterSource s;s.lifetime={Distribution::None,1,0,false};s.destinationAlpha=true;
+        const auto n=mapEmitter(s);
+        check(n.additive&&n.texture==SpriteTexture::Additive,"a DestAlpha emitter draws additive");
+        s.intensityAtSpeed=20;
+        check(near(mapEmitter(s).intensityAtSpeed,20)&&near(n.intensityAtSpeed,0),"wheel dust: its rate is for a speed");
+    }
+    { // soldiers (0.22.8)
+        check(postureOf("lb_stand")==Posture::Standing&&postureOf("lb_crouchforward")==Posture::Crouching&&postureOf("lb_lieforward")==Posture::Prone,"postures");
+        check(postureOf("lb_runstandtolie")==Posture::Prone&&postureOf("lb_lietostand")==Posture::Crouching&&postureOf("lb_diechestcrouch")==Posture::Dead,"getting down, up, dying");
+        check(postureOf("lb_swimforward")==Posture::Swimming&&postureOf("")==Posture::Standing,"swimming; none known: standing");
+        const auto standing=soldierCapsule({10,0,10},Posture::Standing);
+        const auto chest=segmentCapsule({0,1.2f,10},{20,1.2f,10},standing);
+        check(chest&&near(chest->fraction,9.5/20,1e-3)&&near(chest->normal[0],-1,1e-3)&&near(chest->point[0],9.5,1e-2),"a shot at his chest stops on his front");
+        check(!segmentCapsule({0,2.f,10},{20,2.f,10},standing),"over his head");
+        check(bool(segmentCapsule({0,1.6f,10},{20,1.6f,10},standing)),"head height");
+        const auto lying=soldierCapsule({10,0,10},Posture::Prone,{1,0,0});
+        check(segmentCapsule({0,.4f,10},{20,.4f,10},lying)&&!segmentCapsule({0,1,10},{20,1,10},lying),"low along a lying man, not over him");
+        check(!segmentCapsule({10,.4f,0},{10,.4f,9.f},lying)&&segmentCapsule({10.5f,.4f,0},{10.5f,.4f,20},lying),"he lies along his heading");
+        check(!segmentCapsule({0,1.6f,10},{20,1.6f,10},soldierCapsule({10,0,10},Posture::Crouching)),"over a crouching man");
+        check(!segmentCapsule({0,1.2f,0},{20,1.2f,0},standing),"passes beside him");
+        const auto inside=segmentCapsule({10,1,10},{20,1,10},standing);
+        check(inside&&near(inside->fraction,0)&&near(inside->normal[0],-1),"starting inside");
+        const auto down=segmentCapsule({10,5,10},{10,-1,10},standing);
+        check(down&&near(down->point[1],1.8,1e-2)&&near(down->normal[1],1,1e-3),"from above: the top of his head");
+        check(soldierMaterial(Posture::Standing,1.7f)==40&&soldierMaterial(Posture::Standing,1.1f)==41&&soldierMaterial(Posture::Standing,.4f)==42,"head, body, legs");
+        check(soldierMaterial(Posture::Prone,.2f)==41,"lying down: the body");
+    }
+    { // a grenade's bounce (0.22.8): grenade material 70 (friction 2, elasticity 2) on dry grass (0.8, 0)
+        const SurfaceMaterial grenade{2,2,2},grass{.8f,0,.06f},metal{.5f,1.5f,0};
+        bool stick=false;
+        const auto flat=bounceVelocity({10,-8,0},{0,1,0},grenade,grass,30,-14.73f,stick);
+        check(near(flat[1],0,1e-4),"elasticity 1 on average: the downward speed is taken off, no bounce up");
+        check(flat[0]<10&&flat[0]>8,"friction slows its slide");
+        stick=false;
+        const auto hard=bounceVelocity({0,-8,0},{0,1,0},grenade,metal,30,-14.73f,stick);
+        check(near(hard[1],8*(1.75f*.5f+.5f-1),1e-3)&&hard[1]>0,"off something springier it bounces back up");
+        stick=false;
+        const auto slow=bounceVelocity({.3f,-.5f,0},{0,1,0},grenade,grass,30,-14.73f,stick);
+        check(stick&&near(slow[0],0,.02),"slow enough: it sticks");
+        // a flight that lands and slides to rest, then lies until its fuse is out
+        const float dt=1.f/30;Vec3 p{0,2,0},v{6,4,0};
+        auto step=[&]{for(int part=0;part<4;++part){v[1]+=-14.73f*dt/4;for(size_t k=0;k<3;++k)p[k]+=v[k]*dt/4;}return std::array<float,6>{p[0],p[1],p[2],v[0],v[1],v[2]};};
+        auto ground=[&](const std::array<float,6>& s,double)->std::optional<Contact>{
+            if(s[1]>0)return std::nullopt;
+            Contact c;c.point={s[0],0,s[2]};c.normal={0,1,0};c.material=2;return c;};
+        bool sticking=false;
+        auto respond=[&](const Contact& c,std::array<float,6>& s,double){
+            v=bounceVelocity({s[3],s[4],s[5]},c.normal,grenade,grass,30,-14.73f,sticking);
+            p={c.point[0],c.point[1]+.02f,c.point[2]};s={p[0],p[1],p[2],v[0],v[1],v[2]};return true;};
+        auto rest=[&](const std::array<float,6>& s){return s[3]*s[3]+s[4]*s[4]+s[5]*s[5]<.01f;};
+        int bounces=0;
+        const auto f=flyBouncing({0,2,0},{6,4,0},0,3,dt,step,ground,respond,rest,true,bounces);
+        check(f.end==Flight::End::TimedOut&&near(f.t,3)&&bounces>=1,"lands, slides, lies until its fuse is out");
+        check(f.last[0]>4&&f.last[0]<12&&near(f.last[1],.02f,.05f),"it rests a few metres past where it landed");
+        auto stop=[&](const Contact&,std::array<float,6>&,double){return false;};
+        p={0,2,0};v={6,4,0};
+        check(flyBouncing({0,2,0},{6,4,0},0,3,dt,step,ground,stop,rest,false,bounces).end==Flight::End::Hit&&bounces==0,"a contact it does not bounce from ends it");
+    }
+    { // recorded paths (0.22.8): a player's file's networked grenade and the server recorder's flights
+        RecordedFlights r([](const std::string& name){return name.find("projectile")!=std::string::npos;});
+        for(const char* line:{
+            "{\"k\":\"o\",\"t\":131.383,\"id\":956,\"gid\":6756,\"tmpl\":\"GrenadeAlliesProjectile\",\"tid\":1328}",
+            "{\"k\":\"s\",\"t\":131.383,\"o\":[[532,1,2,3,0,0,0,1],[956,1227.39,12.50,1136.85,0,0,0,1]]}",
+            "{\"k\":\"s\",\"t\":131.484,\"o\":[[956,1226.99,13.42,1135.83,0,0,0,1]]}",
+            "{\"k\":\"s\",\"t\":131.585,\"o\":[[532,1,2,3,0,0,0,1]]}",
+            "{\"k\":\"d\",\"t\":134.518,\"id\":956}",
+            "{\"k\":\"o\",\"t\":135,\"id\":957,\"tmpl\":\"RussianSoldier\"}",
+            "{\"k\":\"pn\",\"t\":92.033,\"o\":[[5223,\"GrenadeAlliesProjectile\"],[5224,\"Flag\"]]}",
+            "{\"k\":\"pj\",\"t\":92.033,\"o\":[[5223,1796.80,40.20,1881.52]]}",
+            "{\"k\":\"pj\",\"t\":92.067,\"o\":[[5223,1796.65,40.33,1880.72],[5224,0,0,0]]}",
+            "{\"k\":\"pd\",\"t\":95.235,\"o\":[5223]}",
+            "{\"k\":\"pn\",\"t\":96,\"o\":[[6000,\"GrenadeAlliesProjectile\"]]}",
+            "{\"k\":\"pj\",\"t\":96,\"o\":[[6000,1700,40,1800]]}",
+            "not json at all"})r.line(line);
+        r.finish();
+        check(r.flights.size()==3,"three projectiles kept, the soldier and the flag left out");
+        const auto& player=r.flights[0];
+        check(player.path.size()==2&&near(player.end,134.518)&&near(player.path[1].p[1],13.42f)&&!player.server,"a networked grenade's poses and end");
+        check(r.flights[1].server&&r.flights[1].path.size()==2&&near(r.flights[1].end,95.235),"a server flight and its end");
+        check(r.flights[2].end<0,"one the recording never ends");
+        auto* none=r.match("GrenadeAlliesProjectile",131.308,{1300,11.43f,1137.87f},25);
+        check(!none,"too far from the muzzle");
+        auto* thrown=r.match("grenadealliesprojectile",131.308,{1227.79f,11.43f,1137.87f},25);
+        check(thrown==&r.flights[0]&&thrown->claimed,"the shot's own grenade, a moment after it");
+        check(!r.match("grenadealliesprojectile",131.308,{1227.79f,11.43f,1137.87f},25),"claimed once");
+        check(r.match("GrenadeAlliesProjectile",92.032,{1796.96f,40.05f,1882.33f},25)==&r.flights[1],"the server's flight");
+        check(!r.match("k98projectile",96,{1700,40,1800},800),"another template");
+        const auto even=resampled(r.flights[1].path,1.f/30,95.235);
+        check(even.size()==2&&near(even[1][1],40.33f,.01f)&&near(even[0][0],1796.80f),"steps of 1/30 s along it, to its last point");
+        const std::vector<RecordedPoint> line{{0,{0,0,0}},{1,{30,0,0}}};
+        const auto steps=resampled(line,1.f/30,.5);
+        check(steps.size()==16&&near(steps[15][0],15,1e-3),"until a time");
+    }
     if(failures==0)std::printf("replay effects math: all checks passed\n");
     return failures==0?0:1;
 }

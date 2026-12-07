@@ -3,10 +3,14 @@
 // docs/superpowers/specs/2026-12-07-replay-table-0227-design.md ("The game's effects and projectiles").
 // Loaded as viewer.mm loads them (vehicles, kits, weapon catalogue, then the effects their names reach); every
 // recorded shot is flown once here with its weapon's own projectile in the engine's 1/30 s point-physics steps
-// until the terrain ray, a vehicle's box or its lifetime ends it, and the material manager picks the effect.
+// until the terrain ray, a vehicle's box, a soldier (0.22.8) or its lifetime ends it, and the material manager
+// picks the effect. A body that bounces (a grenade) bounces as the engine's response would (0.22.8); a path the
+// recording keeps (a player's file's networked projectiles, the server recorder's pn/pj/pd) is used as it is,
+// and flown on from its last place only to find what it struck (0.22.8).
 #import <Foundation/Foundation.h>
 #include "replay_effects.h"
 #include "replay_effects_math.hpp"
+#include "replay_models.h"
 #include "armor_effect_selection.hpp"
 #include "collision_transform.hpp"
 #include "conquest.hpp"
@@ -14,6 +18,7 @@
 #include "game_mods.hpp"
 #include "gameplay_audio.hpp"
 #include "hud_profile.hpp"
+#include "materials.hpp"
 #include "menu_font.hpp"
 #include "particle_effects.hpp"
 #include "positional_physics.hpp"
@@ -29,7 +34,9 @@
 #include <chrono>
 #include <climits>
 #include <cstring>
+#include <fstream>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
@@ -40,7 +47,8 @@ namespace fx=bf::replay::fx;
 struct OBREffects {
     struct Effect {std::string name;std::vector<OBREmitter> emitters;};
     std::vector<Effect> effects;
-    std::vector<bf::Image> textures;      // the sprites' textures
+    std::vector<bf::Image> textures;      // the sprites' textures, made ready for RealityKit (fx::prepareSpriteTexture)
+    std::vector<int32_t> premultiplied;   // per texture: 1 premultiplied with its alpha, 0 opaque (0.22.8)
     std::vector<OBREffectEvent> events;   // in time order
     struct ProjectileType {
         std::string name;bool drawn=false,tracer=false;float tracerScale=0,radius=.3f;
@@ -54,13 +62,20 @@ struct OBREffects {
     struct Flight {double t0=0,end=0;int32_t type=0;uint32_t first=0,count=0;};
     std::vector<Flight> flights;          // by t0
     std::vector<float> samples;
-    double longest=0;
+    double longest=0;                     // the longest flight but the lasting ones
+    std::vector<uint32_t> lasting;        // flights longer than lastingSeconds (a mine lying for minutes, 0.22.8), by index
     std::vector<std::map<int,std::vector<OBRAttachedEffect>>> armor; // per model key: threshold → effects
+    // Per model key, the effects its springs carry (0.22.8): where each sits on its root and the materials it plays on.
+    struct Wheel {OBRAttachedEffect at;std::vector<int> materials;};
+    std::vector<std::vector<Wheel>> wheels;
+    // The ground, for them: heights and materials on a grid over the map, and the water.
+    uint32_t groundSide=0;float worldSize=0;std::vector<float> groundHeights;std::vector<uint8_t> groundMaterials,groundWet;
 };
 
 namespace {
 constexpr float stepSeconds=1.f/30;                    // VehicleProjectileWorld::integrate
 constexpr float worldGravity=-14.729999542236328f;
+constexpr double lastingSeconds=30;                  // flights longer than this are looked up on their own (0.22.8)
 
 std::filesystem::path documentsPath(){
     NSURL* documents=[NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
@@ -147,29 +162,58 @@ struct Candidate {
     uint32_t object=0;fx::Vec3 centre{0,0,0};std::array<float,4> q{0,0,0,1};const VehicleShape* shape=nullptr;
     mutable bool asked=false;mutable bf::V3 velocity{0,0,0};
 };
-// The vehicles on the map around a shot's moment (one read per 1/20 s of the round), moved on by their velocity.
-class Vehicles {
+// A soldier a shot can strike (0.22.8): where his feet are, his heading, and (asked only when a shot comes near)
+// his velocity and posture.
+struct SoldierCandidate {
+    uint32_t object=0;fx::Vec3 feet{0,0,0},forward{0,0,1};
+    mutable bool asked=false,posed=false;mutable bf::V3 velocity{0,0,0};mutable fx::Posture posture=fx::Posture::Standing;
+};
+// The vehicles and soldiers on the map around a shot's moment (one read per 1/20 s of the round), moved on by
+// their velocity.
+class Targets {
     const OBRReplay* replay;const std::vector<VehicleShape>& shapes;
     std::vector<OBRMarker> buffer=std::vector<OBRMarker>(2048);
     long long bucket=LLONG_MIN;
+    mutable std::map<int32_t,fx::Posture> postures; // by the recording's lower-body state number
 public:
-    double t=0;std::vector<Candidate> list;
-    Vehicles(const OBRReplay* r,const std::vector<VehicleShape>& s):replay(r),shapes(s){}
+    double t=0;std::vector<Candidate> list;std::vector<SoldierCandidate> soldiers;
+    Targets(const OBRReplay* r,const std::vector<VehicleShape>& s):replay(r),shapes(s){}
     void at(double when){
         const auto b=(long long)std::floor(when*20);
         if(b==bucket)return;
-        bucket=b;t=when;list.clear();
+        bucket=b;t=when;list.clear();soldiers.clear();
         const int n=openbf42ReplayMarkers(replay,when,buffer.data(),int(buffer.size()));
         for(int i=0;i<n;++i){
             const auto& m=buffer[size_t(i)];
-            if(m.kind==0||m.model<0||size_t(m.model)>=shapes.size()||!shapes[size_t(m.model)].known)continue;
+            if(!std::isfinite(m.x)||!std::isfinite(m.y)||!std::isfinite(m.z))continue;
+            if(m.kind==0){
+                SoldierCandidate s;s.object=m.object;s.feet={m.x,m.y,m.z};s.forward=fx::rotate({m.qx,m.qy,m.qz,m.qw},{0,0,1});
+                soldiers.push_back(s);continue;
+            }
+            if(m.model<0||size_t(m.model)>=shapes.size()||!shapes[size_t(m.model)].known)continue;
             Candidate c;c.object=m.object;c.centre={m.x,m.y,m.z};c.q={m.qx,m.qy,m.qz,m.qw};c.shape=&shapes[size_t(m.model)];
             list.push_back(c);
         }
     }
-    bf::V3 velocity(const Candidate& c) const {
-        if(!c.asked){c.asked=true;float x=0,y=0,z=0;if(openbf42ReplayObjectVelocity(replay,c.object,t,&x,&y,&z)&&std::isfinite(x)&&std::isfinite(y)&&std::isfinite(z))c.velocity=bf::V3{x,y,z};}
-        return c.velocity;
+    bf::V3 velocity(uint32_t object,bool& asked,bf::V3& cached) const {
+        if(!asked){asked=true;float x=0,y=0,z=0;if(openbf42ReplayObjectVelocity(replay,object,t,&x,&y,&z)&&std::isfinite(x)&&std::isfinite(y)&&std::isfinite(z))cached=bf::V3{x,y,z};}
+        return cached;
+    }
+    bf::V3 velocity(const Candidate& c) const {return velocity(c.object,c.asked,c.velocity);}
+    bf::V3 velocity(const SoldierCandidate& s) const {return velocity(s.object,s.asked,s.velocity);}
+    // His posture from his lower body's animation state (`st`); standing when the recording has none.
+    fx::Posture posture(const SoldierCandidate& s) const {
+        if(s.posed)return s.posture;
+        s.posed=true;
+        OBRSoldierState state{};
+        if(!openbf42ReplaySoldierStateAt(replay,s.object,t,&state)||state.lower<0)return s.posture;
+        auto known=postures.find(state.lower);
+        if(known==postures.end()){
+            const char* name=openbf42ReplayAnimationStateName(replay,state.lower);
+            known=postures.emplace(state.lower,fx::postureOf(bf::canonical(name?name:""))).first;
+        }
+        s.posture=known->second;
+        return s.posture;
     }
 };
 
@@ -187,6 +231,9 @@ class Loader {
     std::vector<const bf::VehicleProjectileDefinition*> typeDefinitions;
     float highestGround=INFINITY;bool skyIsClear=false; // above every height and the water: no ground ray needed
     float lowestGround=-INFINITY;
+    bf::ContactMaterials contactMaterials;bool contactKnown=false; // friction, elasticity, resistance (0.22.8)
+    std::string recordingPath;std::unique_ptr<fx::RecordedFlights> recorded; // the paths the recording keeps (0.22.8)
+    std::map<int,size_t> startsShown;                   // effect → starts planned, for the log of what shows nothing
 
     void readModelKeys();
     void loadVehicles(const std::string& mode);
@@ -194,13 +241,20 @@ class Loader {
     void loadWeapons();
     void loadMaterials();
     void loadParticles();
+    void readRecording();
     void measureVehicles();
     void readArmor();
+    void readWheels();
     void prepareTerrain();
     void simulate();
     int projectileType(const bf::VehicleProjectileDefinition&,bool tracer);
-    struct Counts {size_t fired=0,flights=0,impacts=0,vehicleHits=0,detonations=0,kept=0,failed=0;std::map<std::string,size_t> unknown;};
-    void fly(const OBRShotInfo&,const bf::VehicleWeaponDefinition&,const bf::VehicleProjectileDefinition&,bool tracer,Vehicles&,Counts&);
+    struct Counts {size_t fired=0,flights=0,impacts=0,vehicleHits=0,soldierHits=0,detonations=0,kept=0,failed=0,recorded=0,bounced=0;
+                   std::map<std::string,size_t> unknown;};
+    void fly(const OBRShotInfo&,const bf::VehicleWeaponDefinition&,const bf::VehicleProjectileDefinition&,bool tracer,Targets&,Counts&,
+             const fx::RecordedFlight* path);
+    fx::SurfaceMaterial surface(uint32_t material) const {
+        const auto m=contactMaterials.lookup(material).values;return {m.friction,m.elasticity,m.resistance};
+    }
     void describeEffects();
     void buildProjectileMeshes();
     void addEvent(double t,int effect,int priority,uint32_t owner,bf::V3 p,bf::V3 r,bf::V3 u,bf::V3 f){
@@ -208,7 +262,8 @@ class Loader {
         out.events.push_back({t,effect,priority,owner,p.x,p.y,p.z,r.x,r.y,r.z,u.x,u.y,u.z,f.x,f.y,f.z});
     }
 public:
-    Loader(bf::Vfs& a,const bf::Terrain& t,const OBRReplay* r,OBREffects& o):assets(a),terrain(t),replay(r),out(o){}
+    Loader(bf::Vfs& a,const bf::Terrain& t,const OBRReplay* r,OBREffects& o,std::string path):
+        assets(a),terrain(t),replay(r),out(o),recordingPath(std::move(path)){}
     void run(const std::string& mode);
 };
 
@@ -222,8 +277,10 @@ void Loader::run(const std::string& mode){
     loadMaterials();
     loadParticles();
     std::cout<<"[replay] effects: the game's catalogue read in "<<seconds()<<" s"<<std::endl;
+    readRecording();
     measureVehicles();
     readArmor();
+    readWheels();
     prepareTerrain();
     simulate();
     describeEffects();
@@ -321,7 +378,37 @@ void Loader::loadMaterials(){
             [&](const std::string& name){return templates.count(name)!=0;});
     }catch(const std::exception& e){std::cout<<"[replay] effects: the material effects could not be read: "<<e.what()<<std::endl;}
     size_t cells=0;for(const auto& cell:matrix.cells)cells+=cell.second.size();
-    std::cout<<"[replay] effects: "<<matrix.groups.size()<<" materials, "<<cells<<" material effects"<<std::endl;
+    // How surfaces touch (0.22.8): friction, elasticity and resistance for a body's bounce, as viewer.mm reads them.
+    try{
+        auto contact=bf::loadContactMaterials(assets,"bf1942/game/materialmanagerdefine.con");
+        contactMaterials=std::move(contact.materials);contactKnown=!contactMaterials.definitions().empty();
+    }catch(const std::exception& e){std::cout<<"[replay] effects: no contact materials (grenades will not bounce): "<<e.what()<<std::endl;}
+    std::cout<<"[replay] effects: "<<matrix.groups.size()<<" materials, "<<cells<<" material effects, "
+        <<contactMaterials.definitions().size()<<" contact materials"<<std::endl;
+}
+
+// The projectile paths the recording keeps (0.22.8), read from its file line by line: only the templates the
+// round's weapons fire, and a pose line only while one of them is in the air.
+void Loader::readRecording(){
+    if(recordingPath.empty())return;
+    using clock=std::chrono::steady_clock;const auto began=clock::now();
+    std::set<std::string> names;
+    if(weapons)for(const auto& entry:weapons->projectiles)names.insert(bf::canonical(entry.first));
+    if(names.empty())return;
+    recorded=std::make_unique<fx::RecordedFlights>([names](const std::string& name){return names.count(name)!=0;});
+    std::ifstream file(recordingPath,std::ios::binary);
+    if(!file){std::cout<<"[replay] effects: the recording's projectile paths could not be read"<<std::endl;recorded.reset();return;}
+    std::string line;
+    while(std::getline(file,line)){
+        while(!line.empty()&&(line.back()=='\r'||line.back()==' '))line.pop_back();
+        if(!line.empty())recorded->line(line);
+    }
+    recorded->finish();
+    size_t paths=0,points=0,server=0;
+    for(const auto& f:recorded->flights)if(!f.path.empty()){++paths;points+=f.path.size();if(f.server)++server;}
+    std::cout<<"[replay] effects: "<<paths<<" projectile paths in the recording ("<<server<<" the server recorder's, "<<points
+        <<" places) read in "<<std::chrono::duration<double>(clock::now()-began).count()<<" s"<<std::endl;
+    if(paths==0)recorded.reset();
 }
 
 // ParticleEffects::load with the names viewer.mm gives it: the weapons' barrel and child effects, the projectiles'
@@ -351,7 +438,6 @@ void Loader::loadParticles(){
         particles=std::make_unique<bf::ParticleEffects>(bf::ParticleEffects::load(assets,models,roots,256));
         std::cout<<"[replay] effects: "<<particles->emitterDefinitions()<<" emitters, "<<particles->spriteDefinitions()<<" sprites, "
             <<particles->textures.size()<<" textures ("<<particles->issues.size()<<" notes)"<<std::endl;
-        for(size_t i=0;i<particles->issues.size()&&i<8;++i)std::cout<<"[replay] effects: "<<particles->issues[i]<<std::endl;
     }catch(const std::exception& e){std::cout<<"[replay] effects: the game's effects could not be read: "<<e.what()<<std::endl;}
 }
 
@@ -403,8 +489,46 @@ void Loader::readArmor(){
     }
 }
 
-// The highest ground and water: a sweep entirely above it needs no terrain ray.
+// Each vehicle model key's spring effects (0.22.8): ParticleEffects::attached on each Spring, placed on the root
+// as viewer.mm starts them (the placement on the spring's model pose). One with no material to work on never plays
+// (Spring::init stops it; no contact starts it again).
+void Loader::readWheels(){
+    out.wheels.assign(modelKeys.size(),{});
+    if(!particles)return;
+    size_t count=0;
+    for(size_t i=0;i<modelKeys.size();++i){
+        if(modelKeys[i].rfind("vehicle:",0)!=0)continue;
+        const auto* model=findVehicle(models,modelKeys[i].substr(8));
+        if(!model)continue;
+        for(const auto& node:model->nodes){
+            if(node.type!="spring")continue;
+            for(const auto& placement:particles->attached(node)){
+                const auto& materials=particles->workOnMaterials(placement.effect);
+                if(materials.empty())continue;
+                const int effect=registry.intern(placement.effect);if(effect<0)continue;
+                const auto at=bf::originalMatrixMultiply(placement.relative,node.model).columns[3];
+                out.wheels[i].push_back({OBRAttachedEffect{effect,at.x,at.y,at.z},materials});++count;
+            }
+        }
+    }
+    std::cout<<"[replay] effects: "<<count<<" spring effects on the round's vehicles (wheel dust and the like)"<<std::endl;
+}
+
+// The highest ground and water: a sweep entirely above it needs no terrain ray. And (0.22.8) the ground on a grid,
+// for the springs' effects while the replay plays.
 void Loader::prepareTerrain(){
+    try{
+        const uint32_t side=256;const float cell=terrain.worldSize/float(side);
+        out.groundSide=side;out.worldSize=terrain.worldSize;
+        out.groundHeights.resize(size_t(side)*side);out.groundMaterials.resize(size_t(side)*side);out.groundWet.resize(size_t(side)*side);
+        for(uint32_t z=0;z<side;++z)for(uint32_t x=0;x<side;++x){
+            const float wx=(float(x)+.5f)*cell,wz=(float(z)+.5f)*cell;const size_t at=size_t(z)*side+x;
+            const float h=terrain.heightAt(wx,wz);
+            out.groundHeights[at]=std::isfinite(h)?h:0.f;
+            out.groundMaterials[at]=uint8_t(std::min(terrain.materialAt(wx,wz),255u));
+            out.groundWet[at]=terrain.waterLevelAt(wx,wz)>out.groundHeights[at]?1:0;
+        }
+    }catch(const std::exception& e){out.groundSide=0;std::cout<<"[replay] effects: no ground for the springs' effects: "<<e.what()<<std::endl;}
     try{
         float high=-INFINITY,low=INFINITY;
         for(const float h:terrain.heights)if(std::isfinite(h)){high=std::max(high,h);low=std::min(low,h);}
@@ -453,7 +577,7 @@ void Loader::simulate(){
     if(!weapons)return;
     const int count=openbf42ReplayShotCount(replay);
     Counts counts;
-    Vehicles vehicles(replay,shapes);
+    Targets targets(replay,shapes);
     std::map<std::pair<uint32_t,std::string>,unsigned> rounds; // per firing object and weapon: rounds since its last tracer
     std::map<std::pair<uint32_t,std::string>,uint32_t> slots;  // muzzle effect slots
     // A long, busy round must not hold the map's loading for minutes: after 12 s the rest only gets its muzzle effects.
@@ -485,19 +609,34 @@ void Loader::simulate(){
             auto& since=rounds[{shot.object,name}];
             if(++since>=every){since=0;projectile=weapon.tracer;tracer=true;}
         }
-        const auto definition=weapons->projectiles.find(projectile);
+        auto definition=weapons->projectiles.find(projectile);
         if(definition==weapons->projectiles.end())continue;
+        // The path the recording keeps for this shot's projectile (0.22.8): its own round, else the other one
+        // (the server counts its tracers itself).
+        const fx::RecordedFlight* path=nullptr;
+        if(recorded){
+            const fx::Vec3 muzzle{shot.x,shot.y,shot.z};
+            path=recorded->match(definition->second.name.empty()?projectile:definition->second.name,shot.t,muzzle,weapon.velocity);
+            const std::string other=tracer?weapon.projectile:weapon.tracer;
+            if(!path&&!other.empty())
+                if(const auto alternative=weapons->projectiles.find(other);alternative!=weapons->projectiles.end())
+                    if((path=recorded->match(alternative->second.name.empty()?other:alternative->second.name,shot.t,muzzle,weapon.velocity))){
+                        definition=alternative;tracer=!tracer;
+                    }
+        }
         if(!late&&(i&255)==0&&std::chrono::steady_clock::now()-began>std::chrono::seconds(12)){
             late=true;std::cerr<<"[replay] effects: projectiles flown for the first "<<i<<" of "<<count<<" shots only (over 12 s)"<<std::endl;
         }
         if(late)continue;
-        vehicles.at(shot.t);
-        fly(shot,weapon,definition->second,tracer,vehicles,counts);
+        targets.at(shot.t);
+        fly(shot,weapon,definition->second,tracer,targets,counts,path);
     }
     std::stable_sort(out.events.begin(),out.events.end(),[](const OBREffectEvent& a,const OBREffectEvent& b){return a.t<b.t;});
     std::stable_sort(out.flights.begin(),out.flights.end(),[](const auto& a,const auto& b){return a.t0<b.t0;});
+    for(size_t i=0;i<out.flights.size();++i)if(out.flights[i].end-out.flights[i].t0>lastingSeconds)out.lasting.push_back(uint32_t(i));
     std::cout<<"[replay] effects: "<<counts.fired<<" of "<<count<<" shots with a known weapon, "<<counts.flights<<" projectiles flown ("
-        <<counts.kept<<" drawn), "<<counts.impacts<<" impacts ("<<counts.vehicleHits<<" on vehicles), "<<counts.detonations<<" detonations"
+        <<counts.kept<<" drawn, "<<counts.recorded<<" on their recorded paths, "<<counts.bounced<<" bounced), "<<counts.impacts<<" impacts ("
+        <<counts.vehicleHits<<" on vehicles, "<<counts.soldierHits<<" on soldiers), "<<counts.detonations<<" detonations"
         <<(counts.failed?", "+std::to_string(counts.failed)+" not flown":"")<<std::endl;
     if(!counts.unknown.empty()){
         std::vector<std::pair<size_t,std::string>> worst;for(const auto& u:counts.unknown)worst.push_back({u.second,u.first});
@@ -508,7 +647,7 @@ void Loader::simulate(){
 }
 
 void Loader::fly(const OBRShotInfo& shot,const bf::VehicleWeaponDefinition& weapon,const bf::VehicleProjectileDefinition& d,bool tracer,
-                 Vehicles& vehicles,Counts& counts){
+                 Targets& targets,Counts& counts,const fx::RecordedFlight* path){
     ++counts.flights;
     float root[3]={0,0,0};
     if(weapon.addRootSpeed&&!openbf42ReplayObjectVelocity(replay,shot.object,shot.t,&root[0],&root[1],&root[2]))root[0]=root[1]=root[2]=0;
@@ -520,17 +659,65 @@ void Loader::fly(const OBRShotInfo& shot,const bf::VehicleWeaponDefinition& weap
     const bool keep=type.drawn||!type.attached.empty();
     const bf::V3 muzzle{shot.x,shot.y,shot.z};
 
+    // Where it is flown from: the muzzle at the shot, or (0.22.8) where the path the recording keeps leaves off.
+    // A recorded flight that ended before its lifetime struck something after its last place: it is flown on
+    // from there only to find what (until a little after its recorded end); one that ran its time is not flown.
+    fx::Vec3 origin=v3(muzzle),launch=v0;double start=shot.t;float flyFor=lifetime;
+    std::vector<fx::Vec3> before;double beforeStart=shot.t,recordedEnd=-1;bool early=false;
+    if(path&&!path->path.empty()){
+        ++counts.recorded;
+        const auto& p=path->path;
+        recordedEnd=path->end>=0?path->end:p.back().t;
+        beforeStart=p.front().t;
+        before=fx::resampled(p,stepSeconds,recordedEnd);
+        start=beforeStart+double(before.size()-1)*stepSeconds;origin=before.back();
+        if(p.size()>=2){
+            const auto& a=p[p.size()-2];const auto& b=p.back();
+            if(b.t-a.t>1e-4)for(size_t k=0;k<3;++k)launch[k]=float((b.p[k]-a.p[k])/(b.t-a.t));
+        }else launch[1]+=worldGravity*d.gravityModifier*float(std::max(0.0,start-shot.t));
+        // Ended before its time: if it was moving it struck something after its last place (flown on to find
+        // what); if it lay still (a mine, a charge) it went off where it lay.
+        early=path->end>=0&&path->end<shot.t+double(lifetime)-.1;
+        const float moving=std::sqrt(launch[0]*launch[0]+launch[1]*launch[1]+launch[2]*launch[2]);
+        flyFor=early&&moving>2?float(std::max(0.0,path->end-start))+2*stepSeconds:0.f;
+        before.pop_back(); // the flight below starts with this place
+    }
+
     // The vehicles it could strike: not the one firing, nor any the muzzle is in (a metre round its box).
-    std::vector<const Candidate*> targets;
-    for(const auto& c:vehicles.list){
+    std::vector<const Candidate*> vehicleTargets;
+    for(const auto& c:targets.list){
         if(c.object==shot.object)continue;
         const auto& shape=*c.shape;
         if(fx::segmentBox(v3(muzzle),v3(muzzle),c.centre,c.q,{shape.lo[0]-1,shape.lo[1]-1,shape.lo[2]-1},{shape.hi[0]+1,shape.hi[1]+1,shape.hi[2]+1}))continue;
-        targets.push_back(&c);
+        vehicleTargets.push_back(&c);
+    }
+    // The soldiers it could strike (0.22.8), when a soldier stops it (Projectile::handleCollision: a grenade passes
+    // through): not the one firing, nor one the muzzle is in.
+    bool soldiersStop=false;
+    try{soldiersStop=bf::originalProjectileCollision(d,true,true,true,false,41).reset;}catch(const std::exception&){}
+    std::vector<const SoldierCandidate*> soldierTargets;
+    if(soldiersStop&&flyFor>0){
+        // Only those near its line (load time: most shots pass far from most soldiers): within its drop under
+        // gravity by the time it gets there, and how far he can have run by then, of the straight line it starts on.
+        const float pace=std::sqrt(launch[0]*launch[0]+launch[1]*launch[1]+launch[2]*launch[2]);
+        const fx::Vec3 ahead=pace>1e-3f?fx::Vec3{launch[0]/pace,launch[1]/pace,launch[2]/pace}:fx::Vec3{0,0,1};
+        for(const auto& s:targets.soldiers){
+            if(s.object==shot.object)continue;
+            auto capsule=fx::soldierCapsule(s.feet,fx::Posture::Standing,s.forward);capsule.radius+=.3f;
+            if(fx::pointSegmentDistance(v3(muzzle),capsule.a,capsule.b)<=capsule.radius)continue;
+            const fx::Vec3 rel{s.feet[0]-origin[0],s.feet[1]+.9f-origin[1],s.feet[2]-origin[2]};
+            const float along=rel[0]*ahead[0]+rel[1]*ahead[1]+rel[2]*ahead[2];
+            if(along<-3)continue; // behind it
+            const fx::Vec3 off{rel[0]-ahead[0]*along,rel[1]-ahead[1]*along,rel[2]-ahead[2]*along};
+            const float when=pace>1e-3f?std::max(along,0.f)/pace:float(flyFor);
+            const float drop=.5f*std::fabs(worldGravity*d.gravityModifier)*when*when;
+            if(std::sqrt(off[0]*off[0]+off[1]*off[1]+off[2]*off[2])>drop+12*(when+float(std::fabs(shot.t-targets.t)))+3)continue;
+            soldierTargets.push_back(&s);
+        }
     }
 
     // VehicleProjectileWorld::integrate: the point body's four quarter-steps, its drag when it has one.
-    bf::PositionalPhysics body;body.position=muzzle;body.velocity=simd3(v0);body.acceleration=bf::V3{0,0,0};
+    bf::PositionalPhysics body;body.position=simd3(origin);body.velocity=simd3(launch);body.acceleration=bf::V3{0,0,0};
     float immersion=0;
     const bool drag=d.pointPhysics&&d.drag>0&&d.mass>1e-5f;
     const auto step=[&]{
@@ -538,7 +725,7 @@ void Loader::fly(const OBRShotInfo& shot,const bf::VehicleWeaponDefinition& weap
         else bf::originalPointPhysicsStep(body,stepSeconds,worldGravity,d.gravityModifier);
         return std::array<float,6>{body.position.x,body.position.y,body.position.z,body.velocity.x,body.velocity.y,body.velocity.z};
     };
-    // Each step sweeps back over its own path: the vehicles' boxes, then the terrain ray and water (considerTerrain).
+    // Each step sweeps back over its own path: the vehicles' boxes, the soldiers, then the terrain ray and water.
     const auto hit=[&](const std::array<float,6>& s,double t)->std::optional<fx::Contact>{
         const bf::V3 p{s[0],s[1],s[2]},v{s[3],s[4],s[5]};
         if(p.x<-200||p.z<-200||p.x>terrain.worldSize+200||p.z>terrain.worldSize+200||p.y<lowestGround-200){
@@ -547,22 +734,39 @@ void Loader::fly(const OBRShotInfo& shot,const bf::VehicleWeaponDefinition& weap
         const bf::V3 from=p-v*stepSeconds,sweep=p-from;
         const float sweep2=simd_dot(sweep,sweep);
         std::optional<fx::Contact> best;float nearest=2;
-        const float ahead=float(t-vehicles.t);
-        for(const auto* c:targets){
+        const float ahead=float(t-targets.t);
+        const float speed=simd_length(v);
+        const auto cosine=[&](fx::Vec3 n){return speed>0?std::fabs(simd_dot(v/speed,simd3(n))):1.f;}; // the absolute contact cosine
+        for(const auto* c:vehicleTargets){
             const auto& shape=*c->shape;
             // a cheap look first: the sweep near its sphere, wherever it can have driven to since
             bf::V3 centre=simd3(c->centre);
             const float slack=shape.radius+2+60*std::fabs(ahead);
             const float u=sweep2>0?std::clamp(simd_dot(centre-from,sweep)/sweep2,0.f,1.f):0.f;
             if(simd_length(from+sweep*u-centre)>slack)continue;
-            centre+=vehicles.velocity(*c)*ahead;
+            centre+=targets.velocity(*c)*ahead;
             const auto box=fx::segmentBox(v3(from),v3(p),v3(centre),c->q,shape.lo,shape.hi);
             if(!box||box->fraction>=nearest)continue;
             nearest=box->fraction;
-            fx::Contact contact;contact.object=true;contact.material=shape.material;
-            contact.point=v3(from+sweep*box->fraction);contact.normal=box->normal;
-            const float speed=simd_length(v);
-            contact.cosine=speed>0?std::fabs(simd_dot(v/speed,simd3(box->normal))):1.f; // the absolute contact cosine
+            fx::Contact contact;contact.object=true;contact.material=shape.material;contact.target=c->object;
+            contact.point=v3(from+sweep*box->fraction);contact.normal=box->normal;contact.cosine=cosine(box->normal);
+            best=contact;
+        }
+        for(const auto* man:soldierTargets){
+            bf::V3 feet=simd3(man->feet);
+            const float slack=2.5f+12*std::fabs(ahead); // he runs no faster than this
+            const bf::V3 middle=feet+bf::V3{0,.9f,0};
+            const float u=sweep2>0?std::clamp(simd_dot(middle-from,sweep)/sweep2,0.f,1.f):0.f;
+            if(simd_length(from+sweep*u-middle)>slack)continue;
+            feet+=targets.velocity(*man)*ahead;
+            const auto posture=targets.posture(*man);
+            if(posture==fx::Posture::Dead)continue;
+            const auto struck=fx::segmentCapsule(v3(from),v3(p),fx::soldierCapsule(v3(feet),posture,man->forward));
+            if(!struck||struck->fraction>=nearest)continue;
+            nearest=struck->fraction;
+            fx::Contact contact;contact.object=true;contact.soldier=true;contact.target=man->object;
+            contact.material=fx::soldierMaterial(posture,struck->point[1]-feet.y);
+            contact.point=struck->point;contact.normal=struck->normal;contact.cosine=cosine(struck->normal);
             best=contact;
         }
         if(!skyIsClear||std::min(from.y,p.y)<=highestGround){
@@ -581,53 +785,114 @@ void Loader::fly(const OBRShotInfo& shot,const bf::VehicleWeaponDefinition& weap
         }
         return best;
     };
+    // The material manager's effect where it strikes (VehicleEffectSounds::collisionTemplate).
+    const auto impact=[&](const fx::Contact& c,double t){
+        const uint32_t source=d.material!=-1?uint32_t(d.material):0u; // handleCollision's: the template's own unless -1
+        if(source==37||c.material==37)return;
+        const auto name=matrix.effect(source,c.material,c.object?c.cosine:1.f);
+        if(name.empty())return;
+        const auto m=bf::collisionEffectTransform(simd3(c.point),simd3(c.normal));
+        addEvent(t,registry.intern(name),1,0,m.columns[3].xyz,m.columns[0].xyz,m.columns[1].xyz,m.columns[2].xyz);
+        ++counts.impacts;if(c.soldier)++counts.soldierHits;else if(c.object)++counts.vehicleHits;
+    };
+    uint32_t lastHit=UINT32_MAX; // the material it last touched (none: material 0's row)
+    // A body of its own bounces (0.22.8): what it struck decides (originalProjectileCollision); a contact that does
+    // not end it makes its collision effect, then the engine's response sends it on (fx::bounceVelocity), unless
+    // it does not respond to it at all (water it sinks into).
+    const bool bounces=!d.pointPhysics&&contactKnown;
+    const fx::SurfaceMaterial own=surface(d.material!=-1?uint32_t(d.material):0u);
+    bool sticking=false;int bounced=0;
+    std::set<uint32_t> struck; // its Armor's collision ring: each thing makes its effect once (handleUpdate never ages it)
+    const auto respond=[&](const fx::Contact& c,std::array<float,6>& s,double t)->bool{
+        bf::VehicleProjectileCollisionAction action;
+        try{action=bf::originalProjectileCollision(d,true,c.object,c.soldier,false,int(c.material));}catch(const std::exception&){return false;}
+        if(action.reset)return false; // it ends here
+        if(action.notify){lastHit=c.material;if(struck.insert(c.target).second)impact(c,t);}
+        if(!action.continueResponse)return true; // on through it
+        const auto v=fx::bounceVelocity({s[3],s[4],s[5]},c.normal,own,surface(c.material),1/stepSeconds,worldGravity,sticking);
+        body.position=simd3(c.point)+simd3(c.normal)*.03f;body.velocity=simd3(v);body.acceleration=bf::V3{0,0,0};
+        s={body.position.x,body.position.y,body.position.z,body.velocity.x,body.velocity.y,body.velocity.z};
+        return true;
+    };
+    const auto rest=[&](const std::array<float,6>& s){return sticking&&s[3]*s[3]+s[4]*s[4]+s[5]*s[5]<.0025f;};
     fx::Flight flight;
-    try{flight=fx::fly(v3(muzzle),v0,shot.t,lifetime,stepSeconds,step,hit,keep);}
-    catch(const std::exception&){++counts.failed;return;}
+    try{
+        if(bounces)flight=fx::flyBouncing(origin,launch,start,flyFor,stepSeconds,step,hit,respond,rest,keep,bounced);
+        else flight=fx::fly(origin,launch,start,flyFor,stepSeconds,step,hit,keep);
+    }catch(const std::exception&){++counts.failed;return;}
+    if(bounced>0)++counts.bounced;
 
     bool gone=flight.end==fx::Flight::End::Lost;
-    uint32_t lastHit=UINT32_MAX; // the material it last touched (none: material 0's row)
     if(flight.end==fx::Flight::End::Hit){
         const auto& c=flight.contact;
         bf::VehicleProjectileCollisionAction action;bool stuck=false;
-        try{action=bf::originalProjectileCollision(d,true,c.object,false,false,int(c.material));}
+        try{action=bf::originalProjectileCollision(d,true,c.object,c.soldier,false,int(c.material));}
         catch(const std::exception&){stuck=true;} // a sticky projectile stays where it struck
-        if(action.notify){
-            // handleCollision's material: the template's own unless -1 (a point response reports 0).
-            const uint32_t source=d.material!=-1?uint32_t(d.material):0u;
-            if(source!=37&&c.material!=37){
-                const auto name=matrix.effect(source,c.material,c.object?c.cosine:1.f);
-                if(!name.empty()){
-                    const auto m=bf::collisionEffectTransform(simd3(c.point),simd3(c.normal));
-                    addEvent(flight.t,registry.intern(name),1,0,m.columns[3].xyz,m.columns[0].xyz,m.columns[1].xyz,m.columns[2].xyz);
-                    ++counts.impacts;if(c.object)++counts.vehicleHits;
-                }
-            }
-        }
+        if(action.notify&&struck.count(c.target)==0)impact(c,flight.t);
         lastHit=c.material;
         gone=action.reset&&!stuck; // otherwise it lies where it struck until its time runs out
     }
     double end=flight.t;
-    if(!gone){
-        // Its lifetime's message: onTimeEffect detonates (Projectile::startEndEffect), else it is simply gone.
-        end=shot.t+double(std::max(lifetime,0.f));
+    if(path&&early&&flight.end!=fx::Flight::End::Hit){
+        // The recording ended it early where the table knows nothing it could strike (a building, a wall) or by
+        // something it does not see (a mine's trigger, a charge's detonator): it ends there as the game ends it. A
+        // moving one that a collision resets makes the collision's effect (material 0's row: the surface is not
+        // known); otherwise its end effect, if it has one.
+        end=recordedEnd;gone=true;
+        const fx::Vec3 heading=launch;
+        const float moving=std::sqrt(heading[0]*heading[0]+heading[1]*heading[1]+heading[2]*heading[2]);
+        fx::Vec3 at=origin;const float ahead=moving>2?float(std::max(0.0,recordedEnd-start-stepSeconds/2)):0.f;
+        for(size_t k=0;k<3;++k)at[k]+=launch[k]*ahead;
+        bool resets=false;
+        try{resets=bf::originalProjectileCollision(d,true,true,false,false,0).reset;}catch(const std::exception&){}
+        flight.samples.erase(std::remove_if(flight.samples.begin(),flight.samples.end(),[&](const fx::FlightSample& s){return s.t>recordedEnd;}),flight.samples.end());
+        if(keep&&!flight.samples.empty()&&ahead>0)flight.samples.push_back({recordedEnd,at});
+        if(resets&&(moving>2||d.endEffect.empty())){
+            fx::Contact c;c.point=at;c.material=0;
+            const float l=std::sqrt(heading[0]*heading[0]+heading[1]*heading[1]+heading[2]*heading[2]);
+            c.normal=l>1e-4f?fx::Vec3{-heading[0]/l,-heading[1]/l,-heading[2]/l}:fx::Vec3{0,1,0};
+            impact(c,recordedEnd);
+        }else if(!d.endEffect.empty()){
+            std::string name=d.endEffect;
+            if(d.useMMOnEndEffect)name=matrix.effect(uint32_t(d.secondaryMaterial),at[1]<terrain.waterLevelAt(at[0],at[2])?1u:terrain.materialAt(at[0],at[2]),1);
+            if(!name.empty()){addEvent(recordedEnd,registry.intern(name),2,0,simd3(at),bf::V3{1,0,0},bf::V3{0,1,0},bf::V3{0,0,1});++counts.detonations;}
+        }
+    }else if(!gone){
+        // Its lifetime's message: onTimeEffect detonates (Projectile::startEndEffect), else it is simply gone. A
+        // recorded flight ends when the recording says, but no later than its fuse: a pooled networked projectile
+        // (a grenade) is removed 0.2 s after it went off.
+        const double fuse=shot.t+double(std::max(lifetime,0.f));
+        end=path?std::min(std::max(recordedEnd,flight.t),fuse):fuse;
         if(d.onTimeEffect){
-            const bf::V3 at=simd3(flight.last);
+            bf::V3 at=simd3(flight.last);
+            if(path&&end<start){ // where its recorded path was at the fuse
+                const auto& p=path->path;
+                const auto after=std::upper_bound(p.begin(),p.end(),end,[](double t,const fx::RecordedPoint& q){return t<q.t;});
+                if(after==p.begin())at=simd3(p.front().p);
+                else if(after==p.end())at=simd3(p.back().p);
+                else{const auto& a=*(after-1);const float f=float((end-a.t)/std::max(1e-6,after->t-a.t));at=simd3(a.p)+(simd3(after->p)-simd3(a.p))*f;}
+            }
             std::string name=d.endEffect;
             if(d.useMMOnEndEffect&&!d.pointPhysics){ // the material manager's branch, for a body that keeps what it touched
-                const uint32_t touched=at.y<terrain.waterLevelAt(at)?1u:lastHit;
+                uint32_t touched=lastHit;
+                // what it lies on when the table never saw it touch anything (a recorded path): the ground under it
+                if(touched==UINT32_MAX&&at.y<=terrain.heightAt(at.x,at.z)+1.5f)touched=terrain.materialAt(at.x,at.z);
+                if(at.y<terrain.waterLevelAt(at))touched=1;
                 name=matrix.effect(uint32_t(d.secondaryMaterial),touched,1);
             }
             if(!name.empty()){addEvent(end,registry.intern(name),2,0,at,bf::V3{1,0,0},bf::V3{0,1,0},bf::V3{0,0,1});++counts.detonations;}
         }
     }
-    if(keep&&!flight.samples.empty()){
-        OBREffects::Flight kept;kept.t0=shot.t;kept.type=kind;
-        kept.first=uint32_t(out.samples.size()/3);kept.count=uint32_t(flight.samples.size());
+    if(keep&&(!before.empty()||!flight.samples.empty())){
+        OBREffects::Flight kept;kept.t0=path?beforeStart:shot.t;kept.type=kind;
+        kept.first=uint32_t(out.samples.size()/3);
+        for(const auto& p:before)out.samples.insert(out.samples.end(),{p[0],p[1],p[2]});
         for(const auto& sample:flight.samples)out.samples.insert(out.samples.end(),{sample.position[0],sample.position[1],sample.position[2]});
+        kept.count=uint32_t(out.samples.size()/3)-kept.first;
         const double flown=kept.t0+double(kept.count-1)*stepSeconds;
-        kept.end=gone?flown:std::max(flown,end);
-        out.longest=std::max(out.longest,kept.end-kept.t0);
+        kept.end=gone&&!path?flown:std::max(flown,end); // a recorded one is there until the recording ends it (a mine lies still)
+        if(!gone&&d.onTimeEffect&&d.invisibleAtEndEffect)kept.end=std::min(kept.end,end); // gone with its blast
+        if(kept.end-kept.t0<=lastingSeconds)out.longest=std::max(out.longest,kept.end-kept.t0);
         out.flights.push_back(kept);++counts.kept;
     }
 }
@@ -657,17 +922,23 @@ void Loader::describeEffects(){
             source.rotationCurve=plain(s.rotationCurve);source.animationCurve=plain(s.animationCurve);
             for(size_t k=0;k<4;++k)source.color[k]=plain(s.color[k]);
             source.frames=s.frames;source.additive=s.additive;source.staticColor=s.staticColor;
+            source.inverseSourceAlpha=s.inverseSourceAlpha;source.destinationAlpha=s.destinationAlpha;source.intensityAtSpeed=s.intensityAtSpeed;
             const auto n=fx::mapEmitter(source);
             if(!n.visible){++unseen;continue;}
+            // Its texture as its blend needs it (0.22.8): premultiplied, or its alpha worked into an opaque colour.
             int texture=-1;
-            if(const auto known=textureIndex.find(s.texture);known!=textureIndex.end())texture=known->second;
+            const auto key=s.texture+"#"+std::to_string(int(n.texture));
+            if(const auto known=textureIndex.find(key);known!=textureIndex.end())texture=known->second;
             else{
                 const auto image=particles->textures.find(s.texture);
                 if(image!=particles->textures.end()&&image->second.width&&image->second.height&&
                    image->second.rgba.size()==size_t(image->second.width)*image->second.height*4){
-                    out.textures.push_back(fitImage(image->second,256));texture=int(out.textures.size())-1;
-                }
-                textureIndex.emplace(s.texture,texture);
+                    auto ready=fitImage(image->second,256);
+                    fx::prepareSpriteTexture(ready.rgba,n.texture);
+                    out.textures.push_back(std::move(ready));out.premultiplied.push_back(n.texture==fx::SpriteTexture::Premultiplied?1:0);
+                    texture=int(out.textures.size())-1;
+                }else std::cout<<"[replay] effects: "<<effect.name<<": the texture "<<s.texture<<" could not be used"<<std::endl;
+                textureIndex.emplace(key,texture);
             }
             OBREmitter e{};
             e.x=n.origin[0];e.y=n.origin[1];e.z=n.origin[2];
@@ -684,15 +955,49 @@ void Loader::describeEffects(){
             e.alpha=n.alpha;e.colourVariation=n.colourVariation;e.opacity=int32_t(n.opacity);
             e.looping=n.looping?1:0;e.additive=n.additive?1:0;e.damageColour=n.damageColour?1:0;e.texture=texture;
             e.gridSide=n.grid.side;e.frameRate=n.grid.frameRate;e.frameRateVariation=n.grid.frameRateVariation;
-            e.initialFrame=n.grid.initialFrame;e.initialFrameVariation=n.grid.initialFrameVariation;
+            e.initialFrame=n.grid.initialFrame;e.initialFrameVariation=n.grid.initialFrameVariation;e.intensityAtSpeed=n.intensityAtSpeed;
             effect.emitters.push_back(e);++emitters;
+        }
+    }
+    // What shows nothing, and why (0.22.8): each effect the round uses with no emitter to draw, by how often it
+    // starts, said as not described (ParticleEffects::describe knows no emitter of it: the notes on reading the
+    // game's effects say why) or as having only what the table does not draw (meshes, first-person emitters, alpha
+    // too low to see). Then the notes themselves, by reason.
+    std::vector<size_t> starts(out.effects.size(),0);
+    for(const auto& e:out.events)if(e.effect>=0&&size_t(e.effect)<starts.size())++starts[size_t(e.effect)];
+    std::vector<std::pair<size_t,std::string>> missing;
+    for(size_t i=0;i<out.effects.size();++i){
+        if(!out.effects[i].emitters.empty())continue;
+        const bool described=particles&&!particles->describe(out.effects[i].name).empty();
+        missing.push_back({starts[i],out.effects[i].name+(described?" (nothing the table draws)":" (not described)")});
+    }
+    std::sort(missing.begin(),missing.end(),[](const auto& a,const auto& b){return a.first>b.first;});
+    if(!missing.empty()){
+        std::string line;
+        for(size_t i=0;i<missing.size()&&i<24;++i)line+=(i?", ":"")+missing[i].second+" x"+std::to_string(missing[i].first);
+        std::cout<<"[replay] effects: "<<missing.size()<<" of the round's effects show nothing: "<<line<<(missing.size()>24?", ...":"")<<std::endl;
+    }
+    if(particles&&!particles->issues.empty()){
+        std::map<std::string,std::vector<std::string>> reasons; // reason → what
+        for(const auto& issue:particles->issues){
+            std::string reason=issue,what;
+            for(const char* prefix:{"Missing original visual effect: ","Unported original visual component: "})
+                if(issue.rfind(prefix,0)==0){reason=std::string(prefix).substr(0,std::strlen(prefix)-2);what=issue.substr(std::strlen(prefix));}
+            if(what.empty())if(const auto colon=issue.rfind(": ");colon!=std::string::npos){reason=issue.substr(colon+2);what=issue.substr(0,colon);}
+            if(const auto colon=what.rfind(": ");colon!=std::string::npos)what=what.substr(colon+2); // file:line: name
+            reasons[reason].push_back(what);
+        }
+        for(const auto& [reason,list]:reasons){
+            std::string names;
+            for(size_t i=0;i<list.size()&&i<8;++i)names+=(i?", ":"")+list[i];
+            std::cout<<"[replay] effects: left out of the game's effects ("<<list.size()<<"): "<<reason<<": "<<names<<(list.size()>8?", ...":"")<<std::endl;
         }
     }
     // Starts of effects that show nothing are dropped.
     out.events.erase(std::remove_if(out.events.begin(),out.events.end(),[&](const OBREffectEvent& e){
         return e.effect<0||size_t(e.effect)>=out.effects.size()||out.effects[size_t(e.effect)].emitters.empty();}),out.events.end());
     std::cout<<"[replay] effects: "<<emitters<<" sprite emitters in "<<out.effects.size()<<" effects ("<<meshes<<" mesh emitters, "
-        <<firstPerson<<" first-person and "<<unseen<<" invisible left out)"<<std::endl;
+        <<firstPerson<<" first-person and "<<unseen<<" invisible left out), "<<out.textures.size()<<" textures"<<std::endl;
 }
 
 // The drawn projectiles' meshes, as the models' (replay_models.mm addMesh): batches in the table's handedness.
@@ -743,6 +1048,10 @@ void Loader::buildProjectileMeshes(){
 }
 
 OBREffects* openbf42ReplayLoadEffects(const char* mod,const char* level,const char* modeDirectory,const OBRReplay* replay,int hd,char* error,int errorSize){
+    return openbf42ReplayLoadEffectsFrom(mod,level,modeDirectory,replay,nullptr,hd,error,errorSize);
+}
+OBREffects* openbf42ReplayLoadEffectsFrom(const char* mod,const char* level,const char* modeDirectory,const OBRReplay* replay,
+                                          const char* recordingPath,int hd,char* error,int errorSize){
     auto out=std::make_unique<OBREffects>();
     bf::Vfs assets;
     std::optional<bf::Terrain> terrain;
@@ -763,7 +1072,7 @@ OBREffects* openbf42ReplayLoadEffects(const char* mod,const char* level,const ch
         copyError("The effects could not be loaded",error,errorSize);return nullptr;
     }
     // From here on a failure leaves what was made: the round still plays with fewer effects.
-    try{Loader loader(assets,*terrain,replay,*out);loader.run(modeFolder(modeDirectory));}
+    try{Loader loader(assets,*terrain,replay,*out,recordingPath?recordingPath:"");loader.run(modeFolder(modeDirectory));}
     catch(const std::exception& e){std::cerr<<"[replay] effects: stopped early: "<<e.what()<<std::endl;}
     catch(...){std::cerr<<"[replay] effects: stopped early"<<std::endl;}
     // A failure part-way may leave events naming effects that were never described.
@@ -786,6 +1095,9 @@ void openbf42ReplayEffectEmitter(const OBREffects* e,int effect,int emitter,OBRE
     if(emitter>=0&&emitter<int(list.size()))*out=list[size_t(emitter)];
 }
 int openbf42ReplayEffectTextureCount(const OBREffects* e){return e?int(e->textures.size()):0;}
+int openbf42ReplayEffectTexturePremultiplied(const OBREffects* e,int texture){
+    return e&&texture>=0&&size_t(texture)<e->premultiplied.size()?e->premultiplied[size_t(texture)]:1;
+}
 const uint8_t* openbf42ReplayEffectTexture(const OBREffects* e,int texture,uint32_t* width,uint32_t* height){
     if(!e||texture<0||texture>=int(e->textures.size()))return nullptr;
     const auto& image=e->textures[size_t(texture)];
@@ -802,18 +1114,20 @@ int openbf42ReplayEffectEvents(const OBREffects* e,double t0,double t1,OBREffect
 }
 int openbf42ReplayProjectilesAt(const OBREffects* e,double t,OBRProjectile* out,int max){
     if(!e||!out||max<=0||!std::isfinite(t))return 0;
-    auto at=std::lower_bound(e->flights.begin(),e->flights.end(),t-e->longest-1e-6,[](const OBREffects::Flight& f,double v){return f.t0<v;});
     int n=0;
-    for(;at!=e->flights.end()&&at->t0<=t&&n<max;++at){
-        if(t>at->end||at->count==0)continue;
-        const double last=at->t0+double(at->count-1)*stepSeconds;
-        const auto point=fx::flightAt(&e->samples[size_t(at->first)*3],at->count,at->t0,stepSeconds,std::min(t,last));
-        if(!point)continue;
-        const auto& type=e->types[size_t(at->type)];
-        const float length=type.tracer?(t>last?0.f:fx::tracerLength(point->speed,t-at->t0,type.tracerScale)):1.f;
-        out[n++]={uint32_t(at-e->flights.begin()),at->type,point->position[0],point->position[1],point->position[2],
+    const auto add=[&](const OBREffects::Flight& f){
+        if(t<f.t0||t>f.end||f.count==0)return;
+        const double last=f.t0+double(f.count-1)*stepSeconds;
+        const auto point=fx::flightAt(&e->samples[size_t(f.first)*3],f.count,f.t0,stepSeconds,std::min(t,last));
+        if(!point)return;
+        const auto& type=e->types[size_t(f.type)];
+        const float length=type.tracer?(t>last?0.f:fx::tracerLength(point->speed,t-f.t0,type.tracerScale)):1.f;
+        out[n++]={uint32_t(&f-e->flights.data()),f.type,point->position[0],point->position[1],point->position[2],
                   point->direction[0],point->direction[1],point->direction[2],length};
-    }
+    };
+    auto at=std::lower_bound(e->flights.begin(),e->flights.end(),t-e->longest-1e-6,[](const OBREffects::Flight& f,double v){return f.t0<v;});
+    for(;at!=e->flights.end()&&at->t0<=t&&n<max;++at)if(at->end-at->t0<=lastingSeconds)add(*at);
+    for(const uint32_t i:e->lasting){if(n>=max)break;add(e->flights[i]);}
     return n;
 }
 int openbf42ReplayProjectileTypeCount(const OBREffects* e){return e?int(e->types.size()):0;}
@@ -863,6 +1177,32 @@ const uint8_t* openbf42ReplayProjectileTextureMask(const OBREffects* e,int textu
     if(width)*width=image.width;
     if(height)*height=image.height;
     return e->meshMasks[size_t(texture)].data();
+}
+static const OBREffects::Wheel* wheelEffect(const OBREffects* e,int32_t model,int index){
+    if(!e||model<0||size_t(model)>=e->wheels.size()||index<0||size_t(index)>=e->wheels[size_t(model)].size())return nullptr;
+    const auto& wheel=e->wheels[size_t(model)][size_t(index)];
+    return wheel.at.effect>=0&&size_t(wheel.at.effect)<e->effects.size()?&wheel:nullptr;
+}
+int openbf42ReplayWheelEffectCount(const OBREffects* e,int32_t model){
+    return e&&model>=0&&size_t(model)<e->wheels.size()?int(e->wheels[size_t(model)].size()):0;
+}
+void openbf42ReplayWheelEffect(const OBREffects* e,int32_t model,int index,OBRAttachedEffect* out){
+    if(!out)return;
+    if(const auto* wheel=wheelEffect(e,model,index))*out=wheel->at;else *out=OBRAttachedEffect{-1,0,0,0};
+}
+int openbf42ReplayWheelEffectWorksOn(const OBREffects* e,int32_t model,int index,int32_t material){
+    const auto* wheel=wheelEffect(e,model,index);
+    return wheel&&std::find(wheel->materials.begin(),wheel->materials.end(),int(material))!=wheel->materials.end()?1:0;
+}
+int openbf42ReplayGroundAt(const OBREffects* e,float x,float z,float* height,int32_t* material){
+    if(!e||e->groundSide==0||!(e->worldSize>0)||!std::isfinite(x)||!std::isfinite(z))return 0;
+    const float cell=e->worldSize/float(e->groundSide);
+    const long gx=long(std::floor(x/cell)),gz=long(std::floor(z/cell));
+    if(gx<0||gz<0||gx>=long(e->groundSide)||gz>=long(e->groundSide))return 0;
+    const size_t at=size_t(gz)*e->groundSide+size_t(gx);
+    if(height)*height=e->groundHeights[at];
+    if(material)*material=e->groundWet[at]?1:int32_t(e->groundMaterials[at]);
+    return 1;
 }
 int openbf42ReplayArmorEffects(const OBREffects* e,int32_t model,float hp,int32_t* stage,OBRAttachedEffect* out,int max){
     if(stage)*stage=INT32_MIN;

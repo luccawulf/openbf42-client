@@ -4,6 +4,7 @@
 // ios/replay_effects.mm feeds them from ParticleEffects::describe, the weapon catalogue and the terrain.
 // Design: docs/superpowers/specs/2026-12-07-replay-table-0227-design.md ("The game's effects and projectiles").
 #pragma once
+#include "replay_json.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -15,6 +16,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -140,6 +142,33 @@ inline ImageGrid imageGrid(unsigned frames,Spread animationSpeed,float animation
     return g;
 }
 
+// How the game blends a sprite, as RealityKit can draw it (0.22.8). The game draws texel × colour with the
+// texel's alpha (SrcAlpha, or InvSrcAlpha) as the source factor and One (additive), InvSrcAlpha or DestAlpha as
+// the destination's (viewer.mm's particle pipelines); DestAlpha adds, as the frame's alpha is 1 wherever
+// something was drawn (viewer.mm draws it emissive). Nearly every BF1942 sprite texture is white throughout
+// with its shape only in its alpha, so a blend that leaves that alpha out draws a square. RealityKit offers
+// alpha and additive modes and premultiplies: the textures go up premultiplied (alpha-blended sprites), or with
+// the alpha worked into the colour and made opaque (additive ones), which reads the same in either mode.
+// InvSrcAlpha as the source factor adds the colour weighted by one less the alpha where the alpha is not 0
+// (the game discards a texel whose alpha is 0).
+enum class SpriteTexture:int32_t {Premultiplied=0,Additive=1,InverseAdditive=2};
+struct SpriteBlend {bool additive=false;SpriteTexture texture=SpriteTexture::Premultiplied;};
+inline SpriteBlend spriteBlend(bool destinationOne,bool inverseSourceAlpha,bool destinationAlpha){
+    if(inverseSourceAlpha)return {true,SpriteTexture::InverseAdditive};
+    if(destinationOne||destinationAlpha)return {true,SpriteTexture::Additive};
+    return {false,SpriteTexture::Premultiplied};
+}
+// RGBA bytes made ready for RealityKit, in place (as spriteBlend says).
+inline void prepareSpriteTexture(std::vector<uint8_t>& rgba,SpriteTexture kind){
+    for(size_t i=0;i+3<rgba.size();i+=4){
+        const unsigned a=rgba[i+3];
+        unsigned weight=a;
+        if(kind==SpriteTexture::InverseAdditive)weight=a==0?0:255-a;
+        for(size_t c=0;c<3;++c)rgba[i+c]=uint8_t((unsigned(rgba[i+c])*weight+127)/255);
+        if(kind!=SpriteTexture::Premultiplied)rgba[i+3]=255;
+    }
+}
+
 // One emitter as ParticleEffects::describe gives it (ParticleEmitterSummary), in plain numbers.
 struct EmitterSource {
     std::array<float,12> relative{1,0,0, 0,1,0, 0,0,1, 0,0,0}; // its right, up, forward axes and origin in the effect's frame
@@ -154,6 +183,8 @@ struct EmitterSource {
     Curve sizeCurve=flat(1),gravityCurve=flat(1),dragCurve=flat(1),rotationCurve=flat(1),animationCurve=flat(1);
     std::array<Curve,4> color{flat(255),flat(255),flat(255),flat(255)}; // RGBA 0..255
     unsigned frames=0;bool additive=false,staticColor=false;
+    bool inverseSourceAlpha=false,destinationAlpha=false; // srcBlendMode BMInvSourceAlpha, destBlendMode BMDestAlpha (0.22.8)
+    float intensityAtSpeed=0;    // its rate is times the carrier's speed over this (0: none; wheel dust, 0.22.8)
 };
 // The emitter as RealityKit takes it, in BF metres and seconds, in the effect's frame (x right, y up, z forward).
 struct EmitterNumbers {
@@ -175,7 +206,9 @@ struct EmitterNumbers {
     Vec3 damaged{1,1,1};bool damageColour=false; // hasStaticColor with hasOverDamage: the colour at damage 1
     float alpha=1,colourVariation=0;  // the alpha curve's peak (0..1); colorVariation, 0..1 either way
     Opacity opacity=Opacity::Constant;
-    bool additive=false;
+    bool additive=false;              // RealityKit's additive mode (spriteBlend)
+    SpriteTexture texture=SpriteTexture::Premultiplied; // how its texture is made ready (0.22.8)
+    float intensityAtSpeed=0;         // birthRate is for this speed of its carrier (m/s; 0: any speed)
     ImageGrid grid;
 };
 inline Vec3 axisTimes(const std::array<float,12>& m,float right,float up,float forward){
@@ -240,7 +273,10 @@ inline EmitterNumbers mapEmitter(const EmitterSource& s){
     const OpacityFit opacity=opacityFit(s.color[3]);
     n.alpha=opacity.peak/255;n.opacity=opacity.shape;
     if(opacity.peak<=8||!(n.size>0))n.visible=false; // ParticleScene::sprites skips alpha 8 or less
-    n.additive=s.additive;
+    const SpriteBlend blend=spriteBlend(s.additive,s.inverseSourceAlpha,s.destinationAlpha);
+    n.additive=blend.additive;n.texture=blend.texture;
+    // ParticleScene::interval: the rate scales by the carrier's speed over intensityAtSpeed when it is set.
+    n.intensityAtSpeed=s.intensityAtSpeed>=1.1920928955078125e-7f?s.intensityAtSpeed:0.f;
     n.grid=imageGrid(s.frames,spreadOf(s.animationSpeed),curveMean(s.animationCurve),spreadOf(s.frame));
     return n;
 }
@@ -275,7 +311,8 @@ inline float tracerLength(float speed,double age,float tracerScale){
 }
 
 // What a projectile's sweep met: a point, its surface normal and material, and whether it was an object.
-struct Contact {Vec3 point{0,0,0},normal{0,1,0};uint32_t material=0;bool object=false,silent=false;float cosine=1;};
+// target: what was struck (0.22.8): an object's net id, 0 the ground or water.
+struct Contact {Vec3 point{0,0,0},normal{0,1,0};uint32_t material=0;bool object=false,silent=false;float cosine=1;bool soldier=false;uint32_t target=0;};
 struct FlightSample {double t;Vec3 position;};
 struct Flight {
     enum class End {TimedOut,Hit,Lost};
@@ -361,6 +398,289 @@ inline std::optional<BoxHit> segmentBox(Vec3 from,Vec3 to,Vec3 centre,std::array
         if(l>0)n={back[0]/l,back[1]/l,back[2]/l};else n={0,1,0};} // it starts inside: face back along it
     hit.normal=rotate(q,n);
     return hit;
+}
+
+// ---- Soldiers as targets (0.22.8) ----
+
+// A soldier's body as a capsule: up from his feet to his height, or along his heading when he lies down. Heights
+// by the recording's lower-body animation state (`st`, named by its `anim` table), lower case: lying (Lb_Lie...,
+// ...ToLie), crouched (Lb_Crouch..., ...ToCrouch, getting up from lying), swimming, dead (not a target), standing.
+enum class Posture:int {Standing=0,Crouching=1,Prone=2,Swimming=3,Dead=4};
+inline Posture postureOf(const std::string& state){
+    const auto has=[&](const char* w){return state.find(w)!=std::string::npos;};
+    if(has("die")||has("dead"))return Posture::Dead;
+    if(has("swim")||has("floating"))return Posture::Swimming;
+    if(has("lieto"))return Posture::Crouching;
+    if(has("lie"))return Posture::Prone;
+    if(has("crouch"))return Posture::Crouching;
+    return Posture::Standing;
+}
+struct Capsule {Vec3 a{0,0,0},b{0,0,0};float radius=.5f;};
+// feet: where his marker stands; forward: his heading (for lying down).
+inline Capsule soldierCapsule(Vec3 feet,Posture posture,Vec3 forward={0,0,1}){
+    Capsule c;
+    const auto up=[&](float y){return Vec3{feet[0],feet[1]+y,feet[2]};};
+    switch(posture){
+    case Posture::Prone:{
+        float fx=forward[0],fz=forward[2];const float l=std::sqrt(fx*fx+fz*fz);
+        if(l>1e-4f){fx/=l;fz/=l;}else{fx=0;fz=1;}
+        c.radius=.3f;c.a={feet[0]-fx*.6f,feet[1]+.3f,feet[2]-fz*.6f};c.b={feet[0]+fx*.6f,feet[1]+.3f,feet[2]+fz*.6f};
+        return c;}
+    case Posture::Swimming:c.radius=.4f;c.a=c.b=up(.2f);return c;
+    case Posture::Crouching:c.a=up(.5f);c.b=up(.7f);return c;   // 1.2 m tall
+    default:c.a=up(.5f);c.b=up(1.3f);return c;                    // 1.8 m tall
+    }
+}
+// Closest points of segments p0..p1 and q0..q1: their parameters (Ericson, Real-Time Collision Detection 5.1.9).
+inline std::pair<float,float> closestOnSegments(Vec3 p0,Vec3 p1,Vec3 q0,Vec3 q1){
+    const auto dot=[](Vec3 a,Vec3 b){return a[0]*b[0]+a[1]*b[1]+a[2]*b[2];};
+    const Vec3 d1{p1[0]-p0[0],p1[1]-p0[1],p1[2]-p0[2]},d2{q1[0]-q0[0],q1[1]-q0[1],q1[2]-q0[2]},r{p0[0]-q0[0],p0[1]-q0[1],p0[2]-q0[2]};
+    const float a=dot(d1,d1),e=dot(d2,d2),f=dot(d2,r);
+    float s=0,t=0;
+    if(a<=1e-12f&&e<=1e-12f)return {0,0};
+    if(a<=1e-12f){t=std::clamp(f/e,0.f,1.f);return {0,t};}
+    const float c=dot(d1,r);
+    if(e<=1e-12f){s=std::clamp(-c/a,0.f,1.f);return {s,0};}
+    const float b=dot(d1,d2),denominator=a*e-b*b;
+    s=denominator>1e-12f?std::clamp((b*f-c*e)/denominator,0.f,1.f):0.f;
+    t=(b*s+f)/e;
+    if(t<0){t=0;s=std::clamp(-c/a,0.f,1.f);}
+    else if(t>1){t=1;s=std::clamp((b-c)/a,0.f,1.f);}
+    return {s,t};
+}
+inline float pointSegmentDistance(Vec3 p,Vec3 a,Vec3 b,Vec3* closest=nullptr){
+    const Vec3 ab{b[0]-a[0],b[1]-a[1],b[2]-a[2]};
+    const float l2=ab[0]*ab[0]+ab[1]*ab[1]+ab[2]*ab[2];
+    float t=l2>1e-12f?((p[0]-a[0])*ab[0]+(p[1]-a[1])*ab[1]+(p[2]-a[2])*ab[2])/l2:0.f;
+    t=std::clamp(t,0.f,1.f);
+    const Vec3 c{a[0]+ab[0]*t,a[1]+ab[1]*t,a[2]+ab[2]*t};
+    if(closest)*closest=c;
+    return std::sqrt((p[0]-c[0])*(p[0]-c[0])+(p[1]-c[1])*(p[1]-c[1])+(p[2]-c[2])*(p[2]-c[2]));
+}
+// A segment against a capsule: where along it it enters, the surface's normal there, and the point struck.
+struct CapsuleHit {float fraction=0;Vec3 normal{0,1,0},point{0,0,0};};
+inline std::optional<CapsuleHit> segmentCapsule(Vec3 from,Vec3 to,const Capsule& c){
+    const auto at=[&](float u){return Vec3{from[0]+(to[0]-from[0])*u,from[1]+(to[1]-from[1])*u,from[2]+(to[2]-from[2])*u};};
+    CapsuleHit hit;
+    if(pointSegmentDistance(from,c.a,c.b)<=c.radius){ // it starts inside: at once, facing back along it
+        Vec3 back{from[0]-to[0],from[1]-to[1],from[2]-to[2]};const float l=std::sqrt(back[0]*back[0]+back[1]*back[1]+back[2]*back[2]);
+        hit.normal=l>1e-6f?Vec3{back[0]/l,back[1]/l,back[2]/l}:Vec3{0,1,0};hit.point=from;return hit;
+    }
+    const float nearest=closestOnSegments(from,to,c.a,c.b).first;
+    if(pointSegmentDistance(at(nearest),c.a,c.b)>c.radius)return std::nullopt;
+    float lo=0,hi=nearest; // the distance to the axis falls along the way to the nearest point: halve to the surface
+    for(int i=0;i<24;++i){const float mid=(lo+hi)/2;if(pointSegmentDistance(at(mid),c.a,c.b)>c.radius)lo=mid;else hi=mid;}
+    hit.fraction=hi;hit.point=at(hi);
+    Vec3 axis;pointSegmentDistance(hit.point,c.a,c.b,&axis);
+    Vec3 n{hit.point[0]-axis[0],hit.point[1]-axis[1],hit.point[2]-axis[2]};const float l=std::sqrt(n[0]*n[0]+n[1]*n[1]+n[2]*n[2]);
+    hit.normal=l>1e-6f?Vec3{n[0]/l,n[1]/l,n[2]/l}:Vec3{0,1,0};
+    return hit;
+}
+// The material struck (materialmanagerdefine.con's infantry targets: 40 the head, 41 the body, 42 the legs), by
+// how high above his feet it is; lying down or swimming, the body.
+inline uint32_t soldierMaterial(Posture posture,float height){
+    if(posture==Posture::Prone||posture==Posture::Swimming)return 41;
+    const float tall=posture==Posture::Crouching?1.2f:1.8f;
+    const float f=height/tall;
+    return f>=.82f?40u:f>=.45f?41u:42u;
+}
+
+// ---- A full body's bounce (0.22.8) ----
+
+// A projectile with a body of its own (a grenade: setHasPointPhysics 0, dieAfterColl 0) bounces as the engine's
+// response does for a root with one contact: VehicleResponse::bodyImpulse takes the normal speed off times
+// (1 + elasticity) / 2, then friction (vehicleContactLimits' sticking and sliding limits, sticking remembered)
+// and resistance work on the slip, the contact's velocity with one gravity step less its normal part. The two
+// materials are averaged (contactMaterialAverage). Here for a point: no turning.
+struct SurfaceMaterial {float friction=1,elasticity=0,resistance=.01f;};
+inline Vec3 bounceVelocity(Vec3 v,Vec3 normal,SurfaceMaterial a,SurfaceMaterial b,float fps,float gravity,bool& sticking){
+    const auto dot=[](Vec3 x,Vec3 y){return x[0]*y[0]+x[1]*y[1]+x[2]*y[2];};
+    const float l=std::sqrt(dot(normal,normal));
+    if(!(l>1e-6f)||!(fps>0))return v;
+    const Vec3 n{normal[0]/l,normal[1]/l,normal[2]/l};
+    const SurfaceMaterial m{(a.friction+b.friction)*.5f,(a.elasticity+b.elasticity)*.5f,(a.resistance+b.resistance)*.5f};
+    Vec3 out=v;
+    const float into=dot(v,n);
+    if(into<0)for(size_t k=0;k<3;++k)out[k]-=n[k]*into*(1+m.elasticity)*.5f;
+    Vec3 slip=v;slip[1]+=gravity/fps;
+    const float along=dot(slip,n);
+    for(size_t k=0;k<3;++k)slip[k]-=n[k]*along;
+    if(m.resistance>0)for(size_t k=0;k<3;++k)out[k]-=slip[k]*m.resistance/fps;
+    const float stick=std::fabs(2.25f*m.friction*9.819999694824219f/fps*n[1]),slide=std::fabs(1.5f*m.friction*9.819999694824219f/fps*n[1]);
+    Vec3 correction{-slip[0],-slip[1],-slip[2]};
+    const auto limit=[&](float most){
+        const float s=dot(correction,correction);
+        if(s>most*most&&s>1.0000001111620804e-6f){const float k=most/std::sqrt(s);for(auto& x:correction)x*=k;return true;}
+        return false;};
+    if(sticking){if(limit(stick)){sticking=false;limit(slide);}}
+    else if(!limit(slide))sticking=true;
+    for(size_t k=0;k<3;++k)out[k]+=correction[k];
+    return out;
+}
+// The engine's projectile loop for a body that bounces: as fly(), but a contact that respond(contact, state, t)
+// keeps going from (it moves the body off the surface and gives it its new velocity) is a bounce; one it does not is where the
+// flight ends. It also ends when the body comes to rest (rest() says so after a bounce): it lies there until its
+// lifetime runs out. bounces: how many it made; the contact kept is the last one.
+template<class Step,class Hit,class Respond,class Rest>
+Flight flyBouncing(Vec3 position,Vec3 velocity,double start,float lifetime,float dt,Step&& step,Hit&& hit,Respond&& respond,Rest&& rest,
+                   bool keepSamples,int& bounces,int maxSteps=900){
+    Flight f;f.last=position;f.velocity=velocity;bounces=0;
+    if(keepSamples)f.samples.push_back({start,position});
+    if(!(lifetime>0)||!(dt>0)){f.end=Flight::End::TimedOut;f.t=start;return f;}
+    const double wanted=std::floor(double(lifetime)/dt+1e-4);
+    const int steps=int(std::min(wanted,double(maxSteps)));
+    for(int i=1;i<=steps;++i){
+        std::array<float,6> state=step();
+        const double t=start+double(i)*dt;
+        if(!std::isfinite(state[0])||!std::isfinite(state[1])||!std::isfinite(state[2])){f.end=Flight::End::Lost;f.t=t;return f;}
+        if(auto c=hit(state,t)){
+            f.t=t;f.contact=*c;
+            if(c->silent){f.end=Flight::End::Lost;return f;}
+            if(!respond(*c,state,t)){
+                f.end=Flight::End::Hit;f.last=c->point;f.velocity={state[3],state[4],state[5]};
+                if(keepSamples)f.samples.push_back({t,c->point});
+                return f;
+            }
+            ++bounces;
+            f.last={state[0],state[1],state[2]};f.velocity={state[3],state[4],state[5]};
+            if(keepSamples)f.samples.push_back({t,f.last});
+            if(rest(state)){f.end=Flight::End::TimedOut;f.t=start+double(lifetime);return f;}
+            continue;
+        }
+        f.last={state[0],state[1],state[2]};f.velocity={state[3],state[4],state[5]};
+        if(keepSamples)f.samples.push_back({t,f.last});
+    }
+    if(wanted>maxSteps){f.end=Flight::End::Lost;f.t=start+double(steps)*dt;return f;}
+    f.end=Flight::End::TimedOut;f.t=start+double(lifetime);
+    return f;
+}
+
+// ---- Projectile paths a recording keeps (0.22.8) ----
+
+// A player's file (bf42plus) sends a networked projectile (grenades, rifle grenades, mines, charges) as an
+// object: `o` names it (its template), `s` places it on change, `d` ends it. The server recorder writes every
+// projectile's flight: `pn` names it [[id, "template"]], `pj` places it each sample [[id, x, y, z]], `pd` ends it
+// [id] (its own ids, not the objects'). Read from the recording's lines; `wanted` picks the templates (lower case).
+struct RecordedPoint {double t=0;Vec3 p{0,0,0};};
+struct RecordedFlight {
+    std::string tmpl;            // lower case
+    double end=-1;               // when it ended (-1: the recording never says)
+    std::vector<RecordedPoint> path;
+    bool server=false,claimed=false;
+};
+class RecordedFlights {
+    std::function<bool(const std::string&)> wanted_;
+    std::map<uint32_t,size_t> objects_,flights_; // open ones: id → index
+    std::map<std::string,std::vector<size_t>> byTemplate_; // by start, after finish()
+    static std::string keyOf(std::string_view line){
+        const auto at=line.find("\"k\":\"");
+        if(at==std::string_view::npos)return {};
+        const auto end=line.find('"',at+5);
+        return end==std::string_view::npos?std::string():std::string(line.substr(at+5,end-at-5));
+    }
+    static std::string lower(std::string s){for(char& c:s)if(c>='A'&&c<='Z')c=char(c-'A'+'a');return s;}
+    static bool idOf(const JsonValue& v,uint32_t& id){
+        if(!v.isNumber()||!(v.number>=0&&v.number<4294967296.0))return false;
+        id=uint32_t(v.number);return true;
+    }
+    void close(std::map<uint32_t,size_t>& open,uint32_t id,double t){
+        auto found=open.find(id);if(found==open.end())return;
+        flights[found->second].end=t;open.erase(found);
+    }
+    void place(size_t index,double t,const JsonValue& entry,size_t first){
+        if(entry.items.size()<first+3)return;
+        Vec3 p;
+        for(size_t k=0;k<3;++k){const auto& v=entry.items[first+k];if(!v.isNumber()||!std::isfinite(v.number))return;p[k]=float(v.number);}
+        auto& path=flights[index].path;
+        if(!path.empty()&&t<=path.back().t){path.back().p=p;return;}
+        path.push_back({t,p});
+    }
+public:
+    std::vector<RecordedFlight> flights;
+    explicit RecordedFlights(std::function<bool(const std::string&)> wanted):wanted_(std::move(wanted)){}
+    void line(std::string_view text){
+        const auto k=keyOf(text);
+        if(k!="o"&&k!="s"&&k!="d"&&k!="pn"&&k!="pj"&&k!="pd")return;
+        if((k=="s"||k=="d")&&objects_.empty())return; // most lines: nothing of ours is in the air
+        if(k=="s"){ // read a pose line only when one of ours is in it
+            bool ours=false;
+            for(const auto& open:objects_)if(text.find("["+std::to_string(open.first)+",")!=std::string_view::npos){ours=true;break;}
+            if(!ours)return;
+        }
+        JsonValue r;
+        if(!parseJson(text,r)||r.type!=JsonValue::Type::Object)return;
+        const double t=r.num("t");
+        if(k=="o"){
+            uint32_t id;const auto* v=r.get("id");if(!v||!idOf(*v,id))return;
+            close(objects_,id,t); // a reused id starts a new life
+            const auto name=lower(r.str("tmpl"));
+            if(name.empty()||!wanted_(name))return;
+            RecordedFlight f;f.tmpl=name;flights.push_back(std::move(f));objects_[id]=flights.size()-1;
+            return;
+        }
+        if(k=="d"){uint32_t id;const auto* v=r.get("id");if(v&&idOf(*v,id))close(objects_,id,t);return;}
+        const auto* list=r.get("o");
+        if(!list||list->type!=JsonValue::Type::Array)return;
+        for(const auto& entry:list->items){
+            uint32_t id;
+            if(k=="pd"){if(idOf(entry,id))close(flights_,id,t);continue;}
+            if(entry.type!=JsonValue::Type::Array||entry.items.empty()||!idOf(entry.items[0],id))continue;
+            if(k=="s"){auto found=objects_.find(id);if(found!=objects_.end())place(found->second,t,entry,1);continue;}
+            if(k=="pn"){
+                if(entry.items.size()<2||entry.items[1].type!=JsonValue::Type::String)continue;
+                close(flights_,id,t);
+                const auto name=lower(entry.items[1].text);
+                if(name.empty()||!wanted_(name))continue;
+                RecordedFlight f;f.tmpl=name;f.server=true;flights.push_back(std::move(f));flights_[id]=flights.size()-1;
+                continue;
+            }
+            auto found=flights_.find(id);if(found!=flights_.end())place(found->second,t,entry,1); // pj
+        }
+    }
+    // Once every line is read: the flights by template, in the order they started (none without a place).
+    void finish(){
+        objects_.clear();flights_.clear();byTemplate_.clear();
+        for(size_t i=0;i<flights.size();++i)if(!flights[i].path.empty())byTemplate_[flights[i].tmpl].push_back(i);
+        for(auto& entry:byTemplate_)std::stable_sort(entry.second.begin(),entry.second.end(),
+            [&](size_t a,size_t b){return flights[a].path.front().t<flights[b].path.front().t;});
+    }
+    // The flight a shot made: the projectile template's, unclaimed, first seen from just before the shot to
+    // `window` after it, nearest the muzzle and no further than it could have gone (speed, m/s; the first place a
+    // server writes is after its first step). Claims it.
+    RecordedFlight* match(const std::string& tmpl,double t,Vec3 muzzle,float speed,double window=.25){
+        auto list=byTemplate_.find(lower(tmpl));
+        if(list==byTemplate_.end())return nullptr;
+        const auto& order=list->second;
+        auto it=std::lower_bound(order.begin(),order.end(),t-.05,[&](size_t i,double v){return flights[i].path.front().t<v;});
+        RecordedFlight* best=nullptr;float nearest=INFINITY;
+        for(;it!=order.end()&&flights[*it].path.front().t<=t+window;++it){
+            auto& f=flights[*it];if(f.claimed)continue;
+            const Vec3 p=f.path.front().p;
+            const float d=std::sqrt((p[0]-muzzle[0])*(p[0]-muzzle[0])+(p[1]-muzzle[1])*(p[1]-muzzle[1])+(p[2]-muzzle[2])*(p[2]-muzzle[2]));
+            const float reach=5+std::fabs(speed)*(float(std::fabs(f.path.front().t-t))+.05f)*1.5f;
+            if(d<=reach&&d<nearest){nearest=d;best=&f;}
+        }
+        if(best)best->claimed=true;
+        return best;
+    }
+};
+// A recorded path at even steps of dt from its first point to `until` (at most its last), straight between points.
+inline std::vector<Vec3> resampled(const std::vector<RecordedPoint>& path,float dt,double until){
+    std::vector<Vec3> out;
+    if(path.empty()||!(dt>0))return out;
+    const double t0=path.front().t,t1=std::min(until,path.back().t);
+    const size_t count=t1>t0?size_t(std::floor((t1-t0)/dt+1e-6))+1:1;
+    out.reserve(count);size_t j=0;
+    for(size_t i=0;i<count;++i){
+        const double t=t0+double(i)*dt;
+        while(j+1<path.size()&&path[j+1].t<=t)++j;
+        if(j+1>=path.size()){out.push_back(path.back().p);continue;}
+        const double span=path[j+1].t-path[j].t;
+        const float f=span>0?float((t-path[j].t)/span):0.f;
+        Vec3 p;for(size_t k=0;k<3;++k)p[k]=path[j].p[k]+(path[j+1].p[k]-path[j].p[k])*std::clamp(f,0.f,1.f);
+        out.push_back(p);
+    }
+    return out;
 }
 
 // ---- The material manager's effect matrix (bf1942/game/materialmanagersettings.con) ----
