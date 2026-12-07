@@ -25,7 +25,7 @@ jobs:
           done
           grep -rn -i "immersive\|SessionRole" "$F/UIKit.framework/Headers" > out/uikit-immersive.txt || true
           SUI=$(find "$F/SwiftUI.framework" -name '*.swiftinterface' -path '*arm64*' | head -1); echo "$SUI"
-          grep -n -B12 -A25 "UIHostingSceneDelegate|hostingDelegateClass" "$SUI" > out/swiftui-hosting-scene.txt || true
+          grep -n -E -B12 -A25 "UIHostingSceneDelegate|hostingDelegateClass" "$SUI" > out/swiftui-hosting-scene.txt || true
           grep -n -B2 -A12 "struct ImmersiveSpace" "$SUI" | head -300 > out/swiftui-immersive.txt || true
           find "$F" -maxdepth 1 -iname '*Compositor*' > out/compositor-frameworks.txt
           for fw in $(find "$F" -maxdepth 1 -iname '*Compositor*SwiftUI*'); do
