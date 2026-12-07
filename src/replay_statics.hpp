@@ -15,18 +15,20 @@
 
 namespace bf::replay {
 // sway (0.22.8): a swaying tree's parts, kept apart so only they carry the sway data and the swaying material.
+// card (0.22.8): a tree's leaf cards (TreeMesh sprites), which the game turns to face the camera.
 struct BatchKey {
     std::string texture;
     bool alphaTest=false;
     float alphaRef=0.5f;
-    bool twoSided=false,transparent=false,sway=false;
+    bool twoSided=false,transparent=false,sway=false,card=false;
     bool operator<(const BatchKey& o) const {
-        return std::tie(texture,alphaTest,alphaRef,twoSided,transparent,sway)<std::tie(o.texture,o.alphaTest,o.alphaRef,o.twoSided,o.transparent,o.sway);
+        return std::tie(texture,alphaTest,alphaRef,twoSided,transparent,sway,card)<std::tie(o.texture,o.alphaTest,o.alphaRef,o.twoSided,o.transparent,o.sway,o.card);
     }
 };
 // uv1s: each vertex's place in the lightmap atlas (0.22.6), 2 per vertex, image rows top first.
-// sways (0.22.8): swayFloats per vertex in a sway batch (see TreeSwayIn), empty in the others.
-struct StaticBatch {BatchKey key;std::vector<float> positions,normals,uvs,uv1s,sways;std::vector<uint32_t> indices;};
+// sways (0.22.8): swayFloats per vertex in a sway or card batch (see TreeSwayIn), empty in the others.
+// cards (0.22.8): a card batch's corner offsets, 2 per vertex (see VertexIn sx, sy), empty in the others.
+struct StaticBatch {BatchKey key;std::vector<float> positions,normals,uvs,uv1s,sways,cards;std::vector<uint32_t> indices;};
 
 // A swaying tree (0.22.8), as the game's TreeMesh sways it (tree_sway.hpp treeAmbientSway): in the tree's own model
 // space it turns by two small angles, x = A dirX and z = A dirY with A = sin(2pi rate t + phase rate) x range degrees,
@@ -42,7 +44,9 @@ constexpr float swayLodDistance=40,swayFadeFactor=.7f;
 // Table metres: x - half, y - base, -(z - half). The terrain uses the same frame.
 struct TableFrame {float half=0,base=0;};
 // lu, lv: the vertex's place in its building's own lightmap (0..1), when it has one.
-struct VertexIn {float px,py,pz,nx,ny,nz,u,v,lu=0,lv=0;};
+// sx, sy (0.22.8): a leaf card's corner, metres right and up of its centre (the game's sprite offset times the
+// placement's x and y scale, viewer.mm sceneryVertices); the card's vertices all sit at the centre.
+struct VertexIn {float px,py,pz,nx,ny,nz,u,v,lu=0,lv=0,sx=0,sy=0;};
 // A building's tile in the lightmap atlas, in atlas fractions.
 // texel: one atlas texel, so coordinates stay half a texel inside their tile and never sample a neighbour.
 struct LightmapTile {float u0=0,v0=0,size=0,texel=0;};
@@ -132,7 +136,10 @@ inline void addStaticPart(std::map<BatchKey,StaticBatch>& batches,const BatchKey
         const float x=m[0]*v.px+m[4]*v.py+m[8]*v.pz+m[12];
         const float y=m[1]*v.px+m[5]*v.py+m[9]*v.pz+m[13];
         const float z=m[2]*v.px+m[6]*v.py+m[10]*v.pz+m[14];
-        batch.positions.insert(batch.positions.end(),{x-frame.half,y-frame.base,-(z-frame.half)});
+        // A leaf card stands at its corner facing the table's +z until the material turns it to the viewer
+        // (0.22.8): drawn so where the material is refused, never collapsed to its centre.
+        const float cx=key.card?v.sx:0,cy=key.card?v.sy:0;
+        batch.positions.insert(batch.positions.end(),{x-frame.half+cx,y-frame.base+cy,-(z-frame.half)});
         float nx=(c00*v.nx+c01*v.ny+c02*v.nz)*sign,ny=(c10*v.nx+c11*v.ny+c12*v.nz)*sign,nz=(c20*v.nx+c21*v.ny+c22*v.nz)*sign;
         const float length=std::sqrt(nx*nx+ny*ny+nz*nz);
         if(length>1e-12f&&std::isfinite(length)){nx/=length;ny/=length;nz/=length;}else{nx=0;ny=1;nz=0;}
@@ -146,7 +153,8 @@ inline void addStaticPart(std::map<BatchKey,StaticBatch>& batches,const BatchKey
             batch.uv1s.insert(batch.uv1s.end(),{inside(lightmap->u0,v.lu),inside(lightmap->v0,v.lv)});
         }
         else batch.uv1s.insert(batch.uv1s.end(),{lightmapWhite,lightmapWhite});
-        if(key.sway){
+        if(key.card)batch.cards.insert(batch.cards.end(),{v.sx,v.sy});
+        if(key.sway||key.card){ // a card keeps its tree's origin (its own sway is zero when the tree does not sway)
             float move[3]={0,0,0},rate=0,phase=0;
             if(sway){
                 const float range=sway->rangeDegrees*.01745329238474369f; // the game's degrees to radians
@@ -171,6 +179,39 @@ inline void addStaticPart(std::map<BatchKey,StaticBatch>& batches,const BatchKey
         if(reverse)batch.indices.insert(batch.indices.end(),{base+i0,base+i2,base+i1});
         else batch.indices.insert(batch.indices.end(),{base+i0,base+i1,base+i2});
     }
+}
+
+// ---- Building textures (0.22.8) ----
+// 0.22.7 held every building texture to 512 px, so the HD Remaster's (2048 and 4096 px) looked no better than the
+// originals (at most 512, one 1024). Measured on the retail and HD archives, a level's statics use 66 to 227
+// textures: at 1024 px the HD ones would need 323 MB (Kharkov) to 1123 MB (Market Garden) with mipmaps, at 512 px
+// 83 to 287 MB; the originals 33 to 131 MB at any cap. So each texture keeps its own size up to 1024 px while the
+// level's total stays within 512 MB, the textures covering the most ground first; the rest keep 512 px (or less
+// when that is their own size), as in 0.22.7.
+constexpr uint64_t buildingTextureBudget=512ull<<20;
+constexpr uint32_t buildingTextureMost=1024,buildingTextureFloor=512;
+inline uint64_t textureCost(uint32_t width,uint32_t height){return uint64_t(width)*height*16/3;} // RGBA with mipmaps
+// The side to decode a texture at, given its own (largest) side, what the textures before it took, and how many come
+// after it (each costed at the floor, an upper bound, so the budget always holds them).
+inline uint32_t buildingTextureSide(uint32_t own,uint64_t spent,size_t after,uint64_t budget=buildingTextureBudget){
+    const uint32_t floor=std::min(own,buildingTextureFloor);
+    const uint32_t side=std::min(own,buildingTextureMost);
+    const uint64_t reserve=uint64_t(after)*textureCost(buildingTextureFloor,buildingTextureFloor);
+    return side>floor&&spent+textureCost(side,side)+reserve>budget?floor:side;
+}
+// The batch's surface in square metres: which textures cover the most of the map.
+inline double batchArea(const StaticBatch& batch){
+    double area=0;
+    const auto& p=batch.positions;const size_t n=p.size()/3;
+    for(size_t t=0;t+2<batch.indices.size();t+=3){
+        const uint32_t a=batch.indices[t],b=batch.indices[t+1],c=batch.indices[t+2];
+        if(a>=n||b>=n||c>=n)continue;
+        const double ux=p[b*3]-p[a*3],uy=p[b*3+1]-p[a*3+1],uz=p[b*3+2]-p[a*3+2];
+        const double vx=p[c*3]-p[a*3],vy=p[c*3+1]-p[a*3+1],vz=p[c*3+2]-p[a*3+2];
+        const double cx=uy*vz-uz*vy,cy=uz*vx-ux*vz,cz=ux*vy-uy*vx;
+        area+=0.5*std::sqrt(cx*cx+cy*cy+cz*cz);
+    }
+    return area;
 }
 
 // ---- The ground (0.22.8) ----

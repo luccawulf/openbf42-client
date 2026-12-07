@@ -21,6 +21,14 @@
 // - Swaying trees: Cut and Solid with a geometry modifier that moves each vertex as the game's TreeMesh sways it
 //   (src/replay_statics.hpp TreeSwayIn: the move, rate, origin and phase in uv2..uv5), around SwayCentre, fading out
 //   between 28 and 40 m. Refused, the trees stand still in the plain Cut and Solid.
+// - Leaf cards (0.22.8): the swaying material that also turns each card of a TreeMesh's sprites to face the camera
+//   drawing it (the wearer on the table, the eye in the first-person window), as the game's tree sprite shader does
+//   (viewer.mm: p += cameraRight x sprite.x + cameraUp x sprite.y); the corner offsets in uv6. Refused, the cards
+//   stand where the bridge put them, facing the table's +z.
+// The geometry modifier's node is ND_realitykit_geometrymodifier_2_0_vertexshader, as Apple's ShaderGraph reference
+// names it (Geometry Modifier (RealityKit); its 0.22.8 first build also tried the older name, no longer needed). The
+// camera is ND_realitykit_cameraposition_vector3 (Camera Position (RealityKit)), the vertex ND_position_vector3, both
+// in "object" space, which those pages list.
 import Foundation
 import RealityKit
 import UIKit
@@ -111,29 +119,44 @@ enum ReplayLitMaterial {
 
     // MARK: Swaying trees (0.22.8)
 
-    private static var sway: Templates?
-    private static var swayFailed = false
-    // The geometry modifier's node as Reality Composer Pro has written it; the second is tried if the first is refused.
-    private static let swayNodes = ["ND_realitykit_geometrymodifier_vertexshader", "ND_realitykit_geometrymodifier_2_0_vertexshader"]
+    private static var sway: Templates?, cards: Templates?
+    private static var swayFailed = false, cardsFailed = false
+    // Apple's ShaderGraph reference: Geometry Modifier (RealityKit).
+    static let geometryModifierNode = "ND_realitykit_geometrymodifier_2_0_vertexshader"
 
     static func loadSway() async -> Templates? {
         if let sway { return sway }
         if swayFailed { return nil }
-        for node in swayNodes {
-            do {
-                let data = Data(swayUsda(node).utf8)
-                let made = Templates(cut: try await ShaderGraphMaterial(named: "/Root/SwayCut", from: data),
-                                     solid: try await ShaderGraphMaterial(named: "/Root/SwaySolid", from: data))
-                sway = made
-                replayLog("[replay] the swaying trees' material is ready (\(node))")
-                return made
-            } catch {
-                replayLog("[replay] the swaying trees' material with \(node) did not load: \(error)")
-            }
+        do {
+            let data = Data(swayUsda.utf8)
+            let made = Templates(cut: try await ShaderGraphMaterial(named: "/Root/SwayCut", from: data),
+                                 solid: try await ShaderGraphMaterial(named: "/Root/SwaySolid", from: data))
+            sway = made
+            replayLog("[replay] the swaying trees' material is ready")
+            return made
+        } catch {
+            swayFailed = true
+            replayLog("[replay] the swaying trees' material did not load, the trees stand still: \(error)")
+            return nil
         }
-        swayFailed = true
-        replayLog("[replay] the trees stand still")
-        return nil
+    }
+
+    // The leaf cards' material (0.22.8): sway and the turn to the camera.
+    static func loadCards() async -> Templates? {
+        if let cards { return cards }
+        if cardsFailed { return nil }
+        do {
+            let data = Data(cardUsda.utf8)
+            let made = Templates(cut: try await ShaderGraphMaterial(named: "/Root/CardCut", from: data),
+                                 solid: try await ShaderGraphMaterial(named: "/Root/CardSolid", from: data))
+            cards = made
+            replayLog("[replay] the leaf cards' material is ready (they face the viewer)")
+            return made
+        } catch {
+            cardsFailed = true
+            replayLog("[replay] the leaf cards' material did not load, the cards stand fixed: \(error)")
+            return nil
+        }
     }
 
     // The game sways a tree within lodDistance (40 m) of the camera, fading out from 0.7 of it (tree_sway.hpp).
@@ -159,12 +182,15 @@ enum ReplayLitMaterial {
 
     static let groundUsda: String = document(groundMaterial("Ground"))
 
-    static func swayUsda(_ node: String) -> String {
-        document("""
-        \(material("SwayCut", opacity: true, swayNode: node))
-        \(material("SwaySolid", opacity: false, swayNode: node))
-        """)
-    }
+    static let swayUsda: String = document("""
+    \(material("SwayCut", opacity: true, moves: .sway))
+    \(material("SwaySolid", opacity: false, moves: .sway))
+    """)
+
+    static let cardUsda: String = document("""
+    \(material("CardCut", opacity: true, moves: .cards))
+    \(material("CardSolid", opacity: false, moves: .cards))
+    """)
 
     private static func document(_ materials: String) -> String {
         """
@@ -181,23 +207,25 @@ enum ReplayLitMaterial {
         """
     }
 
+    // What a material's geometry modifier does (0.22.8): nothing, sway, or sway and turn leaf cards to the camera.
+    enum Moves { case none, sway, cards }
+
     // `opacity`: a cut-out material reads the texture's alpha against OpacityThreshold; a solid one never
-    // connects opacity, so RealityKit keeps it in the opaque pass. `swayNode` (0.22.8): a swaying tree's geometry
-    // modifier node (nil: none).
-    private static func material(_ name: String, opacity: Bool, swayNode: String? = nil) -> String {
+    // connects opacity, so RealityKit keeps it in the opaque pass. `moves` (0.22.8): its geometry modifier.
+    private static func material(_ name: String, opacity: Bool, moves: Moves = .none) -> String {
         let p = "/Root/\(name)"
         let opacityLines = opacity ? """
                 float inputs:opacity.connect = <\(p)/Ch.outputs:outa>
                 float inputs:opacityThreshold.connect = <\(p).inputs:OpacityThreshold>
         """ : ""
-        let swayInputs = swayNode == nil ? "" : """
+        let swayInputs = moves == .none ? "" : """
             float inputs:SwayTime = 0
             float3 inputs:SwayCentre = (0, -100000, 0)
             float inputs:SwayAmount = 0
             float inputs:SwayLimit = \(swayLimit)
             float inputs:SwayBand = \(swayBand)
         """
-        let vertex = swayNode == nil ? "token outputs:realitykit:vertex" : "token outputs:realitykit:vertex.connect = <\(p)/Sway.outputs:out>"
+        let vertex = moves == .none ? "token outputs:realitykit:vertex" : "token outputs:realitykit:vertex.connect = <\(p)/Modifier.outputs:out>"
         return """
         def Material "\(name)"
         {
@@ -294,7 +322,7 @@ enum ReplayLitMaterial {
                 color3f outputs:out
             }
         \(fogNodes(p, from: "Sat"))
-        \(swayNode.map { swayNodes(p, node: $0) } ?? "")
+        \(moves == .none ? "" : swayNodes(p, cards: moves == .cards))
         }
         """
     }
@@ -477,9 +505,13 @@ enum ReplayLitMaterial {
     // A swaying tree's vertex (0.22.8): uv2 (move x, y), uv3 (move z, rate), uv4 (origin x, z), uv5 (origin y, phase),
     // as src/replay_statics.hpp keeps them. offset = move x sin(rate SwayTime + phase) x fade x SwayAmount, where fade
     // = clamp((SwayLimit - d^2) / SwayBand, 0, 1) for the tree's origin d metres from SwayCentre (the game's own fade).
-    private static func swayNodes(_ p: String, node: String) -> String {
+    // `cards`: a leaf card's vertex also has uv6 (its corner, right and up of its centre, in metres), and stands at
+    // centre + corner facing +z; it turns to the camera: centre + right x corner.x + up x corner.y, with right and up
+    // square to the line from the camera (up as near the map's up as that allows; a hair of +x keeps them defined
+    // looking straight down).
+    private static func swayNodes(_ p: String, cards: Bool) -> String {
         var uv = ""
-        for i in 2...5 {
+        for i in 2...(cards ? 6 : 5) {
             uv += """
                 def Shader "UV\(i)"
                 {
@@ -597,12 +629,123 @@ enum ReplayLitMaterial {
                 float inputs:in2.connect = <\(p)/Amount.outputs:out>
                 float3 outputs:out
             }
-            def Shader "Sway"
+
+        """ + (cards ? cardNodes(p) : "") + """
+            def Shader "Modifier"
             {
-                uniform token info:id = "\(node)"
-                float3 inputs:modelPositionOffset.connect = <\(p)/Push.outputs:out>
+                uniform token info:id = "\(geometryModifierNode)"
+                float3 inputs:modelPositionOffset.connect = <\(p)/\(cards ? "Total" : "Push").outputs:out>
                 token outputs:out
             }
+        """
+    }
+
+    // The leaf card's turn (0.22.8), added to the sway (Push) as Total.
+    private static func cardNodes(_ p: String) -> String {
+        """
+            def Shader "Here"
+            {
+                uniform token info:id = "ND_position_vector3"
+                string inputs:space = "object"
+                float3 outputs:out
+            }
+            def Shader "Corner"
+            {
+                uniform token info:id = "ND_combine3_vector3"
+                float inputs:in1.connect = <\(p)/Sep6.outputs:outx>
+                float inputs:in2.connect = <\(p)/Sep6.outputs:outy>
+                float inputs:in3 = 0
+                float3 outputs:out
+            }
+            def Shader "Centre"
+            {
+                uniform token info:id = "ND_subtract_vector3"
+                float3 inputs:in1.connect = <\(p)/Here.outputs:out>
+                float3 inputs:in2.connect = <\(p)/Corner.outputs:out>
+                float3 outputs:out
+            }
+            def Shader "Eye"
+            {
+                uniform token info:id = "ND_realitykit_cameraposition_vector3"
+                string inputs:space = "object"
+                float3 outputs:out
+            }
+            def Shader "Look"
+            {
+                uniform token info:id = "ND_subtract_vector3"
+                float3 inputs:in1.connect = <\(p)/Eye.outputs:out>
+                float3 inputs:in2.connect = <\(p)/Centre.outputs:out>
+                float3 outputs:out
+            }
+            def Shader "Facing"
+            {
+                uniform token info:id = "ND_normalize_vector3"
+                float3 inputs:in.connect = <\(p)/Look.outputs:out>
+                float3 outputs:out
+            }
+            def Shader "Across"
+            {
+                uniform token info:id = "ND_crossproduct_vector3"
+                float3 inputs:in1 = (0, 1, 0)
+                float3 inputs:in2.connect = <\(p)/Facing.outputs:out>
+                float3 outputs:out
+            }
+            def Shader "Steady"
+            {
+                uniform token info:id = "ND_add_vector3"
+                float3 inputs:in1.connect = <\(p)/Across.outputs:out>
+                float3 inputs:in2 = (0.0001, 0, 0)
+                float3 outputs:out
+            }
+            def Shader "Right"
+            {
+                uniform token info:id = "ND_normalize_vector3"
+                float3 inputs:in.connect = <\(p)/Steady.outputs:out>
+                float3 outputs:out
+            }
+            def Shader "Up"
+            {
+                uniform token info:id = "ND_crossproduct_vector3"
+                float3 inputs:in1.connect = <\(p)/Facing.outputs:out>
+                float3 inputs:in2.connect = <\(p)/Right.outputs:out>
+                float3 outputs:out
+            }
+            def Shader "AlongRight"
+            {
+                uniform token info:id = "ND_multiply_vector3FA"
+                float3 inputs:in1.connect = <\(p)/Right.outputs:out>
+                float inputs:in2.connect = <\(p)/Sep6.outputs:outx>
+                float3 outputs:out
+            }
+            def Shader "AlongUp"
+            {
+                uniform token info:id = "ND_multiply_vector3FA"
+                float3 inputs:in1.connect = <\(p)/Up.outputs:out>
+                float inputs:in2.connect = <\(p)/Sep6.outputs:outy>
+                float3 outputs:out
+            }
+            def Shader "Turned"
+            {
+                uniform token info:id = "ND_add_vector3"
+                float3 inputs:in1.connect = <\(p)/AlongRight.outputs:out>
+                float3 inputs:in2.connect = <\(p)/AlongUp.outputs:out>
+                float3 outputs:out
+            }
+            def Shader "Card"
+            {
+                uniform token info:id = "ND_subtract_vector3"
+                float3 inputs:in1.connect = <\(p)/Turned.outputs:out>
+                float3 inputs:in2.connect = <\(p)/Corner.outputs:out>
+                float3 outputs:out
+            }
+            def Shader "Total"
+            {
+                uniform token info:id = "ND_add_vector3"
+                float3 inputs:in1.connect = <\(p)/Push.outputs:out>
+                float3 inputs:in2.connect = <\(p)/Card.outputs:out>
+                float3 outputs:out
+            }
+
         """
     }
 }
