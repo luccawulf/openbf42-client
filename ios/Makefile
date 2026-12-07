@@ -62,11 +62,15 @@ $(OUT)/minilzo.o: vendor/minilzo/minilzo.c | $(OUT)
 SHELL_OBJECTS = $(OUT)/app.o $(OUT)/desktop_input_reader.o $(OUT)/appkit_shim.o $(OUT)/game_importer.o $(OUT)/setup_view.o $(OUT)/haptics.o
 ifeq ($(PLATFORM),xros)
 # Surround mode (0.21.0): the SwiftUI immersive space is Swift; the rest is in app.mm.
-SHELL_OBJECTS += $(OUT)/vision_surround_swift.o
+SHELL_OBJECTS += $(OUT)/vision_swift.o $(OUT)/replay_bridge.o
+# Replay Table (0.22.0): the C side of the replay volume.
+$(OUT)/replay_bridge.o: ios/replay_bridge.mm ios/replay_bridge.h src/replay_recording.hpp src/replay_json.hpp | $(OUT)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -fobjc-arc -MMD -MP -c $< -o $@
 SWIFT_LIBS = -L$(SDK)/usr/lib/swift -L$(dir $(shell xcrun --sdk xros --find swiftc))../lib/swift/xros -Wl,-rpath,/usr/lib/swift
-VISION_FRAMEWORKS = -framework CompositorServices -framework ARKit -framework SwiftUI
-$(OUT)/vision_surround_swift.o: ios/vision_surround.swift ios/vision_bridge.h | $(OUT)
-	xcrun --sdk xros swiftc -parse-as-library -O -target arm64-apple-xros$(OS_MIN) -sdk $(SDK) -module-name OpenBF42Surround 		-import-objc-header ios/vision_bridge.h -c ios/vision_surround.swift -o $@
+VISION_FRAMEWORKS = -framework CompositorServices -framework ARKit -framework SwiftUI -framework RealityKit
+# One whole-module compile for the Swift files (surround 0.21.0, Replay Table 0.22.0), into one object.
+$(OUT)/vision_swift.o: ios/vision_surround.swift ios/vision_replay.swift ios/vision_bridge.h ios/replay_bridge.h | $(OUT)
+	xcrun --sdk xros swiftc -parse-as-library -O -wmo -target arm64-apple-xros$(OS_MIN) -sdk $(SDK) -module-name OpenBF42Surround 		-import-objc-header ios/vision_bridge.h -c ios/vision_surround.swift ios/vision_replay.swift -o $@
 endif
 $(OUT)/app.o: ios/app.mm src/viewer.mm $(wildcard ios/*.h ios/*.hpp src/*.inc) | $(OUT)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -fobjc-arc -Wno-unused-function -MMD -MP -c $< -o $@

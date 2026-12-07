@@ -194,6 +194,10 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
         [self buttonWithTitle:@"Master server address…" action:SetupActionMaster],
         [self buttonWithTitle:@"Share logs…" action:SetupActionLogs],
         [self buttonWithTitle:@"Credits and licences…" action:SetupActionCredits]]];
+#if TARGET_OS_VISION
+    // Replay Table (0.22.0): BattleView recordings as a model battlefield, before a game starts.
+    [left insertArrangedSubview:[self buttonWithTitle:@"Replays…" action:SetupActionReplays] atIndex:3];
+#endif
     NSMutableArray<UIView*>* settings=[NSMutableArray arrayWithObjects:[self setting:@"Settings" control:mode],[self setting:@"Graphics" control:graphics],[self setting:@"Resolution" control:resolutions],nil];
     if(rates)[settings addObject:[self setting:@"Frame rate" control:rates]];
     [settings addObject:[self setting:@"Shadows" control:shadows]];

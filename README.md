@@ -49,6 +49,8 @@ Press "M" in the menus to mute menu music.
 
 The optional Desert Combat Neo download adds a playable Desert Shield variant with an armed Huey, plus an in-vehicle music selector. Import the helicopter and recordings from your own Battlefield Vietnam installation. [Neo setup](INSTALL.md#optional-desert-combat-neo-overlay)
 
+On Apple Vision Pro, **Replays…** on the first screen opens a recorded round as a model battlefield on your table: the real terrain from your game files, players and vehicles in team colours, flags and tracers. Drag to turn and tilt it, pinch to zoom, tap to centre, and scrub through the round. Recordings come from [BattleView](https://play.bfstats.io) by Skandia, used with his permission.
+
 ## Reporting Problems
 
 When reporting a problem, include your build number, macOS version, map, mod, game mode and what you were doing. [Report an issue](https://github.com/Toresu45/openbf42-client/issues)

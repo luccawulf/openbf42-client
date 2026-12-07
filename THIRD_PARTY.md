@@ -13,6 +13,13 @@ distributed under GPL-3.0-or-later; see LICENSE.
 
 No Battlefield executable, game archive, or extracted game asset is bundled.
 
+The Replay Table on Vision Pro (ios/vision_replay.swift, ios/replay_bridge.mm, src/replay_*.hpp)
+plays recordings from BattleView by Skandia (https://play.bfstats.io), used with his permission.
+Its reader follows the recording format documented in sila-skandia/bfstats
+(features/server-replay-recorder/README.md, MIT) and his viewer's handling of reused object ids
+and change-only samples; the code here is newly written. Recordings are downloaded on the device
+when chosen; none is bundled. The map is built on the device from the player's own game files.
+
 The weather (src/weather.hpp, src/weather_draw.inc, src/weather_shaders.inc) follows
 ThatZaliaSGuy's (ZaliaS's) weather for Battlefield 1943 Reborn, used with his permission:
 https://github.com/TekRantGaming/Battlefield-1943-Reborn
