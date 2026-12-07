@@ -498,6 +498,7 @@ final class ReplayEyes: ObservableObject {
             } else {
                 markerCopies[key]?.copy.removeFromParent()
                 let copy = body.clone(recursive: true)
+                ReplayMeshLighting.shared.relight(copy, sun: ReplayMeshLighting.shared.tableSun) // the eye's world is unturned (0.22.8)
                 eyeWorld.addChild(copy)
                 var made = MarkerCopy(source: body, copy: copy, soldier: ReplayEyes.isSoldier(body))
                 ReplayEyes.pairParts(body, copy, into: &made.parts)

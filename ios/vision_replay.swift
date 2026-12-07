@@ -288,6 +288,7 @@ final class ReplayModel: ObservableObject {
         ReplayEyes.shared.enabled = false; ReplayEyes.shared.reset() // closes the first-person window
         table.effectsPlayer?.close(); table.effectsPlayer = nil   // its emitters, flights and the bridge's effects
         table.clear()
+        ReplayMeshLighting.shared.reset()           // the models' shared materials (0.22.8)
         table.animator = nil; animator = nil         // they read the models and the recording: first out
         if let models { openbf42ReplayFreeModels(models) }
         models = nil
@@ -882,6 +883,8 @@ final class ReplayTable {
         let focusPoint = SIMD3<Float>(focus.x, 0, focus.y)
         let centre = world.convert(position: focusPoint, to: nil) // the room's coordinates, as the material's world position
         let metresPerUnit = 1 / max(fitScale * zoom, 1e-6)
+        ReplayMeshLighting.shared.setFog(amount: fogEnabled ? 1 : 0, centre: centre, metresPerUnit: metresPerUnit, // the models too (0.22.8)
+                                         start: fogStart, end: fogEnd, colour: fogColour, in: world)
         for i in litSurfaces.indices {
             ReplayLitMaterial.setFog(&litSurfaces[i].material, amount: fogEnabled ? 1 : 0, centre: centre, metresPerUnit: metresPerUnit,
                                      start: fogStart, end: fogEnd, colour: fogColour)
@@ -1026,6 +1029,7 @@ final class ReplayTable {
         pivot.scale = SIMD3(repeating: zoom)
         world.scale = SIMD3(repeating: fitScale)
         world.position = SIMD3(-focus.x * fitScale, 0, -focus.y * fitScale)
+        ReplayMeshLighting.shared.follow(world) // 0.22.8: the models' sun turns with the map
         placeLabels()
     }
 
