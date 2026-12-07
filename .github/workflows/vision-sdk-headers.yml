@@ -25,6 +25,13 @@ jobs:
           done
           grep -rn -i "immersive\|SessionRole" "$F/UIKit.framework/Headers" > out/uikit-immersive.txt || true
           grep -rn -i "immersive" "$F/CompositorServices.framework" > out/cs-immersive.txt || true
+          SUI=$(find "$F/SwiftUI.framework" -name '*.swiftinterface' -path '*arm64*' | head -1); echo "$SUI"
+          grep -n -B3 -A25 "UIHostingSceneDelegate" "$SUI" > out/swiftui-hosting-scene.txt || true
+          grep -n -B2 -A12 "struct ImmersiveSpace\|struct ImmersiveSpace<\|ImmersiveSpace(id\|func immersionStyle" "$SUI" | head -300 > out/swiftui-immersive.txt || true
+          grep -rn -B2 -A20 "CompositorLayer" "$F/CompositorServices.framework" --include='*.swiftinterface' | head -400 > out/cs-compositorlayer.txt || true
+          for d in "$F"/_CompositorServices_SwiftUI.framework "$F"/*Compositor*; do echo "$d"; done > out/compositor-frameworks.txt
+          find "$F" -maxdepth 1 -iname '*Compositor*' -o -maxdepth 1 -iname '*SwiftUI*' >> out/compositor-frameworks.txt
+          for fw in $(find "$F" -maxdepth 1 -iname '*Compositor*SwiftUI*'); do find "$fw" -name '*.swiftinterface' -path '*arm64*' -exec cp {} out/ \; ; done
           tar czf vision-sdk-headers.tgz out
       - uses: actions/upload-artifact@v4
         with:
