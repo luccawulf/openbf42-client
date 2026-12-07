@@ -328,11 +328,12 @@ final class ReplayModel: ObservableObject {
             teams.withUnsafeMutableBufferPointer { openbf42ReplayScoreboard(replay, time, rows.baseAddress, Int32(rows.count), $0.baseAddress) }
         })
         let names = Dictionary(playerNames.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
-        var rows: [BoardRow] = [], stats: [Int32: String] = [:]
+        var rows: [BoardRow] = [], stats: [Int32: String] = [:], sides: [Int32: Int32] = [:]
         for i in 0..<count {
             let r = rowBuffer[i]
             rows.append(BoardRow(id: r.pid, name: names[r.pid] ?? "Player \(r.pid)", team: r.team, score: r.total, kills: r.kills, deaths: r.deaths))
             stats[r.pid] = "\(r.total) · \(r.kills)/\(r.deaths)"
+            sides[r.pid] = r.team
         }
         var lines = teams.map { TeamLine(players: $0.players, kills: $0.kills, deaths: $0.deaths, captures: $0.captures, objectives: $0.objectives, total: $0.total) }
         let held = table.flagsHeld()
@@ -340,6 +341,7 @@ final class ReplayModel: ObservableObject {
         if rows != boardRows { boardRows = rows }
         if lines != teamLines { teamLines = lines }
         tags.setStats(stats)
+        tags.setTeams(sides)
         let n = Int(openbf42ReplayLog(replay, time, 40))
         var entries: [LogEntry] = []
         for i in 0..<n {
@@ -734,7 +736,6 @@ final class ReplayTable {
     private var prototypeHeights: [Float] = []
     private var markerModel: [UInt32: Int] = [:]   // which prototype a marker shows (-1 none)
     var showModels = true { didSet { markerModel = [:] } } // the next frame re-dresses every marker
-    private lazy var ring: MeshResource = .generateCylinder(height: 0.15, radius: 2.2) // the team's colour under a model
     func setModels(_ models: [Entity?]) {
         prototypes = models
         prototypeHeights = models.map { $0.map { max($0.visualBounds(relativeTo: nil).max.y, 1) } ?? 0 }
@@ -1181,8 +1182,8 @@ final class ReplayTable {
                 markers[key] = entity
             }
             markerPid[key] = m.occupied != 0 ? m.pid : nil
-            // The model when there is one (true scale, origin at the object), with a team-coloured ring under it;
-            // otherwise the dot or block.
+            // The model when there is one (true scale, origin at the object), with nothing under it: the team's
+            // colour is a dot in the player's name tag (0.22.8); otherwise the dot or block in the team's colour.
             let model = showModels && m.model >= 0 && Int(m.model) < prototypes.count ? Int(m.model) : -1
             let prototype = model >= 0 ? prototypes[model] : nil
             if markerModel[key] != (prototype != nil ? model : -1) {
@@ -1197,9 +1198,14 @@ final class ReplayTable {
                 markerModel[key] = prototype != nil ? model : -1
             }
             if model >= 0, let animator, let dressed = dressedModels[key] { animator.pose(dressed, model: model, object: m.object, t: t) }
-            let mesh = prototype != nil ? ring : meshes[kind]
-            if entity.model?.mesh !== mesh { entity.model?.mesh = mesh }
-            entity.model?.materials = [materials[colour]]
+            if prototype != nil {
+                if entity.components.has(ModelComponent.self) { entity.components.remove(ModelComponent.self) }
+            } else if entity.model == nil {
+                entity.model = ModelComponent(mesh: meshes[kind], materials: [materials[colour]])
+            } else {
+                if entity.model?.mesh !== meshes[kind] { entity.model?.mesh = meshes[kind] }
+                entity.model?.materials = [materials[colour]]
+            }
             let lift: Float = prototype != nil ? 0.1 : (kind == 0 ? 4 : 2)
             entity.position = place(m.x, m.y, m.z) + [0, lift, 0]
             tops[key] = entity.position + [0, prototype != nil ? prototypeHeights[model] + 1.5 : (kind == 0 ? 6 : 8), 0]
@@ -1414,6 +1420,7 @@ final class TagState: ObservableObject {
     @Published var radio: String?
     @Published var followed = false
     @Published var carrying: Int32 = 0 // the team whose CTF flag they carry (0.22.7)
+    @Published var team: Int32 = 0     // 1 Axis, 2 Allies: the dot beside the name (0.22.8), 0 none
 }
 @MainActor
 final class TagStore {
@@ -1429,6 +1436,9 @@ final class TagStore {
     }
     func setRadio(_ all: [Int32: String]) {
         for pid in Set(all.keys).union(states.keys) { let s = state(pid); if s.radio != all[pid] { s.radio = all[pid] } }
+    }
+    func setTeams(_ all: [Int32: Int32]) {
+        for pid in Set(all.keys).union(states.keys) { let s = state(pid); let team = all[pid] ?? 0; if s.team != team { s.team = team } }
     }
     func setCarrying(_ all: [Int32: Int32]) {
         for pid in Set(all.keys).union(states.keys) { let s = state(pid); let team = all[pid] ?? 0; if s.carrying != team { s.carrying = team } }
@@ -1451,6 +1461,7 @@ struct PlayerTag: View {
         let radio = tag.radio
         VStack(spacing: 1) {
             HStack(spacing: 5) {
+                if tag.team == 1 || tag.team == 2 { TeamDot(team: tag.team) }
                 if tag.carrying != 0 { CarriedFlagIcon(team: tag.carrying) }
                 Text(name).fontWeight(.semibold)
                 if let stats = tag.stats { Text(stats).foregroundStyle(radio == nil ? HierarchicalShapeStyle.secondary : HierarchicalShapeStyle.primary).monospacedDigit() }
@@ -1467,6 +1478,16 @@ struct PlayerTag: View {
             let model = ReplayModel.shared
             model.following = model.following == pid ? nil : pid
         }
+    }
+}
+
+// The player's team beside their name (0.22.8): the colour the ring under their model had, Axis red, Allies blue.
+struct TeamDot: View {
+    let team: Int32
+    var body: some View {
+        Circle().fill(team == 1 ? Color(red: 0.85, green: 0.28, blue: 0.23) : Color(red: 0.23, green: 0.48, blue: 0.85))
+            .frame(width: 8, height: 8)
+            .overlay(Circle().stroke(Color.white.opacity(0.7), lineWidth: 1))
     }
 }
 
