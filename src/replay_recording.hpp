@@ -22,6 +22,8 @@ enum class Kind:int {Soldier=0,Ground=1,Air=2,Sea=3};
 struct Marker {uint32_t object=0;Pose pose;int team=0;Kind kind=Kind::Ground;int pid=-1;bool occupied=false;};
 struct Flag {uint32_t id=0;std::string name;float x=0,y=0,z=0;int team=-1;};
 struct Shot {double t=0;int pid=-1;float x=0,y=0,z=0,dx=0,dy=0,dz=0;};
+// A player drawn at t: the object they are shown on and their place among its crew (0 first).
+struct Rider {int pid=-1;uint32_t object=0;int order=0;};
 struct Header {int version=0;double hz=10;std::string game="bf1942",mod,level,mode;double duration=0;};
 
 namespace detail {
@@ -240,15 +242,25 @@ public:
     size_t skippedLines() const {return skipped_;}
     std::string playerName(int pid) const {auto found=names_.find(pid);return found==names_.end()?std::string():found->second;}
 
+    // Where a player is drawn at t: their hull if it has been seen, else what they control.
+    const Life* drawnLife(const std::vector<Seat>& list,double t,Pose& pose,const Seat*& seatOut) const {
+        const Seat* seat=nullptr;
+        for(const auto& s:list){if(s.t>t)break;seat=&s;}
+        seatOut=seat;
+        if(!seat||!seat->present)return nullptr;
+        const Life* life=lifeAt(seat->root,t);
+        if(life&&poseAt(*life,t,pose))return life;
+        life=lifeAt(seat->vehicle,t);
+        return life&&poseAt(*life,t,pose)?life:nullptr;
+    }
+public:
     std::vector<Marker> markersAt(double t) const {
         std::vector<Marker> out;
         std::vector<const Life*> drawn;
         for(const auto& [pid,list]:seats_){ // pids in ascending order: the lowest keeps a shared hull
-            const Seat* seat=nullptr;
-            for(const auto& s:list){if(s.t>t)break;seat=&s;}
-            if(!seat||!seat->present)continue;
-            Pose pose;const Life* life=lifeAt(seat->root,t);
-            if(!life||!poseAt(*life,t,pose)){life=lifeAt(seat->vehicle,t);if(!life||!poseAt(*life,t,pose))continue;}
+            Pose pose;const Seat* seat=nullptr;
+            const Life* life=drawnLife(list,t,pose,seat);
+            if(!life)continue;
             if(std::find(drawn.begin(),drawn.end(),life)!=drawn.end())continue;
             drawn.push_back(life);
             out.push_back({life->id,pose,seat->team,kindForTemplate(life->tmpl,life->soldierEvidence()),pid,true});
@@ -261,6 +273,19 @@ public:
         }
         return out;
     }
+    std::vector<Rider> ridersAt(double t) const {
+        std::vector<Rider> out;
+        std::map<const Life*,int> crew;
+        for(const auto& [pid,list]:seats_){
+            Pose pose;const Seat* seat=nullptr;
+            const Life* life=drawnLife(list,t,pose,seat);
+            if(!life)continue;
+            out.push_back({pid,life->id,crew[life]++});
+        }
+        return out;
+    }
+    // Every player the round names, by pid.
+    std::vector<std::pair<int,std::string>> players() const {return {names_.begin(),names_.end()};}
     std::vector<Flag> flagsAt(double t) const {
         std::vector<Flag> out;
         for(const auto& flag:flags_){

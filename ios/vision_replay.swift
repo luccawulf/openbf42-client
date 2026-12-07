@@ -48,6 +48,9 @@ final class ReplayModel: ObservableObject {
     @Published var tickets: (Int32, Int32) = (-1, -1)
     struct FlagName: Identifiable, Hashable { let id: UInt32; let name: String }
     @Published var flagNames: [FlagName] = []  // the round's control points, for the labels above the flags
+    struct PlayerName: Identifiable, Hashable { let id: Int32; let name: String }
+    @Published var playerNames: [PlayerName] = [] // the round's players, for the labels above soldiers and vehicles
+    @Published var showNames = true { didSet { table.showNames = showNames } }
     var dismiss: (() -> Void)?
 
     var time: Double = 0
@@ -140,6 +143,11 @@ final class ReplayModel: ObservableObject {
                 duration = openbf42ReplayDuration(replay)
                 var all = [OBRFlag](repeating: OBRFlag(), count: 64)
                 let flagCount = Int(all.withUnsafeMutableBufferPointer { openbf42ReplayFlags(replay, duration, $0.baseAddress, Int32($0.count)) })
+                playerNames = (0..<Int(openbf42ReplayPlayerCount(replay))).compactMap { i in
+                    let pid = openbf42ReplayPlayerAt(replay, Int32(i))
+                    let name = String(cString: openbf42ReplayPlayerName(replay, pid))
+                    return pid < 0 || name.isEmpty ? nil : PlayerName(id: pid, name: name)
+                }
                 var named = Set<UInt32>() // a restarted round can name a control point twice
                 flagNames = all.prefix(flagCount).compactMap { flag in
                     let name = String(cString: openbf42ReplayFlagName(replay, flag.id)).replacingOccurrences(of: "_", with: " ")
@@ -160,7 +168,7 @@ final class ReplayModel: ObservableObject {
         table.clear()
         if let replay { openbf42ReplayFree(replay) }
         replay = nil
-        duration = 0; time = 0; displayTime = 0; tickets = (-1, -1); flagNames = []
+        duration = 0; time = 0; displayTime = 0; tickets = (-1, -1); flagNames = []; playerNames = []
     }
 
     func backToList() { unload(); phase = .picking }
@@ -206,6 +214,11 @@ final class ReplayTable {
     static let home = SIMD3<Float>(0, 0.85, -0.9)
     private var labels: [UInt32: Entity] = [:]
     private var labelAnchors: [UInt32: SIMD3<Float>] = [:] // above each flag, in the map's own metres
+    // Player names above soldiers and vehicles: where the marker's top is (map metres) and the line in its crew.
+    private var playerLabels: [Int32: Entity] = [:]
+    private var playerAnchors: [Int32: (SIMD3<Float>, Int)] = [:]
+    private var riderBuffer = [OBRRider](repeating: OBRRider(), count: 256)
+    var showNames = true { didSet { placeLabels() } }
     private var markers: [UInt32: ModelEntity] = [:]
     private var flags: [ModelEntity] = []
     private var shots: [ModelEntity] = []
@@ -401,7 +414,8 @@ final class ReplayTable {
         for child in Array(world.children) { child.removeFromParent() }
         world.components.remove(CollisionComponent.self)
         for label in labels.values { label.removeFromParent() }
-        markers = [:]; flags = []; shots = []; labels = [:]; labelAnchors = [:]
+        for label in playerLabels.values { label.removeFromParent() }
+        markers = [:]; flags = []; shots = []; labels = [:]; labelAnchors = [:]; playerLabels = [:]; playerAnchors = [:]
     }
 
     var gestureTarget: Entity { world }
@@ -426,6 +440,23 @@ final class ReplayTable {
                 label.isEnabled = false
             }
         }
+        for (pid, label) in playerLabels {
+            if showNames, let anchor = playerAnchors[pid] {
+                label.isEnabled = true
+                label.position = world.convert(position: anchor.0, to: root) + [0, 0.012 + 0.014 * Float(anchor.1), 0] // a crew stacks upward
+            } else {
+                label.isEnabled = false
+            }
+        }
+    }
+
+    func attachPlayerLabel(_ pid: Int32, _ entity: Entity) {
+        guard playerLabels[pid] !== entity else { return }
+        playerLabels[pid]?.removeFromParent()
+        entity.components.set(BillboardComponent())
+        root.addChild(entity)
+        playerLabels[pid] = entity
+        placeLabels()
     }
 
     func beginMove() { moveStart = root.position }
@@ -466,6 +497,7 @@ final class ReplayTable {
         // Players and vehicles.
         let count = Int(markerBuffer.withUnsafeMutableBufferPointer { openbf42ReplayMarkers(replay, t, $0.baseAddress, Int32($0.count)) })
         var seen = Set<UInt32>()
+        var tops: [UInt32: SIMD3<Float>] = [:]
         for i in 0..<count {
             let m = markerBuffer[i]
             let kind = Int(min(max(m.kind, 0), 3))
@@ -482,11 +514,18 @@ final class ReplayTable {
             entity.model?.materials = [materials[colour]]
             let lift: Float = kind == 0 ? 9 : 6
             entity.position = place(m.x, m.y, m.z) + [0, lift, 0]
+            tops[key] = entity.position + [0, kind == 0 ? 12 : 16, 0]
             entity.orientation = simd_quatf(ix: -m.qx, iy: -m.qy, iz: m.qz, r: m.qw)
         }
         for (key, entity) in markers where !seen.contains(key) {
             entity.removeFromParent()
             markers[key] = nil
+        }
+        let riderCount = Int(riderBuffer.withUnsafeMutableBufferPointer { openbf42ReplayRiders(replay, t, $0.baseAddress, Int32($0.count)) })
+        playerAnchors = [:]
+        for i in 0..<riderCount {
+            let r = riderBuffer[i]
+            if let top = tops[r.object] { playerAnchors[r.pid] = (top, Int(r.order)) }
         }
 
         // Flags: a pole with a cloth in the owner's colour, and the control point's name above.
@@ -585,12 +624,20 @@ struct ReplaySpaceView: View {
             replayLog("[replay] the map is in the room")
         } update: { content, attachments in
             for flag in model.flagNames {
-                if let label = attachments.entity(for: flag.id) { model.table.attachLabel(flag.id, label) }
+                if let label = attachments.entity(for: "flag-\(flag.id)") { model.table.attachLabel(flag.id, label) }
+            }
+            for player in model.playerNames {
+                if let label = attachments.entity(for: "player-\(player.id)") { model.table.attachPlayerLabel(player.id, label) }
             }
         } attachments: {
             ForEach(model.flagNames) { flag in
-                Attachment(id: flag.id) {
+                Attachment(id: "flag-\(flag.id)") {
                     Text(flag.name).font(.caption).padding(.horizontal, 10).padding(.vertical, 4).glassBackgroundEffect()
+                }
+            }
+            ForEach(model.playerNames) { player in
+                Attachment(id: "player-\(player.id)") {
+                    Text(player.name).font(.system(size: 11)).padding(.horizontal, 6).padding(.vertical, 2).glassBackgroundEffect()
                 }
             }
         }
@@ -658,6 +705,7 @@ struct ReplayControls: View {
             }
             HStack(spacing: 16) {
                 if model.tickets.0 >= 0 { Text("Axis \(model.tickets.0)  ·  Allies \(model.tickets.1)").monospacedDigit() }
+                Toggle("Names", isOn: $model.showNames).fixedSize()
                 Button("Recenter") { model.table.resetView() }
                 Button("Recordings") { model.backToList() }
             }

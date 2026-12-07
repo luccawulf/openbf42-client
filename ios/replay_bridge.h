@@ -14,6 +14,8 @@ typedef struct {uint32_t side;float worldSize,waterLevel,minHeight,maxHeight;uin
 typedef struct {float x,y,z,qx,qy,qz,qw;int32_t team,kind,pid,occupied;uint32_t object;} OBRMarker;
 typedef struct {float x,y,z;int32_t team;uint32_t id;} OBRFlag;
 typedef struct {float x,y,z,dx,dy,dz;double t;} OBRShot;
+// A player drawn at t: the object (a marker) they are shown on and their place among its crew, 0 first.
+typedef struct {int32_t pid;uint32_t object;int32_t order;} OBRRider;
 
 // 1 when the mod is installed and holds the level's archive.
 int openbf42ReplayMapAvailable(const char* mod,const char* level);
@@ -48,6 +50,11 @@ const char* openbf42ReplayMod(const OBRReplay* replay);
 int openbf42ReplayMarkers(const OBRReplay* replay,double t,OBRMarker* out,int max);
 int openbf42ReplayFlags(const OBRReplay* replay,double t,OBRFlag* out,int max);
 const char* openbf42ReplayFlagName(const OBRReplay* replay,uint32_t id); // "" when unknown
+int openbf42ReplayRiders(const OBRReplay* replay,double t,OBRRider* out,int max);
+// Every player the round names (0.22.3), for the labels above soldiers and vehicles.
+int openbf42ReplayPlayerCount(const OBRReplay* replay);
+int32_t openbf42ReplayPlayerAt(const OBRReplay* replay,int index);     // pid
+const char* openbf42ReplayPlayerName(const OBRReplay* replay,int32_t pid); // "" when unknown
 void openbf42ReplayTickets(const OBRReplay* replay,double t,int32_t* team1,int32_t* team2);
 int openbf42ReplayShots(const OBRReplay* replay,double t0,double t1,OBRShot* out,int max);
 void openbf42ReplayFree(OBRReplay* replay);

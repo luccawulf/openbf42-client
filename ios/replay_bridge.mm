@@ -127,6 +127,7 @@ struct OBRReplay {
     bf::replay::Recording recording;
     std::string level,mod;
     std::vector<std::pair<uint32_t,std::string>> flagNames; // every control point the round names
+    std::vector<std::pair<int,std::string>> players;        // every player the round names, by pid
 };
 
 int openbf42ReplayMapAvailable(const char* mod,const char* level){
@@ -239,6 +240,7 @@ OBRReplay* openbf42ReplayOpen(const char* path,char* error,int errorSize){
         if(header.level.empty())throw std::runtime_error("The recording names no map");
         replay->level=header.level;replay->mod=header.mod;
         for(const auto& f:replay->recording.flagsAt(header.duration))replay->flagNames.emplace_back(f.id,f.name);
+        replay->players=replay->recording.players();
         std::cout<<"[replay] "<<header.level<<" ("<<header.mod<<", "<<header.game<<"), "<<header.duration<<" s at "<<header.hz
             <<" Hz, "<<replay->recording.skippedLines()<<" lines skipped"<<std::endl;
         return replay.release();
@@ -268,6 +270,21 @@ int openbf42ReplayFlags(const OBRReplay* replay,double t,OBRFlag* out,int max){
 const char* openbf42ReplayFlagName(const OBRReplay* replay,uint32_t id){
     if(!replay)return "";
     for(const auto& f:replay->flagNames)if(f.first==id)return f.second.c_str();
+    return "";
+}
+int openbf42ReplayRiders(const OBRReplay* replay,double t,OBRRider* out,int max){
+    if(!replay||!out||max<=0)return 0;
+    int n=0;
+    for(const auto& r:replay->recording.ridersAt(t)){if(n==max)break;out[n++]={r.pid,r.object,r.order};}
+    return n;
+}
+int openbf42ReplayPlayerCount(const OBRReplay* replay){return replay?int(replay->players.size()):0;}
+int32_t openbf42ReplayPlayerAt(const OBRReplay* replay,int index){
+    return replay&&index>=0&&index<int(replay->players.size())?replay->players[size_t(index)].first:-1;
+}
+const char* openbf42ReplayPlayerName(const OBRReplay* replay,int32_t pid){
+    if(!replay)return "";
+    for(const auto& p:replay->players)if(p.first==pid)return p.second.c_str();
     return "";
 }
 void openbf42ReplayTickets(const OBRReplay* replay,double t,int32_t* team1,int32_t* team2){

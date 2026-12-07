@@ -90,6 +90,20 @@ int main(){
         const auto left=rec.markersAt(6.6);const auto empty=markerFor(left,40);
         check(empty&&!empty->occupied&&empty->team==0,"the tank is grey once the driver leaves");
     }
+    { // riders_at: each present player, the object they are drawn on, and their place among its crew
+        const auto r=Recording::parse("{\"k\":\"h\",\"v\":5,\"hz\":10}\n"
+            "{\"k\":\"e\",\"t\":0,\"e\":\"createPlayer\",\"pid\":4,\"name\":\"Gunner\",\"team\":2}\n"
+            "{\"k\":\"e\",\"t\":0,\"e\":\"createPlayer\",\"pid\":2,\"name\":\"Driver\",\"team\":2}\n"
+            "{\"k\":\"o\",\"t\":0,\"id\":50,\"tmpl\":\"Sherman\"}\n"
+            "{\"k\":\"s\",\"t\":0,\"o\":[[50,1,2,3,0,0,0,1]]}\n"
+            "{\"k\":\"p\",\"t\":0,\"p\":[[2,2,50,50,0,0],[4,2,51,50,1,0],[9,1,77,77,0,0]]}");
+        const auto riders=r.ridersAt(0.5);
+        check(riders.size()==2,"two riders drawn; the unseen one is left out");
+        check(riders.size()==2&&riders[0].pid==2&&riders[0].object==50&&riders[0].order==0,"driver first");
+        check(riders.size()==2&&riders[1].pid==4&&riders[1].object==50&&riders[1].order==1,"gunner second in the same hull");
+        const auto players=r.players();
+        check(players.size()==2&&players[0].first==2&&players[0].second=="Driver"&&players[1].first==4,"players by pid");
+    }
     { // flags_change_team
         const auto before=rec.flagsAt(1.0),after=rec.flagsAt(5.6);
         check(before.size()==2&&after.size()==2,"two flags");
