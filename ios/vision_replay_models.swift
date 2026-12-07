@@ -6,6 +6,9 @@
 // wheels, propeller levels) hanging from the part it rides on; ReplayModelAnimator turns them each frame.
 // A soldier's prototype is one ModelEntity skinned to his skeleton (the bridge's joints, none with a parent),
 // whose joints ReplayModelAnimator sets each frame from openbf42ReplaySoldierPose: the GPU moves the vertices.
+// 0.22.8: every part wears the game's own lighting (vision_replay_mesh_material.swift, ReplayMeshLighting): the
+// level's sun, ambient and diffuse as the game lights a StandardMesh, unlit parts as their texture, cut-outs and
+// blended parts (glass, a propeller's blurred disc) from their texture's own alpha.
 import Foundation
 import RealityKit
 import UIKit
@@ -14,48 +17,103 @@ import UIKit
 enum ReplayModelPrototypes {
     // One prototype entity per model key (nil when it has no batches), true scale, origin at the object.
     static func build(_ models: OpaquePointer) async -> [Entity?] {
+        // 0.22.8: the game's own lighting (vision_replay_mesh_material.swift): the level's light from the bridge, then
+        // the material's three variants; nil when they did not load (plain unlit textures then, as 0.22.7's fallback).
+        let lighting = ReplayMeshLighting.shared
+        lighting.begin(models)
+        let templates = await lighting.load()
+        let count = Int(openbf42ReplayModelsCount(models))
+
         // The textures are shared by every model: made once, as the buildings' are (ReplayTable.addStatics).
+        // 0.22.8: a texture a cut-out or blended part reads keeps its alpha (straight, CGImageAlphaInfo.last): the
+        // material takes its opacity from it (a propeller's blurred disc is all in its alpha; 0.22.7's lit material
+        // never showed it, so the disc was a spinning square). Solid parts read a copy without alpha: a vehicle
+        // texture's alpha is mostly a reflection mask.
         let textureCount = Int(openbf42ReplayModelsTextureCount(models))
-        var textures = [TextureResource?](repeating: nil, count: textureCount)
-        var masks = [TextureResource?](repeating: nil, count: textureCount) // cut-outs: RealityKit reads an opacity texture
+        var hasAlpha = [Bool](repeating: false, count: textureCount)
+        for i in 0..<textureCount {
+            var width: UInt32 = 0, height: UInt32 = 0
+            hasAlpha[i] = openbf42ReplayModelsTextureMask(models, Int32(i), &width, &height) != nil
+        }
+        func variant(_ info: OBRBatchInfo) -> ReplayMeshLighting.Variant {
+            let index = Int(info.texture)
+            guard index >= 0, index < textureCount, hasAlpha[index] else { return .solid }
+            if info.transparent != 0 { return .blended } // the engine's transparent pass: alpha blended, reference 0
+            // A vehicle part's alpha is usually a reflection mask with a test reference of 0, which cuts nothing:
+            // only a real cut-out (a reference above 0) reads it.
+            if info.alphaTest != 0 && info.alphaRef > 0 { return .cut }
+            return .solid
+        }
+        var wantsSolid = [Bool](repeating: false, count: textureCount), wantsAlpha = [Bool](repeating: false, count: textureCount)
+        for m in 0..<count {
+            for g in 0..<Int(openbf42ReplayModelGroupCount(models, Int32(m))) {
+                var info = OBRModelGroup()
+                openbf42ReplayModelGroupInfo(models, Int32(m), Int32(g), &info)
+                for b in 0..<Int(info.batchCount) {
+                    var batch = OBRBatchInfo()
+                    openbf42ReplayModelGroupBatchInfo(models, Int32(m), Int32(g), Int32(b), &batch)
+                    let index = Int(batch.texture)
+                    guard index >= 0, index < textureCount else { continue }
+                    if variant(batch) == .solid { wantsSolid[index] = true } else { wantsAlpha[index] = true }
+                }
+            }
+        }
+        var textures = [TextureResource?](repeating: nil, count: textureCount)      // no alpha
+        var alphaTextures = [TextureResource?](repeating: nil, count: textureCount) // with it
+        var masks = [TextureResource?](repeating: nil, count: textureCount)         // the fallback's opacity
         for i in 0..<textureCount {
             var width: UInt32 = 0, height: UInt32 = 0
             if let pixels = openbf42ReplayModelsTexture(models, Int32(i), &width, &height), width > 0, height > 0 {
-                textures[i] = try? await ReplayTable.texture(pixels, width: Int(width), height: Int(height), alpha: false)
+                if wantsSolid[i] || templates == nil {
+                    textures[i] = try? await ReplayTable.texture(pixels, width: Int(width), height: Int(height), alpha: false)
+                }
+                if wantsAlpha[i] && templates != nil {
+                    alphaTextures[i] = try? await ReplayTable.texture(pixels, width: Int(width), height: Int(height), alpha: true)
+                }
             }
-            if let mask = openbf42ReplayModelsTextureMask(models, Int32(i), &width, &height), width > 0, height > 0 {
+            if templates == nil, wantsAlpha[i], let mask = openbf42ReplayModelsTextureMask(models, Int32(i), &width, &height), width > 0, height > 0 {
                 masks[i] = try? await ReplayTable.texture(mask, width: Int(width), height: Int(height), alpha: false)
             }
         }
+        var greyPixel: [UInt8] = [153, 153, 153, 255] // an untextured part (a missing shader), as 0.22.7's grey
+        let grey = try? await ReplayTable.texture(&greyPixel, width: 1, height: 1, alpha: false, mipmaps: false)
 
-        // One material per texture and material state, shared by every model that uses it.
-        var materials: [MaterialKey: PhysicallyBasedMaterial] = [:]
-        func materialFor(_ info: OBRBatchInfo) -> PhysicallyBasedMaterial {
+        // One material per texture and material state, shared by every model that uses it: the game's lighting
+        // (its index among ReplayMeshLighting's shared materials), else the plain unlit texture (index nil).
+        var fallbacks: [MaterialKey: UnlitMaterial] = [:]
+        func materialFor(_ info: OBRBatchInfo, _ light: OBRBatchLight, soldier: Bool) -> (material: any RealityKit.Material, index: Int?) {
+            let index = Int(info.texture)
+            let known = index >= 0 && index < textureCount
+            let kind = variant(info)
+            if let templates {
+                let texture = known ? (kind == .solid ? textures[index] : alphaTextures[index]) : nil
+                let key = ReplayMeshLighting.Key(texture: info.texture, variant: kind == .solid ? 0 : kind == .cut ? 1 : 2,
+                                                 alphaRef: kind == .cut ? info.alphaRef : 0, twoSided: info.twoSided != 0,
+                                                 depthWrite: light.depthWrite != 0, lit: light.lit != 0,
+                                                 diffuse: SIMD3(light.diffuseR, light.diffuseG, light.diffuseB), soldier: soldier)
+                if let shared = lighting.material(templates, key: key, variant: kind,
+                                                  texture: (texture ?? grey).map { ReplayTable.repeating($0) }) {
+                    return (lighting.sharedMaterial(shared), shared)
+                }
+            }
             let key = MaterialKey(texture: info.texture, alphaTest: info.alphaTest != 0, alphaRef: info.alphaRef,
                                   twoSided: info.twoSided != 0, transparent: info.transparent != 0)
-            if let known = materials[key] { return known }
-            var material = PhysicallyBasedMaterial()
-            let index = Int(info.texture)
-            if index >= 0, index < textures.count, let texture = textures[index] {
-                material.baseColor = .init(tint: .white, texture: ReplayTable.repeating(texture))
-                // A vehicle part's alpha is usually a reflection mask with a test reference of 0, which cuts nothing:
-                // only a real cut-out (a reference above 0) or a transparent part reads the mask.
-                let cuts = info.alphaTest != 0 && info.alphaRef > 0
-                if let mask = masks[index], cuts || info.transparent != 0 {
+            if let made = fallbacks[key] { return (made, nil) }
+            var material = UnlitMaterial()
+            if known, let texture = textures[index] {
+                material.color = .init(tint: .white, texture: ReplayTable.repeating(texture))
+                if kind != .solid, let mask = masks[index] {
                     material.blending = .transparent(opacity: .init(texture: ReplayTable.repeating(mask)))
-                    if cuts { material.opacityThreshold = info.alphaRef } // a hard cut: grilles, foliage
+                    if kind == .cut { material.opacityThreshold = info.alphaRef } // a hard cut: grilles, foliage
                 }
             } else {
-                material.baseColor = .init(tint: UIColor(white: 0.6, alpha: 1))
+                material.color = .init(tint: UIColor(white: 0.6, alpha: 1))
             }
-            material.roughness = 1.0
-            material.metallic = 0.0
             if info.twoSided != 0 { material.faceCulling = .none }
-            materials[key] = material
-            return material
+            fallbacks[key] = material
+            return (material, nil)
         }
 
-        let count = Int(openbf42ReplayModelsCount(models))
         var prototypes = [Entity?]()
         prototypes.reserveCapacity(count)
         var built = 0, triangles = 0, parts = 0, skinned = 0
@@ -63,18 +121,24 @@ enum ReplayModelPrototypes {
             // A soldier (0.22.7): one mesh skinned to his joints.
             let jointCount = Int(openbf42ReplayModelJointCount(models, Int32(m)))
             if jointCount > 0 {
-                var looks = [PhysicallyBasedMaterial]()
+                var looks = [any RealityKit.Material]()
+                var shared = [Int?]()
                 var batches = [OBRBatchInfo]()
                 var info = OBRModelGroup()
                 openbf42ReplayModelGroupInfo(models, Int32(m), 0, &info)
                 for b in 0..<Int(info.batchCount) {
                     var batch = OBRBatchInfo()
                     openbf42ReplayModelGroupBatchInfo(models, Int32(m), 0, Int32(b), &batch)
+                    var light = OBRBatchLight()
+                    openbf42ReplayModelGroupBatchLight(models, Int32(m), 0, Int32(b), &light)
                     batches.append(batch)
-                    looks.append(materialFor(batch))
+                    let look = materialFor(batch, light, soldier: true)
+                    looks.append(look.material)
+                    shared.append(look.index)
                 }
                 if let soldier = await soldierEntity(models, model: m, joints: jointCount, batches: batches, looks: looks) {
                     soldier.entity.name = "model \(m)"
+                    if !shared.contains(where: { $0 == nil }) { lighting.register(soldier.entity, materials: shared.compactMap { $0 }) }
                     prototypes.append(soldier.entity)
                     built += 1
                     triangles += soldier.triangles
@@ -93,7 +157,8 @@ enum ReplayModelPrototypes {
                 openbf42ReplayModelGroupInfo(models, Int32(m), Int32(g), &info)
                 // Every batch of a group is a part of one mesh with its own material.
                 var descriptors = [MeshDescriptor]()
-                var looks = [PhysicallyBasedMaterial]()
+                var looks = [any RealityKit.Material]()
+                var shared = [Int?]()
                 for b in 0..<Int(info.batchCount) {
                     var batch = OBRBatchInfo()
                     openbf42ReplayModelGroupBatchInfo(models, Int32(m), Int32(g), Int32(b), &batch)
@@ -117,12 +182,17 @@ enum ReplayModelPrototypes {
                     descriptor.primitives = .triangles(Array(UnsafeBufferPointer(start: idx, count: indexCount)))
                     descriptor.materials = .allFaces(UInt32(looks.count))
                     descriptors.append(descriptor)
-                    looks.append(materialFor(batch))
+                    var light = OBRBatchLight()
+                    openbf42ReplayModelGroupBatchLight(models, Int32(m), Int32(g), Int32(b), &light)
+                    let look = materialFor(batch, light, soldier: false)
+                    looks.append(look.material)
+                    shared.append(look.index)
                     triangles += indexCount / 3
                 }
                 var entity = Entity()
                 if !descriptors.isEmpty, let mesh = try? await MeshResource(from: descriptors) { // made off the main thread
                     entity = ModelEntity(mesh: mesh, materials: looks)
+                    if !shared.contains(where: { $0 == nil }) { lighting.register(entity, materials: shared.compactMap { $0 }) }
                     drawn = true
                 }
                 if g == 0 {
@@ -147,7 +217,8 @@ enum ReplayModelPrototypes {
             built += 1
             await Task.yield() // keeps the spinner turning while the models are made
         }
-        replayLog("[replay] models on the table: \(built) of \(count), \(parts) moving parts, \(skinned) skinned soldiers, \(triangles) triangles, \(textureCount) textures")
+        replayLog("[replay] models on the table: \(built) of \(count), \(parts) moving parts, \(skinned) skinned soldiers, \(triangles) triangles, \(textureCount) textures, "
+                  + (templates != nil ? "lit as the game lights them" : "plain textures"))
         return prototypes
     }
 
@@ -155,7 +226,7 @@ enum ReplayModelPrototypes {
     // each joint's transform is its place in the model). Should RealityKit refuse the skinned mesh, the same
     // vertices posed standing on the CPU, still.
     private static func soldierEntity(_ models: OpaquePointer, model m: Int, joints jointCount: Int,
-                                      batches: [OBRBatchInfo], looks: [PhysicallyBasedMaterial]) async -> (entity: ModelEntity, triangles: Int, skinned: Bool)? {
+                                      batches: [OBRBatchInfo], looks: [any RealityKit.Material]) async -> (entity: ModelEntity, triangles: Int, skinned: Bool)? {
         let skeletonID = "soldier \(m)"
         var joints = [MeshResource.Skeleton.Joint]()
         var standing = [simd_float4x4]() // per joint: from where the vertices were placed to the standing pose

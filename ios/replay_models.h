@@ -97,6 +97,17 @@ typedef struct {int32_t lower,upper,item,bits;float pitch,twist;double t,lowerSi
 int openbf42ReplaySoldierStateAt(const OBRReplay* replay,uint32_t object,double t,OBRSoldierState* out);
 int openbf42ReplayAnimationStateCount(const OBRReplay* replay);
 const char* openbf42ReplayAnimationStateName(const OBRReplay* replay,int index);
+
+// The models' light (0.22.8): the game's own StandardMesh lighting from the level's init.con (environment.hpp
+// StandardMeshLighting; renderer.animatedMeshAmbientColor for soldiers). sun: towards the sun, unit length, in
+// the table's frame (BF x, y, -z); ambient (globalAmbient + ambient), diffuse and the soldiers' ambient in the
+// game's own units (0..1, gamma space). found 0: the level said nothing, the engine's defaults are given.
+typedef struct {float sunX,sunY,sunZ,ambientR,ambientG,ambientB,diffuseR,diffuseG,diffuseB,soldierAmbientR,soldierAmbientG,soldierAmbientB;int32_t found;} OBRModelLighting;
+void openbf42ReplayModelsLighting(const OBRModels* models,OBRModelLighting* out);
+// A batch's light (0.22.8), from its shader (.rs): lit 0 for `lighting false` (drawn as its texture, a propeller's
+// blur), depthWrite 0 for `depthWrite false`, and its materialDiffuse.
+typedef struct {int32_t lit,depthWrite;float diffuseR,diffuseG,diffuseB;} OBRBatchLight;
+void openbf42ReplayModelGroupBatchLight(const OBRModels* models,int model,int group,int batch,OBRBatchLight* light);
 #ifdef __cplusplus
 }
 #endif
@@ -108,8 +119,12 @@ const char* openbf42ReplayAnimationStateName(const OBRReplay* replay,int index);
 #include <array>
 #include <cfloat>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <map>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -210,6 +225,52 @@ inline std::vector<float> posedNormals(const std::vector<float>& positions,const
     return out;
 }
 
+// The models' light (0.22.8) ------------------------------------------------------------------------------
+// How the game lights a part, from its shader: lighting on or off, depth writes, its materialDiffuse. Carried in
+// the batch key's texture name (after a mark no path holds) so parts lit differently never share a batch; the
+// common case (lit, depth written, diffuse 1) keeps the plain name.
+struct PartLight {bool lit=true,depthWrite=true;std::array<float,3> diffuse{1,1,1};};
+constexpr char partLightMark='\x1f';
+inline std::string withPartLight(const std::string& texture,const PartLight& light){
+    int d[3];
+    for(int k=0;k<3;++k){const float v=std::isfinite(light.diffuse[size_t(k)])?light.diffuse[size_t(k)]:1.f;d[k]=int(std::lround(std::clamp(v,0.f,1.f)*255));}
+    if(light.lit&&light.depthWrite&&d[0]==255&&d[1]==255&&d[2]==255)return texture;
+    char tag[40];
+    std::snprintf(tag,sizeof tag,"%c%d%d %d %d %d",partLightMark,light.lit?1:0,light.depthWrite?1:0,d[0],d[1],d[2]);
+    return texture+tag;
+}
+inline std::pair<std::string,PartLight> splitPartLight(const std::string& key){
+    const auto at=key.find(partLightMark);
+    if(at==std::string::npos)return {key,PartLight{}};
+    PartLight light;int lit=1,depth=1,d[3]={255,255,255};
+    if(std::sscanf(key.c_str()+at+1,"%1d%1d %d %d %d",&lit,&depth,&d[0],&d[1],&d[2])==5){
+        light.lit=lit!=0;light.depthWrite=depth!=0;
+        for(int k=0;k<3;++k)light.diffuse[size_t(k)]=float(std::clamp(d[k],0,255))/255.f;
+    }
+    return {key.substr(0,at),light};
+}
+// A console colour as init.con writes it: "r/g/b", or one number for all three.
+inline std::optional<std::array<float,3>> consoleColour(const std::string& text){
+    std::array<float,3> c{};
+    const char* p=text.c_str();
+    for(int k=0;k<3;++k){
+        char* end=nullptr;
+        const float v=std::strtof(p,&end);
+        if(end==p||!std::isfinite(v))return std::nullopt;
+        c[size_t(k)]=v;p=end;
+        if(k==0&&*p==0){c[1]=c[2]=v;return c;}
+        if(k<2){if(*p!='/')return std::nullopt;++p;}
+    }
+    if(*p!=0)return std::nullopt;
+    return c;
+}
+// The sun, as StandardMeshLighting keeps it (towards the sun in BF's world), in the table's frame at unit length.
+inline std::array<float,3> tableSun(float x,float y,float z){
+    const float n=std::sqrt(x*x+y*y+z*z);
+    if(!(n>1e-6f)||!std::isfinite(n))return {0,.707f,-.707f}; // the engine's default, z turned round
+    return {x/n,y/n,-z/n};
+}
+
 // Moving parts (0.22.7) ---------------------------------------------------------------------------------
 enum class GroupKind:int {Fixed=0,Turret=1,Wheel=2,Propeller=3};
 // Quaternions as simd_quatf has them: x, y, z the vector part, Hamilton products, q v q* turning vectors.
@@ -259,26 +320,34 @@ inline float propellerDegreesPerSecond(float revs){
 }
 // Revs when the recording has no `g`: an engine at work while the object moves (m/s).
 inline float revsFromSpeed(float speed){return std::isfinite(speed)&&speed>=.5f?std::min(1.f,.3f+speed/40.f):0.f;}
+// The most a part turns between two frames (0.22.8): at 4x and 16x a wheel or a propeller would turn so far a
+// frame that it seems to wobble or run backwards; past these it turns slower than the recording says.
+constexpr double maxWheelTurn=.45;     // radians a frame (about 26 degrees)
+constexpr double maxPropellerTurn=30;  // degrees a frame
 // A clone's turning between frames: the wheels' travel along its heading (metres) and the propellers' angle
-// (degrees). A jump back or of more than a second (a seek) moves nothing for that frame.
+// (degrees). A jump back or of more than a second (a seek) moves nothing for that frame. 0.22.8: a frame's
+// travel at most maxTravel (its smallest wheel's radius x maxWheelTurn), its spin at most maxSpin degrees.
 struct PartMotion {
     bool started=false;double t=0,travel=0,spin=0;
-    void advance(double now,float forwardSpeed,float revs){
+    void advance(double now,float forwardSpeed,float revs,double maxTravel=HUGE_VAL,double maxSpin=HUGE_VAL){
         double dt=started?now-t:0;
         t=now;started=true;
         if(!(dt>0)||dt>1)dt=0;
-        if(std::isfinite(forwardSpeed))travel+=double(forwardSpeed)*dt;
-        spin=std::fmod(spin+double(propellerDegreesPerSecond(revs))*dt,360.0);
+        if(std::isfinite(forwardSpeed))travel+=std::clamp(double(forwardSpeed)*dt,-maxTravel,maxTravel);
+        spin=std::fmod(spin+std::clamp(double(propellerDegreesPerSecond(revs))*dt,-maxSpin,maxSpin),360.0);
     }
 };
 
 // A group as posing needs it (parents before children): its kind, rest rotation relative to its parent (table
-// frame), a wheel's radius, a propeller level's revs window.
-struct PoseGroup {int parent=-1;GroupKind kind=GroupKind::Fixed;Quat rest;float radius=.5f,minRevs=-1,maxRevs=FLT_MAX;};
+// frame), a wheel's radius and axle, a propeller level's revs window. 0.22.8: a wheel's axle in its own frame
+// (its node's parent's x, as ResponsePhysics::SpinWheel turns it); 0 0 0 for its parent group's x.
+struct PoseGroup {int parent=-1;GroupKind kind=GroupKind::Fixed;Quat rest;float radius=.5f,minRevs=-1,maxRevs=FLT_MAX;std::array<float,3> axle{0,0,0};};
 struct GroupPose {Quat local;bool visible=true;};
 // Each group's rotation relative to its parent: recorded[g] (its rotation relative to the root, table frame)
-// where the recording has one, else its rest; a wheel rolls -travel/radius about the root's x (forward is -z on
-// the table), a propeller level turns spin radians about its own z and shows only inside its revs window.
+// where the recording has one, else its rest; a wheel rolls -travel/radius about its axle (forward is -z on the
+// table), a propeller level turns spin radians about its own z and shows only inside its revs window.
+// 0.22.8: the engine spins a wheel about its node's own x, under its parent (a steering bundle turns the axle
+// with it); 0.22.7 spun it about the vehicle's x, so a steered wheel wobbled about a tilted axis.
 inline void poseGroups(const std::vector<PoseGroup>& groups,const std::vector<std::pair<bool,Quat>>& recorded,
                        double travel,float spin,float revs,std::vector<GroupPose>& out){
     out.assign(groups.size(),GroupPose{});
@@ -292,7 +361,9 @@ inline void poseGroups(const std::vector<PoseGroup>& groups,const std::vector<st
         if(group.kind==GroupKind::Wheel){
             const double radius=std::max(group.radius,.05f);
             const float angle=float(-std::fmod(travel/radius,2*3.14159265358979323846));
-            q=quatMul(q,quatAxisAngle(quatRotate(quatConj(q),{1,0,0}),angle));
+            auto axle=group.axle;
+            if(!(axle[0]*axle[0]+axle[1]*axle[1]+axle[2]*axle[2]>1e-12f))axle=quatRotate(quatConj(group.rest),{1,0,0});
+            q=quatMul(q,quatAxisAngle(axle,angle));
         }else if(group.kind==GroupKind::Propeller){
             q=quatMul(q,quatAxisAngle({0,0,1},spin));
             out[g].visible=speed>group.minRevs&&speed<=group.maxRevs;
@@ -355,24 +426,36 @@ template<class Parts> int copyPartPoses(const Parts& parts,OBRPartPose* out,int 
 // Soldiers that move (0.22.7) --------------------------------------------------------------------------------
 // A vertex's joints for the GPU skin: the four strongest influences (one joint named twice counts once), their
 // weights summing to 1; unused places weigh nothing on the first joint. Influences on no joint (-1), or with
-// no weight, are dropped; with none left the vertex hangs from `still` alone.
-struct VertexJoints {std::array<uint16_t,4> joint{};std::array<float,4> weight{};};
-inline VertexJoints vertexJoints(const std::vector<std::pair<int,float>>& influences,int still){
-    std::vector<std::pair<int,float>> merged;
-    for(const auto& influence:influences){
-        const int joint=influence.first;const float weight=influence.second;
+// no weight, are dropped; with none left the vertex hangs from `still` alone. 0.22.8: with `locals` (one per
+// influence) each joint's place for the vertex in its bind frame is kept (a joint named twice: the weighted
+// mean), placed then true; the skin's bind frames are fitted to them (fitSkinBinds).
+struct VertexJoints {std::array<uint16_t,4> joint{};std::array<float,4> weight{};std::array<std::array<float,3>,4> local{};bool placed=false;};
+inline VertexJoints vertexJoints(const std::vector<std::pair<int,float>>& influences,int still,
+                                 const std::vector<std::array<float,3>>* locals=nullptr){
+    struct Merged {int joint;float weight;std::array<double,3> local;};
+    std::vector<Merged> merged;
+    const bool withLocals=locals&&locals->size()==influences.size();
+    for(size_t i=0;i<influences.size();++i){
+        const int joint=influences[i].first;const float weight=influences[i].second;
         if(joint<0||joint>65535||!std::isfinite(weight)||!(weight>0))continue;
-        auto found=std::find_if(merged.begin(),merged.end(),[joint](const std::pair<int,float>& m){return m.first==joint;});
-        if(found!=merged.end())found->second+=weight;else merged.push_back({joint,weight});
+        std::array<double,3> l{0,0,0};
+        if(withLocals)for(int c=0;c<3;++c)l[size_t(c)]=double((*locals)[i][size_t(c)])*weight;
+        auto found=std::find_if(merged.begin(),merged.end(),[joint](const Merged& m){return m.joint==joint;});
+        if(found!=merged.end()){found->weight+=weight;for(int c=0;c<3;++c)found->local[size_t(c)]+=l[size_t(c)];}
+        else merged.push_back({joint,weight,l});
     }
-    std::stable_sort(merged.begin(),merged.end(),[](const std::pair<int,float>& a,const std::pair<int,float>& b){return a.second>b.second;});
+    std::stable_sort(merged.begin(),merged.end(),[](const Merged& a,const Merged& b){return a.weight>b.weight;});
     if(merged.size()>4)merged.resize(4);
     VertexJoints out;
     if(merged.empty()){out.joint.fill(uint16_t(std::clamp(still,0,65535)));out.weight[0]=1;return out;}
     float sum=0;
-    for(const auto& m:merged)sum+=m.second;
-    out.joint.fill(uint16_t(merged[0].first));
-    for(size_t i=0;i<merged.size();++i){out.joint[i]=uint16_t(merged[i].first);out.weight[i]=merged[i].second/sum;}
+    for(const auto& m:merged)sum+=m.weight;
+    out.joint.fill(uint16_t(merged[0].joint));
+    for(size_t i=0;i<merged.size();++i){
+        out.joint[i]=uint16_t(merged[i].joint);out.weight[i]=merged[i].weight/sum;
+        for(int c=0;c<3;++c)out.local[i][size_t(c)]=float(merged[i].local[size_t(c)]/double(merged[i].weight));
+    }
+    out.placed=withLocals;
     return out;
 }
 
@@ -408,6 +491,117 @@ inline int boundJoint(const std::vector<int>& parents,int bone,int boundCount,in
     return first;
 }
 
+// Closer skins (0.22.8) ------------------------------------------------------------------------------------
+// The engine skins a soldier as SkinnedMesh::update does: each vertex is the weighted sum of its bones' own
+// places for it (skin.vertices[].influences[].local, at most two bones), p = sum w_k W_k l_k. A GPU skin moves one
+// bind position v with each joint's W_k B_k^-1. The two agree only where the skin's bone places agree at the
+// bind pose B (B_k l_k the same for every k), and the game's skins disagree by 2 cm (up to 7) at the skeleton's
+// own rest: the skins were weighted against another pose. 0.22.7 took their weighted mean, so bent joints
+// pinched by a few centimetres. Instead each joint gets the bind frame A_k its skin was made against, fitted so
+// every vertex's places agree (A_k l_k = v); then sum w_k W_k A_k^-1 v is the engine's sum exactly. A rigid part
+// or a vertex on one bone fits any frame (v = A B^-1 u), so only the shared vertices decide.
+struct Rigid {Quat q;std::array<float,3> t{0,0,0};}; // v -> q v q* + t
+inline std::array<float,3> rigidApply(const Rigid& r,std::array<float,3> v){
+    const auto p=quatRotate(r.q,v);
+    return {p[0]+r.t[0],p[1]+r.t[1],p[2]+r.t[2]};
+}
+inline std::array<float,3> rigidUnapply(const Rigid& r,std::array<float,3> v){
+    return quatRotate(quatConj(r.q),{v[0]-r.t[0],v[1]-r.t[1],v[2]-r.t[2]});
+}
+// A vertex on several joints: each joint, its weight (summing to 1) and the vertex's place in that joint's bind.
+struct SkinVertex {int count=0;std::array<int,4> joint{};std::array<float,4> weight{};std::array<std::array<float,3>,4> local{};};
+inline std::array<float,3> skinPlace(const std::vector<Rigid>& binds,const SkinVertex& v){
+    std::array<double,3> sum{0,0,0};double total=0;
+    for(int k=0;k<v.count;++k){
+        const auto j=size_t(v.joint[size_t(k)]);
+        if(j>=binds.size())continue;
+        const auto p=rigidApply(binds[j],v.local[size_t(k)]);const double w=v.weight[size_t(k)];
+        for(int c=0;c<3;++c)sum[size_t(c)]+=w*p[size_t(c)];
+        total+=w;
+    }
+    if(!(total>0))return {0,0,0};
+    return {float(sum[0]/total),float(sum[1]/total),float(sum[2]/total)};
+}
+// How far a vertex's places disagree under these binds: the farthest from their weighted mean (metres).
+inline float skinSpread(const std::vector<Rigid>& binds,const SkinVertex& v){
+    const auto mean=skinPlace(binds,v);float most=0;
+    for(int k=0;k<v.count;++k){
+        const auto j=size_t(v.joint[size_t(k)]);
+        if(j>=binds.size())continue;
+        const auto p=rigidApply(binds[j],v.local[size_t(k)]);
+        most=std::max(most,float(std::sqrt(double(p[0]-mean[0])*(p[0]-mean[0])+double(p[1]-mean[1])*(p[1]-mean[1])+double(p[2]-mean[2])*(p[2]-mean[2]))));
+    }
+    return most;
+}
+// The rotation taking points a to b best (weighted least squares; Horn's quaternion: the top eigenvector of his 4x4
+// matrix, by power iteration from `start`).
+inline Quat bestRotation(const std::vector<std::array<double,3>>& a,const std::vector<std::array<double,3>>& b,
+                         const std::vector<double>& w,Quat start){
+    double s[3][3]={{0,0,0},{0,0,0},{0,0,0}};
+    for(size_t i=0;i<a.size();++i)for(int r=0;r<3;++r)for(int c=0;c<3;++c)s[r][c]+=w[i]*a[i][size_t(r)]*b[i][size_t(c)];
+    const double n[4][4]={
+        {s[0][0]+s[1][1]+s[2][2],s[1][2]-s[2][1],s[2][0]-s[0][2],s[0][1]-s[1][0]},
+        {s[1][2]-s[2][1],s[0][0]-s[1][1]-s[2][2],s[0][1]+s[1][0],s[2][0]+s[0][2]},
+        {s[2][0]-s[0][2],s[0][1]+s[1][0],-s[0][0]+s[1][1]-s[2][2],s[1][2]+s[2][1]},
+        {s[0][1]-s[1][0],s[2][0]+s[0][2],s[1][2]+s[2][1],-s[0][0]-s[1][1]+s[2][2]}};
+    double shift=0; // makes every eigenvalue positive, the largest still the largest
+    for(int r=0;r<4;++r){double row=0;for(int c=0;c<4;++c)row+=std::fabs(n[r][c]);shift=std::max(shift,row);}
+    double v[4]={start.w,start.x,start.y,start.z};
+    for(int it=0;it<64;++it){
+        double next[4];double length=0;
+        for(int r=0;r<4;++r){next[r]=shift*v[r];for(int c=0;c<4;++c)next[r]+=n[r][c]*v[c];length+=next[r]*next[r];}
+        length=std::sqrt(length);
+        if(!(length>1e-30)||!std::isfinite(length))return start;
+        for(int r=0;r<4;++r)v[r]=next[r]/length;
+    }
+    return quatNormalized({float(v[1]),float(v[2]),float(v[3]),float(v[0])});
+}
+// Each joint's bind frame refitted so the shared vertices' places agree: alternately each vertex at its places'
+// weighted mean, then each joint moved rigidly onto those means (rotation and place with three or more points,
+// place only with fewer). Joints no shared vertex names keep their frames.
+inline void fitSkinBinds(std::vector<Rigid>& binds,const std::vector<SkinVertex>& vertices,int iterations=60){
+    struct Pair {size_t vertex;int k;};
+    std::vector<std::vector<Pair>> byJoint(binds.size());
+    for(size_t i=0;i<vertices.size();++i)for(int k=0;k<vertices[i].count;++k){
+        const int j=vertices[i].joint[size_t(k)];
+        if(j>=0&&size_t(j)<binds.size()&&vertices[i].weight[size_t(k)]>0)byJoint[size_t(j)].push_back({i,k});
+    }
+    std::vector<std::array<float,3>> target(vertices.size());
+    std::vector<std::array<double,3>> a,b;std::vector<double> w;
+    for(int it=0;it<iterations;++it){
+        for(size_t i=0;i<vertices.size();++i)target[i]=skinPlace(binds,vertices[i]);
+        for(size_t j=0;j<binds.size();++j){
+            const auto& pairs=byJoint[j];
+            if(pairs.empty())continue;
+            a.clear();b.clear();w.clear();
+            std::array<double,3> ca{0,0,0},cb{0,0,0};double total=0;
+            for(const auto& p:pairs){
+                const auto& v=vertices[p.vertex];const double weight=v.weight[size_t(p.k)];
+                const auto& l=v.local[size_t(p.k)];const auto& t=target[p.vertex];
+                a.push_back({l[0],l[1],l[2]});b.push_back({t[0],t[1],t[2]});w.push_back(weight);
+                for(int c=0;c<3;++c){ca[size_t(c)]+=weight*l[size_t(c)];cb[size_t(c)]+=weight*t[size_t(c)];}
+                total+=weight;
+            }
+            if(!(total>0))continue;
+            for(int c=0;c<3;++c){ca[size_t(c)]/=total;cb[size_t(c)]/=total;}
+            if(pairs.size()>=3){
+                for(size_t i=0;i<a.size();++i)for(int c=0;c<3;++c){a[i][size_t(c)]-=ca[size_t(c)];b[i][size_t(c)]-=cb[size_t(c)];}
+                binds[j].q=bestRotation(a,b,w,binds[j].q);
+            }
+            const auto turned=quatRotate(binds[j].q,{float(ca[0]),float(ca[1]),float(ca[2])});
+            binds[j].t={float(cb[0]-turned[0]),float(cb[1]-turned[1]),float(cb[2]-turned[2])};
+        }
+    }
+}
+// A vertex's joints as the fit reads them (its weighted places only).
+inline SkinVertex skinVertex(const VertexJoints& v){
+    SkinVertex out;
+    for(size_t k=0;k<4;++k)if(v.weight[k]>0){
+        out.joint[size_t(out.count)]=v.joint[k];out.weight[size_t(out.count)]=v.weight[k];out.local[size_t(out.count)]=v.local[k];++out.count;
+    }
+    return out;
+}
+
 // The recording's animation state numbers to the install's states, by name with case aside (as the engine
 // finds them); -1 for a number the table does not name or a state the install lacks.
 inline std::vector<int> mapStateNames(const std::vector<std::string>& recorded,const std::vector<std::string>& ours){
@@ -421,10 +615,46 @@ inline std::vector<int> mapStateNames(const std::vector<std::string>& recorded,c
     }
     return out;
 }
+// A recorded state this install lacks (0.22.8): a recording made with other weapons (a mod's, an expansion's)
+// names states after them (Ub_RunForwardStengun). The engine names an item's states <action><item>, so the same
+// action with the item in hand is the longest leading part of the name that, with the item after it, is a state
+// here; else the longest leading part that is a state itself (Lb_RunJumpX -> Lb_RunJump). "" when nothing fits.
+// exists: whether the install has a state of that name (case aside). The prefix (Lb_, Ub_) is always kept.
+inline std::string retargetState(const std::string& name,const std::string& item,const std::function<bool(const std::string&)>& exists){
+    if(name.size()<4)return {};
+    if(!item.empty())for(size_t cut=name.size();cut>3;--cut){
+        const auto base=name.substr(0,cut);
+        if(exists(base+item))return base+item;
+    }
+    for(size_t cut=name.size()-1;cut>3;--cut){
+        const auto base=name.substr(0,cut);
+        if(exists(base))return base;
+    }
+    return {};
+}
+// Whether a state can be the lower (Lb_) or upper (Ub_) machine's: a recording without its table gives numbers
+// only, and another install's numbers name other states (0.22.8: those are refused, he moves by his speed).
+inline bool stateFitsMachine(const std::string& name,bool lowerMachine){
+    if(name.size()<3)return false;
+    const char a=char(name[0]|0x20),b=char(name[1]|0x20);
+    return (lowerMachine?a=='l':a=='u')&&b=='b'&&name[2]=='_';
+}
+// The engine's item states are <state><item> (case aside); whether a name is a firing state (Ub_Fire..,
+// Ub_LieFire.., not Ub_FireEnd..): one the recording's shots need not start again.
+inline bool firingState(const std::string& name){
+    std::string s;s.reserve(name.size());
+    for(char c:name)s+=char(c>='A'&&c<='Z'?c-'A'+'a':c);
+    for(const char* hub:{"ub_fire","ub_liefire","ub_altfire","ub_liealtfire"})
+        if(s.rfind(hub,0)==0&&s.rfind("ub_fireend",0)!=0&&s.rfind("ub_liefireend",0)!=0)return true;
+    return false;
+}
 
 // A soldier's gait by his speed along his heading (forward) and to his right (m/s), for a recording without
 // states. The engine has no run-up: a standing soldier moves at 6 m/s forward, 4 backwards or sideways, a
-// third of that walking (SoldierMotion::velocity); each gait's band starts halfway from the slower one.
+// third of that walking (SoldierMotion::velocity). 0.22.8: players all but never walk (0.01% of a server's and a
+// client's recorded states), and a recorded run measures 4.7 m/s at its median, often under 4 while it starts or
+// stops (0.22.7's band from 4 m/s showed a third to a half of the recorded runs as walks or stands): a run starts
+// at a walk's speed (2 m/s forward, 1.3 otherwise); standing is under half that.
 enum class Gait:int {Idle,Walk,Run,WalkBack,RunBack,WalkLeft,RunLeft,WalkRight,RunRight};
 inline Gait gaitFor(float forward,float right){
     if(!std::isfinite(forward)||!std::isfinite(right))return Gait::Idle;
@@ -433,7 +663,7 @@ inline Gait gaitFor(float forward,float right){
     const bool ahead=cosine>=.5f,back=cosine<=-.5f;
     const float run=ahead?6.f:4.f,walk=run/3;
     if(speed<walk/2)return Gait::Idle;
-    const bool running=speed>=(walk+run)/2;
+    const bool running=speed>=walk;
     if(ahead)return running?Gait::Run:Gait::Walk;
     if(back)return running?Gait::RunBack:Gait::WalkBack;
     if(right<0)return running?Gait::RunLeft:Gait::WalkLeft;
