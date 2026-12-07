@@ -158,6 +158,7 @@ final class ReplayModel: ObservableObject {
     func open(_ listing: ReplayListing, resumeAt: Double = 0) {
         guard let path = listing.recordingUrl, let url = URL(string: path, relativeTo: replaySite) else { return }
         unload()
+        let token = loadToken // a load the window closed (or a newer one replaced) stops at its next step
         current = listing
         let hd: Int32 = hdTextures ? 1 : 0
         title = listing.title ?? listing.slug
@@ -200,8 +201,15 @@ final class ReplayModel: ObservableObject {
                 }.value
                 guard let replay = loaded.0, let map = loaded.1 else {
                     if loaded.2.hasPrefix("The recording") { try? FileManager.default.removeItem(at: file) } // a bad download is fetched again
-                    phase = .failed(loaded.2); return
+                    if token == loadToken { phase = .failed(loaded.2) }
+                    return
                 }
+                let freeLoaded = {
+                    if let models = loaded.3 { openbf42ReplayFreeModels(models) }
+                    if let effects = loaded.4 { openbf42ReplayFreeEffects(effects) }
+                    openbf42ReplayFree(replay)
+                }
+                guard token == loadToken else { openbf42ReplayFreeMap(map); freeLoaded(); replayLog("[replay] a closed load stops"); return }
                 do { try await table.build(map: map) } catch {
                     openbf42ReplayFreeMap(map); openbf42ReplayFree(replay)
                     if let models = loaded.3 { openbf42ReplayFreeModels(models) }
@@ -209,25 +217,39 @@ final class ReplayModel: ObservableObject {
                     throw error
                 }
                 openbf42ReplayFreeMap(map)
+                guard token == loadToken else { table.clear(); freeLoaded(); replayLog("[replay] a closed load stops"); return }
+                var animator: ReplayModelAnimator?
                 if let models = loaded.3 {
                     phase = .loading("Making the soldiers and vehicles…")
-                    table.setModels(await ReplayModelPrototypes.build(models))
+                    let prototypes = await ReplayModelPrototypes.build(models)
                     // Keep what posing the moving parts needs; the meshes and textures are in RealityKit now (0.22.7).
                     openbf42ReplayModelsReleaseGeometry(models)
-                    self.models = models
-                    let animator = ReplayModelAnimator(replay: replay, models: models)
-                    self.animator = animator
-                    table.animator = animator
+                    animator = ReplayModelAnimator(replay: replay, models: models)
+                    if token == loadToken { table.setModels(prototypes) }
                 }
+                var player: ReplayEffectsPlayer?
+                var effectsLeft = loaded.4 // what is still the bridge's to free if this load stops
                 if let effects = loaded.4, openbf42ReplayEffectCount(effects) == 0 { // read but empty: the stand-ins instead
-                    openbf42ReplayFreeEffects(effects)
+                    openbf42ReplayFreeEffects(effects); effectsLeft = nil
                     replayLog("[replay] the game's effects came out empty: stand-in effects")
-                } else if let effects = loaded.4 {
+                } else if let effects = loaded.4, token == loadToken {
                     phase = .loading("Making the game's effects…")
-                    let player = await ReplayEffectsPlayer(effects: effects) // frees them on close()
-                    player.enabled = self.effects
-                    table.effectsPlayer = player
-                } else { replayLog("[replay] the game's effects could not be read: stand-in effects") }
+                    player = await ReplayEffectsPlayer(effects: effects) // frees them on close()
+                    effectsLeft = nil
+                    player?.enabled = self.effects
+                } else if loaded.4 == nil { replayLog("[replay] the game's effects could not be read: stand-in effects") }
+                guard token == loadToken else {
+                    player?.close(); animator = nil
+                    if let effects = effectsLeft { openbf42ReplayFreeEffects(effects) }
+                    if let models = loaded.3 { openbf42ReplayFreeModels(models) }
+                    openbf42ReplayFree(replay)
+                    replayLog("[replay] a closed load stops")
+                    return
+                }
+                self.models = loaded.3
+                self.animator = animator
+                table.animator = animator
+                table.effectsPlayer = player
                 replayLog(String(format: "[replay] ready in %.1f s", Date().timeIntervalSince(started)))
                 self.replay = replay
                 duration = openbf42ReplayDuration(replay)
@@ -252,12 +274,14 @@ final class ReplayModel: ObservableObject {
                 phase = .playing
                 ReplaySpace.open()
             } catch {
-                phase = .failed(error.localizedDescription)
+                if token == loadToken { phase = .failed(error.localizedDescription) }
             }
         }
     }
 
+    private var loadToken = 0
     func unload() {
+        loadToken += 1
         ReplaySpace.close()
         playing = false
         ReplayEyes.shared.enabled = false; ReplayEyes.shared.reset() // closes the first-person window
