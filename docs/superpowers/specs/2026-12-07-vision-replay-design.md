@@ -73,7 +73,7 @@ reads:
 **Where a player is** (checked on a live Gazala file): a soldier is itself an `o`/`s` object
 (template `BritishSoldier`, `GermanDesertSoldier` …). In a `p` row, `vehicle` is the object the
 player controls (their soldier on foot, the seat when mounted) and `root` is the hull that seat
-belongs to (equal to `vehicle` on foot). The player is drawn at `root`'s pose if that object has
+belongs to (equal to `vehicle` on foot, and also for a driver: a vehicle is known by an `enterVehicle` naming it or by another player sitting in one of its seats; the server recorder's `st` records mark soldiers). The player is drawn at `root`'s pose if that object has
 samples, else at `vehicle`'s; if neither has been seen (out of range, dead, not yet spawned) the
 player is not drawn. In that file about a sixth of `p` entries name an object never seen, so
 this case is normal, not an error. `s` lists only objects whose pose changed since the last

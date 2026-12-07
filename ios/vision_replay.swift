@@ -83,7 +83,11 @@ final class ReplayModel: ObservableObject {
         listMessage = all.isEmpty ? "No recordings were found." : nil
     }
 
-    static func key(_ mod: String?, _ level: String?) -> String { "\((mod ?? "bf1942").lowercased())/\((level ?? "").lowercased())" }
+    // The listing's level is a name like "gazala"; a path keeps its last part, as the reader does.
+    static func key(_ mod: String?, _ level: String?) -> String {
+        let name = (level ?? "").split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? ""
+        return "\((mod ?? "bf1942").lowercased())/\(name.lowercased())"
+    }
 
     func open(_ listing: ReplayListing) {
         guard let path = listing.recordingUrl, let url = URL(string: path, relativeTo: replaySite) else { return }
@@ -117,7 +121,10 @@ final class ReplayModel: ObservableObject {
                     }
                     return (replay, map, "")
                 }.value
-                guard let replay = loaded.0, let map = loaded.1 else { phase = .failed(loaded.2); return }
+                guard let replay = loaded.0, let map = loaded.1 else {
+                    if loaded.2.hasPrefix("The recording") { try? FileManager.default.removeItem(at: file) } // a bad download is fetched again
+                    phase = .failed(loaded.2); return
+                }
                 try await table.build(map: map)
                 openbf42ReplayFreeMap(map)
                 self.replay = replay
@@ -145,14 +152,13 @@ final class ReplayModel: ObservableObject {
     // Every frame, from RealityKit.
     func tick(_ dt: Double) {
         guard let replay, phase == .playing else { return }
-        let before = time
         if playing {
             time = min(time + dt * speed, duration)
             if time >= duration { playing = false }
         }
         if time == lastShown && !playing { return }
         lastShown = time
-        table.show(replay: replay, at: time, shotsSince: playing ? max(before, time - 0.3) : time)
+        table.show(replay: replay, at: time, shotsSince: playing ? time - 0.3 : time)
         if abs(displayTime - time) >= 0.1 || !playing {
             displayTime = time
             var a: Int32 = -1, b: Int32 = -1
@@ -191,7 +197,7 @@ final class ReplayTable {
         UIColor(red: 0.85, green: 0.28, blue: 0.23, alpha: 1),                  // team 1 (Axis)
         UIColor(red: 0.23, green: 0.48, blue: 0.85, alpha: 1),                  // team 2 (Allies)
     ]
-    private lazy var materials: [UnlitMaterial] = Self.teamColours.map { UnlitMaterial(color: $0) }
+    private lazy var materials: [UnlitMaterial] = ReplayTable.teamColours.map { UnlitMaterial(color: $0) }
     private lazy var neutralFlag = UnlitMaterial(color: UIColor(white: 0.95, alpha: 1))
     private lazy var shotMaterial = UnlitMaterial(color: UIColor(red: 1, green: 0.85, blue: 0.35, alpha: 1))
 
@@ -482,8 +488,9 @@ struct ReplayPicker: View {
                 } else {
                     List(model.listings) { item in
                         let installed = model.available[ReplayModel.key(item.mod, item.level)] ?? false
+                        // A row whose map seems missing still opens: the bridge then says what is missing.
                         Button { model.open(item) } label: { row(item, installed: installed) }
-                            .disabled(!installed || (item.game ?? "bf1942") != "bf1942")
+                            .disabled((item.game ?? "bf1942").lowercased() != "bf1942")
                     }
                 }
             }

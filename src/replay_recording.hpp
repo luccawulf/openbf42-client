@@ -58,11 +58,12 @@ inline bool finiteNumbers(const JsonValue& array,size_t count){
 }
 }
 
-// What a template is drawn as. Soldiers are recognised by having been a player's own body
-// (BFV's are USArmyA2, VietcongB2 ...), or by name.
-inline Kind kindForTemplate(std::string_view tmpl,bool wasOnFootObject){
+// What a template is drawn as. A soldier is recognised by name, or by evidence from the recording
+// (BFV's are USArmyA2, VietcongB2 ...): a player's own body that was never entered as a vehicle,
+// or an object with soldier animation records.
+inline Kind kindForTemplate(std::string_view tmpl,bool soldierEvidence){
     const auto name=detail::lower(tmpl);
-    if(wasOnFootObject||name.find("soldier")!=std::string::npos)return Kind::Soldier;
+    if(soldierEvidence||name.find("soldier")!=std::string::npos)return Kind::Soldier;
     if(detail::containsAny(name,{"bf109","spitfire","mustang","p51","zero","corsair","stuka","b17","ju88","il2","yak",
         "lancaster","mosquito","mitchell","b25","aichi","kate","betty","sbd","dauntless","avenger","me262","ho229","fw190",
         "a6m","plane","heli","uh1","mig"}))return Kind::Air;
@@ -75,7 +76,10 @@ class Recording {
     struct Life {
         uint32_t id=0;std::string tmpl;double open=0,close=std::numeric_limits<double>::infinity();
         std::vector<double> times;std::vector<Pose> poses;
-        bool onFoot=false,vehicleRoot=false;
+        // onFoot: some player's row had vehicle == root. A driver's row looks the same, so a vehicle is
+        // known by being entered (enterVehicle) or by holding another seat (vehicle != root).
+        bool onFoot=false,vehicle=false,animated=false;
+        bool soldierEvidence() const {return animated||(onFoot&&!vehicle);}
     };
     struct Seat {double t=0;bool present=true;int team=0;uint32_t vehicle=0,root=0;};
     struct FlagTrack {uint32_t id=0;std::string name;float x=0,y=0,z=0;double since=0;std::vector<std::pair<double,int>> teams;};
@@ -162,7 +166,14 @@ class Recording {
                 seat.root=entry.items.size()>=4&&v[3].isNumber()&&v[3].number>=0?uint32_t(v[3].number):seat.vehicle;
                 seats_[int(v[0].number)].push_back(seat);
                 if(seat.vehicle==seat.root){if(auto* open=openLife(seat.vehicle))lives_[*open].onFoot=true;}
-                else if(auto* open=openLife(seat.root))lives_[*open].vehicleRoot=true;
+                else if(auto* open=openLife(seat.root))lives_[*open].vehicle=true;
+            }
+        }else if(k=="st"){ // the server recorder's soldier animation states: [[id, ...], ...]
+            for(const auto& field:r.fields){
+                if(field.second.type!=JsonValue::Type::Array)continue;
+                for(const auto& entry:field.second.items)
+                    if(!entry.items.empty()&&entry.items[0].isNumber()&&entry.items[0].number>=0&&entry.items[0].number<4294967296.0)
+                        if(auto* open=openLife(uint32_t(entry.items[0].number)))lives_[*open].animated=true;
             }
         }else if(k=="cp"){
             const uint32_t id=uint32_t(r.num("id"));
@@ -200,6 +211,9 @@ class Recording {
             if(auto mod=r.str("mod");!mod.empty())header_.mod=mod;
         }else if(e=="createPlayer"){
             const int pid=int(r.num("pid",-1));names_[pid]=r.str("name");
+        }else if(e=="enterVehicle"){
+            const double id=r.num("netId",-1);
+            if(id>=0&&id<4294967296.0)if(auto* open=openLife(uint32_t(id)))lives_[*open].vehicle=true;
         }else if(e=="destroyPlayer"){
             const int pid=int(r.num("pid",-1));
             auto& list=seats_[pid];Seat gone;gone.t=t;gone.present=false;list.push_back(gone);
@@ -237,13 +251,13 @@ public:
             if(!life||!poseAt(*life,t,pose)){life=lifeAt(seat->vehicle,t);if(!life||!poseAt(*life,t,pose))continue;}
             if(std::find(drawn.begin(),drawn.end(),life)!=drawn.end())continue;
             drawn.push_back(life);
-            out.push_back({life->id,pose,seat->team,kindForTemplate(life->tmpl,life->onFoot),pid,true});
+            out.push_back({life->id,pose,seat->team,kindForTemplate(life->tmpl,life->soldierEvidence()),pid,true});
         }
         for(const auto& life:lives_){
-            if(!life.vehicleRoot||t<life.open||t>=life.close)continue;
+            if(!life.vehicle||t<life.open||t>=life.close)continue;
             if(std::find(drawn.begin(),drawn.end(),&life)!=drawn.end())continue;
             Pose pose;if(!poseAt(life,t,pose))continue;
-            out.push_back({life.id,pose,0,kindForTemplate(life.tmpl,life.onFoot),-1,false});
+            out.push_back({life.id,pose,0,kindForTemplate(life.tmpl,life.soldierEvidence()),-1,false});
         }
         return out;
     }

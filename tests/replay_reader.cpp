@@ -36,6 +36,11 @@ this line is not json
 {"k":"o","t":6.000,"id":10,"gid":3,"tmpl":"BritishSoldier","tid":7,"team":2}
 {"k":"s","t":6.000,"o":[[10,500,5,500,0,0,0,1]]}
 {"k":"s","t":6.100,"o":[[10,510,5,500,0,0,0,1]]}
+{"k":"o","t":6.200,"id":40,"gid":4,"tmpl":"PanzerIV","tid":8,"team":1}
+{"k":"s","t":6.200,"o":[[40,700,5,700,0,0,0,1]]}
+{"k":"e","t":6.300,"e":"enterVehicle","pid":3,"netId":40}
+{"k":"p","t":6.300,"p":[[3,1,40,40,0,0]]}
+{"k":"p","t":6.500,"p":[[3,1,41,41,0,0]]}
 {"k":"s","t":7.000,"o":[[10,52)";
 
 using namespace bf::replay;
@@ -51,7 +56,7 @@ int main(){
         const auto& h=rec.header();
         check(h.version==5,"header version");check(near(h.hz,10),"header hz");
         check(h.level=="gazala","header level");check(h.mod=="bf1942","header mod");check(h.game=="bf1942","header game");
-        check(h.mode=="conquest.con","header mode");check(near(h.duration,6.1),"header duration");
+        check(h.mode=="conquest.con","header mode");check(near(h.duration,6.5),"header duration");
         check(rec.playerName(1)=="Alpha \xc3\x85","player name with escape");check(rec.playerName(7).empty(),"unknown player name");
     }
     { // lerp_between_samples
@@ -78,6 +83,12 @@ int main(){
     { // reused_id_new_life
         const auto old=markerFor(rec.markersAt(5.95),10);check(old&&near(old->pose.x,10),"old life holds until destroyed");
         const auto fresh=markerFor(rec.markersAt(6.05),10);check(fresh&&near(fresh->pose.x,505),"new life interpolates on its own");
+    }
+    { // driver_drives_tank: a driver's row has vehicle == root, like a soldier on foot
+        const auto driving=rec.markersAt(6.4);const auto tank=markerFor(driving,40);
+        check(tank&&tank->kind==Kind::Ground&&tank->occupied&&tank->pid==3&&tank->team==1,"a driven tank is a vehicle");
+        const auto left=rec.markersAt(6.6);const auto empty=markerFor(left,40);
+        check(empty&&!empty->occupied&&empty->team==0,"the tank is grey once the driver leaves");
     }
     { // flags_change_team
         const auto before=rec.flagsAt(1.0),after=rec.flagsAt(5.6);
