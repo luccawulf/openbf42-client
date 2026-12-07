@@ -693,11 +693,24 @@ void Loader::fly(const OBRShotInfo& shot,const bf::VehicleWeaponDefinition& weap
     bool soldiersStop=false;
     try{soldiersStop=bf::originalProjectileCollision(d,true,true,true,false,41).reset;}catch(const std::exception&){}
     std::vector<const SoldierCandidate*> soldierTargets;
-    if(soldiersStop)for(const auto& s:targets.soldiers){
-        if(s.object==shot.object)continue;
-        auto capsule=fx::soldierCapsule(s.feet,fx::Posture::Standing,s.forward);capsule.radius+=.3f;
-        if(fx::pointSegmentDistance(v3(muzzle),capsule.a,capsule.b)<=capsule.radius)continue;
-        soldierTargets.push_back(&s);
+    if(soldiersStop&&flyFor>0){
+        // Only those near its line (load time: most shots pass far from most soldiers): within its drop under
+        // gravity by the time it gets there, and how far he can have run by then, of the straight line it starts on.
+        const float pace=std::sqrt(launch[0]*launch[0]+launch[1]*launch[1]+launch[2]*launch[2]);
+        const fx::Vec3 ahead=pace>1e-3f?fx::Vec3{launch[0]/pace,launch[1]/pace,launch[2]/pace}:fx::Vec3{0,0,1};
+        for(const auto& s:targets.soldiers){
+            if(s.object==shot.object)continue;
+            auto capsule=fx::soldierCapsule(s.feet,fx::Posture::Standing,s.forward);capsule.radius+=.3f;
+            if(fx::pointSegmentDistance(v3(muzzle),capsule.a,capsule.b)<=capsule.radius)continue;
+            const fx::Vec3 rel{s.feet[0]-origin[0],s.feet[1]+.9f-origin[1],s.feet[2]-origin[2]};
+            const float along=rel[0]*ahead[0]+rel[1]*ahead[1]+rel[2]*ahead[2];
+            if(along<-3)continue; // behind it
+            const fx::Vec3 off{rel[0]-ahead[0]*along,rel[1]-ahead[1]*along,rel[2]-ahead[2]*along};
+            const float when=pace>1e-3f?std::max(along,0.f)/pace:float(flyFor);
+            const float drop=.5f*std::fabs(worldGravity*d.gravityModifier)*when*when;
+            if(std::sqrt(off[0]*off[0]+off[1]*off[1]+off[2]*off[2])>drop+12*(when+float(std::fabs(shot.t-targets.t)))+3)continue;
+            soldierTargets.push_back(&s);
+        }
     }
 
     // VehicleProjectileWorld::integrate: the point body's four quarter-steps, its drag when it has one.

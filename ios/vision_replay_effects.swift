@@ -279,6 +279,10 @@ final class ReplayEffectsPlayer {
                 c.burst()
             }
         }
+        // Each live particle costs the headset a quad: one emitter keeps at most 1500 at once (0.22.8; the game's own
+        // stay far under it, a mod's may not).
+        let alive = c.mainEmitter.birthRate * (e.lifeSpan + e.lifeSpanVariation)
+        if alive > 1500 { c.mainEmitter.birthRate *= 1500 / alive }
         c.mainEmitter.spreadingAngle = e.spreadingAngle
         c.mainEmitter.lifeSpan = Double(e.lifeSpan)
         c.mainEmitter.lifeSpanVariation = Double(e.lifeSpanVariation)
