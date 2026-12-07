@@ -30,11 +30,13 @@ final class OpenBF42SurroundScene: UIResponder, UIHostingSceneDelegate {
 
 @_cdecl("openbf42OpenSurround")
 public func openbf42OpenSurround() {
-    guard let request = UISceneSessionActivationRequest(hostingDelegateClass: OpenBF42SurroundScene.self, id: "surround") else {
-        print("[surround] the immersive space could not be requested")
-        return
-    }
-    UIApplication.shared.activateSceneSession(for: request) { error in
-        print("[surround] the immersive space did not open: \(error.localizedDescription)")
+    MainActor.assumeIsolated { // called from the game's frame loop, on the main thread
+        guard let request = UISceneSessionActivationRequest(hostingDelegateClass: OpenBF42SurroundScene.self, id: "surround") else {
+            print("[surround] the immersive space could not be requested")
+            return
+        }
+        UIApplication.shared.activateSceneSession(for: request) { error in
+            print("[surround] the immersive space did not open: \(error.localizedDescription)")
+        }
     }
 }
