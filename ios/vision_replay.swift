@@ -23,6 +23,7 @@ struct ReplayListing: Decodable, Identifiable, Hashable {
     let playerCount: Int?
     let recordingUrl: String?
     let uploaderName: String?
+    let source: String?   // "client": one player's bf42plus; "server": the whole battlefield (0.22.7)
     var id: String { slug }
 }
 
@@ -726,7 +727,7 @@ final class ReplayTable {
     func follow(_ pid: Int32?) {
         followPid = pid
         if let pid {
-            targetZoom = max(zoom, 4)
+            targetZoom = max(zoom, min(4, lifeSize))
             if let anchor = playerAnchors[pid] { focusTarget = SIMD2(anchor.0.x, anchor.0.z) } // also while paused
         } else { focusTarget = nil; targetZoom = nil }
     }
@@ -735,6 +736,13 @@ final class ReplayTable {
         for (key, marker) in markers where marker === entity { return markerPid[key] }
         return nil
     }
+    // Life size (0.22.7): one map metre is one metre in the room; the followed player then stands about a metre away.
+    var lifeSize: Float { max(1 / max(fitScale, 1e-6), 1) }
+    func zoom(by factor: Float) {
+        targetZoom = min(max((targetZoom ?? zoom) * factor, 0.3), lifeSize)
+    }
+    func zoomToLifeSize() { targetZoom = lifeSize / 3 } // about 3 m (10 ft) from the player at the table's centre
+
     func flagsHeld() -> (Int, Int) { (flagTeams.filter { $0 == 1 }.count, flagTeams.filter { $0 == 2 }.count) }
 
     func applyView() {
@@ -1144,7 +1152,7 @@ struct ReplaySpaceView: View {
         .simultaneousGesture(MagnifyGesture().targetedToAnyEntity()
             .onChanged { value in
                 if zoomFrom == nil { zoomFrom = model.table.zoom }
-                model.table.zoom = min(max((zoomFrom ?? 1) * Float(value.magnification), 0.3), 8)
+                model.table.zoom = min(max((zoomFrom ?? 1) * Float(value.magnification), 0.3), model.table.lifeSize)
                 model.table.applyView()
             }
             .onEnded { _ in zoomFrom = nil })
@@ -1266,6 +1274,14 @@ struct ReplayControls: View {
                 Button("Recenter") { model.following = nil; model.table.resetView() }
                 Button("Recordings") { model.backToList() }
             }
+            // Closer to the action: down to life size, a few metres from the followed player (0.22.7).
+            HStack(spacing: 12) {
+                Text("Zoom").foregroundStyle(.secondary)
+                Button { model.table.zoom(by: 1 / 3) } label: { Image(systemName: "minus.magnifyingglass") }
+                Button { model.table.zoom(by: 3) } label: { Image(systemName: "plus.magnifyingglass") }
+                Button("10 ft away") { model.table.zoomToLifeSize() }
+                    .disabled(model.following == nil)
+            }
             // Turns the map so that side faces you (its south edge faces you at first).
             HStack(spacing: 12) {
                 Text("View from").foregroundStyle(.secondary)
@@ -1277,6 +1293,7 @@ struct ReplayControls: View {
             Text("Replays: BattleView by Skandia · play.bfstats.io").font(.caption).foregroundStyle(.secondary)
         }
         .padding(20)
+        .frame(minWidth: 880) // wide enough for every button (0.22.6 cut off Recordings)
     }
 
     private static let teamNames = ["", "Axis", "Allies"]
@@ -1429,7 +1446,7 @@ struct ReplayPicker: View {
                 }
             }
         }
-        .frame(width: 760, height: 560)
+        .frame(width: 860, height: 580)
         .task { await model.loadList() }
     }
 
@@ -1441,6 +1458,9 @@ struct ReplayPicker: View {
                 Text(item.mod ?? "bf1942")
                 if let seconds = item.durationSeconds { Text("\(Int(seconds) / 60) min") }
                 if let players = item.playerCount { Text("\(players) players") }
+                // Who recorded it: one player's view, or the server's view of the whole battlefield.
+                if item.source == "server" { Text("Server recording").foregroundStyle(.green) }
+                else if item.source == "client" { Text("Player recording").foregroundStyle(.teal) }
                 if !installed { Text("map not on this device").foregroundStyle(.orange) }
             }
             .font(.subheadline).foregroundStyle(.secondary)
