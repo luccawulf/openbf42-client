@@ -498,63 +498,16 @@ final class ReplayTable {
         await loadFlagIcons(map: map)
         var info = OBRMapInfo()
         openbf42ReplayMapInfo(map, &info)
-        let side = Int(info.side), atlasSide = Int(info.atlasSide)
-        guard side >= 2, atlasSide > 0, let heights = openbf42ReplayMapHeights(map), let atlas = openbf42ReplayMapAtlas(map) else {
+        guard info.side >= 2, info.worldSize > 0 else {
             throw NSError(domain: "Replay", code: 1, userInfo: [NSLocalizedDescriptionKey: "The map is empty"])
         }
         worldSize = info.worldSize
         baseHeight = info.minHeight
         fitScale = 0.9 / worldSize
-
-        // Terrain: BF x → x, BF z → −z (RealityKit is right-handed), heights above the lowest point.
-        let step = worldSize / Float(side - 1), half = worldSize / 2
-        var positions = [SIMD3<Float>](), normals = [SIMD3<Float>](), uvs = [SIMD2<Float>]()
-        positions.reserveCapacity(side * side); normals.reserveCapacity(side * side); uvs.reserveCapacity(side * side)
-        func h(_ x: Int, _ z: Int) -> Float { heights[min(max(z, 0), side - 1) * side + min(max(x, 0), side - 1)] - baseHeight }
-        for z in 0..<side {
-            for x in 0..<side {
-                let bx = Float(x) * step, bz = Float(z) * step
-                positions.append([bx - half, h(x, z), -(bz - half)])
-                let dx = (h(x + 1, z) - h(x - 1, z)) / (2 * step), dz = (h(x, z + 1) - h(x, z - 1)) / (2 * step)
-                normals.append(simd_normalize(SIMD3<Float>(-dx, 1, dz)))
-                // The colour map's row 0 is z 0; RealityKit's v runs from the bottom of the image.
-                uvs.append([bx / worldSize, 1 - bz / worldSize])
-            }
-        }
-        var indices = [UInt32]()
-        indices.reserveCapacity((side - 1) * (side - 1) * 6)
-        for z in 0..<(side - 1) {
-            for x in 0..<(side - 1) {
-                let a = UInt32(z * side + x), b = a + 1, c = a + UInt32(side), d = c + 1
-                indices += [a, b, c, b, d, c]
-            }
-        }
-        var descriptor = MeshDescriptor(name: "terrain")
-        descriptor.positions = MeshBuffers.Positions(positions)
-        descriptor.normals = MeshBuffers.Normals(normals)
-        descriptor.textureCoordinates = MeshBuffers.TextureCoordinates(uvs)
-        descriptor.primitives = .triangles(indices)
-        let mesh = try MeshResource.generate(from: [descriptor])
-
-        let texture = try await ReplayTable.texture(atlas, width: atlasSide, height: atlasSide, alpha: false)
         var fogR: Float = 1, fogG: Float = 1, fogB: Float = 1
         openbf42ReplayMapFog(map, &fogStart, &fogEnd, &fogR, &fogG, &fogB)
         fogColour = SIMD3(fogR, fogG, fogB)
-        var ground = UnlitMaterial()
-        ground.color = .init(tint: .white, texture: .init(texture))
-        let terrain = ModelEntity(mesh: mesh, materials: [ground])
-        // With the game's lighting material the terrain also takes the fog (plain light: its colour map as it is).
-        var groundPixel: [UInt8] = [128, 128, 128, 255]
-        if let templates = await ReplayLitMaterial.load(),
-           let plain = try? await ReplayTable.texture(&groundPixel, width: 1, height: 1, alpha: false, mipmaps: false) {
-            let lit = ReplayLitMaterial.make(templates, texture: .init(texture), lightmap: ReplayTable.clamped(plain), cutRef: nil, twoSided: false)
-            terrain.model?.materials = [lit]
-            terrainSurface = litSurfaces.count
-            litSurfaces.append((terrain, lit))
-        }
-        terrain.name = "terrain"
-        world.addChild(terrain)
-
+        try await addGround(map: map)
         if info.waterLevel > info.minHeight { try await addWater(map: map, level: info.waterLevel - baseHeight) }
         try await addStatics(map: map)
 
@@ -565,6 +518,102 @@ final class ReplayTable {
         // Look and pinch only (0.22.6): a hand resting near the table must not move it.
         world.components.set(InputTargetComponent(allowedInputTypes: .indirect))
         resetView()
+    }
+
+    // The ground (0.22.8): the bridge's chunks, each a piece of the terrain with its own colour picture at up to the
+    // files' own size (0.22.7 squeezed the whole map into one picture of 2048 at most: 1 to 2 m a pixel, blurred on
+    // the table up close and in the first-person window), with the level's detail texture laid over it as the game
+    // draws it (colour x detail x 2). One entity named "terrain" holds the chunks; the first-person window copies it
+    // whole. A chunk whose material or picture is refused still has ground: the colour alone, else the flat green.
+    private func addGround(map: OpaquePointer) async throws {
+        var info = OBRGroundInfo()
+        openbf42ReplayMapGround(map, &info)
+        let ground = Entity()
+        ground.name = "terrain"
+        var fillPixel = ReplayTable.groundFill
+        let fill = try? await ReplayTable.texture(&fillPixel, width: 1, height: 1, alpha: false, mipmaps: false)
+        var greyPixel: [UInt8] = [128, 128, 128, 255] // no detail: x 2 leaves the colour as it is
+        var detail: TextureResource?
+        var detailWidth: UInt32 = 0, detailHeight: UInt32 = 0
+        if let pixels = openbf42ReplayMapGroundDetail(map, &detailWidth, &detailHeight), detailWidth > 0, detailHeight > 0 {
+            detail = try? await ReplayTable.texture(pixels, width: Int(detailWidth), height: Int(detailHeight), alpha: false)
+        }
+        if detail == nil { detail = try? await ReplayTable.texture(&greyPixel, width: 1, height: 1, alpha: false, mipmaps: false) }
+        let template = await ReplayLitMaterial.loadGround()
+        var fallback: ReplayLitMaterial.Templates? // refused: 0.22.7's look, the colour alone in the buildings' material
+        var plain: TextureResource?
+        if template == nil {
+            fallback = await ReplayLitMaterial.load()
+            var plainPixel: [UInt8] = [128, 128, 128, 255]
+            plain = try? await ReplayTable.texture(&plainPixel, width: 1, height: 1, alpha: false, mipmaps: false)
+        }
+        var bytes = 0, pictures = 0, refused = 0
+        for c in 0..<Int(info.chunks) {
+            var chunk = OBRGroundChunk()
+            openbf42ReplayMapGroundChunk(map, Int32(c), &chunk)
+            let n = Int(chunk.vertexCount), count = Int(chunk.indexCount)
+            guard n > 0, count >= 3, let p = openbf42ReplayMapGroundPositions(map, Int32(c)), let nm = openbf42ReplayMapGroundNormals(map, Int32(c)),
+                  let uv = openbf42ReplayMapGroundUVs(map, Int32(c)), let uv1 = openbf42ReplayMapGroundUV1s(map, Int32(c)),
+                  let idx = openbf42ReplayMapGroundIndices(map, Int32(c)) else { continue }
+            let mesh: MeshResource
+            do {
+                mesh = try await ReplayTable.mesh(positions: p, normals: nm, uvs: uv, uv1s: uv1, vertexCount: n, indices: idx, indexCount: count)
+            } catch {
+                replayLog("[replay] ground chunk \(c): no mesh: \(error)")
+                continue
+            }
+            let picture = chunk.width > 1 || chunk.height > 1
+            var texture: TextureResource?
+            if let pixels = openbf42ReplayMapGroundPixels(map, Int32(c)), chunk.width > 0, chunk.height > 0 {
+                texture = try? await ReplayTable.texture(pixels, width: Int(chunk.width), height: Int(chunk.height), alpha: false, mipmaps: picture)
+                if texture != nil && picture { bytes += Int(chunk.width) * Int(chunk.height) * 16 / 3; pictures += 1 } // RGBA and mipmaps
+            }
+            if texture == nil && picture { refused += 1 }
+            let colour = ReplayTable.groundSampler(texture ?? fill)
+            let entity: ModelEntity
+            if let template, let colour, let detail, let grain = ReplayTable.groundSampler(detail, repeating: true) {
+                let material = ReplayLitMaterial.makeGround(template, texture: colour, detail: grain, detailRepeat: info.detailRepeat)
+                entity = ModelEntity(mesh: mesh, materials: [material])
+                terrainSurface = litSurfaces.count
+                litSurfaces.append((entity, material))
+            } else if let fallback, let colour, let plain {
+                let material = ReplayLitMaterial.make(fallback, texture: colour, lightmap: ReplayTable.clamped(plain), cutRef: nil, twoSided: false)
+                entity = ModelEntity(mesh: mesh, materials: [material])
+                terrainSurface = litSurfaces.count
+                litSurfaces.append((entity, material))
+            } else {
+                var material = UnlitMaterial()
+                if let colour { material.color = .init(tint: .white, texture: colour) }
+                else { material.color = .init(tint: UIColor(red: 93 / 255, green: 108 / 255, blue: 74 / 255, alpha: 1)) }
+                entity = ModelEntity(mesh: mesh, materials: [material])
+            }
+            entity.name = picture ? "ground \(chunk.x0),\(chunk.z0)" : "ground fill"
+            ground.addChild(entity)
+            await Task.yield() // keeps the "Building the map" spinner turning
+        }
+        guard !ground.children.isEmpty else {
+            throw NSError(domain: "Replay", code: 1, userInfo: [NSLocalizedDescriptionKey: "The ground could not be made"])
+        }
+        world.addChild(ground)
+        let metresAPixel = info.cellMetres / Float(max(info.tileSide, 1))
+        var line = "[replay] ground on the table: \(ground.children.count) chunks, \(pictures) pictures at \(info.tileSide) px a "
+        line += String(format: "%.0f m cell (%.2f m a pixel), ", Double(info.cellMetres), Double(metresAPixel))
+        line += "\(bytes >> 20) MB with mipmaps, detail \(detailWidth) px repeating \(Int(info.detailRepeat)) times"
+        if refused > 0 { line += ", \(refused) pictures refused (flat green there)" }
+        if template == nil { line += ", without the detail (material refused)" }
+        replayLog(line)
+    }
+    static let groundFill: [UInt8] = [93, 108, 74, 255] // the game's colour for a cell with no tile
+
+    // The ground's pictures held at their edges and the detail repeating, both mipmapped and anisotropic: the ground
+    // is seen at a grazing angle in the first-person window.
+    static func groundSampler(_ texture: TextureResource?, repeating: Bool = false) -> MaterialParameters.Texture? {
+        guard let texture else { return nil }
+        let sampler = MTLSamplerDescriptor()
+        sampler.sAddressMode = repeating ? .repeat : .clampToEdge; sampler.tAddressMode = repeating ? .repeat : .clampToEdge
+        sampler.minFilter = .linear; sampler.magFilter = .linear; sampler.mipFilter = .linear
+        sampler.maxAnisotropy = 8
+        return MaterialParameters.Texture(texture, sampler: .init(sampler))
     }
 
     // The water (0.22.6), after the app's Enhanced water: the level's deep colour, glossy so the room's
@@ -686,6 +735,10 @@ final class ReplayTable {
         var plainPixel: [UInt8] = [128, 128, 128, 255] // plain light: the game's "no lightmap", doubled to 1
         plainLight = try? await ReplayTable.texture(&plainPixel, width: 1, height: 1, alpha: false, mipmaps: false)
         litTemplates = await ReplayLitMaterial.load()
+        // Trees the game sways (0.22.8): their own material moves them (refused: they stand still in the plain one).
+        var swayTemplates: ReplayLitMaterial.Templates?
+        var swayTried = false, swayParts = 0
+        swaySurfaces = []; swayMoving = false; swayClock = -1
         let statics = Entity()
         statics.name = "statics"
         var triangles = 0
@@ -695,8 +748,13 @@ final class ReplayTable {
             let n = Int(info.vertexCount), count = Int(info.indexCount)
             guard n > 0, count >= 3, let p = openbf42ReplayMapBatchPositions(map, Int32(b)), let nm = openbf42ReplayMapBatchNormals(map, Int32(b)),
                   let uv = openbf42ReplayMapBatchUVs(map, Int32(b)), let idx = openbf42ReplayMapBatchIndices(map, Int32(b)) else { continue }
+            let sways = openbf42ReplayMapBatchSways(map, Int32(b))
+            if sways != nil && !swayTried {
+                swayTried = true
+                swayTemplates = await ReplayLitMaterial.loadSway()
+            }
             guard let mesh = try? await ReplayTable.mesh(positions: p, normals: nm, uvs: uv, uv1s: openbf42ReplayMapBatchUV1s(map, Int32(b)),
-                                                         vertexCount: n, indices: idx, indexCount: count) else { continue }
+                                                         sways: sways, vertexCount: n, indices: idx, indexCount: count) else { continue }
             let texture = info.texture >= 0 && Int(info.texture) < textures.count ? textures[Int(info.texture)] : nil
             // An alpha test with a reference of 0 cuts nothing (the alpha is a reflection mask): only a real
             // cut-out reads the texture's alpha, else the part would look see-through.
@@ -704,10 +762,12 @@ final class ReplayTable {
             let entity: ModelEntity
             if let templates = litTemplates, let light = (lightmapsEnabled ? atlasLight : nil) ?? plainLight {
                 // The game's lighting: texture x lightmap colour x its doubling, unlit, with the map's fog.
-                let material = ReplayLitMaterial.make(templates, texture: texture.map { ReplayTable.repeating($0) },
+                let swaying = sways != nil ? swayTemplates : nil
+                let material = ReplayLitMaterial.make(swaying ?? templates, texture: texture.map { ReplayTable.repeating($0) },
                                                       lightmap: ReplayTable.clamped(light), cutRef: cuts ? info.alphaRef : nil,
                                                       twoSided: info.twoSided != 0)
                 entity = ModelEntity(mesh: mesh, materials: [material])
+                if swaying != nil { swaySurfaces.append(litSurfaces.count); swayParts += 1 }
                 litSurfaces.append((entity, material))
             } else {
                 // Fallback: the texture as it is, unlit (brighter than 0.22.6's lit material).
@@ -726,7 +786,38 @@ final class ReplayTable {
             await Task.yield() // keeps the "Building the map" spinner turning on big maps
         }
         world.addChild(statics)
-        replayLog("[replay] buildings on the table: \(statics.children.count) parts, \(triangles) triangles, \(textureCount) textures")
+        replayLog("[replay] buildings on the table: \(statics.children.count) parts (\(swayParts) swaying trees), \(triangles) triangles, \(textureCount) textures")
+    }
+
+    // Trees sway (0.22.8) as the game sways them, within 40 m of its camera: on the table that is the followed player's
+    // eye, and only at a zoom where a metre of the map is 2 mm or more (else the sway could not be seen and the trees
+    // stand still). Called with the fog every frame; the materials change at most 30 times a second.
+    private var swaySurfaces: [Int] = [] // the swaying trees' places in litSurfaces
+    private var swayMoving = false
+    private var swayClock: Double = -1
+    func updateSway(now: Double) {
+        guard !swaySurfaces.isEmpty else { return }
+        var eye: SIMD3<Float>?
+        if let pid = followPid, fitScale * zoom >= 0.002, let key = riderObject[pid], let marker = markers[key] {
+            eye = marker.position + [0, 1.65, 0]
+        }
+        guard let eye else {
+            guard swayMoving else { return }
+            swayMoving = false
+            for i in swaySurfaces where i < litSurfaces.count {
+                ReplayLitMaterial.setSway(&litSurfaces[i].material, time: 0, centre: [0, -100000, 0], amount: 0)
+                litSurfaces[i].entity.model?.materials = [litSurfaces[i].material]
+            }
+            return
+        }
+        guard now - swayClock >= 1.0 / 30.0 - 0.002 else { return }
+        swayClock = now
+        swayMoving = true
+        let time = ReplayLitMaterial.swayTime(now)
+        for i in swaySurfaces where i < litSurfaces.count {
+            ReplayLitMaterial.setSway(&litSurfaces[i].material, time: time, centre: eye, amount: 1)
+            litSurfaces[i].entity.model?.materials = [litSurfaces[i].material]
+        }
     }
 
     // The soldiers' and vehicles' own models (0.22.6): one prototype per model key, cloned per marker.
@@ -745,12 +836,13 @@ final class ReplayTable {
     private var litTemplates: ReplayLitMaterial.Templates?
     private var atlasLight: TextureResource?, plainLight: TextureResource?
     private var litSurfaces: [(entity: ModelEntity, material: ShaderGraphMaterial)] = []
-    private var terrainSurface = -1 // its index in litSurfaces: the terrain never takes the building lightmap
+    // The last of the ground's chunks in litSurfaces (0.22.8: they come first): the ground never takes the building lightmap.
+    private var terrainSurface = -1
     var lightmapsEnabled = true {
         didSet {
             guard let plainLight else { return }
             let light = ReplayTable.clamped((lightmapsEnabled ? atlasLight : nil) ?? plainLight)
-            for i in litSurfaces.indices where i != terrainSurface {
+            for i in litSurfaces.indices where i > terrainSurface {
                 try? litSurfaces[i].material.setParameter(name: "Lightmap", value: .texture(light))
                 litSurfaces[i].entity.model?.materials = [litSurfaces[i].material]
             }
@@ -763,6 +855,7 @@ final class ReplayTable {
     private var fogStart: Float = 75, fogEnd: Float = 500, fogColour = SIMD3<Float>(1, 1, 1)
     private var fogClock: Double = -1
     func updateFog(now: Double) {
+        updateSway(now: now) // 0.22.8: the swaying trees ride on the fog's per-frame call
         guard !litSurfaces.isEmpty, fogClock < 0 || now - fogClock > 0.2 else { return }
         if !fogEnabled && fogOffApplied { return }
         fogOffApplied = !fogEnabled
@@ -785,28 +878,43 @@ final class ReplayTable {
 
     // A mesh with a second set of texture coordinates (uv1) for the lightmap, which MeshDescriptor cannot
     // carry. Positions, normals in table metres; the game's v runs down the image, RealityKit's up.
+    // sways (0.22.8): a swaying tree's 8 floats a vertex, carried in uv2..uv5 for the swaying material, the bounds
+    // grown by the furthest a vertex sways so RealityKit never culls a tree that leans into view.
     static func mesh(positions p: UnsafePointer<Float>, normals nm: UnsafePointer<Float>, uvs uv: UnsafePointer<Float>, uv1s: UnsafePointer<Float>?,
-                     vertexCount n: Int, indices: UnsafePointer<UInt32>, indexCount: Int) async throws -> MeshResource {
-        let descriptor = LowLevelMesh.Descriptor(vertexCapacity: n, vertexAttributes: [
+                     sways: UnsafePointer<Float>? = nil, vertexCount n: Int, indices: UnsafePointer<UInt32>, indexCount: Int) async throws -> MeshResource {
+        var attributes: [LowLevelMesh.Attribute] = [
             .init(semantic: .position, format: .float3, offset: 0),
             .init(semantic: .normal, format: .float3, offset: 12),
             .init(semantic: .uv0, format: .float2, offset: 24),
             .init(semantic: .uv1, format: .float2, offset: 32),
-        ], vertexLayouts: [.init(bufferIndex: 0, bufferStride: 40)], indexCapacity: indexCount, indexType: .uint32)
+        ]
+        if sways != nil {
+            attributes += [.init(semantic: .uv2, format: .float2, offset: 40), .init(semantic: .uv3, format: .float2, offset: 48),
+                           .init(semantic: .uv4, format: .float2, offset: 56), .init(semantic: .uv5, format: .float2, offset: 64)]
+        }
+        let floats = sways == nil ? 10 : 18
+        let descriptor = LowLevelMesh.Descriptor(vertexCapacity: n, vertexAttributes: attributes,
+                                                 vertexLayouts: [.init(bufferIndex: 0, bufferStride: floats * 4)], indexCapacity: indexCount, indexType: .uint32)
         let mesh = try LowLevelMesh(descriptor: descriptor)
         var low = SIMD3<Float>(repeating: .infinity), high = SIMD3<Float>(repeating: -.infinity)
+        var reach: Float = 0
         mesh.withUnsafeMutableBytes(bufferIndex: 0) { raw in
             let out = raw.bindMemory(to: Float.self)
             for v in 0..<n {
-                let o = v * 10
+                let o = v * floats
                 let point = SIMD3<Float>(p[3 * v], p[3 * v + 1], p[3 * v + 2])
                 low = simd_min(low, point); high = simd_max(high, point)
                 out[o] = point.x; out[o + 1] = point.y; out[o + 2] = point.z
                 out[o + 3] = nm[3 * v]; out[o + 4] = nm[3 * v + 1]; out[o + 5] = nm[3 * v + 2]
                 out[o + 6] = uv[2 * v]; out[o + 7] = 1 - uv[2 * v + 1]
                 out[o + 8] = uv1s?[2 * v] ?? 0.005; out[o + 9] = 1 - (uv1s?[2 * v + 1] ?? 0.005)
+                if let sways {
+                    for k in 0..<8 { out[o + 10 + k] = sways[8 * v + k] }
+                    reach = max(reach, simd_length(SIMD3<Float>(sways[8 * v], sways[8 * v + 1], sways[8 * v + 2])))
+                }
             }
         }
+        low -= SIMD3<Float>(repeating: reach); high += SIMD3<Float>(repeating: reach)
         mesh.withUnsafeMutableIndices { raw in
             let out = raw.bindMemory(to: UInt32.self)
             for i in 0..<indexCount { out[i] = indices[i] }

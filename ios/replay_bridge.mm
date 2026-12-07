@@ -17,9 +17,11 @@
 #include "scene.hpp"
 #include "spawn_map.hpp"
 #include "terrain.hpp"
+#include "terrain_patch_textures.hpp"
 #include "water_tile.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <cstring>
 #include <fstream>
@@ -52,7 +54,11 @@ std::filesystem::path findLevel(const bf::GameModActivation& active,const std::s
 struct OBRMap {
     OBRMapInfo info{};
     std::vector<float> heights;
-    bf::Bytes atlas;
+    // The ground (0.22.8): pictures first, then the flat fill when some cells have no tile.
+    struct GroundPiece {bf::replay::GroundChunk cells;uint32_t width=0,height=0;bf::Bytes pixels;bf::replay::StaticBatch mesh;};
+    std::vector<GroundPiece> ground;
+    OBRGroundInfo groundInfo{};
+    bf::Image detail;                 // the level's detail texture, empty when it has none
     std::vector<bf::replay::StaticBatch> batches;
     std::vector<int> batchTextures;   // index into textures, -1 untextured
     std::vector<bf::Image> textures;
@@ -114,7 +120,7 @@ void loadStatics(OBRMap& map,bf::Vfs& assets,const bf::Terrain& terrain){
     const auto scene=bf::Scene::load(assets,terrain.prefix,&terrain);
     std::map<bf::replay::BatchKey,bf::replay::StaticBatch> grouped;
     const bf::replay::TableFrame frame{terrain.worldSize/2,map.info.minHeight};
-    size_t instances=0;
+    size_t instances=0,swaying=0,windy=0,trees=0;
     std::vector<bf::replay::VertexIn> vertices;
     LightmapReader lightmaps(assets,terrain);
     for(const auto& instance:scene.instances){
@@ -124,13 +130,24 @@ void loadStatics(OBRMap& map,bf::Vfs& assets,const bf::Terrain& terrain){
         float m[16];
         for(int c=0;c<4;++c)for(int r=0;r<4;++r)m[c*4+r]=instance.matrix.columns[c][r];
         const auto* tile=lightmaps.tileFor(assets,instance,mesh->second.objectLightmap);
+        // A tree the game sways (0.22.8): the template's swayEnable, and the level's TreeRenderer.swayEnable.
+        bf::replay::TreeSwayIn sway;
+        const bool sways=scene.treeSwayEnabled&&instance.treeSway.has_value();
+        if(instance.treeSway){
+            ++trees;
+            const auto& s=*instance.treeSway;
+            sway.dirX=s.direction.x;sway.dirY=s.direction.y;sway.rangeDegrees=s.rangeDegrees;sway.primaryRate=s.primaryRate;
+            sway.phase=s.phasesAndSpeed.x;sway.speed=s.phasesAndSpeed.z;
+            if(sways)++swaying;
+            if(sways&&s.hasSecondaryRate&&s.windFactor!=0)++windy;
+        }
         for(const auto& part:mesh->second.parts){
             vertices.clear();vertices.reserve(part.vertices.size());
             for(const auto& v:part.vertices)
                 vertices.push_back({v.position.x,v.position.y,v.position.z,v.normal.x,v.normal.y,v.normal.z,v.uv.x,v.uv.y,v.lightmapUv.x,v.lightmapUv.y});
             bf::replay::BatchKey key;key.texture=part.texture;key.alphaTest=part.alphaTest&&!part.texture.empty();
-            key.alphaRef=part.alphaTestRef;key.twoSided=part.twoSided;key.transparent=part.transparent;
-            bf::replay::addStaticPart(grouped,key,vertices,part.indices,m,frame,part.transparent?nullptr:tile);
+            key.alphaRef=part.alphaTestRef;key.twoSided=part.twoSided;key.transparent=part.transparent;key.sway=sways;
+            bf::replay::addStaticPart(grouped,key,vertices,part.indices,m,frame,part.transparent?nullptr:tile,sways?&sway:nullptr);
         }
         ++instances;
     }
@@ -138,9 +155,16 @@ void loadStatics(OBRMap& map,bf::Vfs& assets,const bf::Terrain& terrain){
         map.lightmap=lightmaps.atlas.pixels();map.lightmapSide=uint32_t(lightmaps.atlas.side());
         std::cout<<"[replay] lightmaps: "<<lightmaps.atlas.used()<<" buildings"<<std::endl;
     }
-    std::map<std::string,int> textureIndex;size_t triangles=0,textureBytes=0;
+    if(trees>0){
+        std::cout<<"[replay] trees: "<<trees<<" that sway in the game, "<<swaying<<" swaying here"
+            <<(scene.treeSwayEnabled?"":" (the level turns sway off: TreeRenderer.swayEnable 0)");
+        if(windy)std::cout<<", "<<windy<<" without their wind's second wave";
+        std::cout<<std::endl;
+    }
+    std::map<std::string,int> textureIndex;size_t triangles=0,textureBytes=0,swayBatches=0;
     for(auto& [key,batch]:grouped){
         if(batch.indices.empty())continue;
+        swayBatches+=key.sway?1:0;
         int index=-1;
         if(!key.texture.empty()){
             auto found=textureIndex.find(key.texture);
@@ -160,8 +184,8 @@ void loadStatics(OBRMap& map,bf::Vfs& assets,const bf::Terrain& terrain){
         map.batchTextures.push_back(index);
         map.batches.push_back(std::move(batch));
     }
-    std::cout<<"[replay] statics: "<<instances<<" instances, "<<map.batches.size()<<" batches, "<<triangles<<" triangles, "
-        <<map.textures.size()<<" textures ("<<textureBytes/1048576<<" MB)"<<std::endl;
+    std::cout<<"[replay] statics: "<<instances<<" instances, "<<map.batches.size()<<" batches ("<<swayBatches<<" swaying), "
+        <<triangles<<" triangles, "<<map.textures.size()<<" textures ("<<textureBytes/1048576<<" MB)"<<std::endl;
 }
 void loadWater(OBRMap& map,bf::Vfs& assets,const bf::Terrain& terrain){
     auto look=bf::WaterAppearance::load(assets.text(terrain.prefix+"/init.con"));
@@ -176,6 +200,85 @@ void loadWaterWaves(OBRMap& map){
     if(tile.empty())return;
     map.waterNormals=bf::replay::waterNormals(tile.front().rgba,bf::waterTileSlopeRange);
     map.waterNormalSide=map.waterNormals.empty()?0:tile.front().width;
+}
+// The ground (0.22.8). The tiles are found as Terrain::textureAtlas finds them (PatchTerrain::init: texBaseName and
+// "XXxZZ.dds" from the texture offset) but kept at up to their own size (retail: 1024 px) in chunks
+// (replay_statics.hpp groundPlan) instead of 256 px in one atlas; a cell without a tile keeps the game's flat green.
+// Each chunk gets its piece of the terrain mesh; the level's detail texture goes with them.
+void loadGround(OBRMap& map,bf::Vfs& assets,const bf::Terrain& terrain,uint32_t cells){
+    if(cells<1||cells>32)throw std::runtime_error("Unsupported terrain texture grid");
+    const auto integer=[](float offset){
+        if(!std::isfinite(offset)||offset!=std::trunc(offset)||double(offset)<INT32_MIN||double(offset)>INT32_MAX)
+            throw std::runtime_error("Invalid integer terrain texture offset");
+        return int32_t(offset);
+    };
+    const auto u32=[](const bf::Bytes& b,size_t p){return uint32_t(b[p])|uint32_t(b[p+1])<<8|uint32_t(b[p+2])<<16|uint32_t(b[p+3])<<24;};
+    std::vector<uint8_t> present(size_t(cells)*cells,0);
+    std::vector<bf::Bytes> files(size_t(cells)*cells);
+    std::map<uint32_t,uint32_t> sizes; // a tile's side in the files -> how many
+    uint32_t largest=0,tiles=0,looked=0;
+    bf::visitTerrainPatchTextures(cells,integer(terrain.texOffsetX),integer(terrain.texOffsetY),terrain.textureBase,
+                                  [&](auto dx,auto dz,const auto& name){
+        ++looked;
+        const auto path=name+".dds";
+        if(!assets.contains(path))return;
+        auto bytes=assets.read(path);
+        if(bytes.size()<128||u32(bytes,0)!=0x20534444)return; // "DDS ", then the header: height at 12, width at 16
+        const uint32_t side=std::max(u32(bytes,12),u32(bytes,16));
+        if(side==0)return;
+        const size_t at=size_t(dz)*cells+dx;
+        present[at]=1;files[at]=std::move(bytes);
+        largest=std::max(largest,side);++tiles;++sizes[side];
+    });
+    const auto plan=bf::replay::groundPlan(cells,present,largest);
+    const uint32_t side=plan.tileSide;
+    const float cellMetres=terrain.worldSize/float(cells);
+    const bf::replay::TableFrame frame{terrain.worldSize/2,map.info.minHeight};
+    const uint32_t gridSide=map.info.side;
+    uint64_t pictureBytes=0;uint32_t broken=0;
+    OBRMap::GroundPiece fill;fill.width=fill.height=1;fill.pixels.assign(bf::replay::groundFill,bf::replay::groundFill+4);
+    for(const auto& chunk:plan.chunks){
+        if(!chunk.picture){bf::replay::addGroundPiece(fill.mesh,map.heights,gridSide,terrain.worldSize,frame,cells,chunk);continue;}
+        OBRMap::GroundPiece piece;piece.cells=chunk;
+        piece.width=(chunk.x1-chunk.x0)*side;piece.height=(chunk.z1-chunk.z0)*side;
+        piece.pixels.resize(size_t(piece.width)*piece.height*4);
+        for(size_t i=0;i<piece.pixels.size();i+=4)std::copy_n(bf::replay::groundFill,4,&piece.pixels[i]);
+        for(uint32_t z=chunk.z0;z<chunk.z1;++z)for(uint32_t x=chunk.x0;x<chunk.x1;++x){
+            auto& file=files[size_t(z)*cells+x];
+            if(file.empty())continue;
+            try{
+                const auto image=bf::decodeDDS(file,side); // the first mip level within the side: no full decode of big tiles
+                if(image.rgba.size()==size_t(image.width)*image.height*4)
+                    bf::replay::placeTile(piece.pixels,piece.width,(x-chunk.x0)*side,(z-chunk.z0)*side,side,image.rgba.data(),image.width,image.height);
+                else ++broken;
+            }catch(const std::exception& e){++broken;std::cout<<"[replay] ground tile "<<x<<","<<z<<": "<<e.what()<<std::endl;}
+            bf::Bytes{}.swap(file);
+        }
+        bf::replay::addGroundPiece(piece.mesh,map.heights,gridSide,terrain.worldSize,frame,cells,chunk);
+        pictureBytes+=piece.pixels.size();
+        map.ground.push_back(std::move(piece));
+    }
+    if(!fill.mesh.indices.empty()){fill.cells={0,0,cells,cells,false};map.ground.push_back(std::move(fill));}
+    try{ // the detail texture the game multiplies in (PatchTerrain: detailTexName, its missing-file fallback)
+        const auto path=terrain.detailTextureAsset(assets);
+        if(!path.empty()&&assets.contains(path))map.detail=decodeTexture(assets,path,1024);
+        if(map.detail.rgba.size()!=size_t(map.detail.width)*map.detail.height*4||map.detail.width==0)map.detail={};
+        std::cout<<"[replay] ground detail: "<<(map.detail.width?path:std::string("none"))<<" "<<map.detail.width<<" px, every 16 m"<<std::endl;
+    }catch(const std::exception& e){map.detail={};std::cout<<"[replay] no ground detail: "<<e.what()<<std::endl;}
+    map.info.atlasSide=side;
+    map.groundInfo={cells,uint32_t(map.ground.size()),side,largest,tiles,looked-tiles,cellMetres,terrain.worldSize/16};
+    // Why one map looked worse than another in 0.22.7: its cells' pixels then, from the 256 px atlas, halved past 2048.
+    uint32_t before=cells*256;while(before>2048)before/=2;
+    const float beforeCell=float(before/cells),afterCell=float(side);
+    std::cout<<"[replay] ground: "<<cells<<"x"<<cells<<" cells of "<<cellMetres<<" m, "<<tiles<<" tiles";
+    if(looked>tiles)std::cout<<" ("<<looked-tiles<<" missing: flat green)";
+    if(broken)std::cout<<" ("<<broken<<" unreadable)";
+    std::cout<<", in the files";
+    for(const auto& [s,n]:sizes)std::cout<<" "<<n<<"x"<<s<<" px";
+    std::cout<<"; kept at "<<side<<" px a cell, "<<cellMetres/afterCell<<" m a pixel (0.22.7: "<<beforeCell<<" px, "
+        <<cellMetres/beforeCell<<" m); "<<map.ground.size()<<" chunks, "<<(pictureBytes>>20)<<" MB of pictures, "
+        <<((pictureBytes*4/3)>>20)<<" MB with mipmaps (0.22.7: "<<((uint64_t(before)*before*4*4/3)>>20)<<" MB)"<<std::endl;
+    if(terrain.landscape)std::cout<<"[replay] ground: a mesh landscape level; its own parts are not drawn, the colour map's cells instead"<<std::endl;
 }
 }
 struct OBRReplay {
@@ -222,26 +325,18 @@ OBRMap* openbf42ReplayLoadMap(const char* mod,const char* level,uint32_t gridSid
         std::cout<<"[replay] "<<(hd?"HD":"original")<<" textures"<<std::endl;
         const auto terrain=bf::Terrain::load(assets,archive.stem().string());
         auto map=std::make_unique<OBRMap>();
-        map->info.side=gridSide;map->info.worldSize=terrain.worldSize;map->info.waterLevel=terrain.waterLevel;
-        map->heights.resize(size_t(gridSide)*gridSide);
+        // 0.22.8: the grid's lines on the colour map's cells' edges, so each ground chunk is whole quads.
+        const uint32_t cells=terrain.side/64;
+        const uint32_t side=bf::replay::groundGridSide(gridSide,cells>=1&&cells<=32?cells:0);
+        map->info.side=side;map->info.worldSize=terrain.worldSize;map->info.waterLevel=terrain.waterLevel;
+        map->heights.resize(size_t(side)*side);
         float lowest=INFINITY,highest=-INFINITY;
-        for(uint32_t z=0;z<gridSide;++z)for(uint32_t x=0;x<gridSide;++x){
-            const float h=terrain.heightAt(terrain.worldSize*x/float(gridSide-1),terrain.worldSize*z/float(gridSide-1));
-            map->heights[size_t(z)*gridSide+x]=h;lowest=std::min(lowest,h);highest=std::max(highest,h);
+        for(uint32_t z=0;z<side;++z)for(uint32_t x=0;x<side;++x){
+            const float h=terrain.heightAt(terrain.worldSize*x/float(side-1),terrain.worldSize*z/float(side-1));
+            map->heights[size_t(z)*side+x]=h;lowest=std::min(lowest,h);highest=std::max(highest,h);
         }
         map->info.minHeight=lowest;map->info.maxHeight=highest;
-        auto atlas=terrain.textureAtlas(assets);
-        // Box-filter down to 2048 at most: plenty for a table-sized map.
-        while(atlas.width>2048&&atlas.width==atlas.height&&atlas.width%2==0){
-            bf::Image half{atlas.width/2,atlas.height/2,bf::Bytes(size_t(atlas.width/2)*(atlas.height/2)*4)};
-            for(uint32_t y=0;y<half.height;++y)for(uint32_t x=0;x<half.width;++x)for(int c=0;c<4;++c){
-                const auto at=[&](uint32_t px,uint32_t py){return unsigned(atlas.rgba[(size_t(py)*atlas.width+px)*4+c]);};
-                half.rgba[(size_t(y)*half.width+x)*4+c]=uint8_t((at(x*2,y*2)+at(x*2+1,y*2)+at(x*2,y*2+1)+at(x*2+1,y*2+1)+2)/4);
-            }
-            atlas=std::move(half);
-        }
-        if(atlas.width!=atlas.height)throw std::runtime_error("The terrain colour map is not square");
-        map->info.atlasSide=atlas.width;map->atlas=std::move(atlas.rgba);
+        loadGround(*map,assets,terrain,cells);
         // Buildings and water are extras: a level they fail on still plays on its terrain.
         try{loadStatics(*map,assets,terrain);}catch(const std::exception& e){std::cerr<<"[replay] no buildings: "<<e.what()<<std::endl;}
         try{loadWater(*map,assets,terrain);}catch(const std::exception& e){std::cerr<<"[replay] plain water: "<<e.what()<<std::endl;}
@@ -261,7 +356,7 @@ OBRMap* openbf42ReplayLoadMap(const char* mod,const char* level,uint32_t gridSid
             }
         }catch(const std::exception& e){std::cerr<<"[replay] no flag icons: "<<e.what()<<std::endl;}
         std::cout<<"[replay] map "<<archive.stem().string()<<": world "<<terrain.worldSize<<" m, heights "<<lowest<<".."<<highest
-            <<", water "<<terrain.waterLevel<<", colour map "<<map->info.atlasSide<<std::endl;
+            <<", water "<<terrain.waterLevel<<", grid "<<side<<", colour map "<<cells<<" cells at "<<map->info.atlasSide<<" px"<<std::endl;
         return map.release();
     }catch(const std::exception& e){
         std::cerr<<"[replay] the map could not be built: "<<e.what()<<std::endl;
@@ -270,8 +365,28 @@ OBRMap* openbf42ReplayLoadMap(const char* mod,const char* level,uint32_t gridSid
 }
 void openbf42ReplayMapInfo(const OBRMap* map,OBRMapInfo* info){if(map&&info)*info=map->info;}
 const float* openbf42ReplayMapHeights(const OBRMap* map){return map?map->heights.data():nullptr;}
-const uint8_t* openbf42ReplayMapAtlas(const OBRMap* map){return map?map->atlas.data():nullptr;}
 void openbf42ReplayFreeMap(OBRMap* map){delete map;}
+void openbf42ReplayMapGround(const OBRMap* map,OBRGroundInfo* info){if(map&&info)*info=map->groundInfo;}
+static const OBRMap::GroundPiece* groundAt(const OBRMap* map,int chunk){
+    return map&&chunk>=0&&chunk<int(map->ground.size())?&map->ground[size_t(chunk)]:nullptr;
+}
+void openbf42ReplayMapGroundChunk(const OBRMap* map,int chunk,OBRGroundChunk* out){
+    const auto* g=groundAt(map,chunk);
+    if(!g||!out)return;
+    *out={g->cells.x0,g->cells.z0,g->cells.x1,g->cells.z1,g->width,g->height,uint32_t(g->mesh.positions.size()/3),uint32_t(g->mesh.indices.size())};
+}
+const uint8_t* openbf42ReplayMapGroundPixels(const OBRMap* map,int chunk){auto* g=groundAt(map,chunk);return g&&!g->pixels.empty()?g->pixels.data():nullptr;}
+const float* openbf42ReplayMapGroundPositions(const OBRMap* map,int chunk){auto* g=groundAt(map,chunk);return g?g->mesh.positions.data():nullptr;}
+const float* openbf42ReplayMapGroundNormals(const OBRMap* map,int chunk){auto* g=groundAt(map,chunk);return g?g->mesh.normals.data():nullptr;}
+const float* openbf42ReplayMapGroundUVs(const OBRMap* map,int chunk){auto* g=groundAt(map,chunk);return g?g->mesh.uvs.data():nullptr;}
+const float* openbf42ReplayMapGroundUV1s(const OBRMap* map,int chunk){auto* g=groundAt(map,chunk);return g?g->mesh.uv1s.data():nullptr;}
+const uint32_t* openbf42ReplayMapGroundIndices(const OBRMap* map,int chunk){auto* g=groundAt(map,chunk);return g?g->mesh.indices.data():nullptr;}
+const uint8_t* openbf42ReplayMapGroundDetail(const OBRMap* map,uint32_t* width,uint32_t* height){
+    if(!map||map->detail.rgba.empty())return nullptr;
+    if(width)*width=map->detail.width;
+    if(height)*height=map->detail.height;
+    return map->detail.rgba.data();
+}
 int openbf42ReplayMapBatchCount(const OBRMap* map){return map?int(map->batches.size()):0;}
 void openbf42ReplayMapBatchInfo(const OBRMap* map,int batch,OBRBatchInfo* info){
     if(!map||!info||batch<0||batch>=int(map->batches.size()))return;
@@ -287,6 +402,10 @@ const float* openbf42ReplayMapBatchNormals(const OBRMap* map,int batch){auto* b=
 const float* openbf42ReplayMapBatchUVs(const OBRMap* map,int batch){auto* b=batchAt(map,batch);return b?b->uvs.data():nullptr;}
 const uint32_t* openbf42ReplayMapBatchIndices(const OBRMap* map,int batch){auto* b=batchAt(map,batch);return b?b->indices.data():nullptr;}
 const float* openbf42ReplayMapBatchUV1s(const OBRMap* map,int batch){auto* b=batchAt(map,batch);return b&&!b->uv1s.empty()?b->uv1s.data():nullptr;}
+const float* openbf42ReplayMapBatchSways(const OBRMap* map,int batch){
+    auto* b=batchAt(map,batch);
+    return b&&b->key.sway&&b->sways.size()==b->positions.size()/3*size_t(bf::replay::swayFloats)?b->sways.data():nullptr;
+}
 void openbf42ReplayMapFog(const OBRMap* map,float* start,float* end,float* red,float* green,float* blue){
     if(!map)return;
     if(start)*start=map->fogStart;
