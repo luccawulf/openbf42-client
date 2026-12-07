@@ -11,7 +11,8 @@ typedef struct OBRMap OBRMap;
 typedef struct OBRReplay OBRReplay;
 typedef struct {uint32_t side;float worldSize,waterLevel,minHeight,maxHeight;uint32_t atlasSide;} OBRMapInfo;
 // kind: 0 soldier, 1 ground vehicle, 2 aircraft, 3 ship. team 0 with occupied 0: an empty vehicle.
-typedef struct {float x,y,z,qx,qy,qz,qw;int32_t team,kind,pid,occupied;uint32_t object;} OBRMarker;
+// health: hit points over the most it can have, 0..1, or -1 when unknown (0.22.5).
+typedef struct {float x,y,z,qx,qy,qz,qw;int32_t team,kind,pid,occupied;uint32_t object;float health;} OBRMarker;
 typedef struct {float x,y,z;int32_t team;uint32_t id;} OBRFlag;
 typedef struct {float x,y,z,dx,dy,dz;double t;} OBRShot;
 // A player drawn at t: the object (a marker) they are shown on and their place among its crew, 0 first.
@@ -57,6 +58,28 @@ int32_t openbf42ReplayPlayerAt(const OBRReplay* replay,int index);     // pid
 const char* openbf42ReplayPlayerName(const OBRReplay* replay,int32_t pid); // "" when unknown
 void openbf42ReplayTickets(const OBRReplay* replay,double t,int32_t* team1,int32_t* team2);
 int openbf42ReplayShots(const OBRReplay* replay,double t0,double t1,OBRShot* out,int max);
+// 0.22.5: the round's mode (the level's script name, e.g. "conquest.con", "ctf", "objectivemode").
+const char* openbf42ReplayMode(const OBRReplay* replay);
+// Reads the mode's scoring and words the radio calls from the game's own text files (the mod's data);
+// call once the map is built. Without it the scores use the game's defaults and radio calls show by number.
+void openbf42ReplayPrepare(OBRReplay* replay,const char* mod,float worldSize);
+typedef struct {int32_t pid,team,kills,deaths,captures,objectives,teamKills,total;} OBRScoreRow;
+typedef struct {int32_t players,kills,deaths,captures,objectives,total;} OBRTeamScore;
+// Ranked rows (best first) and teams[0..2] (1 Axis, 2 Allies; 0 unused).
+int openbf42ReplayScoreboard(const OBRReplay* replay,double t,OBRScoreRow* rows,int max,OBRTeamScore* teams);
+// The battle log's last n lines up to t (kind: 0 chat, 1 server, 2 kill, 3 team kill, 4 capture,
+// 5 objective, 6 radio); read each line's text by index until the next call.
+typedef struct {double t;int32_t kind,pid,team;} OBRLogLine;
+int openbf42ReplayLog(const OBRReplay* replay,double t,int n);
+void openbf42ReplayLogLine(const OBRReplay* replay,int index,OBRLogLine* line);
+const char* openbf42ReplayLogText(const OBRReplay* replay,int index);
+// Players who used the radio in (t - window, t] and what they said; read by index until the next call.
+int openbf42ReplayRadioSaid(const OBRReplay* replay,double t,double window);
+int32_t openbf42ReplayRadioSaidPid(const OBRReplay* replay,int index);
+const char* openbf42ReplayRadioSaidText(const OBRReplay* replay,int index);
+// Effects starting in [t0, t1): kind 0 explosion, 1 destroyed vehicle, 2 cannon smoke (with direction).
+typedef struct {double t;int32_t kind;float x,y,z,dx,dy,dz;} OBREffect;
+int openbf42ReplayEffects(const OBRReplay* replay,double t0,double t1,OBREffect* out,int max);
 void openbf42ReplayFree(OBRReplay* replay);
 #ifdef __cplusplus
 }

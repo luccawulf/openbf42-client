@@ -6,6 +6,8 @@
 #include "environment.hpp"
 #include "game_mods.hpp"
 #include "menu_font.hpp"
+#include "player_score.hpp"
+#include "radio_message.hpp"
 #include "replay_recording.hpp"
 #include "replay_statics.hpp"
 #include "scene.hpp"
@@ -128,6 +130,9 @@ struct OBRReplay {
     std::string level,mod;
     std::vector<std::pair<uint32_t,std::string>> flagNames; // every control point the round names
     std::vector<std::pair<int,std::string>> players;        // every player the round names, by pid
+    bf::replay::ScoreWeights weights;                       // the mode's points (openbf42ReplayPrepare)
+    mutable std::vector<bf::replay::LogLine> log;           // the last openbf42ReplayLog answer
+    mutable std::vector<std::pair<int,std::string>> said;   // the last openbf42ReplayRadioSaid answer
 };
 
 int openbf42ReplayMapAvailable(const char* mod,const char* level){
@@ -257,7 +262,7 @@ int openbf42ReplayMarkers(const OBRReplay* replay,double t,OBRMarker* out,int ma
     int n=0;
     for(const auto& m:replay->recording.markersAt(t)){
         if(n==max)break;
-        out[n++]={m.pose.x,m.pose.y,m.pose.z,m.pose.qx,m.pose.qy,m.pose.qz,m.pose.qw,m.team,int32_t(m.kind),m.pid,m.occupied?1:0,m.object};
+        out[n++]={m.pose.x,m.pose.y,m.pose.z,m.pose.qx,m.pose.qy,m.pose.qz,m.pose.qw,m.team,int32_t(m.kind),m.pid,m.occupied?1:0,m.object,m.health};
     }
     return n;
 }
@@ -296,6 +301,98 @@ int openbf42ReplayShots(const OBRReplay* replay,double t0,double t1,OBRShot* out
     if(!replay||!out||max<=0)return 0;
     int n=0;
     for(const auto& s:replay->recording.shotsBetween(t0,t1)){if(n==max)break;out[n++]={s.x,s.y,s.z,s.dx,s.dy,s.dz,s.t};}
+    return n;
+}
+const char* openbf42ReplayMode(const OBRReplay* replay){return replay?replay->recording.header().mode.c_str():"";}
+
+void openbf42ReplayPrepare(OBRReplay* replay,const char* modName,float worldSize){
+    if(!replay)return;
+    try{
+        const auto catalog=bf::GameModCatalog::discover(replayDataPath());
+        const auto* found=findMod(catalog,modName?modName:"");
+        if(!found)return;
+        const auto active=catalog.activate(found->id);
+        bf::Vfs assets;active.mountShared(assets);
+        const auto mode=bf::canonical(replay->recording.header().mode);
+        const int gameMode=mode.find("ctf")!=std::string::npos?1:mode.find("tdm")!=std::string::npos?3:0;
+        const auto w=bf::PlayerScoreWeights::load(assets,gameMode);
+        replay->weights={w.death,w.kill,w.teamKill,w.flagCapture,w.attack,w.defence,w.objective,w.objectiveTeamKill};
+        const auto lexicon=bf::MenuLexicon::load(assets);
+        bf::RadioGridInput grid;grid.worldMapSize={worldSize,worldSize};grid.setupWorldSize=int(worldSize);
+        const auto calls=replay->recording.radioCalls();
+        size_t worded=0;
+        for(size_t i=0;i<calls.size();++i){
+            const auto& call=calls[i];
+            bf::RadioMessageInput input;
+            input.senderId=call.pid;input.localId=-2;input.gameMode=gameMode;
+            input.senderTeam=replay->recording.playerTeamAt(call.pid,call.t);
+            input.senderExists=input.localExists=input.senderAlive=input.localAlive=true;
+            input.senderName=replay->recording.playerName(call.pid);
+            bf::replay::Pose pose;
+            if(replay->recording.playerPoseAt(call.pid,call.t,pose))input.controlledPosition={pose.x,pose.y,pose.z};
+            if(call.msg>=22&&call.msg<=28){ // attack or defend the n-th control point
+                auto flags=replay->recording.flagsAt(call.t);
+                std::sort(flags.begin(),flags.end(),[](const auto& a,const auto& b){return a.id<b.id;});
+                const size_t slot=size_t(call.msg-22);
+                if(slot<flags.size())input.controlPoint=bf::RadioMessageInput::Point{{flags[slot].x,flags[slot].y,flags[slot].z},flags[slot].team,flags[slot].name};
+            }
+            std::optional<std::string> text;
+            try{
+                if(call.global){if(auto out=bf::originalRadioMessage(unsigned(call.msg),input,grid,lexicon))text=out->text;}
+                else if(auto out=bf::originalLocalRadioMessage(unsigned(call.msg),input,input.senderTeam,false,"English",lexicon))text=out->text;
+            }catch(const std::exception&){}
+            if(!text)continue;
+            // The game prints "[C4] Name: Armor spotted!"; the table shows the words after the name.
+            const auto colon=text->find(": ");
+            replay->recording.setRadioText(i,colon==std::string::npos?*text:text->substr(colon+2));
+            ++worded;
+        }
+        std::cout<<"[replay] scoring for mode "<<gameMode<<" (kill "<<w.kill<<", capture "<<w.flagCapture<<"); "<<worded<<" of "
+            <<calls.size()<<" radio calls worded"<<std::endl;
+    }catch(const std::exception& e){std::cerr<<"[replay] scoring and radio left as they were: "<<e.what()<<std::endl;}
+}
+int openbf42ReplayScoreboard(const OBRReplay* replay,double t,OBRScoreRow* rows,int max,OBRTeamScore* teams){
+    if(!replay)return 0;
+    const auto board=replay->recording.scoreboardAt(t,replay->weights);
+    if(teams)for(size_t i=0;i<3;++i){
+        const auto& s=board.teams[i];
+        teams[i]={s.players,s.kills,s.deaths,s.captures,s.objectives,s.total};
+    }
+    int n=0;
+    if(rows)for(const auto& p:board.players){
+        if(n==max)break;
+        rows[n++]={p.pid,p.team,p.kills,p.deaths,p.captures,p.objectives,p.teamKills,p.total};
+    }
+    return n;
+}
+int openbf42ReplayLog(const OBRReplay* replay,double t,int n){
+    if(!replay||n<=0)return 0;
+    replay->log=replay->recording.logAt(t,size_t(n));
+    return int(replay->log.size());
+}
+void openbf42ReplayLogLine(const OBRReplay* replay,int index,OBRLogLine* line){
+    if(!replay||!line||index<0||index>=int(replay->log.size()))return;
+    const auto& l=replay->log[size_t(index)];
+    *line={l.t,int32_t(l.kind),l.pid,l.team};
+}
+const char* openbf42ReplayLogText(const OBRReplay* replay,int index){
+    return replay&&index>=0&&index<int(replay->log.size())?replay->log[size_t(index)].text.c_str():"";
+}
+int openbf42ReplayRadioSaid(const OBRReplay* replay,double t,double window){
+    if(!replay)return 0;
+    replay->said=replay->recording.radioSaidAt(t,window);
+    return int(replay->said.size());
+}
+int32_t openbf42ReplayRadioSaidPid(const OBRReplay* replay,int index){
+    return replay&&index>=0&&index<int(replay->said.size())?replay->said[size_t(index)].first:-1;
+}
+const char* openbf42ReplayRadioSaidText(const OBRReplay* replay,int index){
+    return replay&&index>=0&&index<int(replay->said.size())?replay->said[size_t(index)].second.c_str():"";
+}
+int openbf42ReplayEffects(const OBRReplay* replay,double t0,double t1,OBREffect* out,int max){
+    if(!replay||!out||max<=0)return 0;
+    int n=0;
+    for(const auto& e:replay->recording.effectsBetween(t0,t1)){if(n==max)break;out[n++]={e.t,int32_t(e.kind),e.x,e.y,e.z,e.dx,e.dy,e.dz};}
     return n;
 }
 void openbf42ReplayFree(OBRReplay* replay){delete replay;}

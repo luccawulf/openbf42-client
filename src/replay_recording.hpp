@@ -488,6 +488,13 @@ public:
         for(auto it=first;it!=effects_.end()&&it->t<t1;++it)out.push_back(*it);
         return out;
     }
+    // Where a player is drawn at t, and their team then (for the radio's grid square and wording).
+    bool playerPoseAt(int pid,double t,Pose& pose) const {
+        auto found=seats_.find(pid);if(found==seats_.end())return false;
+        const Seat* seat=nullptr;
+        return drawnLife(found->second,t,pose,seat)!=nullptr;
+    }
+    int playerTeamAt(int pid,double t) const {return teamAt(pid,t);}
     // Every player the round names, by pid.
     std::vector<std::pair<int,std::string>> players() const {return {names_.begin(),names_.end()};}
     std::vector<Flag> flagsAt(double t) const {

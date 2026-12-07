@@ -33,6 +33,10 @@ jobs:
           done
           grep -rln "CompositorLayer" "$F" --include='*.swiftinterface' > out/compositorlayer-where.txt || true
           mkdir -p out/GameController; cp -R "$F/GameController.framework/Headers/." out/GameController/ || true
+          # Replay Table (0.22.5): RealityKit's particle emitters and materials, written against the real API.
+          for fw in RealityKit RealityFoundation; do
+            find "$F/$fw.framework" -name '*.swiftinterface' -path '*arm64*' | head -1 | xargs -I{} cp {} "out/$fw.swiftinterface" || true
+          done
           tar czf vision-sdk-headers.tgz out
       - uses: actions/upload-artifact@v4
         with:
