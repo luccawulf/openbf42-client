@@ -23,8 +23,13 @@ side; and a mode where you stand inside the battlefield with its sky.
    - Water: the level's water texture on the water sheet.
 2. **Vehicles and soldiers.** Real vehicle models, with turrets and guns turned where the recording
    has them (`jn`/`j`, server recordings). Soldiers with their kit and weapon, in a standing pose
-   at first.
-3. **Sounds and the inside mode.** Engine, gunfire and explosion sounds placed where they happen.
+   at first. Player names (added in build 1) gain kills and deaths so far (from `score` events).
+   Tapping a player highlights them and shows a panel with their name, team, vehicle and stats;
+   how the view closes in on them is decided with the user (zoom and follow, or a close-up window).
+3. **Sounds, the inside mode and the app's enhanced visuals.** HD Remaster textures when the user has
+   them (the same archives the game mounts); a moving, rippled water surface closer to the game's
+   (its Metal water shader cannot run in RealityKit on visionOS).
+   **Sounds and the inside mode.** Engine, gunfire and explosion sounds placed where they happen.
    A full mode at real size inside the battlefield with the level's sky, with a view from each side.
 
 ## Non-goals (for now)
