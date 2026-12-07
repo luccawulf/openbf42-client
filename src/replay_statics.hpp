@@ -36,6 +36,20 @@ inline std::vector<uint8_t> alphaMask(const std::vector<uint8_t>& rgba){
     return mask;
 }
 
+// The Enhanced water's wave tile (src/water_tile.hpp: red and green hold the slope along u and v,
+// -range..range) as a tangent-space normal map for RealityKit's water (0.22.6). Empty if not RGBA.
+inline std::vector<uint8_t> waterNormals(const std::vector<uint8_t>& tile,float slopeRange){
+    if(tile.empty()||tile.size()%4)return {};
+    std::vector<uint8_t> out(tile.size());
+    const auto byte=[](float v){return uint8_t(std::lround(std::fmin(std::fmax(v*.5f+.5f,0.f),1.f)*255.f));};
+    for(size_t i=0;i<tile.size();i+=4){
+        const float su=(tile[i]/255.f-.5f)*2*slopeRange,sv=(tile[i+1]/255.f-.5f)*2*slopeRange;
+        const float length=std::sqrt(su*su+sv*sv+1);
+        out[i]=byte(-su/length);out[i+1]=byte(-sv/length);out[i+2]=byte(1/length);out[i+3]=255;
+    }
+    return out;
+}
+
 // matrix: column-major 4x4 (m[c*4+r]) placing the part in BF world metres.
 inline void addStaticPart(std::map<BatchKey,StaticBatch>& batches,const BatchKey& key,const std::vector<VertexIn>& vertices,
                           const std::vector<uint32_t>& indices,const float (&m)[16],const TableFrame& frame){

@@ -64,7 +64,7 @@ ifeq ($(PLATFORM),xros)
 # Surround mode (0.21.0): the SwiftUI immersive space is Swift; the rest is in app.mm.
 SHELL_OBJECTS += $(OUT)/vision_swift.o $(OUT)/replay_bridge.o
 # Replay Table (0.22.0): the C side of the replay volume.
-$(OUT)/replay_bridge.o: ios/replay_bridge.mm ios/replay_bridge.h src/replay_recording.hpp src/replay_json.hpp src/replay_statics.hpp | $(OUT)
+$(OUT)/replay_bridge.o: ios/replay_bridge.mm ios/replay_bridge.h src/replay_recording.hpp src/replay_json.hpp src/replay_statics.hpp src/water_tile.hpp | $(OUT)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -fobjc-arc -MMD -MP -c $< -o $@
 SWIFT_LIBS = -L$(SDK)/usr/lib/swift -L$(dir $(shell xcrun --sdk xros --find swiftc))../lib/swift/xros -Wl,-rpath,/usr/lib/swift
 VISION_FRAMEWORKS = -framework CompositorServices -framework ARKit -framework SwiftUI -framework RealityKit

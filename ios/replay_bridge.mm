@@ -12,6 +12,7 @@
 #include "replay_statics.hpp"
 #include "scene.hpp"
 #include "terrain.hpp"
+#include "water_tile.hpp"
 #include <algorithm>
 #include <cstring>
 #include <fstream>
@@ -51,6 +52,7 @@ struct OBRMap {
     std::vector<bf::Bytes> masks;     // per texture; empty when opaque
     bf::Image water;
     float waterTile=32,waterRGB[3]={0.16f,0.36f,0.52f};
+    bf::Bytes waterNormals;uint32_t waterNormalSide=0; // the Enhanced water's wave tile as a normal map
 };
 
 namespace {
@@ -124,6 +126,13 @@ void loadWater(OBRMap& map,bf::Vfs& assets,const bf::Terrain& terrain){
     map.waterRGB[0]=look.deep.x;map.waterRGB[1]=look.deep.y;map.waterRGB[2]=look.deep.z;
     if(!look.layer1.empty())map.water=decodeTexture(assets,look.layer1,256);
 }
+// The same 64-wave tile the game's Enhanced water uses (made by the app, nothing from the game).
+void loadWaterWaves(OBRMap& map){
+    const auto tile=bf::waterWaveTile(256);
+    if(tile.empty())return;
+    map.waterNormals=bf::replay::waterNormals(tile.front().rgba,bf::waterTileSlopeRange);
+    map.waterNormalSide=map.waterNormals.empty()?0:tile.front().width;
+}
 }
 struct OBRReplay {
     bf::replay::Recording recording;
@@ -179,6 +188,7 @@ OBRMap* openbf42ReplayLoadMap(const char* mod,const char* level,uint32_t gridSid
         // Buildings and water are extras: a level they fail on still plays on its terrain.
         try{loadStatics(*map,assets,terrain);}catch(const std::exception& e){std::cerr<<"[replay] no buildings: "<<e.what()<<std::endl;}
         try{loadWater(*map,assets,terrain);}catch(const std::exception& e){std::cerr<<"[replay] plain water: "<<e.what()<<std::endl;}
+        loadWaterWaves(*map);
         std::cout<<"[replay] map "<<archive.stem().string()<<": world "<<terrain.worldSize<<" m, heights "<<lowest<<".."<<highest
             <<", water "<<terrain.waterLevel<<", colour map "<<map->info.atlasSide<<std::endl;
         return map.release();
@@ -225,6 +235,11 @@ const uint8_t* openbf42ReplayMapWaterTexture(const OBRMap* map,uint32_t* width,u
     if(width)*width=map->water.width;
     if(height)*height=map->water.height;
     return map->water.rgba.data();
+}
+const uint8_t* openbf42ReplayMapWaterNormals(const OBRMap* map,uint32_t* side){
+    if(!map||map->waterNormals.empty())return nullptr;
+    if(side)*side=map->waterNormalSide;
+    return map->waterNormals.data();
 }
 void openbf42ReplayMapWaterLook(const OBRMap* map,float* tile,float* red,float* green,float* blue){
     if(!map)return;

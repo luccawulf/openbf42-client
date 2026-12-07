@@ -43,6 +43,8 @@ const uint8_t* openbf42ReplayMapTextureMask(const OBRMap* map,int texture,uint32
 // The level's water: its first texture (NULL when it has none), how many metres one copy covers, and its deep colour.
 const uint8_t* openbf42ReplayMapWaterTexture(const OBRMap* map,uint32_t* width,uint32_t* height);
 void openbf42ReplayMapWaterLook(const OBRMap* map,float* tile,float* red,float* green,float* blue);
+// The Enhanced water's waves (0.22.6): the app's wave tile as a normal map, side x side RGBA, repeating.
+const uint8_t* openbf42ReplayMapWaterNormals(const OBRMap* map,uint32_t* side);
 
 OBRReplay* openbf42ReplayOpen(const char* path,char* error,int errorSize);
 double openbf42ReplayDuration(const OBRReplay* replay);

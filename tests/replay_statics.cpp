@@ -81,6 +81,16 @@ int main(){
         const auto& k=batches.begin()->second.key;
         check(k.twoSided&&k.transparent&&k.alphaRef==0.3f&&k.texture=="texture/glass.dds","material state carries over");
     }
+    { // water_normals: the Enhanced water's wave tile (slopes in red and green) as a tangent-space normal map
+        const std::vector<uint8_t> flat={128,128,128,128};
+        const auto n=waterNormals(flat,0.4f);
+        check(n.size()==4&&n[0]>=126&&n[0]<=129&&n[1]>=126&&n[1]<=129&&n[2]==255&&n[3]==255,"flat water points straight up");
+        const std::vector<uint8_t> rising={255,128,0,0}; // the full slope along u, none along v
+        const auto r=waterNormals(rising,0.4f);
+        const double nx=r[0]/127.5-1,nz=r[2]/127.5-1;
+        check(r[0]<128&&std::fabs(nx/nz+0.4*(255/127.5-1))<0.03,"a rising slope tips the normal back along u");
+        check(waterNormals({1,2,3},0.4f).empty(),"not RGBA: nothing");
+    }
     { // alpha_mask
         const std::vector<uint8_t> opaque={10,20,30,255, 40,50,60,255};
         check(alphaMask(opaque).empty(),"an opaque texture needs no mask");

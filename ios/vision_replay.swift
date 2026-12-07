@@ -253,6 +253,7 @@ final class ReplayModel: ObservableObject {
     // Every frame, from RealityKit.
     func tick(_ dt: Double) {
         table.ease(dt)
+        table.animateWater(dt)
         guard let replay, phase == .playing else { return }
         if playing {
             time = min(time + dt * speed, duration)
@@ -345,16 +346,17 @@ final class ReplayTable {
     }
 
     // RGBA pixels to a RealityKit texture; `alpha` keeps the alpha channel (cut-out trees and fences).
-    static func texture(_ pixels: UnsafePointer<UInt8>, width: Int, height: Int, alpha: Bool) async throws -> TextureResource {
+    static func texture(_ pixels: UnsafePointer<UInt8>, width: Int, height: Int, alpha: Bool, normal: Bool = false) async throws -> TextureResource {
         let data = Data(bytes: pixels, count: width * height * 4)
         let info = alpha ? CGImageAlphaInfo.last : CGImageAlphaInfo.noneSkipLast
+        let space = normal ? CGColorSpaceCreateDeviceRGB() : CGColorSpace(name: CGColorSpace.sRGB)! // a normal map is not a colour
         guard let provider = CGDataProvider(data: data as CFData),
               let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
-                                  space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGBitmapInfo(rawValue: info.rawValue),
+                                  space: space, bitmapInfo: CGBitmapInfo(rawValue: info.rawValue),
                                   provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent) else {
             throw NSError(domain: "Replay", code: 2, userInfo: [NSLocalizedDescriptionKey: "A texture could not be made"])
         }
-        return try await TextureResource(image: image, options: .init(semantic: .color))
+        return try await TextureResource(image: image, options: .init(semantic: normal ? .normal : .color))
     }
 
     private static func repeating(_ texture: TextureResource) -> MaterialParameters.Texture {
@@ -423,28 +425,50 @@ final class ReplayTable {
         resetView()
     }
 
-    // The level's water: its own texture, repeated every `tile` metres, tinted towards its deep colour.
+    // The water (0.22.6), after the app's Enhanced water: the level's deep colour, glossy so the room's
+    // light glints on it, and the same 64-wave tile as ripples (a normal map) drifting downwind.
+    private var water: ModelEntity?
+    private var waterMaterial: PhysicallyBasedMaterial?
+    private var waterDrift = SIMD2<Float>(0, 0)
+    static let waveTileMetres: Float = 31 // the shader's third copy: the ripples that read at table size
+
     private func addWater(map: OpaquePointer, level: Float) async throws {
         var tile: Float = 32, red: Float = 0.16, green: Float = 0.36, blue: Float = 0.52
         openbf42ReplayMapWaterLook(map, &tile, &red, &green, &blue)
-        if !(tile > 0) { tile = 32 }
-        let tint = UIColor(red: CGFloat(0.5 + red / 2), green: CGFloat(0.5 + green / 2), blue: CGFloat(0.5 + blue / 2), alpha: 1)
-        var water = UnlitMaterial(color: UIColor(red: CGFloat(red), green: CGFloat(green), blue: CGFloat(blue), alpha: 1))
-        var width: UInt32 = 0, height: UInt32 = 0
-        if let pixels = openbf42ReplayMapWaterTexture(map, &width, &height), width > 0, height > 0,
-           let texture = try? await ReplayTable.texture(pixels, width: Int(width), height: Int(height), alpha: false) {
-            water.color = .init(tint: tint, texture: ReplayTable.repeating(texture))
+        var material = PhysicallyBasedMaterial()
+        material.baseColor = .init(tint: UIColor(red: CGFloat(red), green: CGFloat(green), blue: CGFloat(blue), alpha: 1))
+        material.roughness = 0.12
+        material.metallic = 0.0
+        material.specular = 0.8
+        material.clearcoat = 0.6
+        material.clearcoatRoughness = 0.05
+        var side: UInt32 = 0
+        if let normals = openbf42ReplayMapWaterNormals(map, &side), side > 0,
+           let texture = try? await ReplayTable.texture(normals, width: Int(side), height: Int(side), alpha: false, normal: true) {
+            material.normal = .init(texture: ReplayTable.repeating(texture))
         }
-        water.blending = .transparent(opacity: 0.7)
-        let h = worldSize / 2, r = worldSize * tile / 16 // the game repeats the texture tile times every 16 m
+        material.blending = .transparent(opacity: 0.82)
+        waterMaterial = material
+        let h = worldSize / 2, r = worldSize / ReplayTable.waveTileMetres
         var sheet = MeshDescriptor(name: "water")
         sheet.positions = MeshBuffers.Positions([[-h, 0, -h], [-h, 0, h], [h, 0, h], [h, 0, -h]])
         sheet.normals = MeshBuffers.Normals([[0, 1, 0], [0, 1, 0], [0, 1, 0], [0, 1, 0]])
         sheet.textureCoordinates = MeshBuffers.TextureCoordinates([[0, 0], [0, r], [r, r], [r, 0]])
         sheet.primitives = .triangles([0, 1, 2, 0, 2, 3])
-        let entity = ModelEntity(mesh: try MeshResource.generate(from: [sheet]), materials: [water])
+        let entity = ModelEntity(mesh: try MeshResource.generate(from: [sheet]), materials: [material])
         entity.position = [0, level, 0]
         world.addChild(entity)
+        water = entity
+    }
+
+    // The ripples drift downwind at the speed the game's shader gives a 31 m copy (0.35·√size m/s).
+    func animateWater(_ dt: Double) {
+        guard let water, var material = waterMaterial else { return }
+        let speed = 0.35 * ReplayTable.waveTileMetres.squareRoot() / ReplayTable.waveTileMetres // tiles a second
+        waterDrift.x = (waterDrift.x + Float(dt) * speed).truncatingRemainder(dividingBy: 1)
+        waterDrift.y = (waterDrift.y + Float(dt) * speed * 0.3).truncatingRemainder(dividingBy: 1)
+        material.textureCoordinateTransform = .init(offset: waterDrift, scale: [1, 1], rotation: 0)
+        water.model?.materials = [material]
     }
 
     // Buildings, bridges, walls and trees: one entity per batch the bridge made (already in table metres).
@@ -516,7 +540,7 @@ final class ReplayTable {
         for puff in smoke.values { puff.removeFromParent() }
         markers = [:]; flags = []; shots = []; labels = [:]; labelAnchors = [:]; playerLabels = [:]; playerAnchors = [:]
         for effect in liveEffects { effect.entity.removeFromParent() }
-        markerPid = [:]; smoke = [:]; smokeAt = [:]; liveEffects = []; flagTeams = []; followPid = nil; focus = .zero; focusTarget = nil; targetZoom = nil
+        markerPid = [:]; smoke = [:]; smokeAt = [:]; liveEffects = []; flagTeams = []; water = nil; waterMaterial = nil; followPid = nil; focus = .zero; focusTarget = nil; targetZoom = nil
         clearHome()
     }
 
@@ -1123,19 +1147,24 @@ struct ReplayControls: View {
                 Text("D").frame(width: 30, alignment: .trailing)
             }
             .font(.caption).foregroundStyle(.secondary)
-            ForEach(rows.prefix(10)) { row in
-                HStack {
-                    Text(row.name).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-                        .fontWeight(model.following == row.id ? .bold : .regular)
-                    Text("\(row.score)").frame(width: 50, alignment: .trailing)
-                    Text("\(row.kills)").frame(width: 30, alignment: .trailing)
-                    Text("\(row.deaths)").frame(width: 30, alignment: .trailing)
+            // Every player of the team, best first; the list scrolls when it is longer than the panel (0.22.6).
+            ScrollView {
+                LazyVStack(spacing: 4) {
+                    ForEach(rows) { row in
+                        HStack {
+                            Text(row.name).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                                .fontWeight(model.following == row.id ? .bold : .regular)
+                            Text("\(row.score)").frame(width: 50, alignment: .trailing)
+                            Text("\(row.kills)").frame(width: 30, alignment: .trailing)
+                            Text("\(row.deaths)").frame(width: 30, alignment: .trailing)
+                        }
+                        .font(.callout).monospacedDigit()
+                        .contentShape(Rectangle())
+                        .onTapGesture { model.following = model.following == row.id ? nil : row.id } // follow from the board too
+                    }
                 }
-                .font(.callout).monospacedDigit()
-                .contentShape(Rectangle())
-                .onTapGesture { model.following = model.following == row.id ? nil : row.id } // follow from the board too
             }
-            if rows.count > 10 { Text("and \(rows.count - 10) more").font(.caption).foregroundStyle(.secondary) }
+            .frame(height: min(CGFloat(max(rows.count, 1)) * 26, 330))
         }
         .padding(12)
         .frame(width: 330, alignment: .topLeading)
