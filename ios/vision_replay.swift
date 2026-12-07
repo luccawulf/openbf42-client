@@ -248,6 +248,7 @@ final class ReplayModel: ObservableObject {
     func unload() {
         ReplaySpace.close()
         playing = false
+        ReplayEyes.shared.enabled = false; ReplayEyes.shared.reset() // closes the first-person window
         table.clear()
         table.animator = nil; animator = nil         // they read the models and the recording: first out
         if let models { openbf42ReplayFreeModels(models) }
@@ -328,6 +329,7 @@ final class ReplayModel: ObservableObject {
         table.ease(dt)
         table.animateWater(dt)
         table.updateFog(now: CACurrentMediaTime())
+        ReplayEyes.shared.update() // every frame, paused too, or the first-person window freezes
         guard let replay, phase == .playing else { return }
         if playing {
             time = min(time + dt * speed, duration)
@@ -1436,6 +1438,7 @@ func replayLog(_ line: String) {
 }
 
 struct ReplayControls: View {
+    @ObservedObject private var eyes = ReplayEyes.shared // the first-person window (0.22.7)
     @ObservedObject var model: ReplayModel
 
     var body: some View {
@@ -1482,6 +1485,8 @@ struct ReplayControls: View {
                 Button { model.table.zoom(by: 3) } label: { Image(systemName: "plus.magnifyingglass") }
                 Button("10 ft away") { model.table.zoomToLifeSize() }
                     .disabled(model.following == nil)
+                // A second window: what the followed player sees.
+                Toggle("First person", isOn: $eyes.enabled).fixedSize()
             }
             // Turns the map so that side faces you (its south edge faces you at first).
             HStack(spacing: 12) {
