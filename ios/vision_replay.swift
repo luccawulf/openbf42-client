@@ -170,6 +170,7 @@ final class ReplayModel: ObservableObject {
                     return name.isEmpty || !named.insert(flag.id).inserted ? nil : FlagName(id: flag.id, name: name)
                 }
                 modeName = ReplayModel.modeName(String(cString: openbf42ReplayMode(replay)))
+                table.frameBattle(points: all.prefix(flagCount).map { SIMD3<Float>($0.x, $0.y, $0.z) })
                 time = 0; lastShown = -1; displayTime = 0; playing = true
                 lastBoard = -10; lastRadio = -10; lastEffects = 0
                 phase = .playing
@@ -300,6 +301,9 @@ final class ReplayTable {
     private var focus = SIMD2<Float>(0, 0)            // the map point (its own metres) at the table's centre
     private var focusTarget: SIMD2<Float>?
     private var targetZoom: Float?
+    // The view Recenter returns to: the area between the flags filling the table (0.22.5).
+    private var homeFocus = SIMD2<Float>(0, 0)
+    private var homeZoom: Float = 1
     private var flagTeams: [Int32] = []
     private var effectBuffer = [OBREffect](repeating: OBREffect(), count: 64)
     private var smoke: [UInt32: Entity] = [:]
@@ -311,10 +315,11 @@ final class ReplayTable {
     private var flagBuffer = [OBRFlag](repeating: OBRFlag(), count: 64)
     private var shotBuffer = [OBRShot](repeating: OBRShot(), count: 128)
     private lazy var meshes: [MeshResource] = [
-        .generateSphere(radius: 9),                                             // soldier
-        .generateBox(width: 22, height: 12, depth: 30, cornerRadius: 3),       // ground vehicle
-        .generateBox(width: 44, height: 6, depth: 36, cornerRadius: 3),        // aircraft
-        .generateBox(width: 26, height: 14, depth: 90, cornerRadius: 6),       // ship
+        // Sized near the real thing (0.22.5: the 0.22.3 sizes hid the town on the headset).
+        .generateSphere(radius: 4),                                             // soldier
+        .generateBox(width: 7, height: 4, depth: 10, cornerRadius: 1),         // ground vehicle
+        .generateBox(width: 16, height: 3, depth: 13, cornerRadius: 1),        // aircraft
+        .generateBox(width: 12, height: 8, depth: 40, cornerRadius: 3),        // ship
     ]
     private static let teamColours: [UIColor] = [
         UIColor(white: 0.72, alpha: 1),                                         // empty
@@ -495,6 +500,8 @@ final class ReplayTable {
         replayLog("[replay] buildings on the table: \(statics.children.count) parts, \(triangles) triangles, \(textureCount) textures")
     }
 
+    func clearHome() { homeFocus = .zero; homeZoom = 1 }
+
     func clear() {
         for child in Array(world.children) { child.removeFromParent() }
         world.components.remove(CollisionComponent.self)
@@ -503,15 +510,31 @@ final class ReplayTable {
         for puff in smoke.values { puff.removeFromParent() }
         markers = [:]; flags = []; shots = []; labels = [:]; labelAnchors = [:]; playerLabels = [:]; playerAnchors = [:]
         markerPid = [:]; smoke = [:]; flagTeams = []; followPid = nil; focus = .zero; focusTarget = nil; targetZoom = nil
+        clearHome()
     }
 
     var gestureTarget: Entity { world }
 
     // Back in front of the wearer, facing them as it first did, at its first size.
     func resetView() {
-        root.position = ReplayTable.home; yaw = 0; zoom = 1; targetYaw = nil
-        focus = .zero; focusTarget = nil; targetZoom = nil; followPid = nil
+        root.position = ReplayTable.home; yaw = 0; zoom = homeZoom; targetYaw = nil
+        focus = homeFocus; focusTarget = nil; targetZoom = nil; followPid = nil
         applyView()
+    }
+
+    // Frames the battle: the box around the control points (BF metres), with room around it, fills the
+    // table. Maps whose flags spread over the whole map stay as they are.
+    func frameBattle(points: [SIMD3<Float>]) {
+        homeFocus = .zero; homeZoom = 1
+        if points.count >= 2 {
+            let local = points.map { place($0.x, $0.y, $0.z) }
+            let low = local.reduce(SIMD3<Float>(repeating: .infinity)) { simd_min($0, $1) }
+            let high = local.reduce(SIMD3<Float>(repeating: -.infinity)) { simd_max($0, $1) }
+            let extent = max(high.x - low.x, high.z - low.z) + 250 // 125 m around the outermost flags
+            homeZoom = min(max(worldSize / max(extent, 1), 1), 4)
+            homeFocus = SIMD2((low.x + high.x) / 2, (low.z + high.z) / 2)
+        }
+        resetView()
     }
 
     // Following a player: the map grows to 4× and slides so they stay at the table's centre.
@@ -640,7 +663,7 @@ final class ReplayTable {
     }
 
     static func explosion(metres: Float, big: Bool) -> ParticleEmitterComponent {
-        let r = (big ? 60 : 25) * metres // the blast's size on the table
+        let r = (big ? 30 : 12) * metres // the blast's size on the table
         var c = ParticleEmitterComponent()
         c.emitterShape = .sphere
         c.birthLocation = .volume
@@ -666,7 +689,7 @@ final class ReplayTable {
     }
 
     static func muzzle(metres: Float, direction: SIMD3<Float>) -> ParticleEmitterComponent {
-        let r = 14 * metres
+        let r = 7 * metres
         var c = ParticleEmitterComponent()
         c.emitterShape = .point
         c.birthDirection = .local
@@ -691,7 +714,7 @@ final class ReplayTable {
     }
 
     static func smokeTrail(metres: Float) -> ParticleEmitterComponent {
-        let r = 12 * metres
+        let r = 7 * metres
         var c = ParticleEmitterComponent()
         c.emitterShape = .sphere
         c.birthLocation = .volume
@@ -724,7 +747,7 @@ final class ReplayTable {
             let entity: ModelEntity
             if let existing = markers[key] { entity = existing } else {
                 entity = ModelEntity(mesh: meshes[kind], materials: [materials[colour]])
-                entity.components.set(CollisionComponent(shapes: [.generateSphere(radius: 22)])) // tap to follow
+                entity.components.set(CollisionComponent(shapes: [.generateSphere(radius: 12)])) // tap to follow: a little bigger than the marker
                 entity.components.set(InputTargetComponent())
                 world.addChild(entity)
                 markers[key] = entity
@@ -732,9 +755,9 @@ final class ReplayTable {
             markerPid[key] = m.occupied != 0 ? m.pid : nil
             if entity.model?.mesh !== meshes[kind] { entity.model?.mesh = meshes[kind] }
             entity.model?.materials = [materials[colour]]
-            let lift: Float = kind == 0 ? 9 : 6
+            let lift: Float = kind == 0 ? 4 : 2
             entity.position = place(m.x, m.y, m.z) + [0, lift, 0]
-            tops[key] = entity.position + [0, kind == 0 ? 12 : 16, 0]
+            tops[key] = entity.position + [0, kind == 0 ? 6 : 8, 0]
             entity.orientation = simd_quatf(ix: -m.qx, iy: -m.qy, iz: m.qz, r: m.qw)
             // A badly damaged vehicle trails smoke.
             if kind != 0 && m.health >= 0 && m.health < 0.34 {
@@ -745,7 +768,7 @@ final class ReplayTable {
                     root.addChild(puff)
                     smoke[key] = puff
                 }
-                puff.position = world.convert(position: entity.position + [0, 12, 0], to: root)
+                puff.position = world.convert(position: entity.position + [0, 5, 0], to: root)
             } else if let puff = smoke.removeValue(forKey: key) {
                 puff.removeFromParent()
             }
@@ -769,9 +792,9 @@ final class ReplayTable {
         // Flags: a pole with a cloth in the owner's colour, and the control point's name above.
         let flagCount = Int(flagBuffer.withUnsafeMutableBufferPointer { openbf42ReplayFlags(replay, t, $0.baseAddress, Int32($0.count)) })
         while flags.count < flagCount {
-            let pole = ModelEntity(mesh: .generateCylinder(height: 70, radius: 2.5), materials: [poleMaterial])
-            let cloth = ModelEntity(mesh: .generateBox(width: 40, height: 26, depth: 0.6), materials: [neutralFlag])
-            cloth.name = "cloth"; cloth.position = [20, 22, 0]
+            let pole = ModelEntity(mesh: .generateCylinder(height: 24, radius: 0.8), materials: [poleMaterial])
+            let cloth = ModelEntity(mesh: .generateBox(width: 12, height: 8, depth: 0.3), materials: [neutralFlag])
+            cloth.name = "cloth"; cloth.position = [6, 8, 0]
             pole.addChild(cloth)
             world.addChild(pole)
             flags.append(pole)
@@ -783,10 +806,10 @@ final class ReplayTable {
             guard i < flagCount else { continue }
             let f = flagBuffer[i]
             let base = place(f.x, f.y, f.z)
-            pole.position = base + [0, 35, 0]
+            pole.position = base + [0, 12, 0]
             let material: UnlitMaterial = f.team == 1 || f.team == 2 ? materials[Int(f.team)] : neutralFlag
             (pole.children.first as? ModelEntity)?.model?.materials = [material]
-            labelAnchors[f.id] = base + [0, 90, 0]
+            labelAnchors[f.id] = base + [0, 34, 0]
         }
         placeLabels()
 
