@@ -129,6 +129,112 @@ int main(){
         const auto mask=alphaMask(cut);
         check(mask.size()==8&&mask[0]==255&&mask[1]==255&&mask[2]==255&&mask[4]==0&&mask[7]==255,"mask holds the alpha in its colour");
     }
+    { // tree_sway (0.22.8): the stored move is the game's small-angle sway, through the placement, z flipped
+        // The retail sway matrix (tree_sway.hpp treeAmbientSway's columns), here without simd.
+        const auto retail=[](float x,float z,const float p[3],float out[3]){
+            const float sx=std::sin(x),cx=std::cos(x),sz=std::sin(z),cz=std::cos(z);
+            const float c0[3]={cz,-sz,0};
+            float c1[3],c2[3];
+            for(int i=0;i<3;++i)c1[i]=c0[i]*(sz*cx)+(i==1?cz*cx:0)+(i==2?sx:0);
+            for(int i=0;i<3;++i)c2[i]=c0[i]*(-sz*sx)+c1[i]*(-cz*sx)+(i==2?cx:0);
+            for(int i=0;i<3;++i)out[i]=c0[i]*p[0]+c1[i]*p[1]+c2[i]*p[2]-p[i];
+        };
+        // A tree turned 90 degrees about y, made 2x taller, at (100, 7, 200) on a map whose table frame is (512, 2).
+        const float placed[16]={0,0,-1,0, 0,2,0,0, 1,0,0,0, 100,7,200,1};
+        TreeSwayIn sway;sway.dirX=.6f;sway.dirY=.8f;sway.rangeDegrees=1.1f;sway.primaryRate=.2f;sway.phase=1.5f;sway.speed=1.2f;
+        BatchKey key;key.texture="texture/pine.dds";key.sway=true;
+        std::map<BatchKey,StaticBatch> batches;
+        addStaticPart(batches,key,{{1,10,2, 0,1,0, 0,0}},{},placed,TableFrame{512,2},nullptr,&sway);
+        const auto& s=batches.begin()->second.sways;
+        check(s.size()==size_t(swayFloats),"eight sway floats a vertex");
+        // At the top of the wave (A = range) the exact retail move, placed and z-flipped, against the stored one (the
+        // top's second-order drop, a centimetre on a 20 m tree, is not kept).
+        const float range=1.1f*0.0174532924f,local[3]={1,10,2};
+        float d[3];retail(range*sway.dirX,range*sway.dirY,local,d);
+        const float world[3]={placed[0]*d[0]+placed[4]*d[1]+placed[8]*d[2],placed[1]*d[0]+placed[5]*d[1]+placed[9]*d[2],
+                              placed[2]*d[0]+placed[6]*d[1]+placed[10]*d[2]};
+        const double size=std::sqrt(double(world[0])*world[0]+double(world[1])*world[1]+double(world[2])*world[2]);
+        check(size>0.15&&near(s[0],world[0],0.02)&&near(s[1],world[1],0.02)&&near(s[2],-world[2],0.02),"the small-angle move matches the game's sway");
+        check(near(s[3],6.2831855*1.2*0.2)&&near(s[7],1.5*1.2*0.2),"the rate and phase of the game's oscillator");
+        check(near(s[4],100-512)&&near(s[5],7-2)&&near(s[6],-(200-512)),"the tree's origin in table metres");
+        std::map<BatchKey,StaticBatch> still;
+        addStaticPart(still,BatchKey{},{{1,10,2, 0,1,0, 0,0}},{},placed,TableFrame{512,2},nullptr,&sway);
+        check(still.begin()->second.sways.empty(),"a key without sway keeps no sway data");
+        BatchKey swayKey;swayKey.sway=true;BatchKey plainKey;
+        check(plainKey<swayKey||swayKey<plainKey,"swaying parts get their own batch");
+    }
+    { // ground_plan (0.22.8): chunks of cells at the tiles' own size, within the budget
+        const std::vector<uint8_t> all8(64,1);
+        const auto p8=groundPlan(8,all8,1024); // a 2048 m map: 64 tiles of 1024 px
+        check(p8.tileSide==512&&p8.pixels==64ull*512*512&&p8.chunks.size()==4,"64 retail tiles: 512 px each in four 2048 pictures");
+        const std::vector<uint8_t> all4(16,1);
+        const auto p4=groundPlan(4,all4,1024); // a 1024 m map: 16 tiles
+        check(p4.tileSide==1024&&p4.chunks.size()==4&&p4.chunks[0].x1-p4.chunks[0].x0==2,"16 retail tiles keep their 1024 px");
+        std::vector<uint8_t> midway(256,0); // a 4096 m map, 16 x 16 cells, its tiles a 4 x 4 crop at 6 (texOffset 6)
+        for(uint32_t z=6;z<10;++z)for(uint32_t x=6;x<10;++x)midway[z*16+x]=1;
+        const auto pm=groundPlan(16,midway,1024);
+        int pictures=0;std::vector<int> hits(256,0);
+        for(const auto& c:pm.chunks){
+            pictures+=c.picture?1:0;
+            for(uint32_t z=c.z0;z<c.z1;++z)for(uint32_t x=c.x0;x<c.x1;++x)++hits[z*16+x];
+            if(c.picture)check(c.x0>=6&&c.x1<=10&&c.z0>=6&&c.z1<=10,"a picture only where there are tiles");
+        }
+        check(pm.tileSide==1024&&pictures==4,"a cropped 4096 m map keeps 1024 px a cell (0.22.7: 128)");
+        check(std::all_of(hits.begin(),hits.end(),[](int n){return n==1;}),"every cell in exactly one chunk");
+        check(pm.chunks.size()==4+4,"the fill around the crop merges into four rectangles");
+        const std::vector<uint8_t> all16(256,1);
+        check(groundPlan(16,all16,512).tileSide==256,"256 tiles share the budget at 256 px");
+        const auto none=groundPlan(4,std::vector<uint8_t>(16,0),1024);
+        check(none.chunks.size()==1&&!none.chunks[0].picture&&none.chunks[0].x1==4&&none.chunks[0].z1==4&&none.pixels==0,"no tiles: one flat fill");
+        std::vector<uint8_t> holes(64,1);holes[0]=0;holes[63]=0; // corners missing: still inside the pictures, filled green
+        const auto ph=groundPlan(8,holes,1024);
+        check(ph.tileSide==512,"missing cells inside the tiles' bounds cost no more side");
+        check(groundPlan(1,{1},4096).tileSide==groundTileMost,"a tile bigger than 2048 is kept at 2048 at most");
+        check(groundPlan(4,all4,4096).tileSide==1024,"and the budget still holds");
+    }
+    { // place_tile: copied, averaged down, bilinear up
+        std::vector<uint8_t> dst(4*4*4,0);
+        const uint8_t one[4]={10,20,30,255};
+        placeTile(dst,4,1,1,2,one,1,1); // one pixel up to 2 x 2
+        check(dst[(1*4+1)*4]==10&&dst[(2*4+2)*4+1]==20&&dst[0]==0,"a one-pixel tile fills its square");
+        const std::vector<uint8_t> four={0,0,0,255, 100,100,100,255, 200,200,200,255, 40,40,40,255};
+        std::vector<uint8_t> small(4,0);
+        placeTile(small,1,0,0,1,four.data(),2,2);
+        check(small[0]==85&&small[3]==255,"2 x 2 averaged to one");
+        std::vector<uint8_t> same(16,0);
+        placeTile(same,2,0,0,2,four.data(),2,2);
+        check(same==four,"the right size is copied");
+        std::vector<uint8_t> up(4*4*4,0);
+        const std::vector<uint8_t> ramp={0,0,0,255, 255,255,255,255};
+        placeTile(up,4,0,0,4,ramp.data(),2,1);
+        check(up[0]==0&&up[4]>0&&up[4]<up[8]&&up[12]==255,"bilinear across, edges held");
+        std::vector<uint8_t> tight(4*4,0);
+        placeTile(tight,2,1,1,2,ramp.data(),2,1);
+        check(std::all_of(tight.begin(),tight.end(),[](uint8_t b){return b==0;}),"a square past the picture's edge is refused");
+    }
+    { // ground_piece: the grid's lines on the cells' edges, uv0 across the chunk, uv1 across the map
+        check(groundGridSide(256,8)==257&&groundGridSide(256,16)==257&&groundGridSide(256,6)==259&&groundGridSide(256,0)==256,"cells' edges on grid lines");
+        check(groundLine(1,2,5)==2&&groundLine(2,2,5)==4&&groundLine(0,2,5)==0,"grid lines of the cells");
+        const std::vector<float> heights(25,3); // 5 x 5, flat at 3 m
+        StaticBatch piece;
+        addGroundPiece(piece,heights,5,8,TableFrame{4,1},2,GroundChunk{1,0,2,1,true}); // the cell x 4..8, z 0..4
+        check(piece.positions.size()==27&&piece.uvs.size()==18&&piece.uv1s.size()==18&&piece.normals.size()==27,"3 x 3 vertices");
+        check(near(piece.positions[0],0)&&near(piece.positions[1],2)&&near(piece.positions[2],4),"table metres at the chunk's corner");
+        check(near(piece.uvs[0],0)&&near(piece.uvs[1],0)&&near(piece.uvs[16],1)&&near(piece.uvs[17],1),"uv0 runs across the chunk");
+        check(near(piece.uv1s[0],.5)&&near(piece.uv1s[16],1)&&near(piece.uv1s[17],.5),"uv1 runs across the map");
+        check(near(piece.normals[1],1),"flat ground faces up");
+        check(piece.indices.size()==24&&piece.indices[0]==0&&piece.indices[1]==1&&piece.indices[2]==3,"two quads a side, 0.22.7's order");
+        // Front faces up on the table: the first triangle turns anticlockwise seen from above.
+        const float* p=piece.positions.data();
+        const float ax=p[3]-p[0],az=p[5]-p[2],bx=p[9]-p[0],bz=p[11]-p[2];
+        check(az*bx-ax*bz>0,"faces up");
+        StaticBatch fill;
+        addGroundPiece(fill,heights,5,8,TableFrame{4,1},2,GroundChunk{0,1,2,2,false});
+        check(fill.uvs.size()==30&&near(fill.uvs[0],.5)&&near(fill.uvs[29],.5),"the fill's uv0 is its one pixel");
+        StaticBatch none;
+        addGroundPiece(none,heights,4,8,TableFrame{4,1},2,GroundChunk{0,0,9,1,true});
+        check(none.positions.empty(),"a chunk past the grid is skipped");
+    }
     if(failures){std::printf("replay_statics: %d failed\n",failures);return 1;}
     std::printf("replay_statics: all passed\n");return 0;
 }
