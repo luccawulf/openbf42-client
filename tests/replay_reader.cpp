@@ -229,6 +229,20 @@ int main(){
         const auto empty=markerFor(r.markersAt(3.5),40);
         check(empty&&empty->model==index("vehicle:sherman"),"an empty tank keeps its model");
     }
+    { // kit_before_body: the kit is picked up before the new soldier's first sample (as at a spawn)
+        const auto r=Recording::parse("{\"k\":\"h\",\"v\":5,\"hz\":10}\n"
+            "{\"k\":\"e\",\"t\":0,\"e\":\"createPlayer\",\"pid\":1,\"name\":\"A\",\"team\":2}\n"
+            "{\"k\":\"o\",\"t\":0.4,\"id\":11,\"tmpl\":\"GB_Assault\"}\n"
+            "{\"k\":\"e\",\"t\":0.5,\"e\":\"pickupKit\",\"pid\":1,\"netId\":11}\n"
+            "{\"k\":\"o\",\"t\":1,\"id\":10,\"tmpl\":\"BritishSoldier\"}\n"
+            "{\"k\":\"s\",\"t\":1,\"o\":[[10,1,0,1,0,0,0,1]]}\n"
+            "{\"k\":\"p\",\"t\":1,\"p\":[[1,2,10,10,0,0]]}");
+        const auto& keys=r.modelKeys();
+        int armed=-1;for(size_t i=0;i<keys.size();++i)if(keys[i]=="soldier:britishsoldier:gb_assault")armed=int(i);
+        check(armed>=0,"the key exists although the kit came first");
+        const auto m=markerFor(r.markersAt(1.5),10);
+        check(m&&m->model==armed,"the soldier carries it");
+    }
     { // flags_change_team
         const auto before=rec.flagsAt(1.0),after=rec.flagsAt(5.6);
         check(before.size()==2&&after.size()==2,"two flags");

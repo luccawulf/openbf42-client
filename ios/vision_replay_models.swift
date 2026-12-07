@@ -34,9 +34,12 @@ enum ReplayModelPrototypes {
             let index = Int(info.texture)
             if index >= 0, index < textures.count, let texture = textures[index] {
                 material.baseColor = .init(tint: .white, texture: ReplayTable.repeating(texture))
-                if let mask = masks[index], info.alphaTest != 0 || info.transparent != 0 {
+                // A vehicle part's alpha is usually a reflection mask with a test reference of 0, which cuts nothing:
+                // only a real cut-out (a reference above 0) or a transparent part reads the mask.
+                let cuts = info.alphaTest != 0 && info.alphaRef > 0
+                if let mask = masks[index], cuts || info.transparent != 0 {
                     material.blending = .transparent(opacity: .init(texture: ReplayTable.repeating(mask)))
-                    if info.alphaTest != 0 { material.opacityThreshold = info.alphaRef } // a hard cut: grilles, foliage
+                    if cuts { material.opacityThreshold = info.alphaRef } // a hard cut: grilles, foliage
                 }
             } else {
                 material.baseColor = .init(tint: UIColor(white: 0.6, alpha: 1))
@@ -82,7 +85,7 @@ enum ReplayModelPrototypes {
                 parts.append(materialFor(info))
                 triangles += indexCount / 3
             }
-            guard !descriptors.isEmpty, let mesh = try? MeshResource.generate(from: descriptors) else {
+            guard !descriptors.isEmpty, let mesh = try? await MeshResource(from: descriptors) else { // made off the main thread
                 prototypes.append(nil)
                 continue
             }

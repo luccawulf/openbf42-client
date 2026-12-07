@@ -28,7 +28,8 @@ struct TableFrame {float half=0,base=0;};
 // lu, lv: the vertex's place in its building's own lightmap (0..1), when it has one.
 struct VertexIn {float px,py,pz,nx,ny,nz,u,v,lu=0,lv=0;};
 // A building's tile in the lightmap atlas, in atlas fractions.
-struct LightmapTile {float u0=0,v0=0,size=0;};
+// texel: one atlas texel, so coordinates stay half a texel inside their tile and never sample a neighbour.
+struct LightmapTile {float u0=0,v0=0,size=0,texel=0;};
 // Where a vertex without a lightmap looks: inside tile 0, which is white (no darkening).
 constexpr float lightmapWhite=.005f;
 
@@ -63,7 +64,7 @@ public:
             p[0]=p[1]=p[2]=level;p[3]=255;
         }
         const float s=float(side());
-        return LightmapTile{col*tile_/s,row*tile_/s,tile_/s};
+        return LightmapTile{col*tile_/s,row*tile_/s,tile_/s,1/s};
     }
 };
 
@@ -117,7 +118,13 @@ inline void addStaticPart(std::map<BatchKey,StaticBatch>& batches,const BatchKey
         if(length>1e-12f&&std::isfinite(length)){nx/=length;ny/=length;nz/=length;}else{nx=0;ny=1;nz=0;}
         batch.normals.insert(batch.normals.end(),{nx,ny,-nz});
         batch.uvs.insert(batch.uvs.end(),{v.u,v.v});
-        if(lightmap)batch.uv1s.insert(batch.uv1s.end(),{lightmap->u0+v.lu*lightmap->size,lightmap->v0+v.lv*lightmap->size});
+        if(lightmap){
+            const auto inside=[&](float origin,float t){ // clamped as the game packs it, half a texel in from the tile's edge
+                const float c=std::isfinite(t)?std::fmin(std::fmax(t,0.f),1.f):0.f;
+                return origin+lightmap->texel*.5f+c*(lightmap->size-lightmap->texel);
+            };
+            batch.uv1s.insert(batch.uv1s.end(),{inside(lightmap->u0,v.lu),inside(lightmap->v0,v.lv)});
+        }
         else batch.uv1s.insert(batch.uv1s.end(),{lightmapWhite,lightmapWhite});
     }
     // Flipping z mirrors the part, which turns each triangle's front face inward: reverse the order,

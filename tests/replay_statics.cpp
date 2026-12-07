@@ -112,7 +112,12 @@ int main(){
         std::vector<VertexIn> v=triangle();v[1].lu=1;v[1].lv=0.5f;
         addStaticPart(batches,BatchKey{},v,{0,1,2},identity,flat,&*tile);
         const auto& uv1=batches.begin()->second.uv1s;
-        check(uv1.size()==6&&near(uv1[2],tile->u0+tile->size)&&near(uv1[3],tile->v0+tile->size*0.5f),"uv1 inside the building's tile");
+        const float t=tile->texel;
+        check(uv1.size()==6&&near(uv1[2],tile->u0+tile->size-t*0.5f)&&near(uv1[3],tile->v0+t*0.5f+(tile->size-t)*0.5f),"uv1 inside the building's tile, half a texel in");
+        std::map<BatchKey,StaticBatch> wild;std::vector<VertexIn> far=triangle();far[0].lu=-3;far[0].lv=7;
+        addStaticPart(wild,BatchKey{},far,{0,1,2},identity,flat,&*tile);
+        const auto& w=wild.begin()->second.uv1s;
+        check(near(w[0],tile->u0+t*0.5f)&&near(w[1],tile->v0+tile->size-t*0.5f),"out-of-range coordinates are clamped to the tile");
         std::map<BatchKey,StaticBatch> plain;
         addStaticPart(plain,BatchKey{},triangle(),{0,1,2},identity,flat);
         const auto& white=plain.begin()->second.uv1s;

@@ -419,11 +419,18 @@ public:
             if(life.vehicle)addModelKey(vehicleKey(life.tmpl));
             else if(life.soldierEvidence())addModelKey(soldierKey(life.tmpl,""));
         }
-        for(const auto& [pid,list]:kits_)for(const auto& [when,kit]:list){
-            Pose pose;const Seat* seat=nullptr;
+        // Every soldier body a player uses, with every kit that player picks up: a kit is often picked up
+        // before the new body's first sample, so pairing by time would miss it.
+        for(const auto& [pid,list]:kits_){
             auto found=seats_.find(pid);if(found==seats_.end())continue;
-            const Life* body=drawnLife(found->second,when,pose,seat);
-            if(body&&!body->tmpl.empty()&&!body->vehicle)addModelKey(soldierKey(body->tmpl,kit));
+            std::vector<std::string> bodies;
+            for(const auto& seat:found->second){
+                if(!seat.present||seat.vehicle!=seat.root)continue;
+                const Life* life=lifeAt(seat.root,seat.t);
+                if(!life||life->tmpl.empty()||life->vehicle)continue;
+                if(std::find(bodies.begin(),bodies.end(),life->tmpl)==bodies.end())bodies.push_back(life->tmpl);
+            }
+            for(const auto& body:bodies)for(const auto& [when,kit]:list)addModelKey(soldierKey(body,kit));
         }
     }
     int modelFor(const Life& life,int pid,double t) const {

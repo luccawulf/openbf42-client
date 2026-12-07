@@ -401,7 +401,8 @@ final class ReplayTable {
     }
 
     // RGBA pixels to a RealityKit texture; `alpha` keeps the alpha channel (cut-out trees and fences).
-    static func texture(_ pixels: UnsafePointer<UInt8>, width: Int, height: Int, alpha: Bool, normal: Bool = false, linear: Bool = false) async throws -> TextureResource {
+    static func texture(_ pixels: UnsafePointer<UInt8>, width: Int, height: Int, alpha: Bool, normal: Bool = false, linear: Bool = false,
+                        mipmaps: Bool = true) async throws -> TextureResource {
         let data = Data(bytes: pixels, count: width * height * 4)
         let info = alpha ? CGImageAlphaInfo.last : CGImageAlphaInfo.noneSkipLast
         // A normal map or a light level is data, not a colour.
@@ -412,7 +413,8 @@ final class ReplayTable {
                                   provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent) else {
             throw NSError(domain: "Replay", code: 2, userInfo: [NSLocalizedDescriptionKey: "A texture could not be made"])
         }
-        return try await TextureResource(image: image, options: .init(semantic: normal ? .normal : linear ? .raw : .color))
+        return try await TextureResource(image: image, options: .init(semantic: normal ? .normal : linear ? .raw : .color,
+                                                                      mipmapsMode: mipmaps ? .allocateAndGenerateAll : .none))
     }
 
     static func repeating(_ texture: TextureResource) -> MaterialParameters.Texture {
@@ -582,7 +584,8 @@ final class ReplayTable {
         var lightmap: TextureResource?
         var lightmapSide: UInt32 = 0
         if let pixels = openbf42ReplayMapLightmap(map, &lightmapSide), lightmapSide > 0 {
-            lightmap = try? await ReplayTable.texture(pixels, width: Int(lightmapSide), height: Int(lightmapSide), alpha: false, linear: true)
+            // No mipmaps: small ones would blend neighbouring buildings' tiles.
+            lightmap = try? await ReplayTable.texture(pixels, width: Int(lightmapSide), height: Int(lightmapSide), alpha: false, linear: true, mipmaps: false)
         }
         let statics = Entity()
         statics.name = "statics"
@@ -600,9 +603,12 @@ final class ReplayTable {
             if let texture {
                 material.baseColor = .init(tint: .white, texture: ReplayTable.repeating(texture))
                 let mask = info.texture >= 0 && Int(info.texture) < masks.count ? masks[Int(info.texture)] : nil
-                if let mask, info.alphaTest != 0 || info.transparent != 0 {
+                // An alpha test with a reference of 0 cuts nothing (the alpha is a reflection mask): only a real
+                // cut-out or a transparent part reads the mask, else the part would look see-through.
+                let cuts = info.alphaTest != 0 && info.alphaRef > 0
+                if let mask, cuts || info.transparent != 0 {
                     material.blending = .transparent(opacity: .init(texture: ReplayTable.repeating(mask)))
-                    if info.alphaTest != 0 { material.opacityThreshold = info.alphaRef } // a hard cut: trees, fences
+                    if cuts { material.opacityThreshold = info.alphaRef } // a hard cut: trees, fences
                 }
             } else {
                 material.baseColor = .init(tint: UIColor(white: 0.6, alpha: 1))
@@ -982,6 +988,7 @@ final class ReplayTable {
             entity.removeFromParent()
             markers[key] = nil
             markerPid[key] = nil
+            markerModel[key] = nil // a new entity with this id (out of a vehicle, after a seek) is dressed again
             smoke.removeValue(forKey: key)?.removeFromParent()
             smokeAt[key] = nil
         }
