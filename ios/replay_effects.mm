@@ -745,7 +745,7 @@ void Loader::fly(const OBRShotInfo& shot,const bf::VehicleWeaponDefinition& weap
             const auto box=fx::segmentBox(v3(from),v3(p),v3(centre),c->q,shape.lo,shape.hi);
             if(!box||box->fraction>=nearest)continue;
             nearest=box->fraction;
-            fx::Contact contact;contact.object=true;contact.material=shape.material;
+            fx::Contact contact;contact.object=true;contact.material=shape.material;contact.target=c->object;
             contact.point=v3(from+sweep*box->fraction);contact.normal=box->normal;contact.cosine=cosine(box->normal);
             best=contact;
         }
@@ -761,7 +761,7 @@ void Loader::fly(const OBRShotInfo& shot,const bf::VehicleWeaponDefinition& weap
             const auto struck=fx::segmentCapsule(v3(from),v3(p),fx::soldierCapsule(v3(feet),posture,man->forward));
             if(!struck||struck->fraction>=nearest)continue;
             nearest=struck->fraction;
-            fx::Contact contact;contact.object=true;contact.soldier=true;
+            fx::Contact contact;contact.object=true;contact.soldier=true;contact.target=man->object;
             contact.material=fx::soldierMaterial(posture,struck->point[1]-feet.y);
             contact.point=struck->point;contact.normal=struck->normal;contact.cosine=cosine(struck->normal);
             best=contact;
@@ -799,11 +799,12 @@ void Loader::fly(const OBRShotInfo& shot,const bf::VehicleWeaponDefinition& weap
     const bool bounces=!d.pointPhysics&&contactKnown;
     const fx::SurfaceMaterial own=surface(d.material!=-1?uint32_t(d.material):0u);
     bool sticking=false;int bounced=0;
+    std::set<uint32_t> struck; // its Armor's collision ring: each thing makes its effect once (handleUpdate never ages it)
     const auto respond=[&](const fx::Contact& c,std::array<float,6>& s,double t)->bool{
         bf::VehicleProjectileCollisionAction action;
         try{action=bf::originalProjectileCollision(d,true,c.object,c.soldier,false,int(c.material));}catch(const std::exception&){return false;}
         if(action.reset)return false; // it ends here
-        if(action.notify){impact(c,t);lastHit=c.material;}
+        if(action.notify){lastHit=c.material;if(struck.insert(c.target).second)impact(c,t);}
         if(!action.continueResponse)return true; // on through it
         const auto v=fx::bounceVelocity({s[3],s[4],s[5]},c.normal,own,surface(c.material),1/stepSeconds,worldGravity,sticking);
         body.position=simd3(c.point)+simd3(c.normal)*.03f;body.velocity=simd3(v);body.acceleration=bf::V3{0,0,0};
@@ -824,7 +825,7 @@ void Loader::fly(const OBRShotInfo& shot,const bf::VehicleWeaponDefinition& weap
         bf::VehicleProjectileCollisionAction action;bool stuck=false;
         try{action=bf::originalProjectileCollision(d,true,c.object,c.soldier,false,int(c.material));}
         catch(const std::exception&){stuck=true;} // a sticky projectile stays where it struck
-        if(action.notify)impact(c,flight.t);
+        if(action.notify&&struck.count(c.target)==0)impact(c,flight.t);
         lastHit=c.material;
         gone=action.reset&&!stuck; // otherwise it lies where it struck until its time runs out
     }

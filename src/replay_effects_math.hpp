@@ -311,7 +311,8 @@ inline float tracerLength(float speed,double age,float tracerScale){
 }
 
 // What a projectile's sweep met: a point, its surface normal and material, and whether it was an object.
-struct Contact {Vec3 point{0,0,0},normal{0,1,0};uint32_t material=0;bool object=false,silent=false;float cosine=1;bool soldier=false;};
+// target: what was struck (0.22.8): an object's net id, 0 the ground or water.
+struct Contact {Vec3 point{0,0,0},normal{0,1,0};uint32_t material=0;bool object=false,silent=false;float cosine=1;bool soldier=false;uint32_t target=0;};
 struct FlightSample {double t;Vec3 position;};
 struct Flight {
     enum class End {TimedOut,Hit,Lost};
