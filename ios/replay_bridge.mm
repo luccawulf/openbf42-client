@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Replay Table (0.22.0): the C side of the Vision Pro replay volume. See replay_bridge.h.
 #import <Foundation/Foundation.h>
+#include <mach/mach.h>
 #include "replay_bridge.h"
 #include "replay_models.h"
 #include "dds.hpp"
@@ -255,7 +256,9 @@ void loadGround(OBRMap& map,bf::Vfs& assets,const bf::Terrain& terrain,uint32_t 
     };
     const auto u32=[](const bf::Bytes& b,size_t p){return uint32_t(b[p])|uint32_t(b[p+1])<<8|uint32_t(b[p+2])<<16|uint32_t(b[p+3])<<24;};
     std::vector<uint8_t> present(size_t(cells)*cells,0);
-    std::vector<bf::Bytes> files(size_t(cells)*cells);
+    // Only each tile's path and side are kept from this first read: a 256-cell map's files would hold 175 to 700 MB
+    // at once. Each is read again for its chunk (0.22.8 review).
+    std::vector<std::string> files(size_t(cells)*cells);
     std::map<uint32_t,uint32_t> sizes; // a tile's side in the files -> how many
     uint32_t largest=0,tiles=0,looked=0;
     bf::visitTerrainPatchTextures(cells,integer(terrain.texOffsetX),integer(terrain.texOffsetY),terrain.textureBase,
@@ -263,12 +266,12 @@ void loadGround(OBRMap& map,bf::Vfs& assets,const bf::Terrain& terrain,uint32_t 
         ++looked;
         const auto path=name+".dds";
         if(!assets.contains(path))return;
-        auto bytes=assets.read(path);
+        const auto bytes=assets.read(path);
         if(bytes.size()<128||u32(bytes,0)!=0x20534444)return; // "DDS ", then the header: height at 12, width at 16
         const uint32_t side=std::max(u32(bytes,12),u32(bytes,16));
         if(side==0)return;
         const size_t at=size_t(dz)*cells+dx;
-        present[at]=1;files[at]=std::move(bytes);
+        present[at]=1;files[at]=path;
         largest=std::max(largest,side);++tiles;++sizes[side];
     });
     const auto plan=bf::replay::groundPlan(cells,present,largest);
@@ -285,15 +288,14 @@ void loadGround(OBRMap& map,bf::Vfs& assets,const bf::Terrain& terrain,uint32_t 
         piece.pixels.resize(size_t(piece.width)*piece.height*4);
         for(size_t i=0;i<piece.pixels.size();i+=4)std::copy_n(bf::replay::groundFill,4,&piece.pixels[i]);
         for(uint32_t z=chunk.z0;z<chunk.z1;++z)for(uint32_t x=chunk.x0;x<chunk.x1;++x){
-            auto& file=files[size_t(z)*cells+x];
+            const auto& file=files[size_t(z)*cells+x];
             if(file.empty())continue;
             try{
-                const auto image=bf::decodeDDS(file,side); // the first mip level within the side: no full decode of big tiles
+                const auto image=bf::decodeDDS(assets.read(file),side); // the first mip level within the side: no full decode of big tiles
                 if(image.rgba.size()==size_t(image.width)*image.height*4)
                     bf::replay::placeTile(piece.pixels,piece.width,(x-chunk.x0)*side,(z-chunk.z0)*side,side,image.rgba.data(),image.width,image.height);
                 else ++broken;
             }catch(const std::exception& e){++broken;std::cout<<"[replay] ground tile "<<x<<","<<z<<": "<<e.what()<<std::endl;}
-            bf::Bytes{}.swap(file);
         }
         bf::replay::addGroundPiece(piece.mesh,map.heights,gridSide,terrain.worldSize,frame,cells,chunk);
         pictureBytes+=piece.pixels.size();
@@ -474,14 +476,14 @@ const uint8_t* openbf42ReplayMapFlagIcon(const OBRMap* map,int team,int carrier,
 }
 int openbf42ReplayMapTextureCount(const OBRMap* map){return map?int(map->textures.size()):0;}
 const uint8_t* openbf42ReplayMapTexture(const OBRMap* map,int texture,uint32_t* width,uint32_t* height){
-    if(!map||texture<0||texture>=int(map->textures.size()))return nullptr;
+    if(!map||texture<0||texture>=int(map->textures.size())||map->textures[size_t(texture)].rgba.empty())return nullptr;
     const auto& image=map->textures[size_t(texture)];
     if(width)*width=image.width;
     if(height)*height=image.height;
     return image.rgba.data();
 }
 const uint8_t* openbf42ReplayMapTextureMask(const OBRMap* map,int texture,uint32_t* width,uint32_t* height){
-    if(!map||texture<0||texture>=int(map->masks.size())||!map->textureAlpha[size_t(texture)])return nullptr;
+    if(!map||texture<0||texture>=int(map->masks.size())||!map->textureAlpha[size_t(texture)]||map->textures[size_t(texture)].rgba.empty())return nullptr;
     const auto& image=map->textures[size_t(texture)];
     auto& mask=map->masks[size_t(texture)];
     if(!mask)mask=bf::replay::alphaMask(image.rgba); // 0.22.8: only the unlit fallback asks, so only it pays
@@ -489,6 +491,22 @@ const uint8_t* openbf42ReplayMapTextureMask(const OBRMap* map,int texture,uint32
     if(width)*width=image.width;
     if(height)*height=image.height;
     return mask->data();
+}
+// Letting go of pictures RealityKit has copied (0.22.8 review): the build then holds one copy of each, not two.
+void openbf42ReplayMapReleaseGroundPixels(OBRMap* map,int chunk){
+    if(map&&chunk>=0&&chunk<int(map->ground.size()))bf::Bytes{}.swap(map->ground[size_t(chunk)].pixels);
+}
+void openbf42ReplayMapReleaseGroundDetail(OBRMap* map){if(map)map->detail=bf::Image{};}
+void openbf42ReplayMapReleaseTexture(OBRMap* map,int texture){
+    if(!map||texture<0||texture>=int(map->textures.size()))return;
+    map->textures[size_t(texture)].rgba=bf::Bytes{};
+    map->masks[size_t(texture)].reset();
+}
+void openbf42ReplayMapReleaseLightmap(OBRMap* map){if(map)bf::Bytes{}.swap(map->lightmap);}
+uint64_t openbf42ReplayFootprint(void){
+    task_vm_info_data_t info{};mach_msg_type_number_t count=TASK_VM_INFO_COUNT;
+    if(task_info(mach_task_self(),TASK_VM_INFO,reinterpret_cast<task_info_t>(&info),&count)!=KERN_SUCCESS)return 0;
+    return info.phys_footprint;
 }
 int openbf42ReplayMapTextureHasAlpha(const OBRMap* map,int texture){
     return map&&texture>=0&&texture<int(map->textureAlpha.size())?map->textureAlpha[size_t(texture)]:0;

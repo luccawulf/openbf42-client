@@ -511,9 +511,14 @@ final class ReplayTable {
         var fogR: Float = 1, fogG: Float = 1, fogB: Float = 1
         openbf42ReplayMapFog(map, &fogStart, &fogEnd, &fogR, &fogG, &fogB)
         fogColour = SIMD3(fogR, fogG, fogB)
+        let start = openbf42ReplayFootprint()
+        buildPeak = start
         try await addGround(map: map)
         if info.waterLevel > info.minHeight { try await addWater(map: map, level: info.waterLevel - baseHeight) }
         try await addStatics(map: map)
+        notePeak()
+        replayLog("[replay] memory while the map was made: \(start >> 20) MB at the start, peak \(buildPeak >> 20) MB, \(openbf42ReplayFootprint() >> 20) MB now "
+            + "(the bridge's pictures let go as RealityKit took them)")
 
         // Something to point at: a slab under the whole map takes the gestures (a pinch through the
         // ground reaches it), and leaves the markers above it free to be tapped.
@@ -542,6 +547,8 @@ final class ReplayTable {
         if let pixels = openbf42ReplayMapGroundDetail(map, &detailWidth, &detailHeight), detailWidth > 0, detailHeight > 0 {
             detail = try? await ReplayTable.texture(pixels, width: Int(detailWidth), height: Int(detailHeight), alpha: false)
         }
+        notePeak()
+        openbf42ReplayMapReleaseGroundDetail(map) // RealityKit has its own copy now
         if detail == nil { detail = try? await ReplayTable.texture(&greyPixel, width: 1, height: 1, alpha: false, mipmaps: false) }
         let template = await ReplayLitMaterial.loadGround()
         var fallback: ReplayLitMaterial.Templates? // refused: 0.22.7's look, the colour alone in the buildings' material
@@ -573,6 +580,8 @@ final class ReplayTable {
                 if texture != nil && picture { bytes += Int(chunk.width) * Int(chunk.height) * 16 / 3; pictures += 1 } // RGBA and mipmaps
             }
             if texture == nil && picture { refused += 1 }
+            notePeak()
+            openbf42ReplayMapReleaseGroundPixels(map, Int32(c)) // its copy is RealityKit's now (or refused: the flat green)
             let colour = ReplayTable.anisotropic(texture ?? fill)
             let entity: ModelEntity
             if let template, let colour, let detail, let grain = ReplayTable.anisotropic(detail, repeating: true) {
@@ -608,6 +617,10 @@ final class ReplayTable {
         replayLog(line)
     }
     static let groundFill: [UInt8] = [93, 108, 74, 255] // the game's colour for a cell with no tile
+
+    // The app's highest memory while the map is made (0.22.8 review), sampled after each picture goes to RealityKit.
+    private var buildPeak: UInt64 = 0
+    private func notePeak() { buildPeak = max(buildPeak, openbf42ReplayFootprint()) }
 
     // The ground's pictures held at their edges and the detail repeating, both mipmapped and anisotropic: the ground
     // is seen at a grazing angle in the first-person window. The buildings' textures repeat with it too (0.22.8).
@@ -714,6 +727,21 @@ final class ReplayTable {
 
     // Buildings, bridges, walls and trees: one entity per batch the bridge made (already in table metres).
     private func addStatics(map: OpaquePointer) async throws {
+        // The buildings' lightmaps (0.22.7): one atlas of the game's palette colours, read through each vertex's
+        // second coordinates (uv1) by the game's own lighting material (vision_replay_material.swift).
+        var lightmapSide: UInt32 = 0
+        if let pixels = openbf42ReplayMapLightmap(map, &lightmapSide), lightmapSide > 0 {
+            // A colour (sRGB), no mipmaps: small ones would blend neighbouring buildings' tiles.
+            atlasLight = try? await ReplayTable.texture(pixels, width: Int(lightmapSide), height: Int(lightmapSide), alpha: false, mipmaps: false)
+        }
+        notePeak()
+        openbf42ReplayMapReleaseLightmap(map)
+        var plainPixel: [UInt8] = [128, 128, 128, 255] // plain light: the game's "no lightmap", doubled to 1
+        plainLight = try? await ReplayTable.texture(&plainPixel, width: 1, height: 1, alpha: false, mipmaps: false)
+        litTemplates = await ReplayLitMaterial.load()
+        // With the lighting material every part takes it, and no part needs a texture's mask or pixels again: each
+        // texture's pixels go as soon as RealityKit has its copy (0.22.8 review). Without it, the unlit fallback keeps them.
+        let releasing = litTemplates != nil && plainLight != nil
         // 0.22.8: the bridge keeps each texture at its own size up to 1024 px within the level's budget (it logs which);
         // mipmapped and anisotropic here. Cut-out masks are made only for the unlit fallback, when it needs one.
         let textureCount = Int(openbf42ReplayMapTextureCount(map))
@@ -728,17 +756,10 @@ final class ReplayTable {
                 textures[i] = try? await ReplayTable.texture(pixels, width: Int(width), height: Int(height), alpha: alpha)
                 if textures[i] != nil { textureBytes += Int(width) * Int(height) * 16 / 3; largest = max(largest, Int(max(width, height))) }
             }
+            notePeak() // both copies are alive here: the build's peak
+            if releasing { openbf42ReplayMapReleaseTexture(map, Int32(i)) }
         }
-        // The buildings' lightmaps (0.22.7): one atlas of the game's palette colours, read through each vertex's
-        // second coordinates (uv1) by the game's own lighting material (vision_replay_material.swift).
-        var lightmapSide: UInt32 = 0
-        if let pixels = openbf42ReplayMapLightmap(map, &lightmapSide), lightmapSide > 0 {
-            // A colour (sRGB), no mipmaps: small ones would blend neighbouring buildings' tiles.
-            atlasLight = try? await ReplayTable.texture(pixels, width: Int(lightmapSide), height: Int(lightmapSide), alpha: false, mipmaps: false)
-        }
-        var plainPixel: [UInt8] = [128, 128, 128, 255] // plain light: the game's "no lightmap", doubled to 1
-        plainLight = try? await ReplayTable.texture(&plainPixel, width: 1, height: 1, alpha: false, mipmaps: false)
-        litTemplates = await ReplayLitMaterial.load()
+        notePeak()
         // Trees the game sways (0.22.8): their own material moves them (refused: they stand still in the plain one).
         // Leaf cards: their material also turns them to the viewer (refused: they sway, or stand, fixed facing +z).
         var swayTemplates: ReplayLitMaterial.Templates?, cardTemplates: ReplayLitMaterial.Templates?
