@@ -6,6 +6,7 @@
 // nothing taken from the game ships with the app.
 import Foundation
 import Metal
+import QuartzCore
 import RealityKit
 import SwiftUI
 import UIKit
@@ -60,9 +61,10 @@ final class ReplayModel: ObservableObject {
     @Published var logEntries: [LogEntry] = []
     @Published var modeName = ""
     @Published var panel = 0                 // 0 the scoreboard, 1 the battle log
-    @Published var following: Int32? { didSet { table.follow(following); tags.followed = following } }
+    @Published var following: Int32? { didSet { table.follow(following); tags.setFollowed(following) } }
     let tags = TagStore()
     private var lastBoard: Double = -10, lastRadio: Double = -10, lastEffects: Double = 0
+    private var boardClock: CFTimeInterval = 0, radioClock: CFTimeInterval = 0 // real time of the last refresh
     private var rowBuffer = [OBRScoreRow](repeating: OBRScoreRow(), count: 256)
     var dismiss: (() -> Void)?
 
@@ -189,7 +191,7 @@ final class ReplayModel: ObservableObject {
         replay = nil
         duration = 0; time = 0; displayTime = 0; tickets = (-1, -1); flagNames = []; playerNames = []
         boardRows = []; teamLines = [TeamLine(), TeamLine(), TeamLine()]; logEntries = []; modeName = ""; following = nil
-        tags.stats = [:]; tags.radio = [:]
+        tags.reset()
     }
 
     func backToList() { unload(); phase = .picking }
@@ -227,7 +229,7 @@ final class ReplayModel: ObservableObject {
         lines[1].flags = held.0; lines[2].flags = held.1
         if rows != boardRows { boardRows = rows }
         if lines != teamLines { teamLines = lines }
-        if stats != tags.stats { tags.stats = stats }
+        tags.setStats(stats)
         let n = Int(openbf42ReplayLog(replay, time, 40))
         var entries: [LogEntry] = []
         for i in 0..<n {
@@ -245,7 +247,7 @@ final class ReplayModel: ObservableObject {
         for i in 0..<Int(openbf42ReplayRadioSaid(replay, time, 3)) {
             said[openbf42ReplayRadioSaidPid(replay, Int32(i))] = String(cString: openbf42ReplayRadioSaidText(replay, Int32(i)))
         }
-        if said != tags.radio { tags.radio = said }
+        tags.setRadio(said)
     }
 
     // Every frame, from RealityKit.
@@ -261,8 +263,10 @@ final class ReplayModel: ObservableObject {
         table.show(replay: replay, at: time, shotsSince: playing ? time - 0.3 : time)
         if playing && time > lastEffects && time - lastEffects < 2 { table.spawnEffects(replay: replay, from: lastEffects, to: time) }
         lastEffects = time
-        if abs(time - lastBoard) >= 0.5 { refreshBoard(replay) }
-        if abs(time - lastRadio) >= 0.2 { refreshRadio(replay) }
+        // At most four scoreboards and five radio checks a second of real time, at 16× or while scrubbing too.
+        let clock = CACurrentMediaTime()
+        if abs(time - lastBoard) >= 0.5 && clock - boardClock >= 0.25 { boardClock = clock; refreshBoard(replay) }
+        if abs(time - lastRadio) >= 0.2 && clock - radioClock >= 0.2 { radioClock = clock; refreshRadio(replay) }
         if abs(displayTime - time) >= 0.1 || !playing {
             displayTime = time
             var a: Int32 = -1, b: Int32 = -1
@@ -307,6 +311,8 @@ final class ReplayTable {
     private var flagTeams: [Int32] = []
     private var effectBuffer = [OBREffect](repeating: OBREffect(), count: 64)
     private var smoke: [UInt32: Entity] = [:]
+    private var smokeAt: [UInt32: SIMD3<Float>] = [:]                // in the map's own metres
+    private var liveEffects: [(entity: Entity, at: SIMD3<Float>)] = [] // so they move with the map
     var showNames = true { didSet { placeLabels() } }
     private var markers: [UInt32: ModelEntity] = [:]
     private var flags: [ModelEntity] = []
@@ -509,7 +515,8 @@ final class ReplayTable {
         for label in playerLabels.values { label.removeFromParent() }
         for puff in smoke.values { puff.removeFromParent() }
         markers = [:]; flags = []; shots = []; labels = [:]; labelAnchors = [:]; playerLabels = [:]; playerAnchors = [:]
-        markerPid = [:]; smoke = [:]; flagTeams = []; followPid = nil; focus = .zero; focusTarget = nil; targetZoom = nil
+        for effect in liveEffects { effect.entity.removeFromParent() }
+        markerPid = [:]; smoke = [:]; smokeAt = [:]; liveEffects = []; flagTeams = []; followPid = nil; focus = .zero; focusTarget = nil; targetZoom = nil
         clearHome()
     }
 
@@ -531,8 +538,13 @@ final class ReplayTable {
             let low = local.reduce(SIMD3<Float>(repeating: .infinity)) { simd_min($0, $1) }
             let high = local.reduce(SIMD3<Float>(repeating: -.infinity)) { simd_max($0, $1) }
             let extent = max(high.x - low.x, high.z - low.z) + 250 // 125 m around the outermost flags
-            homeZoom = min(max(worldSize / max(extent, 1), 1), 4)
+            homeZoom = min(max(worldSize / max(extent, 1), 1), 2.5)
             homeFocus = SIMD2((low.x + high.x) / 2, (low.z + high.z) / 2)
+            // Keep the map's near edge in front of the wearer: the table's centre starts 0.9 m away.
+            let reach: Float = 0.65
+            let nearSpan = (worldSize / 2 - homeFocus.y) * fitScale
+            if nearSpan * homeZoom > reach { homeZoom = max(1, reach / max(nearSpan, 1e-6)) }
+            if nearSpan * homeZoom > reach { homeFocus.y = worldSize / 2 - reach / (fitScale * homeZoom) }
         }
         resetView()
     }
@@ -540,7 +552,10 @@ final class ReplayTable {
     // Following a player: the map grows to 4× and slides so they stay at the table's centre.
     func follow(_ pid: Int32?) {
         followPid = pid
-        if pid != nil { targetZoom = max(zoom, 4) } else { focusTarget = nil; targetZoom = nil }
+        if let pid {
+            targetZoom = max(zoom, 4)
+            if let anchor = playerAnchors[pid] { focusTarget = SIMD2(anchor.0.x, anchor.0.z) } // also while paused
+        } else { focusTarget = nil; targetZoom = nil }
     }
     // The player shown on a tapped marker (the first of its crew).
     func markerPlayer(_ entity: Entity) -> Int32? {
@@ -567,6 +582,9 @@ final class ReplayTable {
                 label.isEnabled = false
             }
         }
+        // Effects and smoke stay on their spot of the map when it turns, grows or follows someone.
+        for effect in liveEffects { effect.entity.position = world.convert(position: effect.at, to: root) }
+        for (key, puff) in smoke { if let at = smokeAt[key] { puff.position = world.convert(position: at, to: root) } }
         for (pid, label) in playerLabels {
             if showNames, let anchor = playerAnchors[pid] {
                 label.isEnabled = true
@@ -655,9 +673,11 @@ final class ReplayTable {
                 effect.components.set(ReplayTable.muzzle(metres: metres, direction: simd_normalize(direction)))
             }
             root.addChild(effect)
-            Task { @MainActor in
+            liveEffects.append((entity: effect, at: local))
+            Task { @MainActor [weak self] in
                 try? await Task.sleep(nanoseconds: 3_500_000_000)
                 effect.removeFromParent()
+                self?.liveEffects.removeAll { $0.entity === effect }
             }
         }
     }
@@ -747,7 +767,8 @@ final class ReplayTable {
             let entity: ModelEntity
             if let existing = markers[key] { entity = existing } else {
                 entity = ModelEntity(mesh: meshes[kind], materials: [materials[colour]])
-                entity.components.set(CollisionComponent(shapes: [.generateSphere(radius: 12)])) // tap to follow: a little bigger than the marker
+                // Tap to follow: 2 cm across on the table at 1×, big enough to pick by looking.
+                entity.components.set(CollisionComponent(shapes: [.generateSphere(radius: 0.02 / fitScale)]))
                 entity.components.set(InputTargetComponent())
                 world.addChild(entity)
                 markers[key] = entity
@@ -768,9 +789,11 @@ final class ReplayTable {
                     root.addChild(puff)
                     smoke[key] = puff
                 }
+                smokeAt[key] = entity.position + [0, 5, 0]
                 puff.position = world.convert(position: entity.position + [0, 5, 0], to: root)
             } else if let puff = smoke.removeValue(forKey: key) {
                 puff.removeFromParent()
+                smokeAt[key] = nil
             }
         }
         for (key, entity) in markers where !seen.contains(key) {
@@ -778,6 +801,7 @@ final class ReplayTable {
             markers[key] = nil
             markerPid[key] = nil
             smoke.removeValue(forKey: key)?.removeFromParent()
+            smokeAt[key] = nil
         }
         let riderCount = Int(riderBuffer.withUnsafeMutableBufferPointer { openbf42ReplayRiders(replay, t, $0.baseAddress, Int32($0.count)) })
         playerAnchors = [:]
@@ -899,7 +923,7 @@ struct ReplaySpaceView: View {
             }
             ForEach(model.playerNames) { player in
                 Attachment(id: "player-\(player.id)") {
-                    PlayerTag(pid: player.id, name: player.name, tags: model.tags)
+                    PlayerTag(pid: player.id, name: player.name, tag: model.tags.state(player.id))
                 }
             }
         }
@@ -938,7 +962,7 @@ struct ReplaySpaceView: View {
         .simultaneousGesture(SpatialTapGesture().targetedToAnyEntity()
             .onEnded { value in
                 if let pid = model.table.markerPlayer(value.entity) { model.following = model.following == pid ? nil : pid }
-                else { model.following = nil }
+                else if value.entity === model.table.gestureTarget { model.following = nil } // a tap on the map itself
             })
         .onDisappear {
             ReplaySpaceView.updates?.cancel(); ReplaySpaceView.updates = nil
@@ -951,11 +975,33 @@ struct ReplaySpaceView: View {
 }
 
 // What the name tags show besides the name (0.22.5): score · kills/deaths, and a radio call's words.
+// One small state per tag, so a change redraws only the tags it touches (not all 64 at once).
 @MainActor
-final class TagStore: ObservableObject {
-    @Published var stats: [Int32: String] = [:]
-    @Published var radio: [Int32: String] = [:]
-    @Published var followed: Int32?
+final class TagState: ObservableObject {
+    @Published var stats: String?
+    @Published var radio: String?
+    @Published var followed = false
+}
+@MainActor
+final class TagStore {
+    private var states: [Int32: TagState] = [:]
+    func state(_ pid: Int32) -> TagState {
+        if let existing = states[pid] { return existing }
+        let made = TagState()
+        states[pid] = made
+        return made
+    }
+    func setStats(_ all: [Int32: String]) {
+        for pid in Set(all.keys).union(states.keys) { let s = state(pid); if s.stats != all[pid] { s.stats = all[pid] } }
+    }
+    func setRadio(_ all: [Int32: String]) {
+        for pid in Set(all.keys).union(states.keys) { let s = state(pid); if s.radio != all[pid] { s.radio = all[pid] } }
+    }
+    func setFollowed(_ pid: Int32?) {
+        for (key, s) in states where s.followed != (key == pid) { s.followed = key == pid }
+        if let pid { state(pid).followed = true }
+    }
+    func reset() { states = [:] }
 }
 
 // A player's name tag above their soldier or vehicle: it glows amber with the words for 3 s after a
@@ -963,21 +1009,21 @@ final class TagStore: ObservableObject {
 struct PlayerTag: View {
     let pid: Int32
     let name: String
-    @ObservedObject var tags: TagStore
+    @ObservedObject var tag: TagState
 
     var body: some View {
-        let radio = tags.radio[pid]
+        let radio = tag.radio
         VStack(spacing: 1) {
             HStack(spacing: 5) {
                 Text(name).fontWeight(.semibold)
-                if let stats = tags.stats[pid] { Text(stats).foregroundStyle(radio == nil ? HierarchicalShapeStyle.secondary : HierarchicalShapeStyle.primary).monospacedDigit() }
+                if let stats = tag.stats { Text(stats).foregroundStyle(radio == nil ? HierarchicalShapeStyle.secondary : HierarchicalShapeStyle.primary).monospacedDigit() }
             }
             if let radio { Text(radio).fontWeight(.bold) }
         }
         .font(.system(size: 11))
         .padding(.horizontal, 7).padding(.vertical, 3)
         .background(radio != nil ? Color.orange.opacity(0.85) : Color.clear, in: Capsule())
-        .overlay(Capsule().stroke(Color.yellow, lineWidth: tags.followed == pid ? 2 : 0))
+        .overlay(Capsule().stroke(Color.yellow, lineWidth: tag.followed ? 2 : 0))
         .glassBackgroundEffect(in: Capsule())
         .onTapGesture {
             let model = ReplayModel.shared
@@ -1114,7 +1160,7 @@ struct ReplayControls: View {
             }
             .frame(width: 674, height: 300)
             .background(Color.black.opacity(0.15), in: RoundedRectangle(cornerRadius: 14))
-            .onChange(of: model.logEntries.count) { scroller.scrollTo(model.logEntries.last?.id, anchor: .bottom) }
+            .onChange(of: model.logEntries) { scroller.scrollTo(model.logEntries.last?.id, anchor: .bottom) }
             .onAppear { scroller.scrollTo(model.logEntries.last?.id, anchor: .bottom) }
         }
     }

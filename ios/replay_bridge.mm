@@ -344,7 +344,10 @@ void openbf42ReplayPrepare(OBRReplay* replay,const char* modName,float worldSize
             if(!text)continue;
             // The game prints "[C4] Name: Armor spotted!"; the table shows the words after the name.
             const auto colon=text->find(": ");
-            replay->recording.setRadioText(i,colon==std::string::npos?*text:text->substr(colon+2));
+            auto words=colon==std::string::npos?*text:text->substr(colon+2);
+            const auto first=words.find_first_not_of(" 	"),last=words.find_last_not_of(" 	");
+            words=first==std::string::npos?std::string():words.substr(first,last-first+1);
+            replay->recording.setRadioText(i,words);
             ++worded;
         }
         std::cout<<"[replay] scoring for mode "<<gameMode<<" (kill "<<w.kill<<", capture "<<w.flagCapture<<"); "<<worded<<" of "
