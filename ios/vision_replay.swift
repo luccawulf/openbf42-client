@@ -523,7 +523,7 @@ struct ReplayPicker: View {
 // MARK: - Opening and closing the volume from the UIKit app
 
 final class OpenBF42ReplayScene: UIResponder, UIHostingSceneDelegate {
-    static var rootScene: some Scene {
+    static var rootScene: some SwiftUI.Scene { // RealityKit has a Scene too
         WindowGroup(id: "replays") {
             ReplayRoot()
         }
