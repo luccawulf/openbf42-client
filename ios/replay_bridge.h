@@ -14,7 +14,8 @@ typedef struct {uint32_t side;float worldSize,waterLevel,minHeight,maxHeight;uin
 // health: hit points over the most it can have, 0..1, or -1 when unknown (0.22.5).
 // model: index into the recording's model keys (openbf42ReplayModelKey), -1 for none (0.22.6).
 // hp: absolute hit points (0.22.7), -1 when unknown.
-typedef struct {float x,y,z,qx,qy,qz,qw;int32_t team,kind,pid,occupied;uint32_t object;float health;int32_t model;float hp;} OBRMarker;
+// entered: a player ever entered or crewed it (0.22.7); 0 for an object nobody used (a parked vehicle).
+typedef struct {float x,y,z,qx,qy,qz,qw;int32_t team,kind,pid,occupied;uint32_t object;float health;int32_t model;float hp;int32_t entered;} OBRMarker;
 typedef struct {float x,y,z;int32_t team;uint32_t id;} OBRFlag;
 typedef struct {float x,y,z,dx,dy,dz;double t;} OBRShot;
 // A player drawn at t: the object (a marker) they are shown on and their place among its crew, 0 first.

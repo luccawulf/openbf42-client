@@ -332,7 +332,7 @@ int openbf42ReplayMarkers(const OBRReplay* replay,double t,OBRMarker* out,int ma
     int n=0;
     for(const auto& m:replay->recording.markersAt(t)){
         if(n==max)break;
-        out[n++]={m.pose.x,m.pose.y,m.pose.z,m.pose.qx,m.pose.qy,m.pose.qz,m.pose.qw,m.team,int32_t(m.kind),m.pid,m.occupied?1:0,m.object,m.health,m.model,m.hp};
+        out[n++]={m.pose.x,m.pose.y,m.pose.z,m.pose.qx,m.pose.qy,m.pose.qz,m.pose.qw,m.team,int32_t(m.kind),m.pid,m.occupied?1:0,m.object,m.health,m.model,m.hp,m.entered?1:0};
     }
     return n;
 }

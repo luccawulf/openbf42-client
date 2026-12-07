@@ -23,7 +23,8 @@ enum class Kind:int {Soldier=0,Ground=1,Air=2,Sea=3};
 // health: hit points over the most the object can have, 0..1; -1 when the recording does not say.
 // model: index into Recording::modelKeys() (0.22.6), -1 when none.
 // hp: the absolute hit points (0.22.7, for the game's damage stages), -1 when unknown.
-struct Marker {uint32_t object=0;Pose pose;int team=0;Kind kind=Kind::Ground;int pid=-1;bool occupied=false;float health=-1;int model=-1;float hp=-1;};
+// entered: a player ever entered or crewed this object (0.22.7); unentered objects may be parked vehicles.
+struct Marker {uint32_t object=0;Pose pose;int team=0;Kind kind=Kind::Ground;int pid=-1;bool occupied=false;float health=-1;int model=-1;float hp=-1;bool entered=false;};
 struct Flag {uint32_t id=0;std::string name;float x=0,y=0,z=0;int team=-1;};
 // object: the firing object's net id (the `f` record's id, 0.22.7); w: the weapon template.
 struct Shot {double t=0;int pid=-1;float x=0,y=0,z=0,dx=0,dy=0,dz=0;uint32_t object=0;std::string weapon;};
@@ -471,13 +472,13 @@ public:
             if(!life)continue;
             if(std::find(drawn.begin(),drawn.end(),life)!=drawn.end())continue;
             drawn.push_back(life);
-            out.push_back({life->id,pose,seat->team,kindForTemplate(life->tmpl,life->soldierEvidence()),pid,true,healthAt(*life,t),modelFor(*life,pid,t),hpAt(*life,t)});
+            out.push_back({life->id,pose,seat->team,kindForTemplate(life->tmpl,life->soldierEvidence()),pid,true,healthAt(*life,t),modelFor(*life,pid,t),hpAt(*life,t),life->vehicle});
         }
         for(const auto& life:lives_){
             if(!life.vehicle||t<life.open||t>=life.close)continue;
             if(std::find(drawn.begin(),drawn.end(),&life)!=drawn.end())continue;
             Pose pose;if(!poseAt(life,t,pose))continue;
-            out.push_back({life.id,pose,0,kindForTemplate(life.tmpl,life.soldierEvidence()),-1,false,healthAt(life,t),modelFor(life,-1,t),hpAt(life,t)});
+            out.push_back({life.id,pose,0,kindForTemplate(life.tmpl,life.soldierEvidence()),-1,false,healthAt(life,t),modelFor(life,-1,t),hpAt(life,t),life.vehicle});
         }
         return out;
     }
