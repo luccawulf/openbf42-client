@@ -25,7 +25,8 @@ side; and a mode where you stand inside the battlefield with its sky.
    has them (`jn`/`j`, server recordings). Soldiers with their kit and weapon, in a standing pose
    at first. Player names (added in build 1) gain kills and deaths so far (from `score` events).
    Tapping a player highlights them and shows a panel with their name, team, vehicle and stats;
-   how the view closes in on them is decided with the user (zoom and follow, or a close-up window).
+   the map then grows and slides so that player stays in the middle of the table as they move
+   (zoom and follow, the user's choice), until another tap or Recenter lets go.
 3. **Sounds, the inside mode and the app's enhanced visuals.** HD Remaster textures when the user has
    them (the same archives the game mounts); a moving, rippled water surface closer to the game's
    (its Metal water shader cannot run in RealityKit on visionOS).
