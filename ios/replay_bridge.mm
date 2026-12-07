@@ -10,9 +10,11 @@
 #include "texture_archives.hpp"
 #include "player_score.hpp"
 #include "radio_message.hpp"
+#include "replay_ctf.hpp"
 #include "replay_recording.hpp"
 #include "replay_statics.hpp"
 #include "scene.hpp"
+#include "spawn_map.hpp"
 #include "terrain.hpp"
 #include "water_tile.hpp"
 #include <algorithm>
@@ -57,6 +59,7 @@ struct OBRMap {
     bf::Bytes waterNormals;uint32_t waterNormalSide=0; // the Enhanced water's wave tile as a normal map
     bf::Bytes lightmap;uint32_t lightmapSide=0;        // the buildings' lightmaps in one atlas (0.22.6)
     float fogStart=75,fogEnd=500,fogRGB[3]={1,1,1};    // the level's fog (init.con), for the Fog switch (0.22.7)
+    bf::Image flagIcons[3][2];                         // per team: the map's flag (flag_<nation>), the carrier's (Icon_flag_<nation>)
 };
 
 namespace {
@@ -180,6 +183,7 @@ struct OBRReplay {
     bf::replay::ScoreWeights weights;                       // the mode's points (openbf42ReplayPrepare)
     mutable std::vector<bf::replay::LogLine> log;           // the last openbf42ReplayLog answer
     mutable std::vector<std::pair<int,std::string>> said;   // the last openbf42ReplayRadioSaid answer
+    bf::replay::CtfTimeline ctf;                            // where the CTF flags are (0.22.7)
 };
 
 int openbf42ReplayMapAvailable(const char* mod,const char* level){
@@ -245,6 +249,14 @@ OBRMap* openbf42ReplayLoadMap(const char* mod,const char* level,uint32_t gridSid
             map->fogRGB[0]=fog.color.x;map->fogRGB[1]=fog.color.y;map->fogRGB[2]=fog.color.z;
             std::cout<<"[replay] fog "<<map->fogStart<<".."<<map->fogEnd<<" m"<<std::endl;
         }catch(const std::exception& e){std::cerr<<"[replay] no fog settings: "<<e.what()<<std::endl;}
+        try{ // the CTF flag icons, as the game's map and HUD draw them (the team's soldier: setMinimapIcon, setTeamFlagIcon)
+            const auto profile=bf::SpawnMapProfile::load(assets,terrain.prefix,bf::ConquestCatalog{});
+            for(const auto& [team,data]:profile.teams){
+                if(team<1||team>2)continue;
+                if(!data.minimapIcon.empty())map->flagIcons[team][0]=decodeTexture(assets,data.minimapIcon,64);
+                if(!data.teamFlagIcon.empty())map->flagIcons[team][1]=decodeTexture(assets,data.teamFlagIcon,64);
+            }
+        }catch(const std::exception& e){std::cerr<<"[replay] no flag icons: "<<e.what()<<std::endl;}
         std::cout<<"[replay] map "<<archive.stem().string()<<": world "<<terrain.worldSize<<" m, heights "<<lowest<<".."<<highest
             <<", water "<<terrain.waterLevel<<", colour map "<<map->info.atlasSide<<std::endl;
         return map.release();
@@ -284,6 +296,14 @@ const uint8_t* openbf42ReplayMapLightmap(const OBRMap* map,uint32_t* side){
     if(!map||map->lightmap.empty())return nullptr;
     if(side)*side=map->lightmapSide;
     return map->lightmap.data();
+}
+const uint8_t* openbf42ReplayMapFlagIcon(const OBRMap* map,int team,int carrier,uint32_t* width,uint32_t* height){
+    if(!map||team<1||team>2)return nullptr;
+    const auto& image=map->flagIcons[team][carrier?1:0];
+    if(image.rgba.empty()||image.width==0||image.height==0)return nullptr;
+    if(width)*width=image.width;
+    if(height)*height=image.height;
+    return image.rgba.data();
 }
 int openbf42ReplayMapTextureCount(const OBRMap* map){return map?int(map->textures.size()):0;}
 const uint8_t* openbf42ReplayMapTexture(const OBRMap* map,int texture,uint32_t* width,uint32_t* height){
@@ -331,6 +351,8 @@ OBRReplay* openbf42ReplayOpen(const char* path,char* error,int errorSize){
         replay->level=header.level;replay->mod=header.mod;
         for(const auto& f:replay->recording.flagsAt(header.duration))replay->flagNames.emplace_back(f.id,f.name);
         replay->players=replay->recording.players();
+        replay->ctf=bf::replay::CtfTimeline::parse(text);
+        if(replay->ctf.active())std::cout<<"[replay] Capture the Flag: "<<replay->ctf.flagsAt(header.duration).size()<<" flags"<<std::endl;
         std::cout<<"[replay] "<<header.level<<" ("<<header.mod<<", "<<header.game<<"), "<<header.duration<<" s at "<<header.hz
             <<" Hz, "<<replay->recording.skippedLines()<<" lines skipped"<<std::endl;
         return replay.release();
@@ -453,11 +475,46 @@ int openbf42ReplayScoreboard(const OBRReplay* replay,double t,OBRScoreRow* rows,
     }
     return n;
 }
+namespace {
+std::string playerName(const OBRReplay& replay,int pid){
+    for(const auto& [id,name]:replay.players)if(id==pid&&!name.empty())return name;
+    return "Someone";
+}
+const char* flagSide(int team){return team==1?"the Axis flag":team==2?"the Allied flag":"a flag";}
+}
 int openbf42ReplayLog(const OBRReplay* replay,double t,int n){
     if(!replay||n<=0)return 0;
     replay->log=replay->recording.logAt(t,size_t(n));
+    if(replay->ctf.active()){ // the flag's story in place of the bare "captured a flag"
+        replay->log.erase(std::remove_if(replay->log.begin(),replay->log.end(),[](const bf::replay::LogLine& l){return l.kind==bf::replay::LogKind::Capture;}),replay->log.end());
+        for(const auto& c:replay->ctf.linesUpTo(t)){
+            bf::replay::LogLine line;line.t=c.t;line.pid=c.pid;line.kind=bf::replay::LogKind::Capture;
+            line.team=c.pid>=0?replay->recording.playerTeamAt(c.pid,c.t):c.flagTeam;
+            const std::string who=playerName(*replay,c.pid),flag=flagSide(c.flagTeam);
+            switch(c.kind){
+            case bf::replay::CtfEvent::Took:line.text=who+" took "+flag;break;
+            case bf::replay::CtfEvent::Dropped:line.text=who+" dropped "+flag;break;
+            case bf::replay::CtfEvent::Returned:line.text=c.pid>=0?who+" returned "+flag:std::string(c.flagTeam==1?"The Axis":"The Allied")+" flag went home";break;
+            case bf::replay::CtfEvent::Captured:line.text=who+" captured "+flag;break;
+            }
+            replay->log.push_back(std::move(line));
+        }
+        std::stable_sort(replay->log.begin(),replay->log.end(),[](const bf::replay::LogLine& a,const bf::replay::LogLine& b){return a.t<b.t;});
+        if(replay->log.size()>size_t(n))replay->log.erase(replay->log.begin(),replay->log.end()-std::ptrdiff_t(n));
+    }
     return int(replay->log.size());
 }
+int openbf42ReplayCtfActive(const OBRReplay* replay){return replay&&replay->ctf.active()?1:0;}
+int openbf42ReplayCtfFlags(const OBRReplay* replay,double t,OBRCtfFlag* out,int max){
+    if(!replay||!out||max<=0)return 0;
+    int n=0;
+    for(const auto& f:replay->ctf.flagsAt(t)){
+        if(n==max)break;
+        out[n++]={f.x,f.y,f.z,f.team,int32_t(f.state),f.carrier,f.lastCarrier,f.placed?1:0,f.since};
+    }
+    return n;
+}
+int32_t openbf42ReplayCtfCarrying(const OBRReplay* replay,int32_t pid,double t){return replay?replay->ctf.carrierOf(pid,t):0;}
 void openbf42ReplayLogLine(const OBRReplay* replay,int index,OBRLogLine* line){
     if(!replay||!line||index<0||index>=int(replay->log.size()))return;
     const auto& l=replay->log[size_t(index)];

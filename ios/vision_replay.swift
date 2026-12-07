@@ -225,7 +225,9 @@ final class ReplayModel: ObservableObject {
                     return name.isEmpty || !named.insert(flag.id).inserted ? nil : FlagName(id: flag.id, name: name)
                 }
                 modeName = ReplayModel.modeName(String(cString: openbf42ReplayMode(replay)))
-                table.frameBattle(points: all.prefix(flagCount).map { SIMD3<Float>($0.x, $0.y, $0.z) })
+                var battle = all.prefix(flagCount).map { SIMD3<Float>($0.x, $0.y, $0.z) }
+                if table.startCtf(replay: replay, duration: duration) { battle += table.ctfHomes } // CTF: frame the two bases
+                table.frameBattle(points: battle)
                 time = min(max(resumeAt, 0), duration); lastShown = -1; displayTime = time; playing = true
                 lastBoard = -10; lastRadio = -10; lastEffects = time
                 phase = .playing
@@ -308,6 +310,7 @@ final class ReplayModel: ObservableObject {
             said[openbf42ReplayRadioSaidPid(replay, Int32(i))] = String(cString: openbf42ReplayRadioSaidText(replay, Int32(i)))
         }
         tags.setRadio(said)
+        tags.setCarrying(table.carriers)
     }
 
     // Every frame, from RealityKit.
@@ -381,6 +384,16 @@ final class ReplayTable {
     private var shots: [ModelEntity] = []
     private var markerBuffer = [OBRMarker](repeating: OBRMarker(), count: 1024)
     private var flagBuffer = [OBRFlag](repeating: OBRFlag(), count: 64)
+    // Capture the Flag (0.22.7): each team's flag icon from the game files (flag_<nation>) over its flag, and who carries one.
+    private var ctfActive = false
+    private var ctfIcons: [Int32: ModelEntity] = [:]       // team -> an icon under the root, a readable size
+    private var ctfAt: [Int32: SIMD3<Float>] = [:]         // team -> where its flag is, in the map's own metres
+    private var ctfIconTextures: [Int32: TextureResource] = [:]
+    private(set) var carrierImages: [Int32: UIImage] = [:] // team -> the icon the game shows its flag's carrier
+    private(set) var carriers: [Int32: Int32] = [:]        // pid -> the team whose flag they carry
+    private(set) var ctfHomes: [SIMD3<Float>] = []         // the flags' first places (BF metres), for framing
+    private var ctfBuffer = [OBRCtfFlag](repeating: OBRCtfFlag(), count: 8)
+    private var riderObject: [Int32: UInt32] = [:]
     private var shotBuffer = [OBRShot](repeating: OBRShot(), count: 128)
     private lazy var meshes: [MeshResource] = [
         // Sized near the real thing (0.22.5: the 0.22.3 sizes hid the town on the headset).
@@ -431,6 +444,7 @@ final class ReplayTable {
     }
 
     func build(map: OpaquePointer) async throws {
+        await loadFlagIcons(map: map)
         var info = OBRMapInfo()
         openbf42ReplayMapInfo(map, &info)
         let side = Int(info.side), atlasSide = Int(info.atlasSide)
@@ -745,6 +759,8 @@ final class ReplayTable {
         for effect in liveEffects { effect.entity.removeFromParent() }
         markerPid = [:]; smoke = [:]; smokeAt = [:]; liveEffects = []; flagTeams = []; water = nil; waterMaterial = nil; waterOriginal = nil
         litSurfaces = []; terrainSurface = -1; atlasLight = nil; fogClock = -1
+        for icon in ctfIcons.values { icon.removeFromParent() }
+        ctfActive = false; ctfIcons = [:]; ctfAt = [:]; ctfIconTextures = [:]; carrierImages = [:]; carriers = [:]; ctfHomes = []; riderObject = [:]
         prototypes = []; prototypeHeights = []; markerModel = [:]; followPid = nil; focus = .zero; focusTarget = nil; targetZoom = nil
         clearHome()
     }
@@ -821,6 +837,10 @@ final class ReplayTable {
         // Effects and smoke stay on their spot of the map when it turns, grows or follows someone.
         for effect in liveEffects { effect.entity.position = world.convert(position: effect.at, to: root) }
         for (key, puff) in smoke { if let at = smokeAt[key] { puff.position = world.convert(position: at, to: root) } }
+        for (team, icon) in ctfIcons {
+            if let at = ctfAt[team] { icon.isEnabled = true; icon.position = world.convert(position: at, to: root) + [0, 0.016, 0] }
+            else { icon.isEnabled = false }
+        }
         for (pid, label) in playerLabels {
             if showNames, let anchor = playerAnchors[pid] {
                 label.isEnabled = true
@@ -886,6 +906,85 @@ final class ReplayTable {
     }
 
     private func place(_ x: Float, _ y: Float, _ z: Float) -> SIMD3<Float> { [x - worldSize / 2, y - baseHeight, -(z - worldSize / 2)] }
+
+    // MARK: Capture the Flag (0.22.7)
+
+    // The flag icons as the game's map and HUD draw them, from the level's game files (read while the map is built).
+    private func loadFlagIcons(map: OpaquePointer) async {
+        for team: Int32 in [1, 2] {
+            var w: UInt32 = 0, h: UInt32 = 0
+            if let px = openbf42ReplayMapFlagIcon(map, team, 0, &w, &h), w > 0, h > 0 {
+                ctfIconTextures[team] = try? await ReplayTable.texture(px, width: Int(w), height: Int(h), alpha: true, mipmaps: false)
+            }
+            w = 0; h = 0
+            if let px = openbf42ReplayMapFlagIcon(map, team, 1, &w, &h), w > 0, h > 0 {
+                carrierImages[team] = ReplayTable.image(px, width: Int(w), height: Int(h))
+            }
+        }
+        if !ctfIconTextures.isEmpty { replayLog("[replay] flag icons for \(ctfIconTextures.count) teams") }
+    }
+
+    static func image(_ pixels: UnsafePointer<UInt8>, width: Int, height: Int) -> UIImage? {
+        let data = Data(bytes: pixels, count: width * height * 4)
+        guard let provider = CGDataProvider(data: data as CFData),
+              let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue),
+                                  provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent) else { return nil }
+        return UIImage(cgImage: image)
+    }
+
+    // A CTF round: the flags' homes for framing; false for every other mode.
+    func startCtf(replay: OpaquePointer, duration: Double) -> Bool {
+        ctfActive = openbf42ReplayCtfActive(replay) != 0
+        guard ctfActive else { return false }
+        var homes: [Int32: SIMD3<Float>] = [:]
+        for t in stride(from: 0.0, through: duration, by: max(duration / 20, 1)) where homes.count < 2 {
+            let n = Int(ctfBuffer.withUnsafeMutableBufferPointer { openbf42ReplayCtfFlags(replay, t, $0.baseAddress, Int32($0.count)) })
+            for i in 0..<n where ctfBuffer[i].state == 0 && ctfBuffer[i].placed != 0 && homes[ctfBuffer[i].team] == nil {
+                homes[ctfBuffer[i].team] = SIMD3(ctfBuffer[i].x, ctfBuffer[i].y, ctfBuffer[i].z)
+            }
+        }
+        ctfHomes = Array(homes.values)
+        replayLog("[replay] Capture the Flag: \(homes.count) flag homes")
+        return true
+    }
+
+    private func ctfIcon(_ team: Int32) -> ModelEntity {
+        if let icon = ctfIcons[team] { return icon }
+        let icon: ModelEntity
+        if let texture = ctfIconTextures[team] {
+            var material = UnlitMaterial()
+            material.color = .init(tint: .white, texture: .init(texture))
+            material.blending = .transparent(opacity: .init(floatLiteral: 1))
+            material.opacityThreshold = 0.05
+            icon = ModelEntity(mesh: .generatePlane(width: 0.024, height: 0.024), materials: [material])
+        } else { // no icon in the game files: a small cloth in the team's colour
+            icon = ModelEntity(mesh: .generatePlane(width: 0.02, height: 0.013), materials: [materials[Int(min(max(team, 0), 2))]])
+        }
+        icon.components.set(BillboardComponent())
+        root.addChild(icon)
+        ctfIcons[team] = icon
+        return icon
+    }
+
+    // Each flag where it is: at home, where it was dropped, or over its carrier (whose tag shows it too).
+    private func showCtf(replay: OpaquePointer, at t: Double) {
+        let n = Int(ctfBuffer.withUnsafeMutableBufferPointer { openbf42ReplayCtfFlags(replay, t, $0.baseAddress, Int32($0.count)) })
+        var at: [Int32: SIMD3<Float>] = [:], carrying: [Int32: Int32] = [:]
+        for i in 0..<n {
+            let f = ctfBuffer[i]
+            if f.state == 1 { carrying[f.carrier] = f.team }
+            if f.placed != 0 {
+                at[f.team] = place(f.x, f.y, f.z) + [0, 2, 0]
+            } else if f.state == 1, !showNames || playerAnchors[f.carrier] == nil,
+                      let object = riderObject[f.carrier], let marker = markers[object] {
+                at[f.team] = marker.position + [0, 2.6, 0] // the game hangs it 2.6 m over the carrier
+            }
+        }
+        for team in at.keys { _ = ctfIcon(team) }
+        ctfAt = at
+        if carrying != carriers { carriers = carrying }
+    }
 
     // MARK: Effects (0.22.5), sized in table metres: `metres` is one BF metre on the table now.
 
@@ -1057,13 +1156,17 @@ final class ReplayTable {
         }
         let riderCount = Int(riderBuffer.withUnsafeMutableBufferPointer { openbf42ReplayRiders(replay, t, $0.baseAddress, Int32($0.count)) })
         playerAnchors = [:]
+        riderObject = [:]
         for i in 0..<riderCount {
             let r = riderBuffer[i]
+            riderObject[r.pid] = r.object
             if let top = tops[r.object] {
                 playerAnchors[r.pid] = (top, Int(r.order))
                 if r.pid == followPid { focusTarget = SIMD2(top.x, top.z) }
             }
         }
+
+        if ctfActive { showCtf(replay: replay, at: t) }
 
         // Flags: a pole with a cloth in the owner's colour, and the control point's name above.
         let flagCount = Int(flagBuffer.withUnsafeMutableBufferPointer { openbf42ReplayFlags(replay, t, $0.baseAddress, Int32($0.count)) })
@@ -1234,6 +1337,7 @@ final class TagState: ObservableObject {
     @Published var stats: String?
     @Published var radio: String?
     @Published var followed = false
+    @Published var carrying: Int32 = 0 // the team whose CTF flag they carry (0.22.7)
 }
 @MainActor
 final class TagStore {
@@ -1249,6 +1353,9 @@ final class TagStore {
     }
     func setRadio(_ all: [Int32: String]) {
         for pid in Set(all.keys).union(states.keys) { let s = state(pid); if s.radio != all[pid] { s.radio = all[pid] } }
+    }
+    func setCarrying(_ all: [Int32: Int32]) {
+        for pid in Set(all.keys).union(states.keys) { let s = state(pid); let team = all[pid] ?? 0; if s.carrying != team { s.carrying = team } }
     }
     func setFollowed(_ pid: Int32?) {
         for (key, s) in states where s.followed != (key == pid) { s.followed = key == pid }
@@ -1268,6 +1375,7 @@ struct PlayerTag: View {
         let radio = tag.radio
         VStack(spacing: 1) {
             HStack(spacing: 5) {
+                if tag.carrying != 0 { CarriedFlagIcon(team: tag.carrying) }
                 Text(name).fontWeight(.semibold)
                 if let stats = tag.stats { Text(stats).foregroundStyle(radio == nil ? HierarchicalShapeStyle.secondary : HierarchicalShapeStyle.primary).monospacedDigit() }
             }
@@ -1276,12 +1384,33 @@ struct PlayerTag: View {
         .font(.system(size: 11))
         .padding(.horizontal, 7).padding(.vertical, 3)
         .background(radio != nil ? Color.orange.opacity(0.85) : Color.clear, in: Capsule())
+        .background { if tag.carrying != 0 && radio == nil { CarrierPulse() } }
         .overlay(Capsule().stroke(Color.yellow, lineWidth: tag.followed ? 2 : 0))
         .glassBackgroundEffect(in: Capsule())
         .onTapGesture {
             let model = ReplayModel.shared
             model.following = model.following == pid ? nil : pid
         }
+    }
+}
+
+// The flag a carrier holds, beside their name: the icon the game's HUD shows its carrier (Icon_flag_<nation>).
+struct CarriedFlagIcon: View {
+    let team: Int32
+    var body: some View {
+        if let image = ReplayModel.shared.table.carrierImages[team] {
+            Image(uiImage: image).resizable().interpolation(.medium).aspectRatio(contentMode: .fit).frame(height: 14)
+        } else {
+            Image(systemName: "flag.fill").foregroundStyle(team == 1 ? Color.red : Color.blue)
+        }
+    }
+}
+// A carrier's tag pulses light yellow, as the game's name tags do (255, 255, 127).
+struct CarrierPulse: View {
+    @State private var bright = false
+    var body: some View {
+        Capsule().fill(Color(red: 1, green: 1, blue: 0.5).opacity(bright ? 0.75 : 0.2))
+            .onAppear { withAnimation(.easeInOut(duration: 0.5).repeatForever(autoreverses: true)) { bright = true } }
     }
 }
 

@@ -46,6 +46,9 @@ const float* openbf42ReplayMapBatchUV1s(const OBRMap* map,int batch);
 const uint8_t* openbf42ReplayMapLightmap(const OBRMap* map,uint32_t* side);
 // The level's fog (0.22.7): linear from start to end metres, in its colour (0..1).
 void openbf42ReplayMapFog(const OBRMap* map,float* start,float* end,float* red,float* green,float* blue);
+// The CTF flag icons from the game files (0.22.7): team 1 or 2; carrier 0 the map's flag (flag_<nation>),
+// 1 the one the game shows its carrier (Icon_flag_<nation>). RGBA, NULL when the level has none.
+const uint8_t* openbf42ReplayMapFlagIcon(const OBRMap* map,int team,int carrier,uint32_t* width,uint32_t* height);
 int openbf42ReplayMapTextureCount(const OBRMap* map);
 const uint8_t* openbf42ReplayMapTexture(const OBRMap* map,int texture,uint32_t* width,uint32_t* height); // RGBA
 // Its cut-out mask (colour = alpha), or NULL when the texture is opaque throughout.
@@ -85,6 +88,13 @@ typedef struct {double t;int32_t kind,pid,team;} OBRLogLine;
 int openbf42ReplayLog(const OBRReplay* replay,double t,int n);
 void openbf42ReplayLogLine(const OBRReplay* replay,int index,OBRLogLine* line);
 const char* openbf42ReplayLogText(const OBRReplay* replay,int index);
+
+// Capture the Flag (0.22.7). state: 0 home, 1 carried by carrier, 2 dropped. placed: x,y,z (BF metres)
+// say where it stands; when 0 it hangs from carrier, or lies where lastCarrier was at since.
+typedef struct {float x,y,z;int32_t team,state,carrier,lastCarrier,placed;double since;} OBRCtfFlag;
+int openbf42ReplayCtfActive(const OBRReplay* replay);
+int openbf42ReplayCtfFlags(const OBRReplay* replay,double t,OBRCtfFlag* out,int max);
+int32_t openbf42ReplayCtfCarrying(const OBRReplay* replay,int32_t pid,double t); // the flag's team, 0 none
 // Players who used the radio in (t - window, t] and what they said; read by index until the next call.
 int openbf42ReplayRadioSaid(const OBRReplay* replay,double t,double window);
 int32_t openbf42ReplayRadioSaidPid(const OBRReplay* replay,int index);
