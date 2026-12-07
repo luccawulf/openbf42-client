@@ -5,6 +5,10 @@
 // into a DrawableQueue texture, 1280x720 at up to 30 frames a second, shown on a plane in the window.
 // On foot the eye is at the soldier's camera height (1.65 m, SoldierCameraDefinition) looking where the
 // soldier faces; in a vehicle it rides 2.2 m above the vehicle's origin with the vehicle's full pose.
+// 0.22.8: the copies move as the table's do: each vehicle's turrets, guns, wheels and propeller levels ("part:" entities,
+// posed on the table by ReplayModelAnimator) and each soldier's skeleton (the skinned entity's joints) are copied every
+// frame; the ground is the table's new chunked ground (copied whole with "terrain"); trees within 40 m of the eye sway
+// as the game sways them (the swaying material's SwayTime and SwayCentre, set every frame drawn).
 import Foundation
 import Metal
 import QuartzCore
@@ -84,7 +88,12 @@ final class ReplayEyes: ObservableObject {
     private var loggedNoDrawable = false
 
     // The table's markers, mirrored: one copy of each marker's model (never the dots and rings).
-    private struct MarkerCopy { let source: Entity; let copy: Entity; let soldier: Bool }
+    // parts (0.22.8): the model's moving parts, table entity beside its copy; skinned: a soldier's skinned entity and copy.
+    private struct MarkerCopy {
+        let source: Entity; let copy: Entity; let soldier: Bool
+        var parts: [(source: Entity, copy: Entity)] = []
+        var skinned: (source: ModelEntity, copy: ModelEntity)?
+    }
     private var markerCopies: [UInt32: MarkerCopy] = [:]
     // The table's other moving or switchable parts: water sheets, flags, tracers.
     private enum SimpleKind { case flag, sheet, tracer, other }
@@ -95,6 +104,7 @@ final class ReplayEyes: ObservableObject {
     // Surfaces with the game's lighting material, for the fog seen from the eye.
     private struct LitCopy { let entity: Entity; var material: ShaderGraphMaterial }
     private var litCopies: [LitCopy] = []
+    private var swayCopies: [Int] = [] // 0.22.8: the swaying trees' places in litCopies
     private var fogApplied: Bool?
     private var fogCentre = SIMD3<Float>(0, 0, 0)
     private var fogClock: CFTimeInterval = 0
@@ -171,6 +181,7 @@ final class ReplayEyes: ObservableObject {
         markerCopies = [:]
         simpleCopies = [:]
         litCopies = []
+        swayCopies = []
         fogApplied = nil
         hasEye = false
         lastFramePid = nil
@@ -340,10 +351,11 @@ final class ReplayEyes: ObservableObject {
             copy.components.remove(CollisionComponent.self)
             copy.components.remove(InputTargetComponent.self)
             world.addChild(copy)
-            parts += child.name == "statics" ? copy.children.count : 1
+            parts += max(copy.children.count, 1) // 0.22.8: the terrain is chunks too
         }
         litCopies = []
         collectLit(world)
+        swayCopies = litCopies.indices.filter { litCopies[$0].material.getParameter(name: "SwayTime") != nil }
         if let first = litCopies.first?.material {
             if case .float(let v)? = first.getParameter(name: "FogStart") { fogStart = v }
             if case .float(let v)? = first.getParameter(name: "FogEnd") { fogEnd = v }
@@ -367,7 +379,7 @@ final class ReplayEyes: ObservableObject {
         simpleCopies = [:]
         hasEye = false
         rendered = 0
-        replayLog("[replay] eyes: started (\(parts) map parts, \(litCopies.count) with the game's lighting, \(formatName))")
+        replayLog("[replay] eyes: started (\(parts) map parts, \(litCopies.count) with the game's lighting, \(swayCopies.count) swaying, \(formatName))")
         return true
     }
 
@@ -457,6 +469,7 @@ final class ReplayEyes: ObservableObject {
             eyeFov = fov
             eye.camera = PerspectiveCameraComponent(near: 0.1, far: 2000, fieldOfViewInDegrees: fov, fieldOfViewOrientation: .vertical)
         }
+        updateSway(eye: eyePos, now: now)
         updateFog(activeRenderer, eye: eyePos, now: now)
         render(activeRenderer, now: now)
         lastFrameTime = model.time
@@ -485,11 +498,26 @@ final class ReplayEyes: ObservableObject {
                 markerCopies[key]?.copy.removeFromParent()
                 let copy = body.clone(recursive: true)
                 eyeWorld.addChild(copy)
-                entry = MarkerCopy(source: body, copy: copy, soldier: ReplayEyes.isSoldier(body))
+                var made = MarkerCopy(source: body, copy: copy, soldier: ReplayEyes.isSoldier(body))
+                ReplayEyes.pairParts(body, copy, into: &made.parts)
+                if let skin = body as? ModelEntity, let copySkin = copy as? ModelEntity, !skin.jointNames.isEmpty {
+                    made.skinned = (skin, copySkin)
+                }
+                entry = made
                 markerCopies[key] = entry
             }
             entry.copy.transform = Transform(matrix: marker.transform.matrix * body.transform.matrix)
             entry.copy.isEnabled = marker.isEnabled
+            guard marker.isEnabled else { continue }
+            // 0.22.8: what the table's animator turned this frame (the clone was made once, in the pose of that moment).
+            for part in entry.parts {
+                if part.copy.isEnabled != part.source.isEnabled { part.copy.isEnabled = part.source.isEnabled }
+                if part.copy.orientation != part.source.orientation { part.copy.orientation = part.source.orientation }
+            }
+            if let skin = entry.skinned {
+                let joints = skin.source.jointTransforms
+                if joints.count == skin.copy.jointTransforms.count { skin.copy.jointTransforms = joints }
+            }
         }
         for (key, entry) in markerCopies where !seen.contains(key) {
             entry.copy.removeFromParent()
@@ -536,6 +564,29 @@ final class ReplayEyes: ObservableObject {
         for (id, entry) in simpleCopies where !seenSimple.contains(id) {
             entry.copy.removeFromParent()
             simpleCopies[id] = nil
+        }
+    }
+
+    // A model's moving parts ("part:<template>:<group>", ReplayModelAnimator) beside their copies: a clone keeps the
+    // children's order, so the two trees are walked together.
+    private static func pairParts(_ source: Entity, _ copy: Entity, into pairs: inout [(source: Entity, copy: Entity)]) {
+        let sources = Array(source.children), copies = Array(copy.children)
+        for i in 0..<min(sources.count, copies.count) {
+            if sources[i].name.hasPrefix("part:") && copies[i].name == sources[i].name { pairs.append((sources[i], copies[i])) }
+            pairParts(sources[i], copies[i], into: &pairs)
+        }
+    }
+
+    // Trees within 40 m of the eye sway (0.22.8), in real time as the game's do.
+    private func updateSway(eye: SIMD3<Float>, now: CFTimeInterval) {
+        guard !swayCopies.isEmpty else { return }
+        let time = ReplayLitMaterial.swayTime(now)
+        for i in swayCopies {
+            ReplayLitMaterial.setSway(&litCopies[i].material, time: time, centre: eye, amount: 1)
+            if var model = litCopies[i].entity.components[ModelComponent.self] {
+                model.materials = [litCopies[i].material]
+                litCopies[i].entity.components.set(model)
+            }
         }
     }
 
