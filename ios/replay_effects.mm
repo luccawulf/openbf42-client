@@ -456,6 +456,8 @@ void Loader::simulate(){
     Vehicles vehicles(replay,shapes);
     std::map<std::pair<uint32_t,std::string>,unsigned> rounds; // per firing object and weapon: rounds since its last tracer
     std::map<std::pair<uint32_t,std::string>,uint32_t> slots;  // muzzle effect slots
+    // A long, busy round must not hold the map's loading for minutes: after 12 s the rest only gets its muzzle effects.
+    const auto began=std::chrono::steady_clock::now();bool late=false;
     for(int i=0;i<count;++i){
         OBRShotInfo shot{};openbf42ReplayShotAt(replay,i,&shot);
         const std::string name=bf::canonical(openbf42ReplayShotWeapon(replay,i));
@@ -485,6 +487,10 @@ void Loader::simulate(){
         }
         const auto definition=weapons->projectiles.find(projectile);
         if(definition==weapons->projectiles.end())continue;
+        if(!late&&(i&255)==0&&std::chrono::steady_clock::now()-began>std::chrono::seconds(12)){
+            late=true;std::cerr<<"[replay] effects: projectiles flown for the first "<<i<<" of "<<count<<" shots only (over 12 s)"<<std::endl;
+        }
+        if(late)continue;
         vehicles.at(shot.t);
         fly(shot,weapon,definition->second,tracer,vehicles,counts);
     }
