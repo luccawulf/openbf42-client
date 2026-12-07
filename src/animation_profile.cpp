@@ -52,7 +52,7 @@ AnimationProjection loadAnimationProjection(const std::function<std::string(cons
                     size_t i=size_t(n[0]-'1');if(i<args.size())token=args[i];
                 }
                 auto count=[&](size_t n){demand(w.size()==n,"Unsupported animation command arguments");};
-                if(animationScriptNamedSpeedArgumentError(key,w.size()))continue;
+                if(animationScriptArgumentCountError(key,w.size()))continue;
                 if(key=="run"||key=="include") {
                     demand(w.size()>=2,"Missing animation script path");
                     auto child=std::filesystem::path(path).parent_path()/w[1];if(!child.has_extension())child+=".con";

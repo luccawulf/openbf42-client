@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "original_console_float.hpp"
+#include <cctype>
 #include <cmath>
 #include <sstream>
 #include <stdexcept>
@@ -23,7 +24,16 @@ inline const char* animationScriptNamedSpeedArgumentError(const std::string& key
     if(words==3||(key!="animationstatemachine.set3panimationspeed"&&key!="animationstatemachine.set1panimationspeed"))return nullptr;
     return words<3?"Too few arguments, the min no of arguments is 2!":"Too many arguments, the max no of arguments is 2!";
 }
-enum class AnimationScriptSeparator { None, Decoration, WrongSyntax, WrongHeading, UnknownNumericMethod };
+// The same bounds check applies to every registered command; createState and setActiveState
+// take exactly one name. BF1918 3.4b's AnimationStatesCameraShakesDrunk.con:202 reads
+// "AnimationStateMachine.setactiveState Ub_LieBottleHeal ." (a stray full stop): the original
+// reports it and the next lines go on to the state that was already active.
+inline const char* animationScriptArgumentCountError(const std::string& key,size_t words){
+    if(const auto* speed=animationScriptNamedSpeedArgumentError(key,words))return speed;
+    if(words==2||(key!="animationstatemachine.createstate"&&key!="animationstatemachine.setactivestate"))return nullptr;
+    return words<2?"Too few arguments, the min no of arguments is 1!":"Too many arguments, the max no of arguments is 1!";
+}
+enum class AnimationScriptSeparator { None, Decoration, WrongSyntax, WrongHeading, UnknownNumericMethod, WrongRem };
 // Keep the existing stock decorative-line dialect. OldConsole::handleCommand
 // 0x296418..0x29649c sends a bare dash token to Wrong syntax!/status 2;
 // executeLine 0x2997dc..0x299bd0 reports it and proceeds to the next line.
@@ -37,6 +47,11 @@ inline AnimationScriptSeparator animationScriptSeparator(const std::vector<std::
         return AnimationScriptSeparator::WrongHeading;
     if(words.front().front()=='-'&&words.front().find('.')==std::string::npos)
         return AnimationScriptSeparator::WrongSyntax;
+    // "rem" run into punctuation is not the rem keyword (BF1918 3.4b 1panimationstweaking.con:1918
+    // reads "rem-------"); with no dot it takes the same missing-dot branch: Wrong syntax.
+    if(const auto& w=words.front();w.size()>3&&w.find('.')==std::string::npos&&(w[0]|32)=='r'&&(w[1]|32)=='e'&&(w[2]|32)=='m'
+        &&!std::isalnum(static_cast<unsigned char>(w[3]))&&w[3]!='_')
+        return AnimationScriptSeparator::WrongRem;
     // A decimal on a line by itself is split at the dot for a console
     // object/method lookup (e.g. object "0", method "86" on Forgotten Hope).
     const auto& token=words.front();

@@ -29,7 +29,7 @@ CameraShakeDefinition selectedState(const std::function<std::string(const std::s
                 if(block||key=="rem"||animationScriptSeparator(w)!=AnimationScriptSeparator::None)continue;
                 for(auto& token:w)if(token.rfind("v_arg",0)==0){auto n=token.substr(5);demand(n.size()==1&&n[0]>='1'&&n[0]<='9',"Unsupported animation argument");size_t i=size_t(n[0]-'1');if(i<args.size())token=args[i];}
                 auto count=[&](size_t n){demand(w.size()==n,"Unsupported camera shake command arguments");};
-                if(animationScriptNamedSpeedArgumentError(key,w.size()))continue;
+                if(animationScriptArgumentCountError(key,w.size()))continue;
                 if(key=="run"||key=="include"){
                     demand(w.size()>=2,"Missing animation script path");auto child=std::filesystem::path(path).parent_path()/w[1];if(!child.has_extension())child+=".con";
                     visit(canonical(child.lexically_normal().generic_string()),{w.begin()+2,w.end()});continue;

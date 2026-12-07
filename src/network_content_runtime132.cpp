@@ -114,7 +114,7 @@ AiStartupCommandResult NetworkContentRuntime132::dispatch(const AiStartupCommand
         throw OriginalConsoleError("Unknown object or method!");
     if(animationBuilder_&&name.rfind("animationstatemachine.",0)==0){
         std::vector<std::string> words{command.name};words.insert(words.end(),command.args.begin(),command.args.end());
-        if(const auto* error=animationScriptNamedSpeedArgumentError(name,words.size()))throw OriginalConsoleError(error);
+        if(const auto* error=animationScriptArgumentCountError(name,words.size()))throw OriginalConsoleError(error);
         const auto where=command.source.file+":"+std::to_string(command.source.line);
         try{
             animationBuilder_->execute(words,where,[this](const auto& path){return files_.contains(path);});

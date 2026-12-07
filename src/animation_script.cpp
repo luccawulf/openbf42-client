@@ -51,7 +51,7 @@ void AnimationScriptBuilder::execute(const std::vector<std::string>& w,const std
             state.clips.push_back(state.clips.front());state.clips.front().present=false;
         }
     };
-    if(const auto* error=animationScriptNamedSpeedArgumentError(key,w.size())){
+    if(const auto* error=animationScriptArgumentCountError(key,w.size())){
         out.diagnostics.push_back(where+": "+error);return;
     }
     auto count=[&](size_t n){demand(w.size()==n,"Unsupported animation command arguments");};
@@ -196,6 +196,8 @@ AnimationScriptProfile loadAnimationScript(
                         out.diagnostics.push_back(where+": Unknown object or method!");
                     if(separator==AnimationScriptSeparator::WrongHeading)
                         out.diagnostics.push_back(where+": Wrong syntax! (asterisk heading)");
+                    if(separator==AnimationScriptSeparator::WrongRem)
+                        out.diagnostics.push_back(where+": Wrong syntax! (rem run into punctuation)");
                     continue;
                 }
                 for(auto& token:w)if(token.rfind("v_arg",0)==0){
