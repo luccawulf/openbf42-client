@@ -73,6 +73,28 @@ size. Retail BF1942 draws no icon beside a carrier's name tag; it pulses the tag
 (255,255,127). The table does both: the pulse, and the icon the game's HUD shows its own carrier
 (`setTeamFlagIcon`, Icon_flag_<nation>) beside the name, as the user asked.
 
-## Animations and missing vehicles (items 2, 6)
+## Missing vehicles and their moving parts (items 2, 6)
 
-From the builders' reports (appended below when done).
+The reader drew only objects someone entered, keyed single-seat vehicles as soldiers, and the models
+knew only the mode's spawners. Now it tells a vehicle from a soldier by all the evidence a recording has
+(soldier animation records, being entered or crewed, moving parts, a driver leaving his body, the
+template, kits) and draws parked vehicles nobody used; every vehicle template the round names gets a
+model (VehicleModels::load with extra template names). Models are split into their moving groups: turrets
+and guns turn as the server recorder's `j` part rotations say, wheels roll with the speed, propellers turn
+with the engine's revs (`g`) and show the game's level for them.
+
+## Soldiers' animations (item 6)
+
+GPU skinning: each soldier model is one skinned RealityKit mesh (MeshResource skeleton + joint
+influences); every frame the bridge runs the engine's networked-soldier path
+(RemoteActorWorld143::updateThirdPersonSoldier): the recorded `st` lower/upper states through the
+recording's `anim` name table onto the engine's state machines, its clips, then the body aim from the
+recorded pitch and twist. Kit items ride their bones; the held item (recorded) shows in the right hand.
+Without `st` (client files): idle, walk or run, backwards and strafing, by speed relative to heading.
+Death clips only when a state says so.
+
+## Trees (item 6, deferred)
+
+The game sways a tree only within about 40 m of the camera (tree_sway.hpp: lodDistance 40, faded), so
+seen from above the table they stand still, as in the game. The first-person window is the one place
+sway would show; it is left for a later build.
