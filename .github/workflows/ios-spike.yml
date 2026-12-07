@@ -155,6 +155,8 @@ jobs:
         run: |
           set -o pipefail
           rm -f build/xros/app.o build/xros/desktop_input_reader.o build/xros/appkit_shim.o build/xros/game_importer.o build/xros/setup_view.o build/xros/haptics.o
+          # The cache key follows src/ only: the Swift and the Replay Table's ObjC++ are always rebuilt.
+          rm -f build/xros/vision_swift.o build/xros/replay_*.o
           make -f ios/Makefile PLATFORM=xros -k shell 2>&1 | tee vision_app.log
       - name: Compile the engine
         timeout-minutes: 45

@@ -219,7 +219,10 @@ final class ReplayModel: ObservableObject {
                     self.animator = animator
                     table.animator = animator
                 }
-                if let effects = loaded.4 {
+                if let effects = loaded.4, openbf42ReplayEffectCount(effects) == 0 { // read but empty: the stand-ins instead
+                    openbf42ReplayFreeEffects(effects)
+                    replayLog("[replay] the game's effects came out empty: stand-in effects")
+                } else if let effects = loaded.4 {
                     phase = .loading("Making the game's effects…")
                     let player = await ReplayEffectsPlayer(effects: effects) // frees them on close()
                     player.enabled = self.effects
@@ -639,11 +642,14 @@ final class ReplayTable {
         var masks = [TextureResource?](repeating: nil, count: textureCount) // cut-outs: RealityKit reads an opacity texture
         for i in 0..<textureCount {
             var width: UInt32 = 0, height: UInt32 = 0
-            if let pixels = openbf42ReplayMapTexture(map, Int32(i), &width, &height), width > 0, height > 0 {
-                textures[i] = try? await ReplayTable.texture(pixels, width: Int(width), height: Int(height), alpha: false)
+            // A texture with cut-outs keeps its alpha: the lit material's Cut variant reads it (0.22.7).
+            var maskWidth: UInt32 = 0, maskHeight: UInt32 = 0
+            let mask = openbf42ReplayMapTextureMask(map, Int32(i), &maskWidth, &maskHeight)
+            if let mask, maskWidth > 0, maskHeight > 0 {
+                masks[i] = try? await ReplayTable.texture(mask, width: Int(maskWidth), height: Int(maskHeight), alpha: false)
             }
-            if let mask = openbf42ReplayMapTextureMask(map, Int32(i), &width, &height), width > 0, height > 0 {
-                masks[i] = try? await ReplayTable.texture(mask, width: Int(width), height: Int(height), alpha: false)
+            if let pixels = openbf42ReplayMapTexture(map, Int32(i), &width, &height), width > 0, height > 0 {
+                textures[i] = try? await ReplayTable.texture(pixels, width: Int(width), height: Int(height), alpha: mask != nil)
             }
         }
         // The buildings' lightmaps (0.22.7): one atlas of the game's palette colours, read through each vertex's
@@ -728,11 +734,14 @@ final class ReplayTable {
     }
     // The map's fog (0.22.7), as in the game: from its start to its end distance, in its colour, seen from the
     // followed player or else the table's centre. Off by default.
-    var fogEnabled = false { didSet { fogClock = -1 } }
+    var fogEnabled = false { didSet { fogClock = -1; fogOffApplied = false } }
+    private var fogOffApplied = false // fog off is set once, not five times a second
     private var fogStart: Float = 75, fogEnd: Float = 500, fogColour = SIMD3<Float>(1, 1, 1)
     private var fogClock: Double = -1
     func updateFog(now: Double) {
         guard !litSurfaces.isEmpty, fogClock < 0 || now - fogClock > 0.2 else { return }
+        if !fogEnabled && fogOffApplied { return }
+        fogOffApplied = !fogEnabled
         fogClock = now
         let focusPoint = SIMD3<Float>(focus.x, 0, focus.y)
         let centre = world.convert(position: focusPoint, to: nil) // the room's coordinates, as the material's world position
@@ -793,7 +802,7 @@ final class ReplayTable {
         markers = [:]; flags = []; shots = []; labels = [:]; labelAnchors = [:]; playerLabels = [:]; playerAnchors = [:]
         for effect in liveEffects { effect.entity.removeFromParent() }
         markerPid = [:]; smoke = [:]; smokeAt = [:]; liveEffects = []; flagTeams = []; water = nil; waterMaterial = nil; waterOriginal = nil
-        litSurfaces = []; terrainSurface = -1; atlasLight = nil; fogClock = -1
+        litSurfaces = []; terrainSurface = -1; atlasLight = nil; fogClock = -1; fogOffApplied = false
         for icon in ctfIcons.values { icon.removeFromParent() }
         ctfActive = false; ctfIcons = [:]; ctfAt = [:]; ctfIconTextures = [:]; carrierImages = [:]; carriers = [:]; ctfHomes = []; riderObject = [:]
         prototypes = []; prototypeHeights = []; markerModel = [:]; dressedModels = [:]; followPid = nil; focus = .zero; focusTarget = nil; targetZoom = nil
@@ -1132,7 +1141,8 @@ final class ReplayTable {
         var tops: [UInt32: SIMD3<Float>] = [:]
         for i in 0..<count {
             let m = markerBuffer[i]
-            if m.entered == 0 && m.model < 0 { continue } // a parked object with no model of its own: not drawn as a dot
+            // A parked object with no model of its own (a bridge, a crate) is not drawn as a block.
+            if m.entered == 0 && (m.model < 0 || Int(m.model) >= prototypes.count || prototypes[Int(m.model)] == nil) { continue }
             let kind = Int(min(max(m.kind, 0), 3))
             let colour = m.occupied != 0 ? Int(min(max(m.team, 0), 2)) : 0
             let key = m.object

@@ -17,7 +17,7 @@ final class ReplayEffectsPlayer {
 
     static let maxLive = 150             // emitters alive at once
     static let maxStartsPerFrame = 48
-    static let smallest: Float = 0.0004  // particles never bigger than this on the table (m) are not worth an emitter
+    static let smallest: Float = 0.0015  // particles never bigger than this on the table (m) are not worth an emitter
     static let longestLoop: Double = 8   // a looping effect its bundle does not end plays this long
 
     private struct Template { let e: OBREmitter; let image: TextureResource? }
@@ -158,8 +158,10 @@ final class ReplayEffectsPlayer {
             }
             // The effects that start now.
             let n = Int(eventBuffer.withUnsafeMutableBufferPointer { openbf42ReplayEffectEvents(effects, t0, t1, $0.baseAddress, Int32($0.count)) })
+            let fast = t1 - t0 > 0.1 // above about 4x: no muzzle flashes, the rest keeps up
             for i in 0..<n where budget > 0 {
                 let event = eventBuffer[i]
+                if fast && event.priority == 0 { continue }
                 let effect = Int(event.effect)
                 guard effect >= 0, effect < templates.count, !templates[effect].isEmpty else { continue }
                 budget -= 1
