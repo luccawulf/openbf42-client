@@ -73,6 +73,9 @@ final class ReplayModel: ObservableObject {
     @Published var lightmaps = ReplayModel.setting("replayLightmaps", game: "iosLightmaps", fallback: 1) == 1 {
         didSet { UserDefaults.standard.set(lightmaps ? 1 : 0, forKey: "replayLightmaps"); table.lightmapsEnabled = lightmaps }
     }
+    @Published var showModels = ReplayModel.setting("replayModels", game: nil, fallback: 1) == 1 {
+        didSet { UserDefaults.standard.set(showModels ? 1 : 0, forKey: "replayModels"); table.showModels = showModels }
+    }
     @Published var effects = ReplayModel.setting("replayEffects", game: nil, fallback: 1) == 1 {
         didSet { UserDefaults.standard.set(effects ? 1 : 0, forKey: "replayEffects"); table.effectsEnabled = effects }
     }
@@ -81,6 +84,7 @@ final class ReplayModel: ObservableObject {
     init() {
         table.effectsEnabled = effects
         table.lightmapsEnabled = lightmaps
+        table.showModels = showModels
         table.setWaterEnhanced(enhancedWater)
     }
 
@@ -167,20 +171,23 @@ final class ReplayModel: ObservableObject {
                     try FileManager.default.moveItem(at: downloaded, to: file)
                 }
                 phase = .loading("Building the map…")
-                let loaded = await Task.detached(priority: .userInitiated) { () -> (OpaquePointer?, OpaquePointer?, String) in
+                let loaded = await Task.detached(priority: .userInitiated) { () -> (OpaquePointer?, OpaquePointer?, String, OpaquePointer?) in
                     var error = [CChar](repeating: 0, count: 512)
                     guard let replay = openbf42ReplayOpen(file.path, &error, Int32(error.count)) else {
-                        return (nil, nil, String(cString: error))
+                        return (nil, nil, String(cString: error), nil)
                     }
                     let mod = String(cString: openbf42ReplayMod(replay)), level = String(cString: openbf42ReplayLevel(replay))
                     guard let map = openbf42ReplayLoadMap(mod, level, 256, hd, &error, Int32(error.count)) else {
                         openbf42ReplayFree(replay)
-                        return (nil, nil, String(cString: error))
+                        return (nil, nil, String(cString: error), nil)
                     }
                     var info = OBRMapInfo()
                     openbf42ReplayMapInfo(map, &info)
                     openbf42ReplayPrepare(replay, mod, info.worldSize) // the mode's scoring and the radio's words, from the game files
-                    return (replay, map, "")
+                    // The soldiers' and vehicles' own models (0.22.6), from the level's game files; none is not an error.
+                    let mode = ReplayModel.modeDirectory(String(cString: openbf42ReplayMode(replay)))
+                    let models = openbf42ReplayLoadModels(mod, level, mode, replay, hd, &error, Int32(error.count))
+                    return (replay, map, "", models)
                 }.value
                 guard let replay = loaded.0, let map = loaded.1 else {
                     if loaded.2.hasPrefix("The recording") { try? FileManager.default.removeItem(at: file) } // a bad download is fetched again
@@ -188,9 +195,15 @@ final class ReplayModel: ObservableObject {
                 }
                 do { try await table.build(map: map) } catch {
                     openbf42ReplayFreeMap(map); openbf42ReplayFree(replay)
+                    if let models = loaded.3 { openbf42ReplayFreeModels(models) }
                     throw error
                 }
                 openbf42ReplayFreeMap(map)
+                if let models = loaded.3 {
+                    phase = .loading("Making the soldiers and vehicles…")
+                    table.setModels(await ReplayModelPrototypes.build(models))
+                    openbf42ReplayFreeModels(models)
+                }
                 replayLog(String(format: "[replay] ready in %.1f s", Date().timeIntervalSince(started)))
                 self.replay = replay
                 duration = openbf42ReplayDuration(replay)
@@ -234,6 +247,13 @@ final class ReplayModel: ObservableObject {
     func seek(_ t: Double) {
         time = min(max(t, 0), duration); displayTime = time; lastShown = -1
         lastBoard = -10; lastRadio = -10; lastEffects = time // no burst of every effect skipped over
+    }
+
+    // The level's folder for the round's mode: "conquest.con" → "conquest" (the bridge tries conquest too).
+    nonisolated static func modeDirectory(_ raw: String) -> String {
+        var name = raw.lowercased().split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? ""
+        if name.hasSuffix(".con") { name.removeLast(4) }
+        return name.isEmpty ? "conquest" : name
     }
 
     static func modeName(_ raw: String) -> String {
@@ -602,6 +622,18 @@ final class ReplayTable {
         replayLog("[replay] buildings on the table: \(statics.children.count) parts, \(triangles) triangles, \(textureCount) textures")
     }
 
+    // The soldiers' and vehicles' own models (0.22.6): one prototype per model key, cloned per marker.
+    private var prototypes: [Entity?] = []
+    private var prototypeHeights: [Float] = []
+    private var markerModel: [UInt32: Int] = [:]   // which prototype a marker shows (-1 none)
+    var showModels = true { didSet { markerModel = [:] } } // the next frame re-dresses every marker
+    private lazy var ring: MeshResource = .generateCylinder(height: 0.15, radius: 2.2) // the team's colour under a model
+    func setModels(_ models: [Entity?]) {
+        prototypes = models
+        prototypeHeights = models.map { $0.map { max($0.visualBounds(relativeTo: nil).max.y, 1) } ?? 0 }
+        markerModel = [:]
+    }
+
     // The buildings with and without their lightmaps, for the Look tab's switch.
     private var staticMaterials: [(entity: ModelEntity, plain: PhysicallyBasedMaterial, lit: PhysicallyBasedMaterial)] = []
     var lightmapsEnabled = true {
@@ -651,7 +683,7 @@ final class ReplayTable {
         markers = [:]; flags = []; shots = []; labels = [:]; labelAnchors = [:]; playerLabels = [:]; playerAnchors = [:]
         for effect in liveEffects { effect.entity.removeFromParent() }
         markerPid = [:]; smoke = [:]; smokeAt = [:]; liveEffects = []; flagTeams = []; water = nil; waterMaterial = nil; waterOriginal = nil
-        staticMaterials = []; followPid = nil; focus = .zero; focusTarget = nil; targetZoom = nil
+        staticMaterials = []; prototypes = []; prototypeHeights = []; markerModel = [:]; followPid = nil; focus = .zero; focusTarget = nil; targetZoom = nil
         clearHome()
     }
 
@@ -910,11 +942,25 @@ final class ReplayTable {
                 markers[key] = entity
             }
             markerPid[key] = m.occupied != 0 ? m.pid : nil
-            if entity.model?.mesh !== meshes[kind] { entity.model?.mesh = meshes[kind] }
+            // The model when there is one (true scale, origin at the object), with a team-coloured ring under it;
+            // otherwise the dot or block.
+            let model = showModels && m.model >= 0 && Int(m.model) < prototypes.count ? Int(m.model) : -1
+            let prototype = model >= 0 ? prototypes[model] : nil
+            if markerModel[key] != (prototype != nil ? model : -1) {
+                for child in Array(entity.children) where child.name == "model" { child.removeFromParent() }
+                if let prototype {
+                    let dressed = prototype.clone(recursive: true)
+                    dressed.name = "model"
+                    entity.addChild(dressed)
+                }
+                markerModel[key] = prototype != nil ? model : -1
+            }
+            let mesh = prototype != nil ? ring : meshes[kind]
+            if entity.model?.mesh !== mesh { entity.model?.mesh = mesh }
             entity.model?.materials = [materials[colour]]
-            let lift: Float = kind == 0 ? 4 : 2
+            let lift: Float = prototype != nil ? 0.1 : (kind == 0 ? 4 : 2)
             entity.position = place(m.x, m.y, m.z) + [0, lift, 0]
-            tops[key] = entity.position + [0, kind == 0 ? 6 : 8, 0]
+            tops[key] = entity.position + [0, prototype != nil ? prototypeHeights[model] + 1.5 : (kind == 0 ? 6 : 8), 0]
             entity.orientation = simd_quatf(ix: -m.qx, iy: -m.qy, iz: m.qz, r: m.qw)
             // A badly damaged vehicle trails smoke.
             if effectsEnabled && kind != 0 && m.health >= 0 && m.health < 0.34 {
@@ -1291,6 +1337,7 @@ struct ReplayControls: View {
         VStack(alignment: .leading, spacing: 14) {
             lookRow("Textures", $model.hdTextures, "Original", "HD")
             lookRow("Water", $model.enhancedWater, "Original", "Enhanced")
+            lookRow("Players and vehicles", $model.showModels, "Dots", "Models")
             lookRow("Lightmaps", $model.lightmaps, "Off", "On")
             lookRow("Effects", $model.effects, "Off", "On")
             Text("HD textures come from the HD Remaster archives added in OpenBF42; changing textures rebuilds the map and carries on where you were.")

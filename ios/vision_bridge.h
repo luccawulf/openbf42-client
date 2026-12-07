@@ -3,6 +3,7 @@
 #pragma once
 #import <CompositorServices/CompositorServices.h>
 #include "replay_bridge.h" // Replay Table (0.22.0)
+#include "replay_models.h" // its soldier and vehicle models (0.22.6)
 #ifdef __cplusplus
 extern "C" {
 #endif
