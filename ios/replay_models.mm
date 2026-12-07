@@ -67,7 +67,7 @@ struct SoldierMotion {
     // 0.22.8: the item in hand as the last shot named it, when the torso fires because of a shot (until the
     // burst's last shot is past), the item shown last (a new one raises it), and the clip each machine showed
     // last (shown while a clip nobody predicted is read).
-    std::string fired;
+    std::string fired;int firedSlot=-1; // and its kit slot (-1: the kit has none of that name)
     double firingUntil=-1;
     int heldShown=-1;
     std::array<const SoldierClip*,2> shown{};
@@ -1469,12 +1469,17 @@ bool soldierMotion(const OBRReplay* replay,uint32_t object,double t,float& forwa
 std::string heldItem(const obr::SoldierRig& rig,const obr::SoldierMotion& m,bool recorded,int recordedItem,int& held){
     held=recorded?bf::replay::heldSlot(recordedItem,rig.itemSlots,rig.mainSlot):rig.mainSlot;
     if((!recorded||std::find(rig.itemSlots.begin(),rig.itemSlots.end(),recordedItem)==rig.itemSlots.end())&&!m.fired.empty()){
-        const auto fired=lowerCase(m.fired);
-        for(const auto& [slot,name]:rig.itemNames)if(lowerCase(name)==fired){held=slot;return name;}
-        if(rig.itemNames.empty())return m.fired;
+        if(m.firedSlot>=0)held=m.firedSlot;
+        else if(rig.itemNames.empty())return m.fired;
     }
     const auto named=rig.itemNames.find(held);
     return named!=rig.itemNames.end()?named->second:m.fired;
+}
+// The kit slot of an item by its name, case aside (-1 none).
+int slotNamed(const obr::SoldierRig& rig,const std::string& item){
+    const auto wanted=lowerCase(item);
+    for(const auto& [slot,name]:rig.itemNames)if(lowerCase(name)==wanted)return slot;
+    return -1;
 }
 // One soldier's joints at t (openbf42ReplaySoldierPose); false when he can only stand.
 bool poseSoldier(OBRModels& models,obr::SoldierRig& rig,const OBRReplay* replay,int model,uint32_t object,double t,OBRJointPose* out,int count){
@@ -1508,10 +1513,11 @@ bool poseSoldier(OBRModels& models,obr::SoldierRig& rig,const OBRReplay* replay,
         if(seek){
             m.fired.clear();m.firingUntil=-1;
             if(upTo!=shots.begin()&&t-std::prev(upTo)->first<30)m.fired=std::prev(upTo)->second;
+            m.firedSlot=m.fired.empty()?-1:slotNamed(rig,m.fired);
         }else{
             const auto from=std::upper_bound(shots.begin(),shots.end(),since,[](double v,const std::pair<double,std::string>& s){return v<s.first;});
             for(auto it=from;it!=upTo;++it){shot=true;if(!it->second.empty())shotWeapon=it->second;}
-            if(!shotWeapon.empty())m.fired=shotWeapon;
+            if(!shotWeapon.empty()&&shotWeapon!=m.fired){m.fired=shotWeapon;m.firedSlot=slotNamed(rig,m.fired);}
         }
     }
     int held=rig.mainSlot;
