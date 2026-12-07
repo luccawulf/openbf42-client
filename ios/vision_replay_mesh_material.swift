@@ -67,6 +67,9 @@ final class ReplayMeshLighting {
     private(set) var tableSun = SIMD3<Float>(0, 0.707, -0.707)
     private var ambient = SIMD3<Float>(repeating: 1), diffuse = SIMD3<Float>(repeating: 1), soldierAmbient = SIMD3<Float>(repeating: 1)
 
+    // The models whose build owns the shared materials (0.22.8): an older build still running stops adding to them.
+    private(set) var owner: OpaquePointer?
+
     // A new recording's models: its level's light, and no shared materials yet.
     func begin(_ models: OpaquePointer) {
         var light = OBRModelLighting()
@@ -77,11 +80,15 @@ final class ReplayMeshLighting {
         diffuse = SIMD3(light.diffuseR, light.diffuseG, light.diffuseB)
         soldierAmbient = SIMD3(light.soldierAmbientR, light.soldierAmbientG, light.soldierAmbientB)
         reset()
+        owner = models
         roomSun = tableSun // the table starts unturned: its frame is the room's, turned only about y
     }
 
     // Lets go of the shared materials and the prototypes (a closed recording).
     func reset() {
+        owner = nil
+        dirty = false; lastRefresh = -1
+        eyeMaterials = []; eyeCopies = []
         materials = []
         keys = [:]
         prototypes = []
@@ -159,7 +166,7 @@ final class ReplayMeshLighting {
         let sun = room / length
         if let roomSun, simd_dot(roomSun, sun) > 0.99939 { return } // within 2 degrees
         roomSun = sun
-        refresh(in: world)
+        dirty = true
     }
 
     // From ReplayTable.updateFog, with the buildings' values: amount 0 turns it off. Cheap when nothing changed.
@@ -168,7 +175,18 @@ final class ReplayMeshLighting {
         guard next != fog else { return }
         let off = next.amount == 0 && fog.amount == 0 // the fog stays off: where it would be does not matter
         fog = next
-        if !off { refresh(in: world) }
+        if !off { dirty = true }
+    }
+
+    // From ReplayTable.updateFog, every frame (0.22.8): a refresh redoes every model's materials, so while the table
+    // turns or the fog's centre moves it happens at most four times a second, and once more when it settles.
+    private var dirty = false
+    private var lastRefresh: Double = -1
+    func flush(now: Double, in world: Entity) {
+        guard dirty, lastRefresh < 0 || now < lastRefresh || now - lastRefresh >= 0.25 else { return }
+        dirty = false
+        lastRefresh = now
+        refresh(in: world)
     }
 
     // The sun and the fog onto a shared material.
@@ -207,21 +225,51 @@ final class ReplayMeshLighting {
         entity.components.set(model)
     }
 
-    // A copy drawn elsewhere (the first-person window's world, unturned, in map metres): its model entities with the
-    // shared materials under another sun (the table's frame: tableSun) and no fog. Optional; the copies otherwise
-    // keep the materials they were cloned with.
+    // A copy drawn elsewhere (the first-person window's world, unturned, in map metres): its model entities wear the
+    // eye's own set of the shared materials, under the sun in the table's frame (tableSun) and the eye's fog (0.22.8:
+    // setEyeFog), so its vehicles and soldiers fog as its buildings do.
+    private var eyeSun = SIMD3<Float>(0, 0.707, -0.707)
+    private var eyeFog = Fog()
+    private var eyeMaterials: [ShaderGraphMaterial] = []
+    private var eyeCopies: [WeakEntity] = []
+
     func relight(_ entity: Entity, sun: SIMD3<Float>) {
-        if let look = entity.components[ReplayModelLook.self], var model = entity.components[ModelComponent.self],
-           look.materials.count == model.materials.count, look.materials.allSatisfy({ $0 >= 0 && $0 < materials.count }) {
-            model.materials = look.materials.map { index -> any RealityKit.Material in
-                var material = materials[index]
-                try? material.setParameter(name: "Sun", value: .simd3Float(sun))
-                try? material.setParameter(name: "FogAmount", value: .float(0))
-                return material
-            }
-            entity.components.set(model)
+        if sun != eyeSun || eyeMaterials.count != materials.count { eyeSun = sun; makeEyeMaterials() }
+        wearEye(entity, keep: true)
+    }
+
+    // From the first-person window's fog update: amount 0 turns it off; centre is the eye, in map metres.
+    func setEyeFog(amount: Float, centre: SIMD3<Float>, start: Float, end: Float, colour: SIMD3<Float>) {
+        let next = Fog(amount: amount, centre: centre, metresPerUnit: 1, start: start, end: max(end, start + 1), colour: colour)
+        guard next != eyeFog else { return }
+        eyeFog = next
+        makeEyeMaterials()
+        eyeCopies.removeAll { $0.entity == nil }
+        for weak in eyeCopies { if let entity = weak.entity { wearEye(entity, keep: false) } }
+    }
+
+    private func makeEyeMaterials() {
+        eyeMaterials = materials.map { shared in
+            var material = shared
+            try? material.setParameter(name: "Sun", value: .simd3Float(eyeSun))
+            try? material.setParameter(name: "FogAmount", value: .float(eyeFog.amount))
+            try? material.setParameter(name: "FogCenter", value: .simd3Float(eyeFog.centre))
+            try? material.setParameter(name: "MetresPerUnit", value: .float(1))
+            try? material.setParameter(name: "FogStart", value: .float(eyeFog.start))
+            try? material.setParameter(name: "FogEnd", value: .float(eyeFog.end))
+            try? material.setParameter(name: "FogColor", value: .simd3Float(eyeFog.colour))
+            return material
         }
-        for child in entity.children { relight(child, sun: sun) }
+    }
+
+    private func wearEye(_ entity: Entity, keep: Bool) {
+        if let look = entity.components[ReplayModelLook.self], var model = entity.components[ModelComponent.self],
+           look.materials.count == model.materials.count, look.materials.allSatisfy({ $0 >= 0 && $0 < eyeMaterials.count }) {
+            model.materials = look.materials.map { index -> any RealityKit.Material in eyeMaterials[index] }
+            entity.components.set(model)
+            if keep { eyeCopies.append(WeakEntity(entity)) }
+        }
+        for child in entity.children { wearEye(child, keep: keep) }
     }
 
     // MARK: The USDA

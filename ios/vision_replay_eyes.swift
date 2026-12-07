@@ -618,6 +618,8 @@ final class ReplayEyes: ObservableObject {
                 litCopies[i].entity.components.set(model)
             }
         }
+        // The vehicles and soldiers too (0.22.8), with the eye's own set of their materials.
+        ReplayMeshLighting.shared.setEyeFog(amount: on ? 1 : 0, centre: eye, start: fogStart, end: fogEnd, colour: fogColour)
         if changed {
             let sky: UIColor
             if on {

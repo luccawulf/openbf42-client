@@ -876,6 +876,7 @@ final class ReplayTable {
     private var fogClock: Double = -1
     func updateFog(now: Double) {
         updateSway(now: now) // 0.22.8: the swaying trees ride on the fog's per-frame call
+        ReplayMeshLighting.shared.flush(now: now, in: world) // and the models' sun and fog, a few times a second at most
         guard !litSurfaces.isEmpty, fogClock < 0 || now - fogClock > 0.2 else { return }
         if !fogEnabled && fogOffApplied { return }
         fogOffApplied = !fogEnabled

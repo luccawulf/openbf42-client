@@ -1687,9 +1687,13 @@ void preloadSoldierClips(OBRModels& models,const OBRReplay* replay){
     }
     // The bodies the markers show, and when (each id with each model it shows, once a second).
     std::map<std::pair<uint32_t,int>,std::pair<double,double>> bodies;
-    const double duration=replay?openbf42ReplayDuration(replay):0;
+    double duration=replay?openbf42ReplayDuration(replay):0;
+    if(!std::isfinite(duration)||duration<0)duration=0; // one bad line's time must not make the walk endless
+    // At most 20000 looks, and two seconds for the whole walk: a clip it misses is read while playing, as before.
+    const double scanStep=std::max(1.0,duration/20000);
+    const auto late=[&]{return std::chrono::steady_clock::now()-started>std::chrono::seconds(2);};
     std::vector<OBRMarker> markers(1024);
-    for(double t=0;replay&&t<=duration+.5;t+=1){
+    for(double t=0;replay&&t<=duration+.5&&!late();t+=scanStep){
         const int n=std::clamp(openbf42ReplayMarkers(replay,t,markers.data(),int(markers.size())),0,int(markers.size()));
         for(int i=0;i<n;++i){
             const auto& mk=markers[size_t(i)];
@@ -1705,11 +1709,12 @@ void preloadSoldierClips(OBRModels& models,const OBRReplay* replay){
         const auto& rig=*models.models[size_t(body.second)].rig;
         if(const auto shots=models.shots.find(id);shots!=models.shots.end())
             for(const auto& s:shots->second)if(!s.second.empty())need.items.insert(s.second);
-        const double end=std::min(duration,when.second+1);
+        if(late())break;
+        const double end=std::min(duration,when.second+scanStep);
         double t=when.first;
         OBRSoldierState s{},h{};
         while(t<=end&&!openbf42ReplaySoldierStateAt(replay,id,t,&s))t+=.5; // his first record may come later
-        for(int guard=0;t<=end&&guard<200000&&openbf42ReplaySoldierStateAt(replay,id,t,&s);++guard){
+        for(int guard=0;t<=end&&guard<200000&&!late()&&openbf42ReplaySoldierStateAt(replay,id,t,&s);++guard){
             ++records;
             const int held=bf::replay::heldSlot(s.item,rig.itemSlots,rig.mainSlot);
             const auto named=rig.itemNames.find(held);
@@ -1719,8 +1724,10 @@ void preloadSoldierClips(OBRModels& models,const OBRReplay* replay){
             if(upper>=0)need.states.insert(upper);
             ++need.uses[{0,s.lower}];++need.uses[{1,s.upper}];
             const auto same=[&](double at){return openbf42ReplaySoldierStateAt(replay,id,at,&h)&&h.t==s.t;};
-            double lo=t,hi=end;
-            if(same(hi))break;
+            // Forward in doubling steps from a sample (1/30 s), then halving: a few looks a record, not twenty.
+            double lo=t,step=1.0/30,hi=std::min(end,t+step);
+            while(hi<end&&same(hi)){lo=hi;step*=2;hi=std::min(end,t+step);}
+            if(same(hi))break; // this record stands to the end
             for(int k=0;k<40&&hi-lo>1e-3;++k){const double mid=(lo+hi)/2;(same(mid)?lo:hi)=mid;} // records are a sample apart
             t=hi;
         }

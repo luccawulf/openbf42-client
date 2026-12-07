@@ -21,7 +21,10 @@ enum ReplayModelPrototypes {
         // the material's three variants; nil when they did not load (plain unlit textures then, as 0.22.7's fallback).
         let lighting = ReplayMeshLighting.shared
         lighting.begin(models)
+        // A newer load (or a closed window) took the shared materials over: this one stops at its next step (0.22.8).
+        func stale() -> Bool { lighting.owner != models }
         let templates = await lighting.load()
+        if stale() { return [] }
         let count = Int(openbf42ReplayModelsCount(models))
 
         // The textures are shared by every model: made once, as the buildings' are (ReplayTable.addStatics).
@@ -62,6 +65,7 @@ enum ReplayModelPrototypes {
         var alphaTextures = [TextureResource?](repeating: nil, count: textureCount) // with it
         var masks = [TextureResource?](repeating: nil, count: textureCount)         // the fallback's opacity
         for i in 0..<textureCount {
+            if stale() { return [] }
             var width: UInt32 = 0, height: UInt32 = 0
             if let pixels = openbf42ReplayModelsTexture(models, Int32(i), &width, &height), width > 0, height > 0 {
                 if wantsSolid[i] || templates == nil {
@@ -118,6 +122,7 @@ enum ReplayModelPrototypes {
         prototypes.reserveCapacity(count)
         var built = 0, triangles = 0, parts = 0, skinned = 0
         for m in 0..<count {
+            if stale() { return [] }
             // A soldier (0.22.7): one mesh skinned to his joints.
             let jointCount = Int(openbf42ReplayModelJointCount(models, Int32(m)))
             if jointCount > 0 {
@@ -136,7 +141,9 @@ enum ReplayModelPrototypes {
                     looks.append(look.material)
                     shared.append(look.index)
                 }
-                if let soldier = await soldierEntity(models, model: m, joints: jointCount, batches: batches, looks: looks) {
+                let made = await soldierEntity(models, model: m, joints: jointCount, batches: batches, looks: looks)
+                if stale() { return [] }
+                if let soldier = made {
                     soldier.entity.name = "model \(m)"
                     if !shared.contains(where: { $0 == nil }) { lighting.register(soldier.entity, materials: shared.compactMap { $0 }) }
                     prototypes.append(soldier.entity)
@@ -190,7 +197,10 @@ enum ReplayModelPrototypes {
                     triangles += indexCount / 3
                 }
                 var entity = Entity()
-                if !descriptors.isEmpty, let mesh = try? await MeshResource(from: descriptors) { // made off the main thread
+                var mesh: MeshResource?
+                if !descriptors.isEmpty { mesh = try? await MeshResource(from: descriptors) } // made off the main thread
+                if stale() { return [] }
+                if let mesh {
                     entity = ModelEntity(mesh: mesh, materials: looks)
                     if !shared.contains(where: { $0 == nil }) { lighting.register(entity, materials: shared.compactMap { $0 }) }
                     drawn = true
