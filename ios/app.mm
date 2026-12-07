@@ -28,6 +28,8 @@ static bool openbf42Headset(){
 }
 #if TARGET_OS_VISION
 #include "vision_surround.mm" // surround mode: the battlefield all around (0.21.0)
+extern "C" void openbf42OpenReplays(void);  // vision_replay.swift: Replay Table (0.22.0)
+extern "C" void openbf42CloseReplays(void);
 #endif
 #import "desktop_input_reader.h"
 #import "game_importer.h"
@@ -516,6 +518,11 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
             case SetupActionLogs:[weakSelf shareLogsFrom:button];break;
             case SetupActionControllerButtons:[weakSelf showControllerButtons];break;
             case SetupActionCredits:[weakSelf showCredits];break;
+            case SetupActionReplays:
+#if TARGET_OS_VISION
+                openbf42OpenReplays();
+#endif
+                break;
         }
     };
     [self.view addSubview:setupView];
@@ -797,6 +804,9 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
 // Same order as the Mac client's main().
 - (void)play {
     if(!setupView.canPlay||setupView.busy||gameView)return; // a stopped game keeps its view until the app closes
+#if TARGET_OS_VISION
+    openbf42CloseReplays(); // the replay volume and the game never run together
+#endif
     NSUserDefaults* defaults=NSUserDefaults.standardUserDefaults;const int quality=openbf42GraphicsQuality();
     [defaults setInteger:quality==3?4:quality forKey:@"OpenBF42Samples"];[defaults setInteger:2<<quality forKey:@"OpenBF42Anisotropy"];
     loadLightChoices();setupView.status=@"Starting…";setupView.busy=YES;
