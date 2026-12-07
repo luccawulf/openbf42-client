@@ -506,7 +506,7 @@ final class ReplayTable {
     }
 
     // A flat sheet over the whole map at the water's height, its texture repeating `repeats` times across.
-    private func waterSheet(level: Float, repeats r: Float, material: any Material) throws -> ModelEntity {
+    private func waterSheet(level: Float, repeats r: Float, material: any RealityKit.Material) throws -> ModelEntity {
         let h = worldSize / 2
         var sheet = MeshDescriptor(name: "water")
         sheet.positions = MeshBuffers.Positions([[-h, 0, -h], [-h, 0, h], [h, 0, h], [h, 0, -h]])
