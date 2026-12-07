@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Replay Table (0.22.0): a BattleView recording as a model battlefield in a volume.
+// Replay Table (0.22.0): a BattleView recording as a model battlefield in the room. Since 0.22.2 the map
+// is in a mixed immersive space and the window holds the list and the controls.
 // Recordings: BattleView by Skandia (play.bfstats.io, sila-skandia/bfstats, MIT), used with his OK.
 // The map is built on the device from the game files imported into OpenBF42 (replay_bridge.mm);
 // nothing taken from the game ships with the app.
@@ -40,7 +41,7 @@ final class ReplayModel: ObservableObject {
     @Published var listMessage: String? = "Loading recordings…"
     @Published var title = ""
     @Published var duration: Double = 0
-    @Published var displayTime: Double = 0           // what the ornament shows, 10 times a second
+    @Published var displayTime: Double = 0           // what the controls show, 10 times a second
     @Published var playing = false
     @Published var speed: Double = 1
     @Published var tickets: (Int32, Int32) = (-1, -1)
@@ -131,6 +132,7 @@ final class ReplayModel: ObservableObject {
                 duration = openbf42ReplayDuration(replay)
                 time = 0; lastShown = -1; displayTime = 0; playing = true
                 phase = .playing
+                ReplaySpace.open()
             } catch {
                 phase = .failed(error.localizedDescription)
             }
@@ -138,6 +140,7 @@ final class ReplayModel: ObservableObject {
     }
 
     func unload() {
+        ReplaySpace.close()
         playing = false
         table.clear()
         if let replay { openbf42ReplayFree(replay) }
@@ -172,7 +175,7 @@ final class ReplayModel: ObservableObject {
 
 @MainActor
 final class ReplayTable {
-    let root = Entity()          // placed in the volume
+    let root = Entity()          // placed in the room
     private let pivot = Entity() // turned, tilted and zoomed by gestures
     private let world = Entity() // the map in BF metres; scaled to fit
     private var worldSize: Float = 2048
@@ -204,7 +207,9 @@ final class ReplayTable {
     init() {
         root.addChild(pivot)
         pivot.addChild(world)
-        root.position = [0, -0.22, 0]
+        // In the immersive space (0.22.2) the origin is the floor where the wearer stood when it opened:
+        // the map lies at table height, a little under a metre in front of them.
+        root.position = [0, 0.85, -0.9]
     }
 
     func build(map: OpaquePointer) async throws {
@@ -374,8 +379,6 @@ final class ReplayTable {
 struct ReplayRoot: View {
     @ObservedObject private var model = ReplayModel.shared
     @Environment(\.dismissWindow) private var dismissWindow
-    @State private var dragStart: (Float, Float)?
-    @State private var zoomStart: Float?
 
     var body: some View {
         Group {
@@ -384,30 +387,43 @@ struct ReplayRoot: View {
                 ReplayPicker(model: model)
             case .loading(let message):
                 VStack(spacing: 16) { ProgressView(); Text(message).font(.title3) }
-                    .padding(40).glassBackgroundEffect()
+                    .padding(40)
             case .failed(let message):
                 VStack(spacing: 16) {
                     Text("This recording can't be shown").font(.title2)
                     Text(message).multilineTextAlignment(.center)
                     Button("Back to the recordings") { model.backToList() }
                 }
-                .padding(40).frame(maxWidth: 600).glassBackgroundEffect()
+                .padding(40).frame(maxWidth: 600)
             case .playing:
-                table
+                // The map is in the room (the immersive space); this window is its control panel.
+                ReplayControls(model: model)
             }
         }
-        .onAppear { model.dismiss = { dismissWindow() } }
+        .onAppear {
+            model.dismiss = { dismissWindow() }
+            let roles = UIApplication.shared.openSessions.map { $0.role.rawValue }.joined(separator: ", ")
+            replayLog("[replay] window open; scene roles: \(roles)")
+        }
         .onDisappear { model.unload(); model.phase = .picking; model.dismiss = nil }
     }
+}
 
-    private var table: some View {
+// The map itself, in a mixed immersive space: a flat window (what the UIKit app gets when it asks for a
+// volume, 0.22.0) clipped the map away.
+struct ReplaySpaceView: View {
+    @ObservedObject private var model = ReplayModel.shared
+    @State private var dragStart: (Float, Float)?
+    @State private var zoomStart: Float?
+
+    var body: some View {
         RealityView { content in
             content.add(model.table.root)
-            let subscription = content.subscribe(to: SceneEvents.Update.self) { event in
+            ReplaySpaceView.updates = content.subscribe(to: SceneEvents.Update.self) { event in
                 let dt = event.deltaTime
                 MainActor.assumeIsolated { ReplayModel.shared.tick(dt) }
             }
-            ReplayRoot.updates = subscription
+            replayLog("[replay] the map is in the room")
         }
         .gesture(DragGesture(minimumDistance: 4).targetedToAnyEntity()
             .onChanged { value in
@@ -431,12 +447,18 @@ struct ReplayRoot: View {
                 let point = value.convert(value.location3D, from: .local, to: model.table.gestureTarget)
                 model.table.focus(on: point)
             })
-        .ornament(attachmentAnchor: .scene(.bottom)) {
-            ReplayControls(model: model).padding(.top, 20)
+        .onDisappear {
+            ReplaySpaceView.updates?.cancel(); ReplaySpaceView.updates = nil
+            replayLog("[replay] the map left the room")
+            if model.phase == .playing { model.backToList() } // closed with the Digital Crown
         }
     }
 
     @MainActor static var updates: EventSubscription?
+}
+
+func replayLog(_ line: String) {
+    FileHandle.standardError.write((line + "\n").data(using: .utf8)!)
 }
 
 struct ReplayControls: View {
@@ -465,7 +487,6 @@ struct ReplayControls: View {
             Text("Replays: BattleView by Skandia · play.bfstats.io").font(.caption).foregroundStyle(.secondary)
         }
         .padding(20)
-        .glassBackgroundEffect()
     }
 
     private func clock(_ seconds: Double) -> String {
@@ -520,15 +541,43 @@ struct ReplayPicker: View {
     }
 }
 
-// MARK: - Opening and closing the volume from the UIKit app
+// MARK: - Opening and closing from the UIKit app
 
 final class OpenBF42ReplayScene: UIResponder, UIHostingSceneDelegate {
     static var rootScene: some SwiftUI.Scene { // RealityKit has a Scene too
         WindowGroup(id: "replays") {
             ReplayRoot()
         }
-        .windowStyle(.volumetric)
-        .defaultSize(width: 1.2, height: 0.6, depth: 1.2, in: .meters)
+        .windowResizability(.contentSize)
+    }
+}
+
+final class OpenBF42ReplaySpaceScene: UIResponder, UIHostingSceneDelegate {
+    static var rootScene: some SwiftUI.Scene {
+        ImmersiveSpace(id: "replay-table") {
+            ReplaySpaceView()
+        }
+        .immersionStyle(selection: Binding<any ImmersionStyle>.constant(MixedImmersionStyle.mixed), in: .mixed)
+    }
+}
+
+@MainActor
+enum ReplaySpace {
+    static func open() {
+        guard let request = UISceneSessionActivationRequest(hostingDelegateClass: OpenBF42ReplaySpaceScene.self, id: "replay-table") else {
+            replayLog("[replay] the map's space could not be requested")
+            return
+        }
+        replayLog("[replay] opening the map's space")
+        UIApplication.shared.activateSceneSession(for: request) { error in
+            replayLog("[replay] the map's space did not open: \(error.localizedDescription)")
+        }
+    }
+    // The app has one immersive space at a time (the game's surround uses the other kind of scene too).
+    static func close() {
+        for session in UIApplication.shared.openSessions where session.role == .immersiveSpaceApplication {
+            UIApplication.shared.requestSceneSessionDestruction(session, options: nil, errorHandler: nil)
+        }
     }
 }
 
@@ -536,16 +585,16 @@ final class OpenBF42ReplayScene: UIResponder, UIHostingSceneDelegate {
 public func openbf42OpenReplays() {
     MainActor.assumeIsolated {
         guard let request = UISceneSessionActivationRequest(hostingDelegateClass: OpenBF42ReplayScene.self, id: "replays") else {
-            print("[replay] the volume could not be requested")
+            replayLog("[replay] the window could not be requested")
             return
         }
         UIApplication.shared.activateSceneSession(for: request) { error in
-            print("[replay] the volume did not open: \(error.localizedDescription)")
+            replayLog("[replay] the window did not open: \(error.localizedDescription)")
         }
     }
 }
 
-// Called when the game starts: the replay volume closes first, so the two never run together.
+// Called when the game starts: the replay window and its map close first, so the two never run together.
 @_cdecl("openbf42CloseReplays")
 public func openbf42CloseReplays() {
     MainActor.assumeIsolated {
