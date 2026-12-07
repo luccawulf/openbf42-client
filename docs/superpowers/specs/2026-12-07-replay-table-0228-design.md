@@ -46,3 +46,9 @@ as not done. Short design; the work is split by files so three builders and the 
 - The headset keeps its frame rate: heavy work happens while the map loads.
 - Every new shader-graph material has a fallback, so a refused material never leaves the map dark or bare.
 - Credits as before: Skandia's BattleView replays; BFVR (MIT) for anything taken from it.
+
+## Added after the first message
+
+7. **Soldiers on foot:** the run animation never showed, and nothing to do with weapons played (aiming,
+   firing, reloading, throwing). The models builder traces each recorded state to the clips it picks, as the
+   engine's networked soldiers do, fixes the misses, and logs once per model what each state resolves to.
