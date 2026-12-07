@@ -86,3 +86,13 @@ Reader tests for kits per player and the model keys; the merger's tests cover th
 CI compiles the bridge and Swift; headset check: tanks, planes, jeeps, ships and soldiers with weapons
 on the map, HD textures on buildings when chosen, darker building interiors and shadows with
 lightmaps, the Look switches.
+
+## Order (decided 2026-12-07)
+
+The game's own effects need a public reader on the engine's particle data (`ParticleEffects` keeps its
+definitions private), effect events that name their source (the projectile's `endEffect` or the
+material manager's collision effect, the weapon's `barrelEffect` and children per muzzle, the vehicle's
+`addArmorEffect` stages by absolute hit points via `originalArmorEffectStage`), and a translation of each
+emitter (lifetime, intensity, speeds per axis, gravity −9.82×modifier, drag, size and size curve, colour
+and alpha curves, frames grid, additive or alpha blend) into `ParticleEmitterComponent`. That is 0.22.7,
+straight after this build; 0.22.6 keeps the stand-in effects at true scale.
