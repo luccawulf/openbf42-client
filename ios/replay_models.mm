@@ -3,12 +3,15 @@
 // See replay_models.h and docs/superpowers/specs/2026-12-07-replay-table-models-build-design.md.
 // Vehicles come from the level's spawn templates at rest (highest detail only), and from 0.22.7 any template
 // of the mod's catalogue the recording names, split into a group per moving part (turrets, guns, wheels,
-// propellers) that openbf42ReplayModelPose turns each frame; soldiers are posed standing with the game's own
-// clips and skinned on the CPU, with their kit's worn parts and main weapon.
+// propellers) that openbf42ReplayModelPose turns each frame. Soldiers (0.22.7) are skinned to their skeleton
+// for the GPU, with their kit's worn parts on their bones and each of the kit's items on a joint of its own
+// that follows the right hand while it is held; openbf42ReplaySoldierPose poses the skeleton each frame as the
+// engine poses a soldier it is sent (the recording's states through the engine's state machine and clips).
 #import <Foundation/Foundation.h>
 #include "replay_models.h"
 #include "animated_bundle_model.hpp"
 #include "animation_profile.hpp"
+#include "animation_script.hpp"
 #include "collision_transform.hpp"
 #include "conquest.hpp"
 #include "dds.hpp"
@@ -30,6 +33,38 @@
 #include <optional>
 #include <set>
 
+// Soldiers that move (0.22.7): what posing one needs, made once a model.
+namespace obr {
+// An animation clip as BoneAnimation::apply reads it, its values decoded once: per frame, per channel, the
+// rotation (x, y, z, w) then the translation.
+struct SoldierClip {unsigned frames=0;std::vector<std::string> bones;std::vector<float> values;};
+struct SoldierRig {
+    float height=0;std::array<float,2> lyingBounds{}; // the template's character height and lying aim bounds
+    bf::SkeletalPose bind;                  // the skeleton at rest, transformed into the soldier object's frame (BF)
+    size_t bones=0;int still=-1;            // joints [0, bones) are the skeleton's bones; still never moves
+    int spine=-1,hand=-1;                   // Bip01 Spine (the aim's chain) and Bip01 R Hand (the items')
+    std::vector<int> itemSlots;             // per item joint (bones + 1 + k): its kit slot
+    std::map<int,std::string> itemNames;    // kit slot: the item's template, which the engine's item states are named after
+    int mainSlot=-1;                        // the item held when the recording does not say
+    std::vector<std::string> names;         // per joint
+    std::vector<OBRJointPose> bindJoints,restJoints; // per joint, table frame: where the vertices were placed; standing
+    std::map<const SoldierClip*,std::vector<int>> clipBones; // per clip, each channel's bone
+    std::array<int,9> gaitLower,gaitUpper;  // per bf::replay::Gait, the states chosen (-2: not looked for yet)
+    SoldierRig(){gaitLower.fill(-2);gaitUpper.fill(-2);}
+};
+// One soldier body's animation as the engine keeps it: its two state machines, its skeleton, the movement twist.
+struct SoldierMotion {
+    int model=-1;double born=-1;
+    bool started=false,recorded=false;double t=0;
+    std::optional<bf::AnimationInstance> lower,upper;
+    bf::AnimationRandomStream random{1};
+    bf::SkeletalPose pose;
+    int recordedLower=-1,recordedUpper=-1,gaitShown=-1;
+    float twist=0;
+    bf::replay::GaitFilter gait;
+};
+}
+
 struct OBRModels {
     struct Group {
         std::string name;                // the node's template, lower case ("" for a soldier)
@@ -37,12 +72,16 @@ struct OBRModels {
         float x=0,y=0,z=0;               // where it rests relative to its parent group, table frame
         std::vector<bf::replay::StaticBatch> batches; // in the group's own frame
         std::vector<int> textures;       // per batch: index into textures, -1 untextured
+        // A soldier's (0.22.7): per batch, per vertex its 4 joints and their weights; empty for a vehicle.
+        std::vector<std::vector<uint16_t>> joints;
+        std::vector<std::vector<float>> weights;
     };
     struct Model {
         std::vector<Group> groups;                    // parents first; group 0 the object itself
         std::vector<bf::replay::PoseGroup> pose;      // per group: parent, kind, rest rotation, radius, revs window
         std::vector<bf::replay::GroupPlace> places;   // per group: name and rest place on the root (BF), for parts
         bool turns=false,rolls=false;                 // has groups the recording turns; wheels or propellers
+        std::shared_ptr<obr::SoldierRig> rig;         // a skinned soldier's skeleton (0.22.7)
     };
     std::vector<Model> models;       // one per model key, in the recording's order
     std::vector<bf::Image> textures; // shared by every model
@@ -54,6 +93,21 @@ struct OBRModels {
     std::vector<OBRPartPose> parts;
     std::vector<std::pair<bool,bf::replay::Quat>> recorded;
     std::vector<bf::replay::GroupPose> posed;
+    // Soldiers (0.22.7): the level's files, kept for the animation clips (read when a state first needs one);
+    // the engine's soldier animation states (the whole authored set, numbered as the game numbers them, when
+    // fullStates); fresh state machines copied for each soldier; the decoded clips; each body's animation.
+    std::unique_ptr<bf::Vfs> files;
+    std::unique_ptr<bf::AnimationStates> states;
+    bool fullStates=false;
+    std::optional<bf::AnimationInstance> lowerStart,upperStart;
+    std::map<const bf::AnimationClip*,std::unique_ptr<obr::SoldierClip>> clips;
+    std::map<uint32_t,obr::SoldierMotion> soldiers;
+    // The recording's state numbers to the install's states (by the recording's own table when it has one).
+    const OBRReplay* stateMapFor=nullptr;
+    bool stateMapByName=false;
+    std::vector<int> stateMap;
+    std::set<std::string> said; // what posing has logged, once each
+    uint64_t poses=0;
 };
 
 namespace {
@@ -157,10 +211,46 @@ FlatMesh flatten(const bf::Mesh& mesh){
     }
     return out;
 }
-// A CPU-skinned mesh at its pose (positions relative to the soldier object). The skin moves only the
-// positions, so the normals are made again from the posed triangles; `loaded` is the same mesh as read
-// from the game, which shows which way its triangles face.
-void addPosedMesh(Batches& batches,const bf::Mesh& posed,const bf::Mesh& loaded,bf::V3 scale){
+// A soldier's vertices' joints (0.22.7), batch by batch beside the batches' vertices.
+using Joints=std::map<bf::replay::BatchKey,std::vector<bf::replay::VertexJoints>>;
+// Per mesh part, per vertex: its joints, as the game's skin hangs it (SkinnedMesh: the skin's vertices matched
+// to the mesh's, each influence's bone by name). jointOf names a skin bone's joint (-1 none); a vertex the
+// skin does not reach keeps its place, on `still`. One influence moves its vertex whole, whatever its weight.
+template<class JointOf>
+std::vector<std::vector<bf::replay::VertexJoints>> skinJoints(const bf::Mesh& mesh,const bf::TrackSkin& skin,JointOf jointOf,int still){
+    const auto matches=bf::matchTrackSkin(mesh,skin);
+    std::vector<int> joints(skin.boneNames.size(),-1);
+    for(size_t b=0;b<skin.boneNames.size();++b)joints[b]=jointOf(skin.boneNames[b]);
+    const auto alone=bf::replay::vertexJoints({},still);
+    std::vector<std::vector<bf::replay::VertexJoints>> out(mesh.parts.size());
+    std::vector<std::pair<int,float>> influences;
+    for(size_t p=0;p<mesh.parts.size();++p){
+        out[p].assign(mesh.parts[p].vertices.size(),alone);
+        for(size_t v=0;v<mesh.parts[p].vertices.size();++v){
+            const int match=p<matches.size()&&v<matches[p].size()?matches[p][v]:-1;
+            if(match<0||size_t(match)>=skin.vertices.size())continue;
+            const auto& list=skin.vertices[size_t(match)].influences;
+            influences.clear();
+            for(const auto& i:list)influences.push_back({i.bone<joints.size()?joints[i.bone]:-1,list.size()==1?1.f:i.weight});
+            out[p][v]=bf::replay::vertexJoints(influences,still);
+        }
+    }
+    return out;
+}
+// Every batch's joints as long as its vertices: the vertices just added hang from `joint` alone (a rigid part).
+void fillJoints(const Batches& batches,Joints& joints,int joint){
+    const auto rigid=bf::replay::vertexJoints({{joint,1.f}},joint);
+    for(const auto& [key,batch]:batches){
+        auto& list=joints[key];
+        const size_t count=batch.positions.size()/3;
+        if(list.size()<count)list.resize(count,rigid);
+    }
+}
+// A skinned mesh at its pose (positions relative to the soldier object). The skin moves only the positions,
+// so the normals are made again from the posed triangles; `loaded` is the same mesh as read from the game,
+// which shows which way its triangles face. 0.22.7: with each vertex's joints (per part, per vertex).
+void addPosedMesh(Batches& batches,Joints& joints,const bf::Mesh& posed,const bf::Mesh& loaded,bf::V3 scale,
+                  const std::vector<std::vector<bf::replay::VertexJoints>>& skin){
     const auto now=flatten(posed),before=flatten(loaded);
     const bool sameShape=before.positions.size()==now.positions.size()&&before.indices==now.indices;
     const bool flip=sameShape&&!bf::replay::trianglesFollowNormals(before.positions,before.normals,before.indices);
@@ -168,14 +258,22 @@ void addPosedMesh(Batches& batches,const bf::Mesh& posed,const bf::Mesh& loaded,
     const auto normals=bf::replay::posedNormals(now.positions,now.normals,now.indices,flip);
     float m[16];columnMajor(matrix_identity_float4x4,scale,m);
     std::vector<bf::replay::VertexIn> vertices;size_t first=0;
-    for(const auto& part:posed.parts){
+    for(size_t p=0;p<posed.parts.size();++p){
+        const auto& part=posed.parts[p];
         vertices.clear();vertices.reserve(part.vertices.size());
         for(size_t v=0;v<part.vertices.size();++v){
             const size_t at=(first+v)*3;const auto uv=part.vertices[v].uv;
             vertices.push_back({now.positions[at],now.positions[at+1],now.positions[at+2],normals[at],normals[at+1],normals[at+2],finite(uv.x),finite(uv.y)});
         }
         first+=part.vertices.size();
-        if(!part.indices.empty())bf::replay::addStaticPart(batches,batchKey(part),vertices,part.indices,m,bf::replay::TableFrame{0,0});
+        if(part.indices.empty())continue;
+        const auto key=batchKey(part);
+        bf::replay::addStaticPart(batches,key,vertices,part.indices,m,bf::replay::TableFrame{0,0});
+        // addStaticPart appended every vertex of the part: its joints go in the same places.
+        auto& list=joints[key];
+        list.resize(batches.at(key).positions.size()/3-part.vertices.size(),bf::replay::vertexJoints({},0));
+        for(size_t v=0;v<part.vertices.size();++v)
+            list.push_back(p<skin.size()&&v<skin[p].size()?skin[p][v]:bf::replay::vertexJoints({},0));
     }
 }
 
@@ -186,6 +284,8 @@ struct BuiltGroup {
     bf::M4 frame=matrix_identity_float4x4;
     float radius=.5f;int engine=-1;float minRevs=-1,maxRevs=FLT_MAX;
     Batches batches;
+    Joints joints;                         // a soldier's (0.22.7): its vertices' joints, beside the batches
+    std::shared_ptr<obr::SoldierRig> rig;  // and its skeleton
 };
 using Built=std::vector<BuiltGroup>;
 
@@ -312,10 +412,18 @@ Built vehicleGroups(const bf::VehicleModels& all,const bf::VehicleModel& declare
     return groups;
 }
 
-struct SoldierBody {bf::SkeletalPose pose;Batches batches;};
+// A soldier template's body (0.22.7): its skeleton at rest (where the vertices are placed) and standing (shown
+// until posed), both transformed into the soldier object's frame; its parts placed at rest with their joints.
+struct SoldierBody {
+    bf::SkeletalPose bind,standing;
+    float height=0;std::array<float,2> lyingBounds{};
+    Batches batches;Joints joints;
+};
+// A soldier model as built: its batches with their joints, and its skeleton.
+struct SkinnedSoldier {Batches batches;Joints joints;std::shared_ptr<obr::SoldierRig> rig;};
 
 // Builds the models, sharing what several keys need: the level's vehicles (read once, with every template
-// the recording names), each soldier body (posed once, then dressed in each kit), each kit's worn parts and
+// the recording names), each soldier body (placed once, then dressed in each kit), each kit's worn parts and
 // each weapon.
 class ModelBuilder {
     bf::Vfs& assets;
@@ -325,7 +433,10 @@ class ModelBuilder {
     std::unique_ptr<bf::VehicleModels> vehicleModels;
     std::vector<std::string> kitNames;
     bool soldiersReady=false;
+    // The engine's soldier animation states: the whole authored set (0.22.7, as the game numbers them), else
+    // the land projection (standing only).
     std::optional<bf::AnimationProjection> animations;
+    bool fullStates=false;
     std::vector<std::pair<bf::BoneAnimation,bool>> standing; // clip, looping
     std::unique_ptr<bf::SoldierInventoryCatalog> kits;
     std::map<std::string,SoldierBody> bodies;
@@ -337,14 +448,18 @@ class ModelBuilder {
     void prepareSoldiers();
     const SoldierBody& body(const std::string& name);
     SoldierBody buildBody(const std::string& name);
-    void addKitParts(Batches&,const std::string& kit,const bf::SkeletalPose&);
-    void addWeapon(Batches&,const std::string& kit,const bf::SkeletalPose&);
+    void addKitParts(Batches&,Joints&,const std::string& kit,const bf::SkeletalPose&);
+    void addWeapons(SkinnedSoldier&,const std::string& kit,const bf::SkeletalPose&,const std::string& key);
     const bf::VehicleModels* vehicles();
 public:
     ModelBuilder(bf::Vfs& files,std::string modeName,std::set<std::string> vehicleList,std::vector<std::string> kitList):
         assets(files),mode(std::move(modeName)),vehicleNames(std::move(vehicleList)),kitNames(std::move(kitList)){}
     Built vehicle(const std::string& name);
-    Batches soldier(const std::string& name,const std::string& kit,const std::string& key);
+    SkinnedSoldier soldier(const std::string& name,const std::string& kit,const std::string& key);
+    // The animation states the soldiers were read with (null when no soldier was asked for), and whether
+    // they are the whole authored set.
+    const bf::AnimationStates* soldierStates() const {return animations?&animations->definitions:nullptr;}
+    bool soldierStatesComplete() const {return fullStates;}
 };
 
 // The level's vehicles, read once: the round's mode's spawners (Conquest's when the mode has no spawn files),
@@ -402,14 +517,37 @@ Built ModelBuilder::vehicle(const std::string& name){
 void ModelBuilder::prepareSoldiers(){
     if(soldiersReady)return;
     soldiersReady=true;
+    // The engine's soldier animation states, the whole authored set as the game builds it (0.22.7: the
+    // recording's states are its numbers); the land projection when that cannot be read (standing only).
+    try{
+        auto armed=bf::loadArmedAnimations(assets);
+        std::cout<<"[replay] soldier animations: "<<armed.definitions.states.size()<<" states ("<<armed.missingClips.size()
+            <<" clips missing, "<<armed.unresolvedReferences.size()<<" references unresolved)"<<std::endl;
+        animations.emplace(std::move(armed));fullStates=true;
+    }catch(const std::exception& e){
+        std::cerr<<"[replay] the soldiers' animation states could not be read; they stand: "<<e.what()<<std::endl;
+        try{animations.emplace(bf::loadLandAnimations(assets));}
+        catch(const std::exception& e2){std::cerr<<"[replay] soldiers stand in their bind pose: "<<e2.what()<<std::endl;}
+    }
     // The game's standing pose: the legs' Lb_Stand and the upper body's Ub_StandAim (the soldier's default
     // states), their first frame. Without them a soldier stands in the skeleton's bind pose.
-    try{animations.emplace(bf::loadLandAnimations(assets));}
-    catch(const std::exception& e){std::cout<<"[replay] soldiers stand in their bind pose: "<<e.what()<<std::endl;}
     if(animations)for(const char* state:{"Lb_Stand","Ub_StandAim"})try{
-        const int id=animations->definitions.find(state);
-        if(id<0||animations->definitions.states[size_t(id)].clips.empty())throw std::runtime_error("no such state");
-        const auto& clip=animations->definitions.states[size_t(id)].clips.front(); // the third-person clip
+        const auto& states=animations->definitions.states;
+        int id=animations->definitions.find(state);
+        if(id<0)throw std::runtime_error("no such state");
+        // In the whole authored set a torso state can be a hub that picks the item's own (Ub_StandAimThompson):
+        // then the first of those stands for it.
+        if(states[size_t(id)].clips.empty()){
+            auto lower=[](std::string s){for(auto& c:s)if(c>='A'&&c<='Z')c=char(c-'A'+'a');return s;};
+            const std::string prefix=lower(state);
+            id=-1;
+            for(size_t i=0;i<states.size()&&id<0;++i){
+                const auto name=lower(states[i].name);
+                if(name.size()>prefix.size()&&name.compare(0,prefix.size(),prefix)==0&&!states[i].clips.empty()&&states[i].clips.front().present)id=int(i);
+            }
+            if(id<0)throw std::runtime_error("no clip");
+        }
+        const auto& clip=states[size_t(id)].clips.front(); // the third-person clip
         if(!clip.present)throw std::runtime_error("its clip is missing");
         auto path=bf::canonical(clip.path);
         if(std::filesystem::path(path).extension()!=".baf")path+=".baf";
@@ -426,16 +564,42 @@ const SoldierBody& ModelBuilder::body(const std::string& name){
     catch(const std::exception& e){bodyProblems[name]=e.what();throw;}
 }
 
-// The soldier's third-person body, posed and skinned as SoldierBodyVisualModel and SoldierBodyPose do it,
-// with each random part (heads, bodies) taking its first alternative.
+// The soldier's third-person body as SoldierBodyVisualModel and SoldierBodyPose build it, with each random part
+// (heads, bodies) taking its first alternative. 0.22.7: placed at the skeleton's rest (the bind pose of the
+// GPU skin), each vertex with its joints: a body part's from its skin, the head's (its own skeleton, its first
+// bones bound to the soldier's: BFSoldier's face) through the soldier's bones it is bound to.
 SoldierBody ModelBuilder::buildBody(const std::string& name){
     const auto definition=bf::SoldierVisualDefinition::load(assets,name);
     SoldierBody body;
-    body.pose=bf::decodeSkeleton(assets.read(definition.skeleton));
-    for(const auto& [clip,loop]:standing)try{clip.apply(body.pose,0.f,1.f,loop);} // lower body, then upper
+    body.height=definition.characterHeight;body.lyingBounds=definition.lyingLookBounds;
+    body.bind=bf::decodeSkeleton(assets.read(definition.skeleton));
+    body.standing=body.bind;
+    for(const auto& [clip,loop]:standing)try{clip.apply(body.standing,0.f,1.f,loop);} // lower body, then upper
     catch(const std::exception& e){std::cout<<"[replay] soldier "<<name<<": a standing clip left out: "<<e.what()<<std::endl;}
     // The skeleton's axes and the character's height: positions come out relative to the soldier object.
-    body.pose.transform(bf::soldierBodySkeletonRoot(definition.characterHeight,0));
+    const auto root=bf::soldierBodySkeletonRoot(definition.characterHeight,0);
+    body.bind.transform(root);body.standing.transform(root);
+    const int still=int(body.bind.bones.size()); // the joint after the bones
+    // How far the skin's influences disagree about a vertex at rest (a GPU skin moves it from one place).
+    float worst=0;size_t apart=0,vertices=0;
+    auto measure=[&](const bf::TrackSkin& skin,const bf::SkeletalPose& pose,const std::function<int(const std::string&)>& boneOf){
+        std::vector<int> bones;
+        for(const auto& n:skin.boneNames)bones.push_back(boneOf(n));
+        for(const auto& v:skin.vertices){
+            if(v.influences.size()<2)continue;
+            ++vertices;
+            bf::V3 sum{0,0,0};std::vector<bf::V3> each;
+            for(const auto& i:v.influences){
+                const int bone=i.bone<bones.size()?bones[i.bone]:-1;
+                if(bone<0||size_t(bone)>=pose.world.size())continue;
+                each.push_back(bf::originalTransformPoint(pose.world[size_t(bone)],i.local));sum+=each.back()*i.weight;
+            }
+            float spread=0;
+            for(const auto& p:each)spread=std::max(spread,float(simd_length(p-sum)));
+            worst=std::max(worst,spread);
+            if(spread>.01f)++apart;
+        }
+    };
     for(auto part:definition.parts)try{
         if(part.randomVariants){
             unsigned ordinal=0; // so the first alternative ("...1") is taken
@@ -445,25 +609,39 @@ SoldierBody ModelBuilder::buildBody(const std::string& name){
         // Third-person parts at their nearest level of detail.
         if(part.firstPerson!=0||part.mesh.empty()||!bf::soldierVisualPartVisible(part,false,false,0))continue;
         const auto loaded=bf::loadVehicleMesh(assets,part.mesh);
+        const auto skin=bf::decodeTrackSkin(assets.read(part.skin));
         if(!part.boundBone.empty()&&part.boundBoneCount>0){
-            // The head: its own skeleton, its first bones bound to the soldier's (BFSoldier's face).
-            const int bone=body.pose.find(part.boundBone);
+            const int bone=body.bind.find(part.boundBone);
             if(bone<0)throw std::runtime_error("the skeleton has no "+part.boundBone);
             bf::AnimatedBundleModel face(assets,part);
-            face.bindSoldierBones(body.pose,size_t(bone),unsigned(part.boundBoneCount));
+            face.bindSoldierBones(body.bind,size_t(bone),unsigned(part.boundBoneCount));
             face.update(nullptr);
-            addPosedMesh(body.batches,face.geometry.mesh,loaded,part.scale);
+            const auto& head=face.skeleton();
+            std::vector<int> parents;parents.reserve(head.bones.size());
+            for(const auto& b:head.bones)parents.push_back(b.parent);
+            const std::function<int(const std::string&)> jointOf=[&](const std::string& n){
+                const int h=head.find(n);
+                return h<0?-1:bf::replay::boundJoint(parents,h,part.boundBoneCount,bone);
+            };
+            const std::function<int(const std::string&)> headBone=[&](const std::string& n){return head.find(n);};
+            measure(skin,head,headBone);
+            addPosedMesh(body.batches,body.joints,face.geometry.mesh,loaded,part.scale,skinJoints(loaded,skin,jointOf,still));
         }else{
-            const bf::SkinnedMesh skinned(loaded,bf::decodeTrackSkin(assets.read(part.skin)),body.pose); // skinned at the pose
-            addPosedMesh(body.batches,skinned.mesh,loaded,part.scale);
+            const bf::SkinnedMesh skinned(loaded,skin,body.bind); // skinned at rest
+            const std::function<int(const std::string&)> jointOf=[&](const std::string& n){return body.bind.find(n);};
+            measure(skin,body.bind,jointOf);
+            addPosedMesh(body.batches,body.joints,skinned.mesh,loaded,part.scale,skinJoints(loaded,skin,jointOf,still));
         }
     }catch(const std::exception& e){std::cout<<"[replay] soldier "<<name<<": part "<<part.name<<" left out: "<<e.what()<<std::endl;}
     if(body.batches.empty())throw std::runtime_error("the soldier "+name+" has no part that could be built");
+    std::cout<<"[replay] soldier "<<name<<": "<<body.bind.bones.size()<<" bones; of "<<vertices<<" skin vertices on several bones, "
+        <<apart<<" disagree by over 1 cm at rest (the most "<<worst*100<<" cm)"<<std::endl;
     return body;
 }
 
-// The kit's worn parts (helmets, packs, pouches) on their bones, as SoldierKitVisualModel places them.
-void ModelBuilder::addKitParts(Batches& batches,const std::string& kitName,const bf::SkeletalPose& pose){
+// The kit's worn parts (helmets, packs, pouches) on their bones, as SoldierKitVisualModel places them; each
+// hangs from its bone's joint.
+void ModelBuilder::addKitParts(Batches& batches,Joints& joints,const std::string& kitName,const bf::SkeletalPose& pose){
     auto& visual=kitModels[kitName];
     if(!visual)visual=std::make_unique<bf::SoldierKitVisualModel>(assets,kits->kits.at(kitName));
     // A worn part with numbered alternatives stays hidden until the game picks one at spawn: show the first.
@@ -471,57 +649,100 @@ void ModelBuilder::addKitParts(Batches& batches,const std::string& kitName,const
     for(const auto& part:visual->parts)firstOfSlot.emplace(part.wornSlot,part.name);
     for(auto& part:visual->parts)if(!part.visible&&part.name==firstOfSlot.at(part.wornSlot))part.visible=true;
     visual->update(pose);
-    for(const auto& part:visual->parts)if(part.visible)addMesh(batches,part.geometry,part.relative,part.scale);
+    for(const auto& part:visual->parts){
+        if(!part.visible)continue;
+        const int bone=pose.find(part.bone);
+        if(bone<0)continue; // update() has refused it already
+        addMesh(batches,part.geometry,part.relative,part.scale);
+        fillJoints(batches,joints,bone);
+    }
 }
 
-// The weapon in the right hand: the one the game holds after picking the kit up (pickupRetained ends by
-// selecting slot 3, the main weapon), else the kit's first item. At rest, highest detail.
-void ModelBuilder::addWeapon(Batches& batches,const std::string& kitName,const bf::SkeletalPose& pose){
+// The kit's items in the right hand (0.22.7: every one, each on a joint of its own that follows the hand
+// while it is held and is shrunk to nothing otherwise), at rest, highest detail. The one held when the
+// recording does not say: the one the game holds after picking the kit up (pickupRetained ends by selecting
+// slot 3, the main weapon), else the kit's first.
+void ModelBuilder::addWeapons(SkinnedSoldier& out,const std::string& kitName,const bf::SkeletalPose& pose,const std::string& key){
     const auto& kit=kits->kits.at(kitName);
-    std::string item;
-    if(const auto main=kit.items.find(3);main!=kit.items.end())item=main->second;
-    else for(const int slot:kit.priority)if(const auto found=kit.items.find(slot);found!=kit.items.end()){item=found->second;break;}
-    if(item.empty())return; // a kit without weapons
-    const auto definition=kits->items.find(item);
-    if(definition==kits->items.end())throw std::runtime_error("its weapon "+item+" was not read");
-    auto& model=weapons[item];
-    if(!model){
-        static const bf::AnimationStates none{}; // the weapon is never animated here
-        model=std::make_unique<bf::HandheldModel>(assets,
-            bf::HandheldVisualDefinition::load(assets,definition->second.name,definition->second.source,kits->geometryDeclarations),
-            animations?animations->definitions:none);
-        // Numbered parts (scopes, magazines) are picked when the game builds the weapon: take the first.
-        std::map<std::string,std::string> chosen;
-        for(const auto& group:model->definition.variants)if(!group.alternatives.empty())chosen[group.key]=group.alternatives.front().name;
-        if(!chosen.empty())try{model->selectChildVariants(chosen);}
-        catch(const std::exception& e){std::cout<<"[replay] weapon "<<item<<": alternatives left out: "<<e.what()<<std::endl;}
-    }
+    auto& rig=*out.rig;
+    if(kit.items.count(3))rig.mainSlot=3;
+    else for(const int slot:kit.priority)if(kit.items.count(slot)){rig.mainSlot=slot;break;}
     const int hand=pose.find("Bip01 R Hand");
     if(hand<0)throw std::runtime_error("the skeleton has no right hand");
-    model->update(pose.world.at(size_t(hand)));
-    for(const auto& [node,mesh]:model->geometry){
-        // Force the highest level of detail: child 0 of every level-of-detail node.
-        if(!model->nodeVisible(node,matrix_identity_float4x4,bf::V3{0,0,0},1.f,1.f,true,true))continue;
-        addMesh(batches,mesh,model->transforms.at(node),model->definition.nodes.at(node).scale);
-    }
+    for(const auto& [slot,item]:kit.items)try{
+        const auto definition=kits->items.find(item);
+        if(definition==kits->items.end())throw std::runtime_error("not read");
+        auto& model=weapons[item];
+        if(!model){
+            static const bf::AnimationStates none{}; // the weapon is never animated here
+            model=std::make_unique<bf::HandheldModel>(assets,
+                bf::HandheldVisualDefinition::load(assets,definition->second.name,definition->second.source,kits->geometryDeclarations),
+                animations?animations->definitions:none);
+            // Numbered parts (scopes, magazines) are picked when the game builds the weapon: take the first.
+            std::map<std::string,std::string> chosen;
+            for(const auto& group:model->definition.variants)if(!group.alternatives.empty())chosen[group.key]=group.alternatives.front().name;
+            if(!chosen.empty())try{model->selectChildVariants(chosen);}
+            catch(const std::exception& e){std::cout<<"[replay] weapon "<<item<<": alternatives left out: "<<e.what()<<std::endl;}
+        }
+        model->update(pose.world.at(size_t(hand)));
+        const int joint=int(rig.bones)+1+int(rig.itemSlots.size());
+        size_t drawn=0;
+        for(const auto& [node,mesh]:model->geometry){
+            // Force the highest level of detail: child 0 of every level-of-detail node.
+            if(!model->nodeVisible(node,matrix_identity_float4x4,bf::V3{0,0,0},1.f,1.f,true,true))continue;
+            addMesh(out.batches,mesh,model->transforms.at(node),model->definition.nodes.at(node).scale);
+            fillJoints(out.batches,out.joints,joint);
+            ++drawn;
+        }
+        rig.itemSlots.push_back(slot);
+        rig.itemNames[slot]=definition->second.name;
+        if(!drawn)std::cout<<"[replay] model "<<key<<": item "<<item<<" has nothing to draw"<<std::endl;
+    }catch(const std::exception& e){std::cout<<"[replay] model "<<key<<": item "<<item<<" left out: "<<e.what()<<std::endl;}
 }
 
-Batches ModelBuilder::soldier(const std::string& name,const std::string& kitName,const std::string& key){
+SkinnedSoldier ModelBuilder::soldier(const std::string& name,const std::string& kitName,const std::string& key){
     prepareSoldiers();
-    const auto& standingBody=body(name);
-    Batches batches=standingBody.batches;
-    if(kitName.empty())return batches;
-    if(!kits||!kits->kits.count(kitName)){
-        std::string reason="not read";
-        if(kits)for(const auto& issue:kits->issues)if(issue.rfind(kitName+": ",0)==0){reason=issue.substr(kitName.size()+2);break;}
-        std::cout<<"[replay] model "<<key<<": the kit "<<kitName<<" is "<<reason<<"; the soldier stands without it"<<std::endl;
-        return batches;
+    const auto& b=body(name);
+    SkinnedSoldier out;out.batches=b.batches;out.joints=b.joints;
+    out.rig=std::make_shared<obr::SoldierRig>();
+    auto& rig=*out.rig;
+    rig.height=b.height;rig.lyingBounds=b.lyingBounds;rig.bind=b.bind;
+    rig.bones=b.bind.bones.size();rig.still=int(rig.bones);
+    rig.spine=b.bind.find("Bip01 Spine");rig.hand=b.bind.find("Bip01 R Hand");
+    if(!kitName.empty()){
+        if(!kits||!kits->kits.count(kitName)){
+            std::string reason="not read";
+            if(kits)for(const auto& issue:kits->issues)if(issue.rfind(kitName+": ",0)==0){reason=issue.substr(kitName.size()+2);break;}
+            std::cout<<"[replay] model "<<key<<": the kit "<<kitName<<" is "<<reason<<"; the soldier stands without it"<<std::endl;
+        }else{
+            try{addKitParts(out.batches,out.joints,kitName,b.bind);}
+            catch(const std::exception& e){std::cout<<"[replay] model "<<key<<": worn kit parts left out: "<<e.what()<<std::endl;}
+            try{addWeapons(out,kitName,b.bind,key);}
+            catch(const std::exception& e){std::cout<<"[replay] model "<<key<<": weapons left out: "<<e.what()<<std::endl;}
+        }
     }
-    try{addKitParts(batches,kitName,standingBody.pose);}
-    catch(const std::exception& e){std::cout<<"[replay] model "<<key<<": worn kit parts left out: "<<e.what()<<std::endl;}
-    try{addWeapon(batches,kitName,standingBody.pose);}
-    catch(const std::exception& e){std::cout<<"[replay] model "<<key<<": weapon left out: "<<e.what()<<std::endl;}
-    return batches;
+    // The joints: the bones, the still joint, the items (on the hand). Where the vertices were placed (rest)
+    // and where a clone stands until posed (the standing pose, holding the main item).
+    auto tableOf=[](const bf::M4& m){
+        float c[16];
+        for(int col=0;col<4;++col)for(int row=0;row<4;++row)c[col*4+row]=m.columns[col][row];
+        return bf::replay::tableJoint(c);
+    };
+    const OBRJointPose identity{0,0,0,0,0,0,1,1};
+    const size_t count=rig.bones+1+rig.itemSlots.size();
+    rig.names.reserve(count);rig.bindJoints.reserve(count);rig.restJoints.reserve(count);
+    for(size_t j=0;j<count;++j)rig.names.push_back("j"+std::to_string(j));
+    for(size_t j=0;j<rig.bones;++j){rig.bindJoints.push_back(tableOf(b.bind.world.at(j)));rig.restJoints.push_back(tableOf(b.standing.world.at(j)));}
+    rig.bindJoints.push_back(identity);rig.restJoints.push_back(identity);
+    for(const int slot:rig.itemSlots){
+        const auto hand=rig.hand>=0?tableOf(b.bind.world.at(size_t(rig.hand))):identity;
+        const auto held=rig.hand>=0?tableOf(b.standing.world.at(size_t(rig.hand))):identity;
+        rig.bindJoints.push_back(hand);
+        rig.restJoints.push_back(slot==rig.mainSlot?held:bf::replay::hiddenJoint(held));
+    }
+    std::cout<<"[replay] model "<<key<<": skinned to "<<count<<" joints ("<<rig.bones<<" bones, "<<rig.itemSlots.size()<<" items"
+        <<(rig.spine<0?"; no Bip01 Spine, so no aim":"")<<(rig.hand<0?"; no right hand":"")<<")"<<std::endl;
+    return out;
 }
 }
 
@@ -533,7 +754,9 @@ OBRModels* openbf42ReplayLoadModels(const char* mod,const char* level,const char
         const auto active=catalog.activate(found->id);
         const auto archive=findLevel(active,level?level:"");
         if(archive.empty())throw std::runtime_error(std::string("The map ")+(level?level:"")+" is not installed on this device");
-        bf::Vfs assets;
+        // Kept with the models (0.22.7): a soldier's animation clips are read when a state first needs one.
+        auto files=std::make_unique<bf::Vfs>();
+        bf::Vfs& assets=*files;
         {TextureChoiceWhileMounting choice(hd!=0);active.mountLevel(assets,archive);}
 
         const int count=std::max(0,openbf42ReplayModelKeyCount(replay));
@@ -554,7 +777,11 @@ OBRModels* openbf42ReplayLoadModels(const char* mod,const char* level,const char
             try{
                 if(key.name.empty())throw std::runtime_error(key.kind==bf::replay::ModelKey::Kind::Unknown?"not a vehicle or soldier key":"names no template");
                 if(key.kind==bf::replay::ModelKey::Kind::Vehicle)built[i]=builder.vehicle(key.name);
-                else{built[i].resize(1);built[i][0].batches=builder.soldier(key.name,key.kit,keys[i]);}
+                else{
+                    auto soldier=builder.soldier(key.name,key.kit,keys[i]);
+                    built[i].resize(1);
+                    built[i][0].batches=std::move(soldier.batches);built[i][0].joints=std::move(soldier.joints);built[i][0].rig=std::move(soldier.rig);
+                }
                 if(std::all_of(built[i].begin(),built[i].end(),[](const BuiltGroup& g){return g.batches.empty();}))throw std::runtime_error("no geometry");
                 ++(key.kind==bf::replay::ModelKey::Kind::Vehicle?vehicles:soldiers);
             }catch(const std::exception& e){built[i].clear();std::cout<<"[replay] model "<<keys[i]<<": "<<e.what()<<std::endl;}
@@ -603,8 +830,21 @@ OBRModels* openbf42ReplayLoadModels(const char* mod,const char* level,const char
                     if(batch.indices.empty())continue;
                     triangles+=batch.indices.size()/3;
                     group.textures.push_back(textureFor(look.texture));
+                    if(from.rig){ // a soldier's vertices' joints, 4 per vertex, beside its batches (0.22.7)
+                        const size_t vertexCount=batch.positions.size()/3;
+                        auto list=from.joints[look];
+                        if(list.size()!=vertexCount){
+                            std::cerr<<"[replay] model "<<keys[i]<<": "<<list.size()<<" joints for "<<vertexCount<<" vertices; the rest stay still"<<std::endl;
+                            list.resize(vertexCount,bf::replay::vertexJoints({},from.rig->still));
+                        }
+                        std::vector<uint16_t> joints;std::vector<float> weights;
+                        joints.reserve(vertexCount*4);weights.reserve(vertexCount*4);
+                        for(const auto& v:list)for(int k=0;k<4;++k){joints.push_back(v.joint[size_t(k)]);weights.push_back(v.weight[size_t(k)]);}
+                        group.joints.push_back(std::move(joints));group.weights.push_back(std::move(weights));
+                    }
                     group.batches.push_back(std::move(batch));
                 }
+                if(from.rig)model.rig=from.rig;
                 model.turns|=from.kind==bf::replay::GroupKind::Turret;
                 model.rolls|=from.kind==bf::replay::GroupKind::Wheel||from.kind==bf::replay::GroupKind::Propeller;
                 model.groups.push_back(std::move(group));model.pose.push_back(pose);model.places.push_back(std::move(place));
@@ -613,6 +853,20 @@ OBRModels* openbf42ReplayLoadModels(const char* mod,const char* level,const char
         }
         std::cout<<"[replay] models: "<<vehicles+soldiers<<" of "<<count<<" built (vehicles "<<vehicles<<", "<<moving<<" with moving parts; soldiers "
             <<soldiers<<"), "<<triangles<<" triangles, "<<models->textures.size()<<" textures ("<<textureBytes/1048576<<" MB)"<<std::endl;
+        // What posing the soldiers needs (0.22.7): the engine's animation states and two fresh state machines
+        // in the soldier's default states, copied for each soldier (making one checks the whole table).
+        if(const auto* states=builder.soldierStates();states&&!states->states.empty())try{
+            models->states=std::make_unique<bf::AnimationStates>(*states);
+            models->fullStates=builder.soldierStatesComplete();
+            const int lower=models->states->find("Lb_Stand"),upper=models->states->find("Ub_StandAim");
+            models->lowerStart.emplace(*models->states,std::max(lower,0));
+            models->upperStart.emplace(*models->lowerStart); // a copy, so the table is checked once
+            models->upperStart->reset(std::max(upper,0));
+        }catch(const std::exception& e){
+            models->lowerStart.reset();models->upperStart.reset();models->states.reset();
+            std::cerr<<"[replay] the soldiers stand: their animation states are unusable: "<<e.what()<<std::endl;
+        }
+        models->files=std::move(files);
         return models.release();
     }catch(const std::exception& e){
         std::cerr<<"[replay] the models could not be built: "<<e.what()<<std::endl;
@@ -684,6 +938,7 @@ void openbf42ReplayModelsReleaseGeometry(OBRModels* models){
     if(!models)return;
     for(auto& model:models->models)for(auto& group:model.groups){
         std::vector<bf::replay::StaticBatch>().swap(group.batches);std::vector<int>().swap(group.textures);
+        std::vector<std::vector<uint16_t>>().swap(group.joints);std::vector<std::vector<float>>().swap(group.weights);
     }
     std::vector<bf::Image>().swap(models->textures);std::vector<bf::Bytes>().swap(models->masks);
 }
@@ -737,4 +992,275 @@ int openbf42ReplayModelPose(OBRModels* models,const OBRReplay* replay,int model,
         out[g]={p.local.x,p.local.y,p.local.z,p.local.w,p.visible?1:0};
     }
     return written;
+}
+
+// Soldiers that move (0.22.7) ----------------------------------------------------------------------------------
+int openbf42ReplayModelJointCount(const OBRModels* models,int model){
+    const auto* m=modelAt(models,model);
+    return m&&m->rig?int(m->rig->names.size()):0;
+}
+const char* openbf42ReplayModelJointName(const OBRModels* models,int model,int joint){
+    const auto* m=modelAt(models,model);
+    return m&&m->rig&&joint>=0&&joint<int(m->rig->names.size())?m->rig->names[size_t(joint)].c_str():"";
+}
+void openbf42ReplayModelJointInfo(const OBRModels* models,int model,int joint,OBRJointPose* bind,OBRJointPose* rest){
+    const auto* m=modelAt(models,model);
+    if(!m||!m->rig||joint<0||joint>=int(m->rig->names.size()))return;
+    if(bind)*bind=m->rig->bindJoints[size_t(joint)];
+    if(rest)*rest=m->rig->restJoints[size_t(joint)];
+}
+const uint16_t* openbf42ReplayModelGroupBatchJoints(const OBRModels* models,int model,int group,int batch){
+    const auto* g=groupAt(models,model,group);
+    return g&&batch>=0&&batch<int(g->joints.size())&&!g->joints[size_t(batch)].empty()?g->joints[size_t(batch)].data():nullptr;
+}
+const float* openbf42ReplayModelGroupBatchWeights(const OBRModels* models,int model,int group,int batch){
+    const auto* g=groupAt(models,model,group);
+    return g&&batch>=0&&batch<int(g->weights.size())&&!g->weights[size_t(batch)].empty()?g->weights[size_t(batch)].data():nullptr;
+}
+
+namespace {
+void say(OBRModels& models,const std::string& message){ // once each: posing runs every frame
+    if(models.said.size()<256&&models.said.insert(message).second)std::cerr<<message<<std::endl;
+}
+// A clip's values for every frame, decoded once (BoneAnimation::value); empty when it cannot be read.
+const obr::SoldierClip& soldierClip(OBRModels& models,const bf::AnimationClip& clip){
+    auto& slot=models.clips[&clip];
+    if(slot)return *slot;
+    slot=std::make_unique<obr::SoldierClip>();
+    try{
+        if(!models.files)throw std::runtime_error("the level's files are gone");
+        auto path=bf::canonical(clip.path); // as SoldierBodyPose::animation finds it
+        if(std::filesystem::path(path).extension()!=".baf")path+=".baf";
+        const auto animation=bf::decodeBoneAnimation(models.files->read(path));
+        auto& out=*slot;
+        const size_t channels=animation.channels.size();
+        for(const auto& channel:animation.channels)out.bones.push_back(channel.bone);
+        out.values.resize(size_t(animation.frameCount)*channels*7);
+        for(unsigned f=0;f<animation.frameCount;++f)for(size_t c=0;c<channels;++c)for(unsigned k=0;k<7;++k)
+            out.values[(size_t(f)*channels+c)*7+k]=animation.value(c,f,k);
+        out.frames=animation.frameCount;
+    }catch(const std::exception& e){
+        *slot=obr::SoldierClip{};
+        say(models,"[replay] soldiers: the clip "+clip.path+" could not be read: "+e.what());
+    }
+    return *slot;
+}
+// BoneAnimation::apply on a decoded clip, each channel's bone looked up once for the skeleton: the same
+// frames, interpolation and weight, with the engine's own quaternion functions.
+void applyClip(obr::SoldierRig& rig,const obr::SoldierClip& clip,bf::SkeletalPose& pose,float phase,float weight,bool loop){
+    if(!clip.frames||clip.bones.empty())return;
+    if(!std::isfinite(phase)||!std::isfinite(weight))throw std::runtime_error("Nonfinite bone animation phase or weight");
+    auto& bones=rig.clipBones[&clip];
+    if(bones.size()!=clip.bones.size()){bones.clear();for(const auto& name:clip.bones)bones.push_back(rig.bind.find(name));}
+    const unsigned n=clip.frames;
+    unsigned first=0,second=0;float fraction=0;
+    if(!loop&&phase>1){
+        if(n<2)throw std::runtime_error("Single-frame nonloop animation outside recovered interval");
+        first=n-2;second=n-1;fraction=1;
+    }else if(!loop&&phase<0){
+        if(n<2)throw std::runtime_error("Single-frame nonloop animation outside recovered interval");
+        second=1;
+    }else{
+        double integral;float wrapped=float(std::modf(double(phase),&integral));if(wrapped<0)wrapped+=1;
+        const float frame=wrapped*float(loop?n:n-1);const unsigned whole=unsigned(frame);
+        first=whole%n;second=(first+1)%n;fraction=frame-float(whole);
+    }
+    auto interpolate=[](bf::V3 a,bf::V3 b,float t){ // subtract, multiply, add, as the engine's
+        for(unsigned i=0;i<3;++i){const float delta=b[i]-a[i];const float scaled=delta*t;a[i]=a[i]+scaled;}
+        return a;
+    };
+    const size_t channels=clip.bones.size();
+    for(size_t i=0;i<channels;++i){
+        const int mapped=bones[i];
+        if(mapped<0||size_t(mapped)>=pose.bones.size())continue;
+        const float* a=&clip.values[(size_t(first)*channels+i)*7];
+        const float* b=&clip.values[(size_t(second)*channels+i)*7];
+        auto rotation=bf::skeletonSlerp(simd::float4{a[0],a[1],a[2],a[3]},simd::float4{b[0],b[1],b[2],b[3]},fraction);
+        auto translation=interpolate(bf::V3{a[4],a[5],a[6]},bf::V3{b[4],b[5],b[6]},fraction);
+        auto& target=pose.bones[size_t(mapped)].local;
+        if(weight<1){
+            rotation=bf::skeletonSlerp(bf::skeletonMatrixQuaternion(target),rotation,weight);
+            translation=interpolate(target.columns[3].xyz,translation,weight);
+        }
+        target=bf::skeletonQuaternionMatrix(rotation);target.columns[3].xyz=translation;
+    }
+}
+// A state machine's clips on the skeleton, as SoldierBodyPose::apply: the one fading out, then the current one.
+void applyMachine(OBRModels& models,obr::SoldierRig& rig,bf::SkeletalPose& pose,const bf::AnimationInstance& machine){
+    if(!machine.canSample(0))return;
+    if(const auto* previous=machine.previousAnimationClip())
+        applyClip(rig,soldierClip(models,*previous),pose,machine.previousPhase,1.f-machine.blend,previous->loop);
+    if(const auto* active=machine.activeClip())
+        applyClip(rig,soldierClip(models,*active),pose,machine.phase,machine.blend,active->loop);
+}
+// The install's state for one of the recording's numbers: by the recording's own table when it has one, else
+// the number itself when the install's states are the whole authored set (the game numbers them the same).
+int recordedState(OBRModels& models,const OBRReplay* replay,int number){
+    if(models.stateMapFor!=replay){
+        models.stateMapFor=replay;models.stateMap.clear();
+        const int count=std::max(0,openbf42ReplayAnimationStateCount(replay));
+        models.stateMapByName=count>0;
+        if(count>0){
+            std::vector<std::string> recorded(static_cast<size_t>(count)),ours;
+            for(int i=0;i<count;++i){const char* name=openbf42ReplayAnimationStateName(replay,i);recorded[size_t(i)]=name?name:"";}
+            ours.reserve(models.states->states.size());
+            for(const auto& s:models.states->states)ours.push_back(s.name);
+            models.stateMap=bf::replay::mapStateNames(recorded,ours);
+            size_t named=0,found=0;
+            for(size_t i=0;i<recorded.size();++i)if(!recorded[i].empty()){++named;if(models.stateMap[i]>=0)++found;}
+            std::cout<<"[replay] soldiers: the recording names "<<named<<" animation states, "<<found<<" of them among this install's "
+                <<models.states->states.size()<<std::endl;
+        }else std::cout<<"[replay] soldiers: the recording has no animation state table; its state numbers are "
+            <<(models.fullStates?"read as this install's own":"unreadable, so they walk by speed")<<std::endl;
+    }
+    if(number<0)return -1;
+    if(models.stateMapByName)return size_t(number)<models.stateMap.size()?models.stateMap[size_t(number)]:-1;
+    return models.fullStates&&size_t(number)<models.states->states.size()?number:-1;
+}
+// The first of a gait's states the install has, tried with the item's name after it first (the engine's item
+// states are named so; a mod's per-weapon legs too).
+int gaitState(const bf::AnimationStates& states,const std::vector<const char*>& names,const std::string& item){
+    for(const char* name:names){
+        if(!item.empty())if(const int id=states.find(std::string(name)+item);id>=0)return id;
+        if(const int id=states.find(std::string(name));id>=0)return id;
+    }
+    return -1;
+}
+// A state machine settled into `state` as if it had run for `elapsed` seconds: its clip chosen with nothing to
+// fade from (a seek, or a soldier first seen), then advanced as the engine advances it.
+void settle(bf::AnimationInstance& machine,int state,double elapsed,const bf::AnimationRandom& random,const std::string& item){
+    if(state<0)return;
+    machine.setCurrent(state);
+    machine.update(0.f,0,random,item);
+    machine.blend=1;
+    const float seconds=float(std::clamp(elapsed,0.0,60.0));
+    if(seconds>0)machine.update(seconds,0,random,item);
+}
+bool finiteJoint(const OBRJointPose& j){
+    return std::isfinite(j.x)&&std::isfinite(j.y)&&std::isfinite(j.z)&&std::isfinite(j.qx)&&std::isfinite(j.qy)&&
+        std::isfinite(j.qz)&&std::isfinite(j.qw)&&std::isfinite(j.scale);
+}
+// One soldier's joints at t (openbf42ReplaySoldierPose); false when he can only stand.
+bool poseSoldier(OBRModels& models,obr::SoldierRig& rig,const OBRReplay* replay,int model,uint32_t object,double t,OBRJointPose* out,int count){
+    if(!models.states||!models.lowerStart||!models.upperStart){say(models,"[replay] soldiers stand: there are no animation states");return false;}
+    // Bodies not posed for a while are forgotten (an id comes back as a new body, and a seek starts over anyway).
+    if(++models.poses%4096==0&&models.soldiers.size()>128)
+        for(auto it=models.soldiers.begin();it!=models.soldiers.end();)it=std::fabs(it->second.t-t)>30?models.soldiers.erase(it):std::next(it);
+    OBRSoldierState st{};
+    const bool recorded=replay&&openbf42ReplaySoldierStateAt(replay,object,t,&st)!=0;
+    auto& m=models.soldiers[object];
+    if(m.model!=model||(recorded&&m.born!=st.born)){ // another body on this id, or a kit picked up
+        m=obr::SoldierMotion{};
+        m.model=model;m.born=recorded?st.born:-1;
+        m.random.seed=object*2654435761u+12345u;
+        m.pose=rig.bind;
+    }
+    if(!m.lower)m.lower.emplace(*models.lowerStart);
+    if(!m.upper)m.upper.emplace(*models.upperStart);
+    const bool seek=!m.started||t<m.t||t-m.t>1;
+    const float dt=seek?0.f:float(t-m.t);
+    m.started=true;m.t=t;
+    auto& stream=m.random;
+    const bf::AnimationRandom random=[&stream]()->uint32_t{return stream.next();};
+    int lower=-1,upper=-1;
+    if(recorded){lower=recordedState(models,replay,st.lower);upper=recordedState(models,replay,st.upper);}
+    const bool driven=lower>=0||upper>=0;
+    int held=rig.mainSlot;bf::SoldierLook look{0,0};uint16_t bits=0;
+    if(driven){held=bf::replay::heldSlot(st.item,rig.itemSlots,rig.mainSlot);look.pitch=st.pitch;look.yaw=st.twist;bits=uint16_t(st.bits);}
+    static const std::string noItem;
+    const auto named=rig.itemNames.find(held);
+    const std::string& item=named!=rig.itemNames.end()?named->second:noItem;
+    if(driven){
+        // The recording's states, as the engine takes a soldier's states from the network: each set when it
+        // changes, the state machine running on between (clips, fades, completion and item transitions).
+        if(seek||!m.recorded){
+            m.lower.emplace(*models.lowerStart);m.upper.emplace(*models.upperStart);
+            settle(*m.lower,lower,t-st.lowerSince,random,item);
+            m.upper->synchronizedPhase=m.lower->phase;
+            settle(*m.upper,upper,t-st.upperSince,random,item);
+            m.twist=bf::soldierMovementTwistTarget(bits);
+        }else{
+            if(lower>=0&&lower!=m.recordedLower)m.lower->setCurrent(lower);
+            if(upper>=0&&upper!=m.recordedUpper)m.upper->setCurrent(upper);
+        }
+        m.recordedLower=lower;m.recordedUpper=upper;m.gaitShown=-1;
+    }else{
+        // No states: stand, walk or run by his speed along his heading and to his right (BF's object z and x).
+        float forward=0,right=0,vx=0,vy=0,vz=0;OBRPose p{};
+        if(replay&&openbf42ReplayObjectVelocity(replay,object,t,&vx,&vy,&vz)&&openbf42ReplayObjectPose(replay,object,t,&p)){
+            const float fx=2*(p.qx*p.qz+p.qw*p.qy),fy=2*(p.qy*p.qz-p.qw*p.qx),fz=1-2*(p.qx*p.qx+p.qy*p.qy);
+            const float rx=1-2*(p.qy*p.qy+p.qz*p.qz),ry=2*(p.qx*p.qy+p.qw*p.qz),rz=2*(p.qx*p.qz-p.qw*p.qy);
+            forward=vx*fx+vy*fy+vz*fz;right=vx*rx+vy*ry+vz*rz;
+        }
+        if(seek)m.gait=bf::replay::GaitFilter{};
+        const int gait=std::clamp(m.gait.update(int(bf::replay::gaitFor(forward,right)),t),0,8);
+        auto& lowerState=rig.gaitLower[size_t(gait)];
+        auto& upperState=rig.gaitUpper[size_t(gait)];
+        if(lowerState==-2)lowerState=gaitState(*models.states,bf::replay::gaitLowerStates(bf::replay::Gait(gait)),item);
+        if(upperState==-2)upperState=gaitState(*models.states,bf::replay::gaitUpperStates(bf::replay::Gait(gait)),item);
+        if(seek||m.recorded){
+            m.lower.emplace(*models.lowerStart);m.upper.emplace(*models.upperStart);
+            const double offset=double(((object*2654435761u)>>16)&1023)/1024.0; // a step of his own: a squad is not in step
+            settle(*m.lower,lowerState,offset,random,item);
+            m.upper->synchronizedPhase=m.lower->phase;
+            settle(*m.upper,upperState,offset,random,item);
+            m.twist=0;
+        }else if(gait!=m.gaitShown){
+            if(lowerState>=0)m.lower->setCurrent(lowerState);
+            if(upperState>=0)m.upper->setCurrent(upperState);
+        }
+        m.gaitShown=gait;m.recordedLower=m.recordedUpper=-1;
+    }
+    m.recorded=driven;
+    // The engine's third-person soldier, in its order (RemoteActorWorld143::updateThirdPersonSoldier): the two
+    // clocks, the legs' then the torso's clips, the movement twist, the aim on the spine, the skeleton. The clocks
+    // as advanceSoldierBodyClocks(.., firstPerson false, visualPhase false, ..) runs them, less its face and
+    // weapon commands (the table draws neither; they look a state up by name, every frame).
+    if(m.lower->current>=0)m.lower->update(dt,0,random,item);
+    if(m.upper->current>=0){m.upper->synchronizedPhase=m.lower->phase;m.upper->update(dt,0,random,item);}
+    applyMachine(models,rig,m.pose,*m.lower);
+    applyMachine(models,rig,m.pose,*m.upper);
+    m.twist=bf::soldierMovementTwistStep(m.twist,bf::soldierMovementTwistTarget(bits),dt);
+    if(rig.spine>=0&&size_t(rig.spine)+5<m.pose.bones.size()){
+        auto bounds=rig.lyingBounds;
+        if(bounds[1]>bounds[0])std::swap(bounds[0],bounds[1]);
+        bf::applySoldierBodyAim(m.pose,rig.spine,look,m.lower->flags(),bounds,m.twist);
+    }
+    m.pose.transform(bf::soldierBodySkeletonRoot(rig.height,m.twist));
+    // The joints on the table: the bones, the still joint, each item on the hand (shown while it is held).
+    float c[16];
+    auto tableOf=[&c](const bf::M4& w){
+        for(int col=0;col<4;++col)for(int row=0;row<4;++row)c[col*4+row]=w.columns[col][row];
+        return bf::replay::tableJoint(c);
+    };
+    const OBRJointPose identity{0,0,0,0,0,0,1,1};
+    const bool hasHand=rig.hand>=0&&size_t(rig.hand)<m.pose.world.size();
+    const OBRJointPose hand=hasHand?tableOf(m.pose.world[size_t(rig.hand)]):identity;
+    for(int j=0;j<count;++j){
+        const size_t at=size_t(j);
+        if(at<rig.bones&&at<m.pose.world.size())out[j]=tableOf(m.pose.world[at]);
+        else if(at<=rig.bones)out[j]=identity;
+        else{
+            const size_t k=at-rig.bones-1;
+            out[j]=k<rig.itemSlots.size()&&rig.itemSlots[k]==held?hand:bf::replay::hiddenJoint(hand);
+        }
+        if(!finiteJoint(out[j]))throw std::runtime_error("a joint is not a number");
+    }
+    return true;
+}
+}
+
+int openbf42ReplaySoldierPose(OBRModels* models,const OBRReplay* replay,int model,uint32_t object,double t,OBRJointPose* out,int max){
+    if(!models||!out||max<=0||model<0||model>=int(models->models.size()))return 0;
+    auto* rig=models->models[size_t(model)].rig.get();
+    if(!rig)return 0;
+    const int count=int(std::min(rig->restJoints.size(),size_t(max)));
+    try{
+        if(poseSoldier(*models,*rig,replay,model,object,t,out,count))return count;
+    }catch(const std::exception& e){
+        say(*models,std::string("[replay] soldiers: a pose failed, the soldier stands (")+e.what()+")");
+        models->soldiers.erase(object); // started over next time
+    }
+    std::copy(rig->restJoints.begin(),rig->restJoints.begin()+count,out);
+    return count;
 }

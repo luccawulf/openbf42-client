@@ -36,6 +36,13 @@ struct Rider {int pid=-1;uint32_t object=0;int order=0;};
 // mount, ...) by its template name as recorded, where it sits in its root object's frame (BF metres; placed
 // when the recording says) and its rotation relative to the root (BF's quaternion; valid once one is known).
 struct PartPose {int32_t id=0;std::string name;float x=0,y=0,z=0;bool placed=false;float qx=0,qy=0,qz=0,qw=1;bool valid=false;};
+// A soldier's body at t (0.22.7, `st`, the server recorder's and bf42plus's): its lower and upper animation
+// states as the recording numbers them (its `anim` table names them), the aim pitch and torso twist (BFSoldier's
+// look pitch and yaw, degrees, the engine's own: the client is sent the same two), the held item (the kit's
+// 1-based item index, -1 unknown) and the state bits (0x10 parachute open, 0x20 zoomed, the low four the
+// movement directions). t: the record's time; lowerSince, upperSince: when each state began in this body's
+// life; born: when the life began. Only valid inside the body's life and from its first record.
+struct SoldierState {bool valid=false;int lower=-1,upper=-1,item=-1,bits=0;float pitch=0,twist=0;double t=0,lowerSince=0,upperSince=0,born=0;};
 
 // Scoring (0.22.5), as the game does it (PlayerScoreState::event): points per event come from the
 // round's mode script (the engine's PlayerScoreWeights; these are its defaults).
@@ -166,6 +173,11 @@ class Recording {
     std::map<uint32_t,std::vector<EngineTrack>> engines_;     // by root
     std::set<std::string> kitTemplates_;                      // lower case, from pickupKit
     bool stances_=false;                                      // st records: every soldier has them
+    // Soldiers' bodies (0.22.7): each `st` entry by soldier id in time order, with when its states began in
+    // that body's life (finishBodies); and the `anim` table, the state names by the recording's numbers.
+    struct BodySample {double t=0;int lower=-1,upper=-1,item=-1,bits=0;float pitch=0,twist=0;double lowerSince=0,upperSince=0;};
+    std::map<uint32_t,std::vector<BodySample>> bodies_;
+    std::vector<std::string> animNames_;
 
     PartTrack& partTrack(uint32_t root,int32_t id,double t){
         const auto key=std::make_pair(root,id);
@@ -347,13 +359,34 @@ class Recording {
                 if(!found->revs.empty()&&float(t)<=found->revs.back().first)found->revs.back().second=float(v[1].number);
                 else found->revs.push_back({float(t),float(v[1].number)});
             }
-        }else if(k=="st"){ // the server recorder's soldier animation states: [[id, ...], ...]
+        }else if(k=="st"){ // soldier animation states: [[id, lower, upper, pitch, twist, item, bits], ...]
             stances_=true;
             for(const auto& field:r.fields){
                 if(field.second.type!=JsonValue::Type::Array)continue;
-                for(const auto& entry:field.second.items)
-                    if(!entry.items.empty()&&entry.items[0].isNumber()&&entry.items[0].number>=0&&entry.items[0].number<4294967296.0)
-                        if(auto* open=openLife(uint32_t(entry.items[0].number)))lives_[*open].animated=true;
+                for(const auto& entry:field.second.items){
+                    if(entry.items.empty()||!entry.items[0].isNumber()||!(entry.items[0].number>=0&&entry.items[0].number<4294967296.0))continue;
+                    const uint32_t id=uint32_t(entry.items[0].number);
+                    if(auto* open=openLife(id))lives_[*open].animated=true;
+                    if(!detail::finiteNumbers(entry,3))continue;
+                    // A value that is not a number is left as the engine starts it: a level aim, no item, no bits.
+                    const auto& v=entry.items;
+                    auto number=[&](size_t i,double fallback){return i<v.size()&&v[i].isNumber()&&std::isfinite(v[i].number)?v[i].number:fallback;};
+                    auto whole=[](double x,int fallback){return x>=-2147483648.0&&x<2147483648.0?int(x):fallback;};
+                    BodySample s;s.t=t;s.lower=whole(v[1].number,-1);s.upper=whole(v[2].number,-1);
+                    s.pitch=float(number(3,0));s.twist=float(number(4,0));s.item=whole(number(5,-1),-1);s.bits=whole(number(6,0),0);
+                    auto& list=bodies_[id];
+                    if(!list.empty()&&t<=list.back().t){list.back()=s;continue;}
+                    list.push_back(s);
+                }
+            }
+        }else if(k=="anim"){ // the animation state table, once a file: [[index, name, flags, ...], ...]
+            const auto* list=r.get("states");if(!list||list->type!=JsonValue::Type::Array)return;
+            for(const auto& entry:list->items){
+                if(entry.items.size()<2||!entry.items[0].isNumber()||entry.items[1].type!=JsonValue::Type::String)continue;
+                const double index=entry.items[0].number;
+                if(!(index>=0&&index<double(1<<20)))continue;
+                if(animNames_.size()<=size_t(index))animNames_.resize(size_t(index)+1);
+                animNames_[size_t(index)]=entry.items[1].text;
             }
         }else if(k=="cp"){
             const uint32_t id=uint32_t(r.num("id"));
@@ -494,6 +527,22 @@ class Recording {
             life.drawn=!life.soldier&&(used||parked);
         }
     }
+    // When each body record's lower and upper states began: the earliest record of its run of the same state
+    // in the same life (a reused id is a new body; its first record starts every state).
+    void finishBodies(){
+        for(auto& [id,list]:bodies_){
+            std::stable_sort(list.begin(),list.end(),[](const BodySample& a,const BodySample& b){return a.t<b.t;});
+            size_t previousLife=lives_.size();
+            for(size_t i=0;i<list.size();++i){
+                auto& s=list[i];
+                const size_t life=lifeIndexAt(id,s.t);
+                const bool fresh=i==0||life!=previousLife;
+                s.lowerSince=!fresh&&list[i-1].lower==s.lower?list[i-1].lowerSince:s.t;
+                s.upperSince=!fresh&&list[i-1].upper==s.upper?list[i-1].upperSince:s.t;
+                previousLife=life;
+            }
+        }
+    }
     static Kind kindOf(const Life& life){
         if(life.soldier)return Kind::Soldier;
         const Kind kind=kindForTemplate(life.tmpl,false);
@@ -533,6 +582,7 @@ public:
         for(auto& entry:rec.seats_)std::stable_sort(entry.second.begin(),entry.second.end(),[](const Seat& a,const Seat& b){return a.t<b.t;});
         std::stable_sort(rec.shots_.begin(),rec.shots_.end(),[](const Shot& a,const Shot& b){return a.t<b.t;});
         rec.classify();
+        rec.finishBodies();
         // A vehicle whose hit points reach zero blows up where it is.
         for(const auto& life:rec.lives_){
             if(!life.drawn)continue;
@@ -842,6 +892,35 @@ public:
         }
         return any?best:std::numeric_limits<float>::quiet_NaN();
     }
+    // A soldier body's recorded state at t (0.22.7, `st`): the latest record at or before t of the body's life
+    // then, its aim eased into the next record over the last sample period (records are written on change, so
+    // a longer gap held still until then), as poses are. Not valid before the life's first record.
+    SoldierState soldierStateAt(uint32_t id,double t) const {
+        SoldierState out;
+        const size_t life=lifeIndexAt(id,t);
+        auto found=bodies_.find(id);
+        if(life>=lives_.size()||found==bodies_.end())return out;
+        const auto& list=found->second;
+        auto after=std::upper_bound(list.begin(),list.end(),t,[](double v,const BodySample& s){return v<s.t;});
+        if(after==list.begin())return out;
+        const BodySample& s=*(after-1);
+        const Life& body=lives_[life];
+        if(s.t<body.open)return out; // an earlier body's on this id
+        out.valid=true;out.lower=s.lower;out.upper=s.upper;out.item=s.item;out.bits=s.bits;out.pitch=s.pitch;out.twist=s.twist;
+        out.t=s.t;out.lowerSince=s.lowerSince;out.upperSince=s.upperSince;out.born=body.open;
+        if(after!=list.end()&&after->t<body.close){
+            const double period=1.0/header_.hz,start=std::max(s.t,after->t-period);
+            if(t>start&&after->t>start){
+                const double k=std::clamp((t-start)/(after->t-start),0.0,1.0);
+                out.pitch=float(s.pitch+(after->pitch-s.pitch)*k);out.twist=float(s.twist+(after->twist-s.twist)*k);
+            }
+        }
+        return out;
+    }
+    // The recording's animation state table (`anim`), by its own numbers; "" where it names none. Empty when
+    // the file has none (older recordings, and a recorder that refused a mod's large table).
+    const std::vector<std::string>& animationStateNames() const {return animNames_;}
+    bool hasSoldierStates() const {return !bodies_.empty();}
     const std::vector<Shot>& shots() const {return shots_;}
     // Every player the round names, by pid.
     std::vector<std::pair<int,std::string>> players() const {return {names_.begin(),names_.end()};}

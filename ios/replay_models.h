@@ -65,6 +65,38 @@ int openbf42ReplayModelPose(OBRModels* models,const OBRReplay* replay,int model,
 typedef struct {int32_t id;char name[64];float x,y,z,qx,qy,qz,qw;int32_t placed,valid;} OBRPartPose;
 int openbf42ReplayPartsAt(const OBRReplay* replay,uint32_t root,double t,OBRPartPose* out,int max);
 int openbf42ReplayRevsAt(const OBRReplay* replay,uint32_t root,double t,float* revs);
+
+// Soldiers that move (0.22.7). A soldier's model (group 0, its only group) is skinned on the GPU: each vertex
+// hangs from up to 4 joints. Its joints: the skeleton's bones, then a still joint (vertices the game's skin does
+// not reach), then one per kit item, which follows the right hand while that item is held and is shrunk to
+// nothing otherwise. No joint has a parent: each transform is the joint's place in the model (the soldier
+// object's frame, on the table: BF x, y, -z), x, y, z its translation, qx..qw its rotation, scale its size.
+typedef struct {float x,y,z,qx,qy,qz,qw,scale;} OBRJointPose;
+int openbf42ReplayModelJointCount(const OBRModels* models,int model); // 0 when the model is not skinned (vehicles)
+const char* openbf42ReplayModelJointName(const OBRModels* models,int model,int joint); // "j<index>"
+// bind: where the joint was when the vertices were placed (its inverse is the joint's inverse bind pose);
+// rest: the standing pose a clone shows until it is posed.
+void openbf42ReplayModelJointInfo(const OBRModels* models,int model,int joint,OBRJointPose* bind,OBRJointPose* rest);
+// Per vertex of a skinned batch: 4 joint indices and their 4 weights (summing to 1). NULL when not skinned.
+const uint16_t* openbf42ReplayModelGroupBatchJoints(const OBRModels* models,int model,int group,int batch);
+const float* openbf42ReplayModelGroupBatchWeights(const OBRModels* models,int model,int group,int batch);
+// A soldier's joints at t, once a frame for each one drawn (object: its body's net id, as the markers give
+// it). The recording's states (st) drive the engine's own animation state machine and clips, with the aim
+// pitch and torso twist applied as the engine applies them to a soldier it is sent; without st he stands,
+// walks or runs by his speed. Writes min(joint count, max) joints and returns how many (0 for a model that is
+// not skinned); the standing pose when something is missing.
+int openbf42ReplaySoldierPose(OBRModels* models,const OBRReplay* replay,int model,uint32_t object,double t,OBRJointPose* out,int max);
+
+// Used by replay_models.mm, implemented in replay_bridge.mm (they read the recording): a soldier body's state at
+// t (Recording::soldierStateAt; returns 0 when it has none then): its lower and upper animation states as the
+// recording numbers them, the held item (the kit's 1-based item index), the state bits, the aim pitch and torso
+// twist (degrees), when the record was written, when each state began and when the body's life began. And the
+// recording's animation state table (Recording::animationStateNames): its size (0 when it has none) and the
+// state a number names ("" when none).
+typedef struct {int32_t lower,upper,item,bits;float pitch,twist;double t,lowerSince,upperSince,born;} OBRSoldierState;
+int openbf42ReplaySoldierStateAt(const OBRReplay* replay,uint32_t object,double t,OBRSoldierState* out);
+int openbf42ReplayAnimationStateCount(const OBRReplay* replay);
+const char* openbf42ReplayAnimationStateName(const OBRReplay* replay,int index);
 #ifdef __cplusplus
 }
 #endif
@@ -318,6 +350,145 @@ template<class Parts> int copyPartPoses(const Parts& parts,OBRPartPose* out,int 
         o.placed=p.placed?1:0;o.valid=p.valid?1:0;
     }
     return n;
+}
+
+// Soldiers that move (0.22.7) --------------------------------------------------------------------------------
+// A vertex's joints for the GPU skin: the four strongest influences (one joint named twice counts once), their
+// weights summing to 1; unused places weigh nothing on the first joint. Influences on no joint (-1), or with
+// no weight, are dropped; with none left the vertex hangs from `still` alone.
+struct VertexJoints {std::array<uint16_t,4> joint{};std::array<float,4> weight{};};
+inline VertexJoints vertexJoints(const std::vector<std::pair<int,float>>& influences,int still){
+    std::vector<std::pair<int,float>> merged;
+    for(const auto& influence:influences){
+        const int joint=influence.first;const float weight=influence.second;
+        if(joint<0||joint>65535||!std::isfinite(weight)||!(weight>0))continue;
+        auto found=std::find_if(merged.begin(),merged.end(),[joint](const std::pair<int,float>& m){return m.first==joint;});
+        if(found!=merged.end())found->second+=weight;else merged.push_back({joint,weight});
+    }
+    std::stable_sort(merged.begin(),merged.end(),[](const std::pair<int,float>& a,const std::pair<int,float>& b){return a.second>b.second;});
+    if(merged.size()>4)merged.resize(4);
+    VertexJoints out;
+    if(merged.empty()){out.joint.fill(uint16_t(std::clamp(still,0,65535)));out.weight[0]=1;return out;}
+    float sum=0;
+    for(const auto& m:merged)sum+=m.second;
+    out.joint.fill(uint16_t(merged[0].first));
+    for(size_t i=0;i<merged.size();++i){out.joint[i]=uint16_t(merged[i].first);out.weight[i]=merged[i].second/sum;}
+    return out;
+}
+
+// A joint from a BF matrix (column-major, m[c*4+r], the columns where x, y and z go, then the place) to the
+// table's frame: S M S with S = diag(1, 1, -1), its uniform scale apart. OBRJointPose as the bridge gives it.
+inline OBRJointPose tableJoint(const float (&m)[16]){
+    std::array<float,3> c[3];
+    float scale=0;
+    for(int k=0;k<3;++k){
+        const float sz=k==2?-1.f:1.f; // S on the right: the z column turns round
+        c[k]={m[k*4]*sz,m[k*4+1]*sz,-m[k*4+2]*sz}; // and S on the left: every column's z
+        scale+=std::sqrt(c[k][0]*c[k][0]+c[k][1]*c[k][1]+c[k][2]*c[k][2]);
+    }
+    scale/=3;
+    if(!(scale>1e-12f)||!std::isfinite(scale))scale=1;
+    for(auto& column:c)for(auto& v:column)v/=scale;
+    const Quat q=quatFromBasis(c[0],c[1],c[2]);
+    OBRJointPose out;
+    out.x=m[12];out.y=m[13];out.z=-m[14];out.qx=q.x;out.qy=q.y;out.qz=q.z;out.qw=q.w;out.scale=scale;
+    return out;
+}
+// An item not in the hand: its joint shrunk to nothing where it is, so its vertices draw nothing.
+inline OBRJointPose hiddenJoint(OBRJointPose joint){joint.scale=0;return joint;}
+
+// A head's bone on the soldier's skeleton (AnimatedBundle's bound bones, BFSoldier's face): its first
+// boundCount bones are the soldier's from `first` on; a bone of its own (a jaw, an eye) rides its nearest bound
+// ancestor. parents: the head skeleton's, parents before children.
+inline int boundJoint(const std::vector<int>& parents,int bone,int boundCount,int first){
+    for(int steps=0;bone>=0&&size_t(bone)<parents.size()&&steps<=int(parents.size());++steps){
+        if(bone<boundCount)return first+bone;
+        bone=parents[size_t(bone)];
+    }
+    return first;
+}
+
+// The recording's animation state numbers to the install's states, by name with case aside (as the engine
+// finds them); -1 for a number the table does not name or a state the install lacks.
+inline std::vector<int> mapStateNames(const std::vector<std::string>& recorded,const std::vector<std::string>& ours){
+    auto lower=[](std::string s){for(auto& c:s)if(c>='A'&&c<='Z')c=char(c-'A'+'a');return s;};
+    std::map<std::string,int> index;
+    for(size_t i=0;i<ours.size();++i)index.emplace(lower(ours[i]),int(i));
+    std::vector<int> out(recorded.size(),-1);
+    for(size_t i=0;i<recorded.size();++i){
+        if(recorded[i].empty())continue;
+        if(const auto found=index.find(lower(recorded[i]));found!=index.end())out[i]=found->second;
+    }
+    return out;
+}
+
+// A soldier's gait by his speed along his heading (forward) and to his right (m/s), for a recording without
+// states. The engine has no run-up: a standing soldier moves at 6 m/s forward, 4 backwards or sideways, a
+// third of that walking (SoldierMotion::velocity); each gait's band starts halfway from the slower one.
+enum class Gait:int {Idle,Walk,Run,WalkBack,RunBack,WalkLeft,RunLeft,WalkRight,RunRight};
+inline Gait gaitFor(float forward,float right){
+    if(!std::isfinite(forward)||!std::isfinite(right))return Gait::Idle;
+    const float speed=std::sqrt(forward*forward+right*right);
+    const float cosine=speed>1e-6f?forward/speed:1.f;
+    const bool ahead=cosine>=.5f,back=cosine<=-.5f;
+    const float run=ahead?6.f:4.f,walk=run/3;
+    if(speed<walk/2)return Gait::Idle;
+    const bool running=speed>=(walk+run)/2;
+    if(ahead)return running?Gait::Run:Gait::Walk;
+    if(back)return running?Gait::RunBack:Gait::WalkBack;
+    if(right<0)return running?Gait::RunLeft:Gait::WalkLeft;
+    return running?Gait::RunRight:Gait::WalkRight;
+}
+// The engine's states for a gait, the first the install has: the legs', and the torso's (tried with the held
+// item's name after it first, as the engine's item states are named).
+inline std::vector<const char*> gaitLowerStates(Gait gait){
+    switch(gait){
+    case Gait::Idle:return {"Lb_Stand"};
+    case Gait::Walk:return {"Lb_WalkForward","Lb_RunForward"};
+    case Gait::Run:return {"Lb_RunForward"};
+    case Gait::WalkBack:return {"Lb_WalkBackward","Lb_RunBackward"};
+    case Gait::RunBack:return {"Lb_RunBackward"};
+    case Gait::WalkLeft:return {"Lb_WalkStrafeLeft","Lb_StrafeLeft"};
+    case Gait::RunLeft:return {"Lb_StrafeLeft"};
+    case Gait::WalkRight:return {"Lb_WalkStrafeRight","Lb_StrafeRight"};
+    case Gait::RunRight:return {"Lb_StrafeRight"};
+    }
+    return {"Lb_Stand"};
+}
+inline std::vector<const char*> gaitUpperStates(Gait gait){
+    switch(gait){
+    case Gait::Run:return {"Ub_RunForward","Ub_StandAim"};
+    case Gait::RunBack:return {"Ub_RunBackward","Ub_StandAim"};
+    case Gait::RunLeft:case Gait::WalkLeft:return {"Ub_StrafeLeft","Ub_StandAim"};
+    case Gait::RunRight:case Gait::WalkRight:return {"Ub_StrafeRight","Ub_StandAim"};
+    default:return {"Ub_StandAim"};
+    }
+}
+// A reading must hold `dwell` seconds before it shows (one sample's jitter at a start or stop is not a gait);
+// the first, and any after a jump back in time, show at once.
+struct GaitFilter {
+    int shown=-1,pending=-1;double since=0;
+    int update(int raw,double t,double dwell=.2){
+        if(shown<0||t<since){shown=pending=raw;since=t;return shown;}
+        if(raw==shown){pending=raw;since=t;return shown;}
+        if(raw!=pending){pending=raw;since=t;}
+        if(t-since>=dwell)shown=pending;
+        return shown;
+    }
+};
+// The kit slot shown in the hand: the recorded item when the kit has it, else the kit's main weapon.
+inline int heldSlot(int recorded,const std::vector<int>& slots,int main){
+    return std::find(slots.begin(),slots.end(),recorded)!=slots.end()?recorded:main;
+}
+
+// For replay_bridge.mm's openbf42ReplaySoldierStateAt: Recording::soldierStateAt's answer into the C struct.
+template<class Recording> int copySoldierState(const Recording& recording,uint32_t object,double t,OBRSoldierState* out){
+    if(!out)return 0;
+    const auto s=recording.soldierStateAt(object,t);
+    if(!s.valid)return 0;
+    out->lower=s.lower;out->upper=s.upper;out->item=s.item;out->bits=s.bits;out->pitch=s.pitch;out->twist=s.twist;
+    out->t=s.t;out->lowerSince=s.lowerSince;out->upperSince=s.upperSince;out->born=s.born;
+    return 1;
 }
 }
 #endif
