@@ -12,6 +12,7 @@
 #include "texture_archives.hpp"
 #include "player_score.hpp"
 #include "radio_message.hpp"
+#include "replay_camera.hpp"
 #include "replay_ctf.hpp"
 #include "replay_recording.hpp"
 #include "replay_statics.hpp"
@@ -28,6 +29,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <memory>
 
 namespace {
 std::filesystem::path replayDataPath(){
@@ -71,6 +73,12 @@ struct OBRMap {
     bf::Bytes lightmap;uint32_t lightmapSide=0;        // the buildings' lightmaps in one atlas (0.22.6)
     float fogStart=75,fogEnd=500,fogRGB[3]={1,1,1};    // the level's fog (init.con), for the Fog switch (0.22.7)
     bf::Image flagIcons[3][2];                         // per team: the map's flag (flag_<nation>), the carrier's (Icon_flag_<nation>)
+    float viewDistance=500;                            // game.setViewDistance (0.22.9), for the camera window's far plane
+    // The level's sky (0.22.9): the dome's parts in the table's handedness, turned as the game turns it, and their textures.
+    struct SkyPart {std::vector<float> positions,uvs;std::vector<uint32_t> indices;int texture=-1;};
+    std::vector<SkyPart> sky;
+    std::vector<bf::Image> skyTextures;
+    float skyHeight=0,skyRadius=0;
 };
 
 namespace {
@@ -228,6 +236,47 @@ void loadStatics(OBRMap& map,bf::Vfs& assets,const bf::Terrain& terrain){
     for(const auto& [s,n]:ownSides)std::cout<<" "<<n<<"x"<<s;
     std::cout<<"; "<<full<<" kept above 512 px, "<<held<<" held below their own size by the budget; "<<(spent>>20)<<" MB with mipmaps of a "
         <<(bf::replay::buildingTextureBudget>>20)<<" MB budget (0.22.7's 512 px cap: "<<(atFloor>>20)<<" MB)"<<std::endl;
+}
+// The level's sky (0.22.9), as viewer.mm draws it: init/skyandsun.con's dome, turned by Sky.setRotAngle about the up
+// axis and raised by its height offset over the eye. Its pictures at up to 2048 px (the dome fills the view).
+void loadSky(OBRMap& map,bf::Vfs& assets,const bf::Terrain& terrain){
+    const auto sky=bf::SkyAppearance::load(assets,terrain.prefix);
+    const bf::M4 turn=bf::transform(bf::V3{0,0,0},bf::V3{sky.rotationDegrees,0,0});
+    std::map<std::string,int> textures;
+    size_t triangles=0;
+    for(const auto& part:sky.mesh.parts){
+        if(part.vertices.empty()||part.indices.size()<3)continue;
+        OBRMap::SkyPart out;
+        out.positions.reserve(part.vertices.size()*3);out.uvs.reserve(part.vertices.size()*2);
+        for(const auto& v:part.vertices){
+            const simd::float4 p=simd_mul(turn,simd::float4{v.position.x,v.position.y,v.position.z,1});
+            out.positions.insert(out.positions.end(),{p.x,p.y,-p.z});
+            out.uvs.insert(out.uvs.end(),{v.uv.x,v.uv.y});
+            const float r=std::sqrt(p.x*p.x+p.y*p.y+p.z*p.z);
+            if(std::isfinite(r))map.skyRadius=std::max(map.skyRadius,r);
+        }
+        for(const auto index:part.indices)if(index<part.vertices.size())out.indices.push_back(index);
+        out.indices.resize(out.indices.size()/3*3);
+        if(!part.texture.empty()){
+            auto known=textures.find(part.texture);
+            if(known==textures.end()){
+                int index=-1;
+                try{
+                    auto image=decodeTexture(assets,part.texture,2048);
+                    if(image.width&&image.height&&image.rgba.size()==size_t(image.width)*image.height*4){
+                        map.skyTextures.push_back(std::move(image));index=int(map.skyTextures.size())-1;
+                    }
+                }catch(const std::exception& e){std::cout<<"[replay] sky texture "<<part.texture<<": "<<e.what()<<std::endl;}
+                known=textures.emplace(part.texture,index).first;
+            }
+            out.texture=known->second;
+        }
+        triangles+=out.indices.size()/3;
+        map.sky.push_back(std::move(out));
+    }
+    map.skyHeight=std::isfinite(sky.heightOffset)?sky.heightOffset:0;
+    std::cout<<"[replay] sky: "<<sky.meshPath<<", "<<map.sky.size()<<" parts, "<<triangles<<" triangles, "<<map.skyTextures.size()
+        <<" textures, radius "<<map.skyRadius<<" m, turned "<<sky.rotationDegrees<<" degrees, raised "<<map.skyHeight<<" m"<<std::endl;
 }
 void loadWater(OBRMap& map,bf::Vfs& assets,const bf::Terrain& terrain){
     auto look=bf::WaterAppearance::load(assets.text(terrain.prefix+"/init.con"));
@@ -388,8 +437,10 @@ OBRMap* openbf42ReplayLoadMap(const char* mod,const char* level,uint32_t gridSid
             const auto fog=bf::WorldFog::load(assets.text(terrain.prefix+"/init.con"));
             if(std::isfinite(fog.start)&&std::isfinite(fog.end)&&fog.end>fog.start){map->fogStart=fog.start;map->fogEnd=fog.end;}
             map->fogRGB[0]=fog.color.x;map->fogRGB[1]=fog.color.y;map->fogRGB[2]=fog.color.z;
-            std::cout<<"[replay] fog "<<map->fogStart<<".."<<map->fogEnd<<" m"<<std::endl;
+            if(std::isfinite(fog.viewDistance)&&fog.viewDistance>0)map->viewDistance=fog.viewDistance;
+            std::cout<<"[replay] fog "<<map->fogStart<<".."<<map->fogEnd<<" m, view distance "<<map->viewDistance<<" m"<<std::endl;
         }catch(const std::exception& e){std::cerr<<"[replay] no fog settings: "<<e.what()<<std::endl;}
+        try{loadSky(*map,assets,terrain);}catch(const std::exception& e){map->sky.clear();map->skyTextures.clear();std::cerr<<"[replay] no sky: "<<e.what()<<std::endl;}
         try{ // the CTF flag icons, as the game's map and HUD draw them (the team's soldier: setMinimapIcon, setTeamFlagIcon)
             const auto profile=bf::SpawnMapProfile::load(assets,terrain.prefix,bf::ConquestCatalog{});
             for(const auto& [team,data]:profile.teams){
@@ -782,4 +833,113 @@ int openbf42ReplayAnimationStateCount(const OBRReplay* replay){
 const char* openbf42ReplayAnimationStateName(const OBRReplay* replay,int index){
     if(!replay||index<0||size_t(index)>=replay->recording.animationStateNames().size())return "";
     return replay->recording.animationStateNames()[size_t(index)].c_str();
+}
+
+// The camera window (0.22.9): see replay_bridge.h and src/replay_camera.hpp.
+namespace {
+namespace cam=bf::replay::camera;
+cam::Vec3 vec(OBRVec3 v){return {v.x,v.y,v.z};}
+OBRVec3 vec(cam::Vec3 v){return {v.x,v.y,v.z};}
+cam::Quat quat(OBRQuat q){return {q.x,q.y,q.z,q.w};}
+OBRQuat quat(cam::Quat q){return {q.x,q.y,q.z,q.w};}
+}
+struct OBRGround {cam::HeightGrid grid;};
+
+int openbf42ReplayPlayerSeat(const OBRReplay* replay,int32_t pid,double t,OBRPlayerSeat* out){
+    if(!out)return 0;
+    *out={};
+    uint32_t seat=0,root=0;
+    if(!replay||!replay->recording.playerSeatAt(pid,t,seat,root))return 0;
+    out->seat=seat;out->root=root;
+    const auto name=bf::canonical(replay->recording.templateAt(seat,t));
+    const size_t n=std::min(name.size(),sizeof(out->seatTemplate)-1);
+    std::memcpy(out->seatTemplate,name.data(),n);out->seatTemplate[n]=0;
+    return 1;
+}
+int openbf42ReplayEyeLook(const OBRReplay* replay,uint32_t body,double t,OBREyeLook* out){
+    if(!out)return 0;
+    *out={cam::standingEye,0,0,0,0,-1,0};
+    if(!replay)return 0;
+    const auto eye=cam::eyeLookAt<bf::replay::Recording,bf::replay::Pose>(replay->recording,body,t);
+    *out={eye.lift,eye.look.yaw,eye.look.pitch,int32_t(eye.stance),eye.zoomed?1:0,eye.item,eye.bits};
+    return eye.recorded?1:0;
+}
+float openbf42ReplayMapViewDistance(const OBRMap* map){return map?map->viewDistance:500.f;}
+OBRGround* openbf42ReplayMapKeepGround(const OBRMap* map){
+    if(!map||map->info.side<2||map->heights.size()<size_t(map->info.side)*map->info.side)return nullptr;
+    auto ground=std::make_unique<OBRGround>();
+    auto& g=ground->grid;
+    g.side=map->info.side;g.worldSize=map->info.worldSize;
+    g.heights.reserve(map->heights.size());
+    for(const float h:map->heights)g.heights.push_back(h-map->info.minHeight);
+    if(map->info.waterLevel>map->info.minHeight)g.water=map->info.waterLevel-map->info.minHeight;
+    return ground.release();
+}
+float openbf42ReplayGroundAt(const OBRGround* ground,float x,float z){return ground?ground->grid.at(x,z):0.f;}
+void openbf42ReplayFreeGround(OBRGround* ground){delete ground;}
+static const OBRMap::SkyPart* skyPart(const OBRMap* map,int part){
+    return map&&part>=0&&part<int(map->sky.size())?&map->sky[size_t(part)]:nullptr;
+}
+void openbf42ReplayMapSky(const OBRMap* map,OBRSkyInfo* info){
+    if(!info)return;
+    *info={};
+    if(map)*info={int32_t(map->sky.size()),map->skyHeight,map->skyRadius};
+}
+void openbf42ReplayMapSkyPart(const OBRMap* map,int part,uint32_t* vertexCount,uint32_t* indexCount){
+    const auto* p=skyPart(map,part);
+    if(vertexCount)*vertexCount=p?uint32_t(p->positions.size()/3):0;
+    if(indexCount)*indexCount=p?uint32_t(p->indices.size()):0;
+}
+const float* openbf42ReplayMapSkyPositions(const OBRMap* map,int part){const auto* p=skyPart(map,part);return p?p->positions.data():nullptr;}
+const float* openbf42ReplayMapSkyUVs(const OBRMap* map,int part){const auto* p=skyPart(map,part);return p?p->uvs.data():nullptr;}
+const uint32_t* openbf42ReplayMapSkyIndices(const OBRMap* map,int part){const auto* p=skyPart(map,part);return p?p->indices.data():nullptr;}
+const uint8_t* openbf42ReplayMapSkyTexture(const OBRMap* map,int part,uint32_t* width,uint32_t* height){
+    const auto* p=skyPart(map,part);
+    if(!p||p->texture<0||size_t(p->texture)>=map->skyTextures.size())return nullptr;
+    const auto& image=map->skyTextures[size_t(p->texture)];
+    if(width)*width=image.width;
+    if(height)*height=image.height;
+    return image.rgba.data();
+}
+void openbf42ReplayCameraConstants(OBRCameraConstants* out){
+    if(out)*out={cam::worldFovDegrees,cam::footNear,cam::seatNear,cam::orbitStartPitch,cam::orbitTurn,cam::orbitTilt};
+}
+OBRVec3 openbf42ReplayEyePosition(OBRVec3 origin,OBRQuat body,float lift){return vec(cam::eyePosition(vec(origin),quat(body),lift));}
+OBRQuat openbf42ReplayViewRotation(OBRQuat body,float yaw,float pitch){return quat(cam::viewRotation(quat(body),{yaw,pitch}));}
+OBRQuat openbf42ReplayLookAt(OBRVec3 eye,OBRVec3 target){return quat(cam::lookAt(vec(eye),vec(target)));}
+float openbf42ReplayHeadingOf(OBRVec3 forward){return cam::headingOf(vec(forward));}
+float openbf42ReplayFarPlane(float viewDistance,float fogEnd){return cam::farPlane(viewDistance,fogEnd);}
+float openbf42ReplayEaseFov(float current,float target,float dt){return cam::easeFov(current,target,dt);}
+float openbf42ReplayZoomFovDegrees(float zoomFov){return cam::zoomFovDegrees(zoomFov);}
+void openbf42ReplayPictureSize(float width,float height,float scale,uint32_t* pixelWidth,uint32_t* pixelHeight){
+    uint32_t w=0,h=0;
+    cam::pictureSize(width,height,scale,w,h);
+    if(pixelWidth)*pixelWidth=w;
+    if(pixelHeight)*pixelHeight=h;
+}
+float openbf42ReplayChaseDistance(int soldier,float radius){return cam::chaseDistance(soldier!=0,radius);}
+OBRVec3 openbf42ReplayChaseEye(const OBRGround* ground,OBRChase* state,int front,float dt,OBRVec3 anchor,OBRVec3 forward,OBRVec3 up,
+                               OBRVec3 velocity,float distance){
+    cam::ChaseState s;
+    if(state){s.offset=vec(state->offset);s.ready=state->ready!=0;}
+    const auto eye=cam::chaseEye(s,front!=0,dt,vec(anchor),vec(forward),vec(up),vec(velocity),distance,ground?&ground->grid:nullptr);
+    if(state){state->offset=vec(s.offset);state->ready=s.ready?1:0;}
+    return vec(eye);
+}
+OBRVec3 openbf42ReplayFlybyEye(const OBRGround* ground,OBRFlyby* state,int soldier,double now,OBRVec3 anchor,OBRVec3 forward,
+                               OBRVec3 velocity,float radius){
+    cam::FlybyState s;
+    if(state){s.valid=state->valid!=0;s.point=vec(state->point);s.heading=vec(state->heading);s.lead=state->lead;s.since=state->since;}
+    const auto eye=cam::flybyEye(s,soldier!=0,now,vec(anchor),vec(forward),vec(velocity),radius,ground?&ground->grid:nullptr);
+    if(state){state->valid=s.valid?1:0;state->point=vec(s.point);state->heading=vec(s.heading);state->lead=s.lead;state->since=s.since;}
+    return vec(eye);
+}
+float openbf42ReplayOrbitBase(int soldier,float radius){return cam::orbitBase(soldier!=0,radius);}
+float openbf42ReplayOrbitDistance(float base,float zoom){return cam::orbitDistance(base,zoom);}
+float openbf42ReplayOrbitClampPitch(float pitch){return cam::clampOrbitPitch(pitch);}
+float openbf42ReplayOrbitClampZoom(float zoom){return cam::clampOrbitZoom(zoom);}
+float openbf42ReplayOrbitEase(float current,float target,float dt){return cam::easeOrbit(current,target,dt);}
+OBRVec3 openbf42ReplayOrbitTarget(int soldier,OBRVec3 origin,float radius){return vec(cam::orbitTarget(soldier!=0,vec(origin),radius));}
+OBRVec3 openbf42ReplayOrbitEye(const OBRGround* ground,OBRVec3 target,float yaw,float pitch,float distance){
+    return vec(cam::orbitEye(vec(target),yaw,pitch,distance,ground?&ground->grid:nullptr));
 }

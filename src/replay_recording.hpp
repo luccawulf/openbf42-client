@@ -835,6 +835,21 @@ public:
         return drawnLife(found->second,t,pose,seat)!=nullptr;
     }
     int playerTeamAt(int pid,double t) const {return teamAt(pid,t);}
+    // Where a player sits at t (0.22.9, the camera window): the object he controls (a seat of its own, the vehicle he
+    // drives, or his body on foot) and its root. False when he is not on the battlefield then.
+    bool playerSeatAt(int pid,double t,uint32_t& seat,uint32_t& root) const {
+        auto found=seats_.find(pid);if(found==seats_.end())return false;
+        const Seat* last=nullptr;
+        for(const auto& s:found->second){if(s.t>t)break;last=&s;}
+        if(!last||!last->present)return false;
+        seat=last->vehicle;root=last->root;
+        return true;
+    }
+    // The template an object was made from at t (as recorded), "" when it has no life then.
+    std::string templateAt(uint32_t id,double t) const {
+        const Life* life=lifeAt(id,t);
+        return life?life->tmpl:std::string();
+    }
     // The kit a player carries at t (its template, e.g. GB_Assault), "" when none is known.
     std::string kitAt(int pid,double t) const {
         auto found=kits_.find(pid);if(found==kits_.end())return {};
