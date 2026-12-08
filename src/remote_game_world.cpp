@@ -238,6 +238,19 @@ struct RemoteGameWorld::Impl {
         if(!object.parent||(object.flags&ObjectNode::absoluteMode))return interpolatedPart(object,{});
         return interpolatedPart(object,interpolatedHierarchy(*object.parent));
     }
+    // interpolatedHierarchy() kept in two parts: the drawn pose of the top of the chain (the root, or a
+    // node placed absolutely) and the node's place in it, multiplied from the same relative poses.
+    std::pair<M4,M4> displayAnchor(ObjectNode& object)const{
+        M4 inTop=matrix_identity_float4x4;ObjectNode* at=&object;
+        while(at->parent&&!(at->flags&ObjectNode::absoluteMode)){
+            const auto found=previousRotations.find(at);
+            const bool changed=found!=previousRotations.end()&&!simd_equal(found->second,at->relativeTransform());
+            inTop=(changed?interpolate(found->second,at->relativeTransform()):at->relativeTransform())*inTop;
+            at=at->parent;
+        }
+        const auto top=interpolatedPart(*at,{});
+        return {top?*top:at->worldTransform(),inTop};
+    }
     std::pair<M4,M4> infantryTransforms(PlayerConstruction& p,ObjectNode& camera,bool draw)const{
         auto* node=p.controlState().controlled;
         M4 root=node->worldTransform(),relative=cameraRelative(p,camera);
@@ -2095,7 +2108,8 @@ PlayerConstruction* RemoteGameWorld::player(uint8_t id)const{return impl_->playe
 ObjectFreeCameraOwner* RemoteGameWorld::camera(uint16_t id)const{return impl_->camera(id);}
 const PlayerNetworkRegistration& RemoteGameWorld::network()const{return impl_->network;}
 std::optional<uint8_t> RemoteGameWorld::takeCreatedLocalPlayer(){auto result=impl_->localCreated;impl_->localCreated.reset();return result;}
-bool RemoteGameWorld::cameraTransform(simd::float4x4& pose,float seconds,bool forDrawing)const{
+std::pair<M4,M4> RemoteGameWorld::displayAnchor(ObjectNode& object)const{return impl_->displayAnchor(object);}
+bool RemoteGameWorld::cameraTransform(simd::float4x4& pose,float seconds,bool forDrawing,std::pair<M4,M4>* anchor)const{
     auto* local=localPlayer();if(!local||!local->controlState().selectedCamera)return false;
     auto& camera=*local->controlState().selectedCamera;
     pose=forDrawing?displayTransform(camera):camera.worldTransform();
@@ -2103,6 +2117,9 @@ bool RemoteGameWorld::cameraTransform(simd::float4x4& pose,float seconds,bool fo
     auto* station=holder?holder->camera():nullptr;
     if(!station)return true;
     auto cockpit=pose;
+    // The same cockpit pose as {what it hangs on, its place there}: drawing uses it to keep the hands and
+    // the cockpit steady on a large map. Only reported when the camera is this cockpit pose.
+    auto hung=anchor&&forDrawing?impl_->displayAnchor(camera):std::pair<M4,M4>{};
     auto offset=matrix_identity_float4x4;
     if(auto* controlled=local->controlState().controlled){
         const auto mounted=impl_->stationOccupants.find(controlled);
@@ -2117,19 +2134,20 @@ bool RemoteGameWorld::cameraTransform(simd::float4x4& pose,float seconds,bool fo
         }else if(auto* life=impl_->actors->soldierLife(*controlled);life&&life->firstPerson){
             if(camera.parent==controlled&&!controlled->parent){
                 const auto [root,relative]=impl_->infantryTransforms(*local,camera,forDrawing);
-                cockpit=originalMatrixMultiply(relative,root);
+                cockpit=originalMatrixMultiply(relative,root);hung={root,relative};
             }
             offset=life->cameraShakeTransform;
         }
     }
     if(station->outsideHud)offset.columns[3].xyz+=station->definition->outsideHudOffset;
-    cockpit=originalMatrixMultiply(offset,cockpit);
+    cockpit=originalMatrixMultiply(offset,cockpit);hung.second=originalMatrixMultiply(offset,hung.second);
     // RenderSetup interpolates the controlled hierarchy through 0x5c5d4c
     // before Camera::getTransformation receives the frame time at 0x5c5de4.
     // Chase, flyby and trace read distinct root, parent or target transforms.
     if(forDrawing&&seconds>0)
         pose=impl_->actors->stationCameraTransform(camera,pose,cockpit,seconds,[this](ObjectNode& object){return displayTransform(object);});
     else pose=impl_->actors->stationCameraTransform(camera,pose,cockpit,seconds);
+    if(anchor&&forDrawing&&simd_equal(pose,cockpit))*anchor=hung;
     return true;
 }
 std::optional<int32_t> RemoteGameWorld::lastConfirmedInput()const{return impl_->confirmedInput;}

@@ -38,6 +38,8 @@ jobs:
           ./build/device_graphics
           clang++ -std=c++17 -Wall -Wextra -Isrc tests/dds_limit.cpp src/dds.cpp -o build/dds_limit
           ./build/dds_limit
+          clang++ -std=c++17 -Wall -Wextra -Isrc tests/precise_pose.cpp -o build/precise_pose
+          ./build/precise_pose
           clang++ -std=c++17 -Wall -Wextra -Isrc tests/game_console.cpp src/game_console.cpp src/ai_startup.cpp -o build/game_console
           ./build/game_console
           clang++ -std=c++17 -Wall -Wextra -Iios -Isrc tests/rumble_mix.cpp -o build/rumble_mix

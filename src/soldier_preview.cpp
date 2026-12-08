@@ -1097,6 +1097,10 @@ simd::float4x4 SoldierPreview::cameraWorld() const {
     // must not be gated by the separate explicit firearm instance.
     return originalMatrixMultiply(impl->shakeTransform,camera);
 }
+simd::float4x4 SoldierPreview::cameraInSoldier() const {
+    demand(impl->lookLimits&&impl->cameras,"Full preview camera requires the look trial");
+    return originalMatrixMultiply(impl->shakeTransform,impl->look.cameraRelative(impl->camera));
+}
 simd::float4x4 SoldierPreview::cameraWorldAfterMouse(float mouseX,float mouseY) const {
     auto camera=cameraWorld();auto& i=*impl;
     if((mouseX==0&&mouseY==0)||!i.lookLimits||!i.lower||i.dead)return camera;

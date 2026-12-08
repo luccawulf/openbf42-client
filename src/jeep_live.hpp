@@ -257,6 +257,10 @@ public:
     const SoldierPlayerOwner* mapVehicleOccupant(size_t model) const;
     M4 cameraWorld(float renderSeconds=0);
     M4 cameraObjectWorld() const;
+    // For drawing: cameraWorld() as {the vehicle's root pose, the camera in the root's frame}, from the
+    // hierarchy's relative poses, for a first-person seat whose camera sits still on the hull. Empty for
+    // cameras that lag or swing in the world, and off the seat.
+    std::optional<std::pair<M4,M4>> cameraAnchor();
     // HUD map uses the controlled PCO, independent of the selected view.
     M4 controlledObjectWorld(SoldierPreview&);
     void selectCamera(VehicleCameraCommand);
