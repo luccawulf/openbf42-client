@@ -650,10 +650,13 @@ final class ReplayEyes: ObservableObject {
 
         // His origin and body, on foot or in a vehicle, its size and its speed (from the recorded positions).
         let body = marker.children.first(where: { $0.name == "model" })
+        let modelIndex = body != nil ? (table.markerModel[key] ?? -1) : -1
         let onFoot: Bool
         var origin = marker.position // 0.22.9: a model stands on the recorded origin
         if let body {
-            if let known = markerCopies[key], known.source === body { onFoot = known.soldier } else { onFoot = ReplayEyes.isSoldier(body) }
+            // A soldier's model has his skeleton (a stationary gun or a seat drawn alone is as small as a man, not skinned).
+            if let models, modelIndex >= 0 { onFoot = openbf42ReplayModelJointCount(models, Int32(modelIndex)) > 0 }
+            else if let known = markerCopies[key], known.source === body { onFoot = known.soldier } else { onFoot = ReplayEyes.isSoldier(body) }
         } else {
             // The dots: a soldier is a sphere 8 m across lifted 4 m, a vehicle a block lifted 2 m.
             let e = marker.visualBounds(recursive: false, relativeTo: marker).extents
@@ -667,7 +670,6 @@ final class ReplayEyes: ObservableObject {
             var vx: Float = 0, vy: Float = 0, vz: Float = 0
             if openbf42ReplayObjectVelocity(replay, key, t, &vx, &vy, &vz) != 0 { velocity = SIMD3<Float>(vx, vy, -vz) }
         }
-        let modelIndex = body != nil ? (table.markerModel[key] ?? -1) : -1
         var radius: Float = 0
         if let models, modelIndex >= 0 { radius = openbf42ReplayModelRadius(models, Int32(modelIndex)) }
         if !onFoot && !(radius > 0.5) { radius = body.map { $0.visualBounds(recursive: true, relativeTo: $0).boundingRadius } ?? 4 }
