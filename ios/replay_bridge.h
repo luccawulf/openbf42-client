@@ -159,6 +159,71 @@ typedef struct {float x,y,z,qx,qy,qz,qw;} OBRPose;
 int openbf42ReplayObjectPose(const OBRReplay* replay,uint32_t object,double t,OBRPose* pose);         // 0 when it has none
 int openbf42ReplayObjectVelocity(const OBRReplay* replay,uint32_t object,double t,float* vx,float* vy,float* vz);
 void openbf42ReplayFree(OBRReplay* replay);
+
+// The camera window (0.22.9, vision_replay_eyes.swift; the maths in src/replay_camera.hpp, tests/replay_camera.cpp).
+// Vectors and rotations in the table's frame (metres: BF x, y above the map's lowest ground, -z), as the markers.
+typedef struct {float x,y,z;} OBRVec3;
+typedef struct {float x,y,z,w;} OBRQuat;
+// Where a player sits at t: seat, the object he controls (his body on foot, the vehicle he drives, or a seat of its
+// own); root, the vehicle it belongs to (seat itself on foot and for a driver); seatTemplate, the seat's template
+// as recorded, lower case. 0 when he is not on the battlefield then.
+typedef struct {uint32_t seat,root;char seatTemplate[64];} OBRPlayerSeat;
+int openbf42ReplayPlayerSeat(const OBRReplay* replay,int32_t pid,double t,OBRPlayerSeat* out);
+// A soldier's eyes at t (body: his body's object, as the markers give it): lift, the eye from his origin along his
+// body's own up by his stance (0.65 / 0.12 / -0.7 m, eased over 0.2 s); yaw and pitch, the view's turn off his body
+// (radians: the recorded torso twist x 3 and aim pitch x 2.5, laid onto his own rounds within 0.25 s, as Skandia's
+// replay viewer does); stance 0 standing, 1 crouching, 2 lying; zoomed, the state's zoom bit (0x20); item, the held
+// item (the kit's 1-based index, -1 unknown); bits, the state bits. Returns 0 (a standing eye, no turn) when he has no
+// recorded state then.
+typedef struct {float lift,yaw,pitch;int32_t stance,zoomed,item,bits;} OBREyeLook;
+int openbf42ReplayEyeLook(const OBRReplay* replay,uint32_t body,double t,OBREyeLook* out);
+// The level's view distance (game.setViewDistance; 500 when it says nothing), for the far plane.
+float openbf42ReplayMapViewDistance(const OBRMap* map);
+// The ground under the cameras, kept after the map is freed: the map's heights and its water.
+typedef struct OBRCameraGround OBRCameraGround;
+OBRCameraGround* openbf42ReplayMapCameraGround(const OBRMap* map);
+float openbf42ReplayCameraGroundAt(const OBRCameraGround* ground,float x,float z); // table y of the ground at table x, z
+void openbf42ReplayFreeCameraGround(OBRCameraGround* ground);
+// The level's sky (init/skyandsun.con's StandardMesh, as the game draws it round its camera), turned by its rotation
+// and in the table's handedness: parts, each with its own texture (image rows top first, v down as the game's);
+// heightOffset, metres the game raises it over the eye; radius, its furthest vertex from its centre.
+typedef struct {int32_t parts;float heightOffset,radius;} OBRSkyInfo;
+void openbf42ReplayMapSky(const OBRMap* map,OBRSkyInfo* info);
+void openbf42ReplayMapSkyPart(const OBRMap* map,int part,uint32_t* vertexCount,uint32_t* indexCount);
+const float* openbf42ReplayMapSkyPositions(const OBRMap* map,int part); // 3 per vertex
+const float* openbf42ReplayMapSkyUVs(const OBRMap* map,int part);       // 2 per vertex
+const uint32_t* openbf42ReplayMapSkyIndices(const OBRMap* map,int part);
+const uint8_t* openbf42ReplayMapSkyTexture(const OBRMap* map,int part,uint32_t* width,uint32_t* height); // RGBA, NULL none
+// The lens and the orbit's input: the world's FOV (degrees, vertical), the near planes on foot and in a seat, the
+// orbit's first pitch and its turn and tilt per point dragged.
+typedef struct {float worldFov,footNear,seatNear,orbitStartPitch,orbitTurn,orbitTilt;} OBRCameraConstants;
+void openbf42ReplayCameraConstants(OBRCameraConstants* out);
+OBRVec3 openbf42ReplayEyePosition(OBRVec3 origin,OBRQuat body,float lift);
+OBRQuat openbf42ReplayViewRotation(OBRQuat body,float yaw,float pitch);
+OBRQuat openbf42ReplayLookAt(OBRVec3 eye,OBRVec3 target);
+float openbf42ReplayHeadingOf(OBRVec3 forward);
+float openbf42ReplayFarPlane(float viewDistance,float fogEnd);
+float openbf42ReplayEaseFov(float current,float target,float dt);
+float openbf42ReplayZoomFovDegrees(float zoomFov); // a weapon's zoomFov (radians), the world's FOV when it has none
+void openbf42ReplayPictureSize(float width,float height,float scale,uint32_t* pixelWidth,uint32_t* pixelHeight);
+// The game's chase camera (mode 12; front 1: mode 13), one frame: the eased offset is kept in state (zeroed: starts
+// there). anchor: the seat's Camera node (on foot his eye), forward and up the root's, velocity metres a second.
+typedef struct {OBRVec3 offset;int32_t ready;} OBRChase;
+float openbf42ReplayChaseDistance(int soldier,float radius);
+OBRVec3 openbf42ReplayChaseEye(const OBRCameraGround* ground,OBRChase* state,int front,float dt,OBRVec3 anchor,OBRVec3 forward,OBRVec3 up,
+                               OBRVec3 velocity,float distance);
+// The game's fly-by (on foot: 8 m ahead and 3 aside, renewed 20 m beyond), one frame; now in seconds of real time.
+typedef struct {OBRVec3 point,heading;float lead;int32_t valid;double since;} OBRFlyby;
+OBRVec3 openbf42ReplayFlybyEye(const OBRCameraGround* ground,OBRFlyby* state,int soldier,double now,OBRVec3 anchor,OBRVec3 forward,
+                               OBRVec3 velocity,float radius);
+// Skandia's orbit: its base distance, the distance at a zoom, the bounds of pitch and zoom, what it circles and the eye.
+float openbf42ReplayOrbitBase(int soldier,float radius);
+float openbf42ReplayOrbitDistance(float base,float zoom);
+float openbf42ReplayOrbitClampPitch(float pitch);
+float openbf42ReplayOrbitClampZoom(float zoom);
+float openbf42ReplayOrbitEase(float current,float target,float dt);
+OBRVec3 openbf42ReplayOrbitTarget(int soldier,OBRVec3 origin,float radius);
+OBRVec3 openbf42ReplayOrbitEye(const OBRCameraGround* ground,OBRVec3 target,float yaw,float pitch,float distance);
 #ifdef __cplusplus
 }
 #endif

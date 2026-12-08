@@ -108,6 +108,23 @@ void openbf42ReplayModelsLighting(const OBRModels* models,OBRModelLighting* out)
 // blur), depthWrite 0 for `depthWrite false`, and its materialDiffuse.
 typedef struct {int32_t lit,depthWrite;float diffuseR,diffuseG,diffuseB;} OBRBatchLight;
 void openbf42ReplayModelGroupBatchLight(const OBRModels* models,int model,int group,int batch,OBRBatchLight* light);
+
+// The camera window (0.22.9). A vehicle's root bounding radius as the game measures it (ObjectNode::boundingRadius:
+// each part's mesh radius about its own origin, and each child's distance plus its radius), metres; 0 for a soldier.
+float openbf42ReplayModelRadius(const OBRModels* models,int model);
+// Its Camera nodes, each its seat's first-person eye (the game's chase and fly-by look at it): group, the group it
+// rides in (a turret's turns it); x, y, z and qx..qw, its place in that group's frame (the table's frame: it looks down
+// -z); driver 1 for the root's own seat (the model's root, a seat that is its own object being its own root).
+typedef struct {int32_t group,driver;float x,y,z,qx,qy,qz,qw;} OBRModelCamera;
+int openbf42ReplayModelCameraCount(const OBRModels* models,int model);
+void openbf42ReplayModelCamera(const OBRModels* models,int model,int camera,OBRModelCamera* out);
+const char* openbf42ReplayModelCameraSeat(const OBRModels* models,int model,int camera); // the seat's template, lower case
+// Cockpits (0.22.9): the driver's seated alternative (the game's internal cockpit, shown to him in first person) is a
+// group of kind 4 (hidden until the camera window shows it); what it replaces, with all that hangs from it, a group of
+// kind 5 (shown, hidden in his first person). Both rest at their parent group's frame.
+// A soldier model's held item's zoomFov (the game's FOV scalar, radians; item: the recorded 1-based kit index, -1 the
+// main item), -1 when the weapon does not zoom or the model is not a soldier.
+float openbf42ReplayModelZoomFov(const OBRModels* models,int model,int32_t item);
 #ifdef __cplusplus
 }
 #endif
@@ -272,7 +289,8 @@ inline std::array<float,3> tableSun(float x,float y,float z){
 }
 
 // Moving parts (0.22.7) ---------------------------------------------------------------------------------
-enum class GroupKind:int {Fixed=0,Turret=1,Wheel=2,Propeller=3};
+// 0.22.9: Cockpit, the driver's seated alternative (hidden but in his first person); Exterior, what it replaces.
+enum class GroupKind:int {Fixed=0,Turret=1,Wheel=2,Propeller=3,Cockpit=4,Exterior=5};
 // Quaternions as simd_quatf has them: x, y, z the vector part, Hamilton products, q v q* turning vectors.
 struct Quat {float x=0,y=0,z=0,w=1;};
 inline Quat quatMul(Quat a,Quat b){
@@ -367,6 +385,8 @@ inline void poseGroups(const std::vector<PoseGroup>& groups,const std::vector<st
         }else if(group.kind==GroupKind::Propeller){
             q=quatMul(q,quatAxisAngle({0,0,1},spin));
             out[g].visible=speed>group.minRevs&&speed<=group.maxRevs;
+        }else if(group.kind==GroupKind::Cockpit){
+            out[g].visible=false; // the camera window shows it in the driver's first person (0.22.9)
         }
         inRoot[g]=quatNormalized(q);
         out[g].local=quatNormalized(quatMul(quatConj(parent),inRoot[g]));

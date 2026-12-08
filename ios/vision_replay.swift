@@ -217,6 +217,7 @@ final class ReplayModel: ObservableObject {
                     if let effects = loaded.4 { openbf42ReplayFreeEffects(effects) }
                     throw error
                 }
+                await ReplayEyes.shared.prepare(map: map) // 0.22.9: the camera window's ground, sky and far plane, before the map goes
                 openbf42ReplayFreeMap(map)
                 guard token == loadToken else { table.clear(); freeLoaded(); replayLog("[replay] a closed load stops"); return }
                 var animator: ReplayModelAnimator?
@@ -865,7 +866,7 @@ final class ReplayTable {
     // The soldiers' and vehicles' own models (0.22.6): one prototype per model key, cloned per marker.
     private var prototypes: [Entity?] = []
     private var prototypeHeights: [Float] = []
-    private var markerModel: [UInt32: Int] = [:]   // which prototype a marker shows (-1 none)
+    private(set) var markerModel: [UInt32: Int] = [:] // which prototype a marker shows (-1 none); the camera window reads it (0.22.9)
     var showModels = true { didSet { markerModel = [:] } } // the next frame re-dresses every marker
     func setModels(_ models: [Entity?]) {
         prototypes = models

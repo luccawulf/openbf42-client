@@ -213,6 +213,7 @@ enum ReplayModelPrototypes {
                     entity.orientation = simd_quatf(ix: info.qx, iy: info.qy, iz: info.qz, r: info.qw)
                     // A propeller shows its level for an engine at rest until the animator says otherwise.
                     if info.kind == 3 { entity.isEnabled = info.minRevs < 0 && info.maxRevs >= 0 }
+                    if info.kind == 4 { entity.isEnabled = false } // 0.22.9: a cockpit shows only in the camera window's first person
                     let parent = Int(info.parent)
                     (parent >= 0 && parent < entities.count ? entities[parent] : entities[0]).addChild(entity)
                     parts += 1
@@ -332,8 +333,8 @@ enum ReplayModelPrototypes {
 // speed, each propeller's level for the revs shown. The bridge does the work (openbf42ReplayModelPose); here
 // each group's entity is found by its place in the clone, the same as in the prototype.
 @MainActor final class ReplayModelAnimator {
-    private let replay: OpaquePointer
-    private let models: OpaquePointer
+    let replay: OpaquePointer // 0.22.9: the camera window reads them too (ReplayEyes)
+    let models: OpaquePointer
     private let paths: [[[Int]]]    // per model, per group: child indices from the clone's root ([] for one that never moves)
     private let names: [[String]]   // per model, per group: the entity's name, to check the path found it
     private var poses: [OBRGroupPose]

@@ -47,6 +47,7 @@ struct SoldierRig {
     int spine=-1,hand=-1;                   // Bip01 Spine (the aim's chain) and Bip01 R Hand (the items')
     std::vector<int> itemSlots;             // per item joint (bones + 1 + k): its kit slot
     std::map<int,std::string> itemNames;    // kit slot: the item's template, which the engine's item states are named after
+    std::map<int,float> itemZoomFov;        // kit slot: the weapon's zoomFov (0.22.9, the camera window's zoom), -1 none
     int mainSlot=-1;                        // the item held when the recording does not say
     std::vector<std::string> names;         // per joint
     std::vector<OBRJointPose> bindJoints,restJoints; // per joint, table frame: where the vertices were placed; standing
@@ -94,6 +95,10 @@ struct OBRModels {
         float smallestWheel=0;                        // its smallest wheel's radius, 0 without wheels (0.22.8)
         std::string key;                              // the recording's model key, for the log (0.22.8)
         std::shared_ptr<obr::SoldierRig> rig;         // a skinned soldier's skeleton (0.22.7)
+        // 0.22.9, the camera window: the root's bounding radius, and each Camera node in its group's frame (table frame).
+        float radius=0;
+        struct Camera {std::string seat;int group=0;bool driver=false;float x=0,y=0,z=0;bf::replay::Quat q;};
+        std::vector<Camera> cameras;
     };
     std::vector<Model> models;       // one per model key, in the recording's order
     std::vector<bf::Image> textures; // shared by every model
@@ -337,6 +342,11 @@ struct BuiltGroup {
     Batches batches;
     Joints joints;                         // a soldier's (0.22.7): its vertices' joints, beside the batches
     std::shared_ptr<obr::SoldierRig> rig;  // and its skeleton
+    // 0.22.9, on group 0 of a vehicle: its bounding radius and its Camera nodes (each on the root, BF's frame, with the
+    // group it rides in and its seat's template).
+    float boundingRadius=0;
+    struct Camera {std::string seat;int group=0,id=0;bool driver=false;bf::M4 frame=matrix_identity_float4x4;};
+    std::vector<Camera> cameras;
 };
 using Built=std::vector<BuiltGroup>;
 
@@ -403,10 +413,25 @@ Built vehicleGroups(const bf::VehicleModels& all,const bf::VehicleModel& declare
     groups[0].name=model.nodes[root].name;
     std::vector<int> groupOf(model.nodes.size(),-1);
     groupOf[root]=0;
+    // 0.22.9: the driver's cockpit (viewer.mm's useCockpit for the root's own seat, seen from inside): a seated
+    // alternative's internal mesh in a Cockpit group, and the node it replaces, with all that hangs from it, in an
+    // Exterior group; both at their parent group's frame. Placed below, once `place` is known.
+    std::vector<std::pair<size_t,size_t>> cockpits; // (cockpit group, node)
     for(size_t ni=root+1;ni<model.nodes.size();++ni){
         if(!index.contains(root,ni))continue;
         const auto& node=model.nodes[ni];
         const int parent=node.parent>=0&&groupOf[size_t(node.parent)]>=0?groupOf[size_t(node.parent)]:0;
+        if((node.seatedAlternative||!node.seatedMesh.empty())&&node.parent>=0&&index.controlOwner(ni)==std::optional<size_t>(root)){
+            BuiltGroup exterior;exterior.name=node.name;exterior.parent=parent;exterior.kind=bf::replay::GroupKind::Exterior;
+            exterior.frame=groups[size_t(parent)].frame;
+            BuiltGroup inside;inside.name="cockpit "+node.name;inside.parent=parent;inside.kind=bf::replay::GroupKind::Cockpit;
+            inside.frame=groups[size_t(parent)].frame;
+            groups.push_back(std::move(inside));
+            cockpits.emplace_back(groups.size()-1,ni);
+            groupOf[ni]=int(groups.size());
+            groups.push_back(std::move(exterior));
+            continue;
+        }
         bf::replay::GroupKind kind=bf::replay::GroupKind::Fixed;
         if(node.type=="rotationalbundle")kind=bf::replay::GroupKind::Turret;
         else if(node.type=="spring"&&!node.mesh.empty())kind=bf::replay::GroupKind::Wheel;
@@ -430,6 +455,11 @@ Built vehicleGroups(const bf::VehicleModels& all,const bf::VehicleModel& declare
         const auto found=all.meshes.find(mesh);
         if(found!=all.meshes.end())addMesh(groups[group].batches,found->second,simd_mul(simd_inverse(groups[group].frame),world),scale);
     };
+    for(const auto& [group,ni]:cockpits){
+        const auto& node=model.nodes[ni];
+        if(!node.seatedMesh.empty())
+            place(group,node.seatedMesh,onRoot(bf::originalMatrixMultiply(node.seatedRelative,model.nodes[size_t(node.parent)].model)),node.seatedScale);
+    }
     for(size_t ni=root;ni<model.nodes.size();++ni){
         if(!index.contains(root,ni))continue;
         const auto& node=model.nodes[ni];
@@ -468,6 +498,41 @@ Built vehicleGroups(const bf::VehicleModels& all,const bf::VehicleModel& declare
             }
         }
     }
+    // 0.22.9, the camera window: each Camera node, its seat's eye (the PlayerControlObject it belongs to, as
+    // vehicle_entry.cpp vehiclePositions finds them, the lowest cameraId first), and the root's bounding radius as the
+    // game measures it (ObjectNode::boundingRadius: a part's mesh radius about its origin, a child's distance plus its own).
+    for(size_t ni=root;ni<model.nodes.size();++ni){
+        if(!index.contains(root,ni)||model.nodes[ni].type!="camera")continue;
+        BuiltGroup::Camera camera;
+        const auto owner=index.controlOwner(ni);
+        camera.seat=owner?model.nodes[*owner].name:std::string();
+        camera.driver=!owner||*owner==root;
+        camera.group=groupOf[ni]>=0?groupOf[ni]:0;
+        camera.frame=rigidFrame(onRoot(model.nodes[ni].model));
+        if(model.nodes[ni].properties.count("cameraid"))try{camera.id=int(model.nodes[ni].scalar("cameraid"));}catch(const std::exception&){}
+        groups[0].cameras.push_back(std::move(camera));
+    }
+    std::stable_sort(groups[0].cameras.begin(),groups[0].cameras.end(),[](const auto& a,const auto& b){return a.id<b.id;});
+    auto meshRadius=[&](const std::string& mesh,bf::V3 scale){
+        const auto found=all.meshes.find(mesh);
+        if(mesh.empty()||found==all.meshes.end())return 0.f;
+        const float r=found->second.bounds.originRadius()*std::max({std::fabs(scale.x),std::fabs(scale.y),std::fabs(scale.z)});
+        return std::isfinite(r)?r:0.f;
+    };
+    std::vector<float> radius(model.nodes.size(),0.f);
+    for(size_t ni=root;ni<model.nodes.size();++ni)if(index.contains(root,ni))radius[ni]=meshRadius(model.nodes[ni].mesh,model.nodes[ni].meshScale);
+    for(const auto& visual:model.distanceRender){
+        if(visual.levels.empty()||visual.lodNode>=model.nodes.size()||!index.contains(root,visual.lodNode))continue;
+        const auto& nearest=visual.levels.front();
+        radius[visual.lodNode]=std::max(radius[visual.lodNode],simd_length(nearest.relative.columns[3].xyz)+meshRadius(nearest.mesh,nearest.meshScale));
+    }
+    for(size_t ni=model.nodes.size();ni-->root+1;){ // children after their parents: each is whole before its parent takes it
+        const int parent=model.nodes[ni].parent;
+        if(!index.contains(root,ni)||parent<int(root)||size_t(parent)>=ni)continue;
+        const float reach=simd_length(model.nodes[ni].relative.columns[3].xyz)+radius[ni];
+        if(std::isfinite(reach))radius[size_t(parent)]=std::max(radius[size_t(parent)],reach);
+    }
+    groups[0].boundingRadius=radius[root];
     return groups;
 }
 
@@ -762,6 +827,7 @@ void ModelBuilder::addWeapons(SkinnedSoldier& out,const std::string& kitName,con
         }
         rig.itemSlots.push_back(slot);
         rig.itemNames[slot]=definition->second.name;
+        rig.itemZoomFov[slot]=definition->second.zoom.fieldOfView; // 0.22.9
         if(!drawn)std::cout<<"[replay] model "<<key<<": item "<<item<<" has nothing to draw"<<std::endl;
     }catch(const std::exception& e){std::cout<<"[replay] model "<<key<<": item "<<item<<" left out: "<<e.what()<<std::endl;}
 }
@@ -1074,6 +1140,20 @@ OBRModels* openbf42ReplayLoadModels(const char* mod,const char* level,const char
                 model.groups.push_back(std::move(group));model.pose.push_back(pose);model.places.push_back(std::move(place));
             }
             if(model.groups.size()>1)++moving;
+            // 0.22.9: the radius and each Camera in its group's frame (table frame, S M S as the groups' rest places).
+            if(!groups.empty()){
+                model.radius=groups[0].boundingRadius;
+                for(const auto& from:groups[0].cameras){
+                    if(from.group<0||size_t(from.group)>=groups.size())continue;
+                    const bf::M4 local=simd_mul(simd_inverse(groups[size_t(from.group)].frame),from.frame);
+                    OBRModels::Model::Camera camera;camera.seat=lower(from.seat);camera.group=from.group;camera.driver=from.driver;
+                    camera.x=local.columns[3].x;camera.y=local.columns[3].y;camera.z=-local.columns[3].z;
+                    const auto q=bf::replay::quatFromBasis({local.columns[0].x,local.columns[0].y,local.columns[0].z},
+                        {local.columns[1].x,local.columns[1].y,local.columns[1].z},{local.columns[2].x,local.columns[2].y,local.columns[2].z});
+                    camera.q=bf::replay::tableQuat(q.x,q.y,q.z,q.w);
+                    model.cameras.push_back(std::move(camera));
+                }
+            }
         }
         std::cout<<"[replay] models: "<<vehicles+soldiers<<" of "<<count<<" built (vehicles "<<vehicles<<", "<<moving<<" with moving parts; soldiers "
             <<soldiers<<"), "<<triangles<<" triangles, "<<models->textures.size()<<" textures ("<<textureBytes/1048576<<" MB), "
@@ -1804,4 +1884,34 @@ int openbf42ReplaySoldierPose(OBRModels* models,const OBRReplay* replay,int mode
     }
     std::copy(rig->restJoints.begin(),rig->restJoints.begin()+count,out);
     return count;
+}
+
+// The camera window (0.22.9): a vehicle's radius and Camera nodes, a soldier's held weapon's zoom.
+float openbf42ReplayModelRadius(const OBRModels* models,int model){
+    const auto* m=modelAt(models,model);
+    return m?m->radius:0.f;
+}
+int openbf42ReplayModelCameraCount(const OBRModels* models,int model){
+    const auto* m=modelAt(models,model);
+    return m?int(m->cameras.size()):0;
+}
+void openbf42ReplayModelCamera(const OBRModels* models,int model,int camera,OBRModelCamera* out){
+    if(!out)return;
+    *out={0,0,0,0,0,0,0,0,1};
+    const auto* m=modelAt(models,model);
+    if(!m||camera<0||camera>=int(m->cameras.size()))return;
+    const auto& c=m->cameras[size_t(camera)];
+    *out={c.group,c.driver?1:0,c.x,c.y,c.z,c.q.x,c.q.y,c.q.z,c.q.w};
+}
+const char* openbf42ReplayModelCameraSeat(const OBRModels* models,int model,int camera){
+    const auto* m=modelAt(models,model);
+    return m&&camera>=0&&camera<int(m->cameras.size())?m->cameras[size_t(camera)].seat.c_str():"";
+}
+float openbf42ReplayModelZoomFov(const OBRModels* models,int model,int32_t item){
+    const auto* m=modelAt(models,model);
+    if(!m||!m->rig)return -1;
+    const auto& rig=*m->rig;
+    const int slot=bf::replay::heldSlot(item,rig.itemSlots,rig.mainSlot);
+    const auto found=rig.itemZoomFov.find(slot);
+    return found!=rig.itemZoomFov.end()&&std::isfinite(found->second)&&found->second>0?found->second:-1.f;
 }

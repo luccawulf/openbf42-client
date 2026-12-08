@@ -70,7 +70,7 @@ $(OUT)/replay_models.o: ios/replay_models.mm ios/replay_models.h ios/replay_brid
 # Replay Table (0.22.7): the game's own effects and projectiles.
 $(OUT)/replay_effects.o: ios/replay_effects.mm ios/replay_effects.h ios/replay_bridge.h src/replay_effects_math.hpp | $(OUT)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -fobjc-arc -MMD -MP -c $< -o $@
-$(OUT)/replay_bridge.o: ios/replay_bridge.mm ios/replay_bridge.h src/replay_recording.hpp src/replay_json.hpp src/replay_statics.hpp src/water_tile.hpp | $(OUT)
+$(OUT)/replay_bridge.o: ios/replay_bridge.mm ios/replay_bridge.h src/replay_recording.hpp src/replay_json.hpp src/replay_statics.hpp src/water_tile.hpp src/replay_camera.hpp | $(OUT)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -fobjc-arc -MMD -MP -c $< -o $@
 SWIFT_LIBS = -L$(SDK)/usr/lib/swift -L$(dir $(shell xcrun --sdk xros --find swiftc))../lib/swift/xros -Wl,-rpath,/usr/lib/swift
 VISION_FRAMEWORKS = -framework CompositorServices -framework ARKit -framework SwiftUI -framework RealityKit
