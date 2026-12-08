@@ -808,7 +808,8 @@ int poseView(OBRViewModels& vm,const OBRReplay* replay,int32_t pid,double t,doub
                 if(upperPose>=0)m.upper->defaultState=upperPose;
                 settle(*m.lower,lower,t-st.lowerSince,random,item,58);
                 m.upper->synchronizedPhase=m.lower->phase;
-                settle(*m.upper,upper,t-st.upperSince,random,item,1);
+                // A torso the recording does not name stands with the item in hand (not the machine's first weapon's aim).
+                settle(*m.upper,upper>=0?upper:upperPose,upper>=0?t-st.upperSince:0,random,item,1);
                 upperSet=true;
             }else{
                 if(lower>=0&&lower!=m.recordedLower)m.lower->setCurrent(lower);
@@ -829,7 +830,7 @@ int poseView(OBRViewModels& vm,const OBRReplay* replay,int32_t pid,double t,doub
                 if(upperPose>=0)m.upper->defaultState=upperPose;
                 settle(*m.lower,lowerState,0,random,item,58);
                 m.upper->synchronizedPhase=m.lower->phase;
-                settle(*m.upper,upperShown,0,random,item,1);
+                settle(*m.upper,upperShown>=0?upperShown:upperPose,0,random,item,1);
                 upperSet=true;
             }else if(gait!=m.gaitShown){
                 if(lowerState>=0)m.lower->setCurrent(lowerState);
