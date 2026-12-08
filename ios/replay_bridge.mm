@@ -14,6 +14,7 @@
 #include "radio_message.hpp"
 #include "replay_ctf.hpp"
 #include "replay_recording.hpp"
+#include "replay_spectator.hpp"
 #include "replay_statics.hpp"
 #include "scene.hpp"
 #include "spawn_map.hpp"
@@ -560,7 +561,7 @@ int openbf42ReplayMarkers(const OBRReplay* replay,double t,OBRMarker* out,int ma
     int n=0;
     for(const auto& m:replay->recording.markersAt(t)){
         if(n==max)break;
-        out[n++]={m.pose.x,m.pose.y,m.pose.z,m.pose.qx,m.pose.qy,m.pose.qz,m.pose.qw,m.team,int32_t(m.kind),m.pid,m.occupied?1:0,m.object,m.health,m.model,m.hp,m.entered?1:0};
+        out[n++]={m.pose.x,m.pose.y,m.pose.z,m.pose.qx,m.pose.qy,m.pose.qz,m.pose.qw,m.team,int32_t(m.kind),m.pid,m.occupied?1:0,m.object,m.health,m.model,m.hp,m.entered?1:0,m.camera?1:0};
     }
     return n;
 }
@@ -575,6 +576,17 @@ const char* openbf42ReplayFlagName(const OBRReplay* replay,uint32_t id){
     for(const auto& f:replay->flagNames)if(f.first==id)return f.second.c_str();
     return "";
 }
+int openbf42ReplaySpectatorMesh(int part,const float** positions,const float** normals,const uint32_t** indices,int* indexCount){
+    static const bf::replay::SpectatorMesh shapes[3]={bf::replay::spectatorCamera(),bf::replay::spectatorCone(),bf::replay::spectatorConeEdges(.06f)};
+    if(part<0||part>2)return 0;
+    const auto& m=shapes[part];
+    if(positions)*positions=m.positions.data();
+    if(normals)*normals=m.normals.data();
+    if(indices)*indices=m.indices.data();
+    if(indexCount)*indexCount=int(m.indices.size());
+    return int(m.positions.size()/3);
+}
+float openbf42ReplaySpectatorScale(float tableMetresPerMapMetre){return bf::replay::spectatorScale(tableMetresPerMapMetre);}
 int openbf42ReplayRiders(const OBRReplay* replay,double t,OBRRider* out,int max){
     if(!replay||!out||max<=0)return 0;
     int n=0;

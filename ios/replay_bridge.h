@@ -17,7 +17,8 @@ typedef struct {uint32_t side;float worldSize,waterLevel,minHeight,maxHeight;uin
 // model: index into the recording's model keys (openbf42ReplayModelKey), -1 for none (0.22.6).
 // hp: absolute hit points (0.22.7), -1 when unknown.
 // entered: a player ever entered or crewed it (0.22.7); 0 for an object nobody used (a parked vehicle).
-typedef struct {float x,y,z,qx,qy,qz,qw;int32_t team,kind,pid,occupied;uint32_t object;float health;int32_t model;float hp;int32_t entered;} OBRMarker;
+// camera: 1 for a player's spectator camera while they look through it (0.22.9), drawn as a camera.
+typedef struct {float x,y,z,qx,qy,qz,qw;int32_t team,kind,pid,occupied;uint32_t object;float health;int32_t model;float hp;int32_t entered,camera;} OBRMarker;
 typedef struct {float x,y,z;int32_t team;uint32_t id;} OBRFlag;
 typedef struct {float x,y,z,dx,dy,dz;double t;} OBRShot;
 // A player drawn at t: the object (a marker) they are shown on and their place among its crew, 0 first.
@@ -104,6 +105,12 @@ int openbf42ReplayMarkers(const OBRReplay* replay,double t,OBRMarker* out,int ma
 int openbf42ReplayFlags(const OBRReplay* replay,double t,OBRFlag* out,int max);
 const char* openbf42ReplayFlagName(const OBRReplay* replay,uint32_t id); // "" when unknown
 int openbf42ReplayRiders(const OBRReplay* replay,double t,OBRRider* out,int max);
+// A player's spectator camera as RefractorForge draws a collaborator's camera (0.22.9, src/replay_spectator.hpp):
+// part 0 the camera, 1 its see-through cone, 2 the cone's outline; in metres at scale 1, in the table's frame
+// (looking down -z). Returns the vertex count (positions and normals 3 floats each); the data lives for the app.
+int openbf42ReplaySpectatorMesh(int part,const float** positions,const float** normals,const uint32_t** indices,int* indexCount);
+// Its size on the table, in map metres, for the table's metres per map metre: steady on screen, 3.3 to 30.8 m.
+float openbf42ReplaySpectatorScale(float tableMetresPerMapMetre);
 // Every player the round names (0.22.3), for the labels above soldiers and vehicles.
 int openbf42ReplayPlayerCount(const OBRReplay* replay);
 int32_t openbf42ReplayPlayerAt(const OBRReplay* replay,int index);     // pid

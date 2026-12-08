@@ -393,6 +393,43 @@ int main(){
         check(shots.size()==1&&shots[0].pid==1&&near(shots[0].x,10)&&near(shots[0].dx,1)&&near(shots[0].t,1.2),"one shot");
         check(rec.shotsBetween(1.3,9).empty(),"no later shots");
     }
+    { // spectator_camera (0.22.9): a player's MultiPlayerFreeCamera shows only while they are in it, as a camera
+        const char* lines=
+            "{\"k\":\"h\",\"v\":5,\"hz\":10}\n"
+            "{\"k\":\"o\",\"t\":0,\"id\":512,\"tmpl\":\"MultiPlayerFreeCamera\"}\n"
+            "{\"k\":\"e\",\"t\":0,\"e\":\"createPlayer\",\"pid\":255,\"name\":\"Gruber\",\"team\":1,\"vehNetId\":512,\"camNetId\":512}\n"
+            "{\"k\":\"p\",\"t\":0,\"p\":[[255,1,512,512,0,0]]}\n"
+            "{\"k\":\"s\",\"t\":0,\"o\":[[512,0,1,0,0,0,0,1]]}\n"
+            "{\"k\":\"s\",\"t\":1,\"o\":[[512,100,40,100,0,0,0,1]]}\n"
+            "{\"k\":\"o\",\"t\":2,\"id\":511,\"tmpl\":\"GermanSoldier\"}\n"
+            "{\"k\":\"p\",\"t\":2,\"p\":[[255,1,511,511,0,0]]}\n"
+            "{\"k\":\"s\",\"t\":2,\"o\":[[511,100,30,100,0,0,0,1],[512,100,40,100,0,0,0,1]]}\n"
+            "{\"k\":\"s\",\"t\":3,\"o\":[[511,101,30,100,0,0,0,1],[512,100,40,100,0,0,0,1]]}\n"
+            "{\"k\":\"p\",\"t\":4,\"p\":[[255,1,512,512,0,0]]}\n"
+            "{\"k\":\"s\",\"t\":4,\"o\":[[512,101,45,100,0,0,0,1]]}\n"
+            "{\"k\":\"s\",\"t\":5,\"o\":[[512,101,46,100,0,0,0,1]]}\n";
+        const auto r=Recording::parse(lines);
+        check(!markerFor(r.markersAt(0.05),512),"a camera not yet placed (the map's corner) is not drawn");
+        const auto watching=markerFor(r.markersAt(1.0),512);
+        check(watching&&watching->camera&&watching->occupied&&watching->pid==255&&watching->team==1&&watching->model<0,
+              "while the player looks through it: a camera in their team's colour, never a model");
+        check(watching&&watching->kind!=Kind::Soldier,"a camera is not a soldier");
+        const auto alive=r.markersAt(3.0);
+        check(!markerFor(alive,512),"once the player spawns their camera is gone (it used to stay in the air as a grey box)");
+        const auto body=markerFor(alive,511);check(body&&!body->camera&&body->pid==255,"and the player is their body");
+        const auto dead=markerFor(r.markersAt(4.5),512);check(dead&&dead->camera&&dead->pid==255,"after a death the camera shows again");
+        bool vehicleKey=false;for(const auto& key:r.modelKeys())vehicleKey|=key.find("camera")!=std::string::npos;
+        check(!vehicleKey,"no model is looked for for a camera");
+        // By the createPlayer's camNetId too, whatever the mod calls its camera.
+        const auto named=Recording::parse("{\"k\":\"h\",\"v\":5,\"hz\":10}\n"
+            "{\"k\":\"o\",\"t\":0,\"id\":20,\"tmpl\":\"SpecView\"}\n"
+            "{\"k\":\"e\",\"t\":0,\"e\":\"createPlayer\",\"pid\":3,\"name\":\"A\",\"team\":2,\"vehNetId\":20,\"camNetId\":20}\n"
+            "{\"k\":\"p\",\"t\":0,\"p\":[[3,2,20,20,0,0]]}\n"
+            "{\"k\":\"s\",\"t\":0,\"o\":[[20,300,50,300,0,0,0,1]]}\n");
+        const auto spec=markerFor(named.markersAt(0.5),20);check(spec&&spec->camera,"a camera known by camNetId");
+        check(!detail::cameraName("yamatomediumturretwithcamera")&&detail::cameraName("multiplayerfreecamera"),
+              "a gun \"WithCamera\" is not a player's camera");
+    }
     { // bad_lines_skipped
         check(rec.skippedLines()==2,"garbage and truncated lines are skipped");
         check(Recording::parse("").markersAt(0).empty(),"empty input");

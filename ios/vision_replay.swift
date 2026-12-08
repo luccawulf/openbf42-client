@@ -1321,6 +1321,84 @@ final class ReplayTable {
         return c
     }
 
+    // A marker's entity: the one it has, or a new one, tappable to follow its player.
+    private func markerEntity(_ key: UInt32, mesh: MeshResource, material: UnlitMaterial) -> ModelEntity {
+        if let existing = markers[key] { return existing }
+        let entity = ModelEntity(mesh: mesh, materials: [material])
+        // Tap to follow: 2 cm across on the table at 1×, big enough to pick by looking.
+        entity.components.set(CollisionComponent(shapes: [.generateSphere(radius: 0.02 / fitScale)]))
+        entity.components.set(InputTargetComponent(allowedInputTypes: .indirect))
+        world.addChild(entity)
+        markers[key] = entity
+        return entity
+    }
+
+    // A player's spectator camera (0.22.9): while they are dead or waiting to spawn the game puts them in a free
+    // camera, which 0.22.8 drew as a box in their colour, and left behind as a grey box in the air once they spawned.
+    // Now it is RefractorForge's camera (src/replay_spectator.hpp) in the team's colour, turned the way they look,
+    // with its see-through view cone; it goes when they spawn. Tap it to follow them as for any player.
+    private var spectators: [UInt32: Int] = [:] // marker key -> the team colour its camera is dressed in
+    private lazy var spectatorMeshes: [MeshResource?] = (0..<3).map { ReplayTable.spectatorMesh(part: $0) }
+    private lazy var spectatorBodies: [SimpleMaterial] = ReplayTable.teamColours.map {
+        SimpleMaterial(color: $0, roughness: 0.45, isMetallic: false)
+    }
+    private lazy var spectatorCones: [UnlitMaterial] = ReplayTable.teamColours.map {
+        var material = UnlitMaterial(color: $0)
+        material.blending = .transparent(opacity: 0.16) // RefractorForge's cone
+        return material
+    }
+    private lazy var spectatorEdges: [UnlitMaterial] = ReplayTable.teamColours.map {
+        var material = UnlitMaterial(color: $0)
+        material.blending = .transparent(opacity: 0.85) // and its outline
+        return material
+    }
+    private func showSpectator(_ m: OBRMarker, seen: inout Set<UInt32>, tops: inout [UInt32: SIMD3<Float>]) {
+        guard let body = spectatorMeshes[0] else { return }
+        let key = m.object
+        seen.insert(key)
+        let colour = Int(min(max(m.team, 0), 2))
+        let entity = markerEntity(key, mesh: body, material: materials[colour])
+        if entity.components.has(ModelComponent.self) { entity.components.remove(ModelComponent.self) }
+        if markerModel[key] != -2 { // no vehicle or soldier model on a camera
+            for child in Array(entity.children) where child.name == "model" { child.removeFromParent() }
+            dressedModels[key] = nil
+            markerModel[key] = -2 // anything else this id becomes is dressed again
+        }
+        markerPid[key] = m.pid
+        var camera = entity.children.first(where: { $0.name == "spectator" })
+        if camera == nil || spectators[key] != colour {
+            camera?.removeFromParent()
+            let made = Entity()
+            made.name = "spectator"
+            made.addChild(ModelEntity(mesh: body, materials: [spectatorBodies[colour]]))
+            if let cone = spectatorMeshes[1] { made.addChild(ModelEntity(mesh: cone, materials: [spectatorCones[colour]])) }
+            if let edges = spectatorMeshes[2] { made.addChild(ModelEntity(mesh: edges, materials: [spectatorEdges[colour]])) }
+            entity.addChild(made)
+            camera = made
+            spectators[key] = colour
+        }
+        let size = openbf42ReplaySpectatorScale(fitScale * zoom) // a steady size on the table, as RefractorForge keeps it on screen
+        if let camera, camera.scale.x != size { camera.scale = SIMD3(repeating: size) }
+        entity.position = place(m.x, m.y, m.z)
+        entity.orientation = simd_quatf(ix: -m.qx, iy: -m.qy, iz: m.qz, r: m.qw)
+        tops[key] = entity.position + [0, size * 0.5 + 1.5, 0]
+        if let puff = smoke.removeValue(forKey: key) { puff.removeFromParent(); smokeAt[key] = nil }
+    }
+    static func spectatorMesh(part: Int32) -> MeshResource? {
+        var positions: UnsafePointer<Float>?, normals: UnsafePointer<Float>?, indices: UnsafePointer<UInt32>?
+        var indexCount: Int32 = 0
+        let n = Int(openbf42ReplaySpectatorMesh(part, &positions, &normals, &indices, &indexCount))
+        guard n > 0, let positions, let normals, let indices, indexCount > 0 else { return nil }
+        var descriptor = MeshDescriptor(name: "spectator \(part)")
+        descriptor.positions = MeshBuffers.Positions((0..<n).map { SIMD3(positions[3 * $0], positions[3 * $0 + 1], positions[3 * $0 + 2]) })
+        descriptor.normals = MeshBuffers.Normals((0..<n).map { SIMD3(normals[3 * $0], normals[3 * $0 + 1], normals[3 * $0 + 2]) })
+        descriptor.primitives = .triangles((0..<Int(indexCount)).map { indices[$0] })
+        do { return try MeshResource.generate(from: [descriptor]) } catch {
+            replayLog("[replay] the spectator camera's shape \(part) was refused: \(error)")
+            return nil
+        }
+    }
+
     func show(replay: OpaquePointer, at t: Double, shotsSince: Double) {
         // Players and vehicles.
         let count = Int(markerBuffer.withUnsafeMutableBufferPointer { openbf42ReplayMarkers(replay, t, $0.baseAddress, Int32($0.count)) })
@@ -1328,20 +1406,16 @@ final class ReplayTable {
         var tops: [UInt32: SIMD3<Float>] = [:]
         for i in 0..<count {
             let m = markerBuffer[i]
+            if m.camera != 0 { showSpectator(m, seen: &seen, tops: &tops); continue }
             // A parked object with no model of its own (a bridge, a crate) is not drawn as a block.
             if m.entered == 0 && (m.model < 0 || Int(m.model) >= prototypes.count || prototypes[Int(m.model)] == nil) { continue }
             let kind = Int(min(max(m.kind, 0), 3))
             let colour = m.occupied != 0 ? Int(min(max(m.team, 0), 2)) : 0
             let key = m.object
             seen.insert(key)
-            let entity: ModelEntity
-            if let existing = markers[key] { entity = existing } else {
-                entity = ModelEntity(mesh: meshes[kind], materials: [materials[colour]])
-                // Tap to follow: 2 cm across on the table at 1×, big enough to pick by looking.
-                entity.components.set(CollisionComponent(shapes: [.generateSphere(radius: 0.02 / fitScale)]))
-                entity.components.set(InputTargetComponent(allowedInputTypes: .indirect))
-                world.addChild(entity)
-                markers[key] = entity
+            let entity = markerEntity(key, mesh: meshes[kind], material: materials[colour])
+            if spectators.removeValue(forKey: key) != nil { // this id was a spectator camera a moment ago
+                for child in Array(entity.children) where child.name == "spectator" { child.removeFromParent() }
             }
             markerPid[key] = m.occupied != 0 ? m.pid : nil
             // The model when there is one (true scale, origin at the object), with nothing under it: the team's
@@ -1391,6 +1465,7 @@ final class ReplayTable {
         for (key, entity) in markers where !seen.contains(key) {
             entity.removeFromParent()
             markers[key] = nil
+            spectators[key] = nil
             markerPid[key] = nil
             markerModel[key] = nil // a new entity with this id (out of a vehicle, after a seek) is dressed again
             dressedModels[key] = nil

@@ -26,7 +26,9 @@ enum class Kind:int {Soldier=0,Ground=1,Air=2,Sea=3};
 // hp: the absolute hit points (0.22.7, for the game's damage stages), -1 when unknown.
 // entered: a player ever sat in this object, as its driver, crew or soldier (0.22.7); an unentered one is a
 // parked vehicle, a ship, an unmanned gun, or something else with hit points (a bridge) that has no model.
-struct Marker {uint32_t object=0;Pose pose;int team=0;Kind kind=Kind::Ground;int pid=-1;bool occupied=false;float health=-1;int model=-1;float hp=-1;bool entered=false;};
+// camera (0.22.9): a player's spectator camera (BF1942's MultiPlayerFreeCamera) while they look through it, dead or
+// waiting to spawn; drawn as a camera, never as a vehicle, and gone once they spawn.
+struct Marker {uint32_t object=0;Pose pose;int team=0;Kind kind=Kind::Ground;int pid=-1;bool occupied=false;float health=-1;int model=-1;float hp=-1;bool entered=false;bool camera=false;};
 struct Flag {uint32_t id=0;std::string name;float x=0,y=0,z=0;int team=-1;};
 // object: the firing object's net id (the `f` record's id, 0.22.7); w: the weapon template.
 struct Shot {double t=0;int pid=-1;float x=0,y=0,z=0,dx=0,dy=0,dz=0;uint32_t object=0;std::string weapon;};
@@ -118,6 +120,10 @@ inline bool muzzleName(const std::string& lowerName){
 inline bool neverVehicleName(const std::string& lowerName){
     return containsAny(lowerName,{"projectile","camera","flag","controlpoint","spawnpoint","parachute"});
 }
+// A player's own camera (0.22.9): BF1942's MultiPlayerFreeCamera and the like, not a gun "WithCamera" (Yamato's turrets).
+inline bool cameraName(const std::string& lowerName){
+    return lowerName.find("camera")!=std::string::npos&&lowerName.find("withcamera")==std::string::npos;
+}
 }
 
 class Recording {
@@ -132,6 +138,10 @@ class Recording {
         // in it picked a kit up; seat, it was a seat of the root seatOf. classify() decides soldier and drawn
         // (a vehicle on the table, crewed or not) from all of it once the recording is read.
         bool driven=false,parts=false,kitted=false,seat=false,soldier=false,drawn=false;
+        // camera (0.22.9): a player's spectator camera, by its name or as a createPlayer's camNetId. A player sits in
+        // it while dead or waiting to spawn (their row names it as both vehicle and root), which made it look like a
+        // body or a vehicle someone used: a box that stayed in the air where the death view left it.
+        bool camera=false;
         uint32_t seatOf=0;
         float maxHp=0;std::vector<std::pair<double,float>> hp; // hit points over time
         bool entered() const {return vehicle||driven||onFoot;}
@@ -161,6 +171,7 @@ class Recording {
     std::map<int,std::vector<std::pair<double,int>>> teamChanges_; // setTeam and createPlayer, in time order
     std::map<int,std::vector<std::pair<double,std::string>>> nameChanges_; // createPlayer: a freed pid can be someone new
     std::map<int,std::vector<std::pair<double,bool>>> presence_;  // joined (createPlayer) and left (destroyPlayer)
+    std::vector<std::pair<double,uint32_t>> cameras_;              // createPlayer's camNetId: a player's spectator camera
     std::map<int,std::vector<std::pair<double,std::string>>> kits_; // pickupKit: the kit object's template
     std::vector<std::string> modelKeys_;
     std::map<std::string,int> modelIndex_;
@@ -430,6 +441,7 @@ class Recording {
             teamChanges_[pid].push_back({t,int(r.num("team",0))});
             nameChanges_[pid].push_back({t,r.str("name")});
             presence_[pid].push_back({t,true});
+            if(const double camera=r.num("camNetId",-1);camera>0&&camera<4294967296.0)cameras_.push_back({t,uint32_t(camera)});
         }else if(e=="setTeam"){
             teamChanges_[int(r.num("pid",-1))].push_back({t,int(r.num("team",0))});
         }else if(e=="gameStatus"){
@@ -463,6 +475,7 @@ class Recording {
     // parts; the name; a kit picked up in it; what other objects of its template were; and in a server
     // recording, which gives every soldier st records, having none.
     bool decideSoldier(const Life& life,const std::set<std::string>& soldierTemplates,const std::set<std::string>& vehicleTemplates) const {
+        if(life.camera)return false;
         if(life.animated)return true;
         if(life.vehicle||life.driven||life.parts)return false;
         const auto name=detail::lower(life.tmpl);
@@ -476,6 +489,9 @@ class Recording {
         return life.onFoot;
     }
     void classify(){
+        // Spectator cameras first (0.22.9): nothing below may take one for a body or a vehicle.
+        for(auto& life:lives_)if(detail::cameraName(detail::lower(life.tmpl)))life.camera=true;
+        for(const auto& [when,id]:cameras_)if(const size_t life=lifeIndexAt(id,when);life<lives_.size())lives_[life].camera=true;
         // A player who goes from their body X to another object Y and back to the same X was in a vehicle.
         for(const auto& [pid,list]:seats_){
             (void)pid;
@@ -524,7 +540,7 @@ class Recording {
             const auto name=detail::lower(life.tmpl);
             const bool used=life.vehicle||life.driven||life.parts||(life.onFoot&&!name.empty());
             const bool parked=life.maxHp>0&&!name.empty()&&!soldiers.count(name)&&!kitTemplates_.count(name)&&!detail::neverVehicleName(name);
-            life.drawn=!life.soldier&&(used||parked);
+            life.drawn=!life.soldier&&!life.camera&&(used||parked); // a camera shows only while its player is in it
         }
     }
     // When each body record's lower and upper states began: the earliest record of its run of the same state
@@ -682,7 +698,7 @@ public:
         }
     }
     int modelFor(const Life& life,int pid,double t) const {
-        if(life.tmpl.empty())return -1;
+        if(life.tmpl.empty()||life.camera)return -1;
         const auto key=life.soldier?soldierKey(life.tmpl,kitAt(pid,t)):vehicleKey(life.tmpl);
         auto found=modelIndex_.find(key);
         if(found!=modelIndex_.end())return found->second;
@@ -710,6 +726,12 @@ public:
             if(!life)continue;
             if(std::find(drawn.begin(),drawn.end(),life)!=drawn.end())continue;
             drawn.push_back(life);
+            if(life->camera){
+                // Not yet placed: the game keeps a new camera at the map's corner (0, 1, 0) until it is used.
+                if(std::fabs(pose.x)<1&&std::fabs(pose.z)<1)continue;
+                Marker m;m.object=life->id;m.pose=pose;m.team=seat->team;m.kind=Kind::Ground;m.pid=pid;m.occupied=true;m.camera=true;
+                out.push_back(m);continue;
+            }
             out.push_back({life->id,pose,seat->team,kindOf(*life),pid,true,healthAt(*life,t),modelFor(*life,pid,t),hpAt(*life,t),life->entered()});
         }
         for(const auto& life:lives_){
