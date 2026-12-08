@@ -10,6 +10,21 @@
 // frame; the ground is the table's new chunked ground (copied whole with "terrain"); trees within 40 m of the eye sway
 // as the game sways them (the swaying material's SwayTime and SwayCentre, set every frame drawn); the trees' leaf cards
 // face the eye by themselves (their material reads the camera drawing them: this renderer's, here).
+// 0.22.9: a camera window (docs/superpowers/specs/2026-12-08-replay-table-0229-design.md, section 3; the maths in
+// src/replay_camera.hpp through replay_bridge.h). A picker chooses the view, remembered:
+// - First person as Skandia's replay viewer has it (bfstats tools/bf1942-models/viewer, replay-camera.js; MIT): on foot
+//   the eye 0.65 / 0.12 / -0.7 m along his body's up from his recorded origin by his stance, eased over 0.2 s; the look his
+//   body turned by the recorded torso twist x 3 and raised by the aim pitch x 2.5 (Skandia's factors), laid onto his own
+//   rounds within 0.25 s; the game's lens (57.3 degrees, near 0.2 m), easing to his weapon's zoomFov while he zooms. In a
+//   vehicle the eye is his seat's Camera node, and the driver sees the vehicle's cockpit where it has one (near 0.1 m).
+// - Chase: the game's mode 12 (vehicle_seat.cpp), 1.2 radii behind the seat's Camera node; on foot 3.6 m, at his eye.
+// - Orbit: Skandia's; a drag on the picture turns and tilts it, a pinch zooms, a double tap puts it behind again.
+// - Fly-by: the game's for vehicles; on foot a point 8 m ahead and 3 aside, renewed 20 m past it.
+// The followed player's own model shows in every view but his first person on foot. The picture is drawn at the window's
+// own pixels (2560 x 1440 at most) up to 60 times a second while playing; the far plane is the level's view distance or
+// fog end (whichever is further) x 1.05, with the level's own sky dome just inside it.
+// The weapon (another module, wired by the integrator): `viewModelUpdate` is called every frame drawn with the
+// "viewmodel anchor" entity (a child of the eye's camera), `viewModelReset` when the window's world is rebuilt or closed.
 import Foundation
 import Metal
 import QuartzCore
@@ -37,9 +52,42 @@ final class ReplayEyesFrames: @unchecked Sendable {
     }
 }
 
+// The camera window's views (0.22.9), in the picker's order.
+enum ReplayCameraMode: Int, CaseIterable, Identifiable {
+    case firstPerson = 0, chase, orbit, flyby
+    var id: Int { rawValue }
+    var title: String {
+        switch self {
+        case .firstPerson: return "First person"
+        case .chase: return "Chase"
+        case .orbit: return "Orbit"
+        case .flyby: return "Fly-by"
+        }
+    }
+}
+
 @MainActor
 final class ReplayEyes: ObservableObject {
     static let shared = ReplayEyes()
+
+    // The weapon in first person (0.22.9), set by the viewmodel module. viewModelUpdate is called every frame drawn,
+    // just before it is drawn: anchor, the "viewmodel anchor" entity (a child of the eye's camera: its frame is the
+    // camera's, looking down -z); pid, the followed player; t, the replay's time; now, CACurrentMediaTime(); worldFov,
+    // the eye's vertical field of view in radians (the game's FOV scalar: 1.0 unzoomed, less while zoomed); visible,
+    // true only in first person on foot. viewModelReset: the window's world was rebuilt or closed (drop what hangs
+    // from the old anchor; a new anchor comes with the next update).
+    static var viewModelUpdate: ((_ anchor: Entity, _ pid: Int32, _ t: Double, _ now: Double, _ worldFov: Float, _ visible: Bool) -> Void)?
+    static var viewModelReset: (() -> Void)?
+
+    // The view, remembered (0.22.9).
+    @Published var mode: ReplayCameraMode = ReplayCameraMode(rawValue: UserDefaults.standard.integer(forKey: "replayCameraView")) ?? .firstPerson {
+        didSet {
+            guard mode != oldValue else { return }
+            UserDefaults.standard.set(mode.rawValue, forKey: "replayCameraView")
+            restartViews()
+            replayLog("[replay] eyes: \(mode.title)")
+        }
+    }
 
     // The control panel's "First person" switch: on opens the window, off closes it; closing the window
     // with its own close button turns it off.
@@ -53,8 +101,38 @@ final class ReplayEyes: ObservableObject {
     @Published private(set) var hint: String?         // across the picture when there is nobody to look through
     @Published private(set) var note: String?         // beside the name ("not on the battlefield right now")
 
-    static let width = 1280, height = 720
+    // The picture's pixels (0.22.9): the window's picture area at the display's scale, 2560 x 1440 at most; a new size
+    // is taken a moment after the window stops changing.
+    private var pixelWidth = 1280, pixelHeight = 720
+    private var wantedWidth = 1280, wantedHeight = 720
+    private var wantedSince: CFTimeInterval = 0
     static let skyColour = UIColor(red: 0.62, green: 0.75, blue: 0.88, alpha: 1)
+    private let lens: OBRCameraConstants = { var c = OBRCameraConstants(); openbf42ReplayCameraConstants(&c); return c }()
+
+    // The map's own (0.22.9, ReplayModel hands them over while the map is built): the ground and water under the
+    // cameras, the far plane's distances and the level's sky dome.
+    private var ground: OpaquePointer?
+    private var viewDistance: Float = 500, mapFogEnd: Float = 500
+    private var skyMesh: MeshResource?
+    private var skyMaterials: [UnlitMaterial] = []
+    private var skyHeight: Float = 0, skyRadius: Float = 0
+    private var sky: Entity?
+    private var viewModelAnchor: Entity?
+
+    // The views' own state (0.22.9): the chase's eased offset, the fly-by's point, the orbit's angles (targets and eased).
+    private var chase = OBRChase()
+    private var flyby = OBRFlyby()
+    private var orbitYaw: Float = 0, orbitPitch: Float = 0.35, orbitZoom: Float = 1
+    private var easedYaw: Float = 0, easedPitch: Float = 0.35, easedZoom: Float = 1
+    private var orbitAimed = false
+    private var dragFrom: (yaw: Float, pitch: Float)?
+    private var pinchFrom: Float?
+    private var lastInteraction: CFTimeInterval = -10
+    private var viewSubject: (pid: Int32, key: UInt32)?
+    private var currentFov: Float = 57.2958
+    private var cameraLens = SIMD3<Float>(0, 0, 0) // near, far, field of view now on the camera
+    private var viewSettled = false // the last frame drawn moved nothing
+    private var loggedView = ""
 
     private var syncing = false
     private var windowCount = 0
@@ -111,13 +189,12 @@ final class ReplayEyes: ObservableObject {
     private var fogClock: CFTimeInterval = 0
     private var fogStart: Float = 75, fogEnd: Float = 500, fogColour = SIMD3<Float>(1, 1, 1)
 
-    // The eye, eased between frames to hide the recording's 10 Hz steps.
+    // The eye as last drawn (0.22.9: not eased: the recording's poses and aim are eased into each next record already).
     private var hasEye = false
     private var eyePos = SIMD3<Float>(0, 0, 0)
     private var eyeRot = simd_quatf(angle: 0, axis: [0, 1, 0])
     private var eyePid: Int32?
     private var eyeOnFoot = true
-    private var eyeFov: Float = 0
 
     // Pacing.
     private var frameScheduled = false
@@ -147,13 +224,17 @@ final class ReplayEyes: ObservableObject {
             stop()
         }
         guard terrain != nil, model.following != nil, !gaveUp, !frameScheduled else { return }
-        guard CACurrentMediaTime() - lastFrame >= 1.0 / 30.0 - 0.004 else { return }
+        // 0.22.9: up to 60 frames a second while playing or while the orbit is being moved, else 30.
+        let now = CACurrentMediaTime()
+        let busy = model.playing || now - lastInteraction < 1
+        guard now - lastFrame >= (busy ? 1.0 / 60.0 : 1.0 / 30.0) - 0.004 else { return }
         // Drawn just after the room's own update has finished, not inside it.
         frameScheduled = true
         Task { @MainActor in ReplayEyes.shared.frame() }
     }
 
     // A new map was built or the replay was unloaded: the copy is made again when it is next needed.
+    // 0.22.9: the map's ground and sky go too (prepare(map:) brings the next map's).
     func reset() {
         stop()
         gaveUp = false
@@ -161,6 +242,90 @@ final class ReplayEyes: ObservableObject {
         if formatIndex >= ReplayEyes.formats.count { formatIndex = 0 }
         hasEye = false
         eyePid = nil
+        releaseMap()
+        restartViews()
+    }
+
+    // The next map's ground, far plane and sky (0.22.9), from ReplayModel while the map is built (it is freed after).
+    func prepare(map: OpaquePointer) async {
+        releaseMap()
+        ground = openbf42ReplayMapCameraGround(map)
+        viewDistance = openbf42ReplayMapViewDistance(map)
+        var fogStart: Float = 75, fogEnd: Float = 500, r: Float = 1, g: Float = 1, b: Float = 1
+        openbf42ReplayMapFog(map, &fogStart, &fogEnd, &r, &g, &b)
+        mapFogEnd = fogEnd
+        var info = OBRSkyInfo()
+        openbf42ReplayMapSky(map, &info)
+        guard info.parts > 0, info.radius > 1 else {
+            replayLog("[replay] eyes: the level has no sky dome here; its sky colour stands in (far plane \(Int(openbf42ReplayFarPlane(viewDistance, mapFogEnd))) m)")
+            return
+        }
+        var descriptors: [MeshDescriptor] = []
+        var materials: [UnlitMaterial] = []
+        var textures: [Int: TextureResource] = [:] // by the picture's address: parts can share one
+        for p in 0..<Int(info.parts) {
+            var vertexCount: UInt32 = 0, indexCount: UInt32 = 0
+            openbf42ReplayMapSkyPart(map, Int32(p), &vertexCount, &indexCount)
+            let n = Int(vertexCount), count = Int(indexCount)
+            guard n > 0, count >= 3, let positions = openbf42ReplayMapSkyPositions(map, Int32(p)),
+                  let uv = openbf42ReplayMapSkyUVs(map, Int32(p)), let indices = openbf42ReplayMapSkyIndices(map, Int32(p)) else { continue }
+            var material = UnlitMaterial(applyPostProcessToneMap: false)
+            material.faceCulling = .none // the game draws its sky without culling
+            var w: UInt32 = 0, h: UInt32 = 0
+            if let pixels = openbf42ReplayMapSkyTexture(map, Int32(p), &w, &h), w > 0, h > 0 {
+                let address = Int(bitPattern: pixels)
+                if textures[address] == nil {
+                    textures[address] = try? await ReplayTable.texture(pixels, width: Int(w), height: Int(h), alpha: false)
+                }
+                if let texture = textures[address] { material.color = .init(tint: .white, texture: .init(texture)) }
+            } else {
+                material.color = .init(tint: ReplayEyes.skyColour)
+            }
+            var descriptor = MeshDescriptor(name: "replay eyes sky \(p)")
+            descriptor.positions = MeshBuffers.Positions((0..<n).map { SIMD3<Float>(positions[3 * $0], positions[3 * $0 + 1], positions[3 * $0 + 2]) })
+            descriptor.textureCoordinates = MeshBuffers.TextureCoordinates((0..<n).map { SIMD2<Float>(uv[2 * $0], 1 - uv[2 * $0 + 1]) }) // v runs down the game's pictures
+            descriptor.primitives = .triangles(Array(UnsafeBufferPointer(start: indices, count: count)))
+            descriptor.materials = .allFaces(UInt32(materials.count))
+            descriptors.append(descriptor)
+            materials.append(material)
+        }
+        do {
+            guard !descriptors.isEmpty else { throw NSError(domain: "Replay", code: 3, userInfo: [NSLocalizedDescriptionKey: "no parts"]) }
+            skyMesh = try await MeshResource(from: descriptors)
+            skyMaterials = materials
+            skyHeight = info.heightOffset
+            skyRadius = info.radius
+            replayLog("[replay] eyes: the level's sky dome (\(descriptors.count) parts, \(textures.count) pictures, radius \(Int(info.radius)) m); far plane "
+                      + "\(Int(openbf42ReplayFarPlane(viewDistance, mapFogEnd))) m (view distance \(Int(viewDistance)) m, fog end \(Int(mapFogEnd)) m)")
+        } catch {
+            skyMesh = nil
+            skyMaterials = []
+            replayLog("[replay] eyes: no sky dome (\(error.localizedDescription)); its sky colour stands in")
+        }
+    }
+
+    private func releaseMap() {
+        if let ground { openbf42ReplayFreeCameraGround(ground) }
+        ground = nil
+        skyMesh = nil
+        skyMaterials = []
+        skyHeight = 0
+        skyRadius = 0
+        viewDistance = 500
+        mapFogEnd = 500
+    }
+
+    // A new view, player or vehicle: the chase starts behind, the fly-by picks a new point, the orbit goes behind.
+    private func restartViews() {
+        chase = OBRChase()
+        flyby = OBRFlyby()
+        orbitAimed = false
+        orbitPitch = lens.orbitStartPitch
+        orbitZoom = 1
+        dragFrom = nil
+        pinchFrom = nil
+        viewSubject = nil
+        lastFrameTime = -1 // drawn again even while paused
     }
 
     // Lets go of the copied scene and its renderer (the window's texture stays while the window is open).
@@ -187,6 +352,13 @@ final class ReplayEyes: ObservableObject {
         hasEye = false
         lastFramePid = nil
         lastFrameTime = -1
+        sky = nil
+        cockpits = [:]
+        cameraLens = SIMD3<Float>(0, 0, 0)
+        if viewModelAnchor != nil {
+            viewModelAnchor = nil
+            ReplayEyes.viewModelReset?() // 0.22.9: what hung from the old anchor goes with this world
+        }
         if wasRunning { replayLog("[replay] eyes: stopped") }
     }
 
@@ -232,17 +404,48 @@ final class ReplayEyes: ObservableObject {
         let plane = ModelEntity(mesh: .generatePlane(width: 1, height: 1), materials: [material])
         plane.name = "replay eyes screen"
         plane.position = [0, 0, 0.001] // just in front of the window's surface
+        // 0.22.9: the orbit's drag, pinch and double tap land on the picture.
+        plane.components.set(CollisionComponent(shapes: [.generateBox(width: 1, height: 1, depth: 0.002)]))
+        plane.components.set(InputTargetComponent())
         screenEntity = plane
         return plane
     }
 
-    // Fits the 16:9 picture inside the window's picture area (metres).
-    fileprivate func fitScreen(width: Float, height: Float) {
+    private func applyScreenMaterial() {
+        guard let screenEntity else { return }
+        var material = UnlitMaterial(applyPostProcessToneMap: false)
+        if let texture {
+            material.color = .init(tint: .white, texture: .init(texture))
+        } else {
+            material.color = .init(tint: UIColor(white: 0.08, alpha: 1))
+        }
+        screenEntity.model?.materials = [material]
+    }
+
+    // 0.22.9: the picture fills the window's picture area (metres), drawn at its own pixels (points x the display's
+    // scale, 2560 x 1440 at most), taken half a second after the window stops changing.
+    fileprivate func fitScreen(width: Float, height: Float, points: CGSize, scale: CGFloat) {
         guard let screenEntity, width > 0, height > 0 else { return }
-        let aspect = Float(ReplayEyes.width) / Float(ReplayEyes.height)
-        var w = width, h = width / aspect
-        if h > height { h = height; w = height * aspect }
-        screenEntity.scale = [w, h, 1]
+        screenEntity.scale = [width, height, 1]
+        var w: UInt32 = 0, h: UInt32 = 0
+        openbf42ReplayPictureSize(Float(points.width), Float(points.height), Float(scale), &w, &h)
+        if Int(w) != wantedWidth || Int(h) != wantedHeight {
+            wantedWidth = Int(w)
+            wantedHeight = Int(h)
+            wantedSince = CACurrentMediaTime()
+        }
+    }
+
+    // A new size for the picture, once the window has kept it half a second: a new texture and its drawables.
+    private func resizeIfWanted(now: CFTimeInterval) {
+        guard wantedWidth != pixelWidth || wantedHeight != pixelHeight, now - wantedSince > 0.5, wantedWidth >= 16, wantedHeight >= 16 else { return }
+        pixelWidth = wantedWidth
+        pixelHeight = wantedHeight
+        texture = nil
+        drawables = nil
+        _ = ensureTexture()
+        applyScreenMaterial()
+        replayLog("[replay] eyes: the picture is \(pixelWidth)x\(pixelHeight)")
     }
 
     private func refreshLabels(_ model: ReplayModel) {
@@ -253,16 +456,16 @@ final class ReplayEyes: ObservableObject {
             if name != followedName { followedName = name }
         }
         let text: String?
-        if model.phase != .playing { text = "Open a recording to see through a player's eyes" }
-        else if pid == nil { text = "Follow a player on the map to see through their eyes" }
+        if model.phase != .playing { text = "Open a recording to watch a player" }
+        else if pid == nil { text = "Follow a player on the map to watch them here" }
         else { text = nil }
         if text != hint { hint = text }
         if pid == nil && note != nil { note = nil }
-        if gaveUp && note == nil { note = "the first-person view could not start" }
+        if gaveUp && note == nil { note = "the camera view could not start" }
     }
 
     private func setNote(_ text: String?) {
-        let shown = gaveUp ? "the first-person view could not start" : text
+        let shown = gaveUp ? "the camera view could not start" : text
         if shown != note { note = shown }
     }
 
@@ -294,15 +497,15 @@ final class ReplayEyes: ObservableObject {
         while formatIndex < ReplayEyes.formats.count {
             let format = ReplayEyes.formats[formatIndex]
             do {
-                let descriptor = TextureResource.DrawableQueue.Descriptor(pixelFormat: format.pixelFormat, width: ReplayEyes.width,
-                                                                          height: ReplayEyes.height, usage: format.usage,
+                let descriptor = TextureResource.DrawableQueue.Descriptor(pixelFormat: format.pixelFormat, width: pixelWidth,
+                                                                          height: pixelHeight, usage: format.usage,
                                                                           mipmapsMode: .none, timeout: .milliseconds(4))
                 let queue = try TextureResource.DrawableQueue(descriptor)
                 queue.allowsNextDrawableTimeout = true
                 texture.replace(withDrawables: queue)
                 drawables = queue
                 loggedNoDrawable = false
-                replayLog("[replay] eyes: \(ReplayEyes.width)x\(ReplayEyes.height) \(format.name) drawables")
+                replayLog("[replay] eyes: \(pixelWidth)x\(pixelHeight) \(format.name) drawables")
                 return true
             } catch {
                 replayLog("[replay] eyes: no \(format.name) drawables: \(error)")
@@ -365,12 +568,27 @@ final class ReplayEyes: ObservableObject {
         }
         fogApplied = nil
 
+        // 0.22.9: the game's lens, and the far plane at the level's view distance or fog end.
         let eye = PerspectiveCamera()
-        eye.camera = PerspectiveCameraComponent(near: 0.1, far: 2000, fieldOfViewInDegrees: 75, fieldOfViewOrientation: .vertical)
-        eyeFov = 75
+        let far = openbf42ReplayFarPlane(viewDistance, mapFogEnd)
+        currentFov = lens.worldFov
+        eye.camera = PerspectiveCameraComponent(near: lens.footNear, far: far, fieldOfViewInDegrees: lens.worldFov, fieldOfViewOrientation: .vertical)
+        cameraLens = SIMD3<Float>(lens.footNear, far, lens.worldFov)
+        // The weapon's place (0.22.9): the viewmodel module hangs the first-person arms and weapon from it.
+        let anchor = Entity()
+        anchor.name = "viewmodel anchor"
+        eye.addChild(anchor)
         made.entities.append(world)
         made.entities.append(eye)
+        // The level's own sky (0.22.9), kept round the eye just inside the far plane.
+        if let skyMesh, !skyMaterials.isEmpty {
+            let dome = ModelEntity(mesh: skyMesh, materials: skyMaterials)
+            dome.name = "replay eyes sky"
+            made.entities.append(dome)
+            sky = dome
+        }
         made.activeCamera = eye
+        viewModelAnchor = anchor
 
         renderer = made
         camera = eye
@@ -381,7 +599,8 @@ final class ReplayEyes: ObservableObject {
         simpleCopies = [:]
         hasEye = false
         rendered = 0
-        replayLog("[replay] eyes: started (\(parts) map parts, \(litCopies.count) with the game's lighting, \(swayCopies.count) swaying, \(formatName))")
+        replayLog("[replay] eyes: started (\(parts) map parts, \(litCopies.count) with the game's lighting, \(swayCopies.count) swaying, \(formatName), "
+                  + "\(pixelWidth)x\(pixelHeight), far plane \(Int(far)) m, \(sky != nil ? "the level's sky" : "the sky colour"))")
         return true
     }
 
@@ -393,13 +612,15 @@ final class ReplayEyes: ObservableObject {
         for child in entity.children { collectLit(child) }
     }
 
-    // One frame: follow the table, place the eye, draw.
+    // One frame: follow the table, place the camera for the chosen view (0.22.9), draw.
     private func frame() {
         frameScheduled = false
         let model = ReplayModel.shared
         guard windowCount > 0, model.phase == .playing, let pid = model.following, !gaveUp else { return }
         let now = CACurrentMediaTime()
+        let dt = Float(min(max(now - lastFrame, 1.0 / 120.0), 0.25))
         lastFrame = now
+        resizeIfWanted(now: now)
         if renderer == nil {
             guard now - lastStartTry > 3 else { return }
             lastStartTry = now
@@ -407,79 +628,254 @@ final class ReplayEyes: ObservableObject {
         }
         guard let activeRenderer = renderer, let eye = camera else { return }
         let table = model.table
+        let t = model.time
+        let replay = table.animator?.replay, models = table.animator?.models
 
-        // Where the eye is.
-        let key = table.riderObject[pid]
-        let marker = key.flatMap { table.markers[$0] }
-        var onFoot = eyeOnFoot
-        if let marker {
-            let body = marker.children.first(where: { $0.name == "model" })
-            let ground: SIMD3<Float>
-            if let body {
-                if let known = markerCopies[key ?? 0], known.source === body { onFoot = known.soldier }
-                else { onFoot = ReplayEyes.isSoldier(body) }
-                ground = marker.position - [0, 0.1, 0] // the table lifts a model 0.1 m over its ring
-            } else {
-                // The dots: a soldier is a sphere 8 m across lifted 4 m, a vehicle a block lifted 2 m.
-                let e = marker.visualBounds(recursive: false, relativeTo: marker).extents
-                onFoot = e.y > 7 && e.x < 9 && e.z < 9
-                let lift: Float = onFoot ? 4 : 2
-                ground = marker.position - SIMD3<Float>(0, lift, 0)
-            }
-            let q = marker.orientation
-            let targetPos: SIMD3<Float>
-            let targetRot: simd_quatf
-            if onFoot {
-                // Level, turned only: the recording keeps the soldier's heading, not where he looks up or down.
-                var forward = q.act([0, 0, -1])
-                forward.y = 0
-                let yaw = simd_length(forward) > 1e-4 ? atan2(-forward.x, -forward.z) : 0
-                targetRot = simd_quatf(angle: yaw, axis: [0, 1, 0])
-                targetPos = ground + [0, 1.65, 0]
-            } else {
-                targetRot = q
-                targetPos = marker.position + q.act([0, 2.2, 0])
-            }
-            if !hasEye || pid != eyePid || onFoot != eyeOnFoot || simd_distance(targetPos, eyePos) > 30 {
-                eyePos = targetPos
-                eyeRot = targetRot
-            } else {
-                eyePos += (targetPos - eyePos) * 0.5
-                eyeRot = simd_slerp(eyeRot, targetRot, 0.5)
-            }
-            let settled = simd_distance(targetPos, eyePos) < 0.002 && abs(simd_dot(targetRot.vector, eyeRot.vector)) > 0.99999
-            hasEye = true
-            eyePid = pid
-            eyeOnFoot = onFoot
-            setNote(nil)
-            // Paused and still: twice a second is enough (the Look switches still show), unless trees sway in view
-            // (0.22.9: they sway in real time, as in the game, so they keep the full rate).
-            let still = swayCopies.isEmpty ? 0.5 : 1.0 / 30.0
-            if settled && model.time == lastFrameTime && pid == lastFramePid && now - lastRender < still { return }
-        } else {
+        // Paused, still and untouched: twice a second is enough (the Look switches still show), unless trees sway in view
+        // (they sway in real time, as in the game, so they keep the full rate).
+        let still = swayCopies.isEmpty ? 0.5 : 1.0 / 30.0
+        if viewSettled && !model.playing && t == lastFrameTime && pid == lastFramePid && now - lastInteraction > 1 && now - lastRender < still { return }
+
+        // Who is followed, and on what.
+        guard let key = table.riderObject[pid], let marker = table.markers[key] else {
             setNote("not on the battlefield right now")
             guard hasEye, eyePid == pid else { return } // nothing of theirs to show yet
-            if model.time == lastFrameTime && pid == lastFramePid && now - lastRender < 0.5 { return }
+            if t == lastFrameTime && pid == lastFramePid && now - lastRender < 0.5 { return }
+            mirror(table, now: now)
+            draw(activeRenderer, pid: pid, t: t, now: now, viewModel: false)
+            return
+        }
+        setNote(nil)
+        mirror(table, now: now) // the copies first: a seat's camera rides on its vehicle's copy
+
+        // His origin and body, on foot or in a vehicle, its size and its speed (from the recorded positions).
+        let body = marker.children.first(where: { $0.name == "model" })
+        let onFoot: Bool
+        var origin = marker.position // 0.22.9: a model stands on the recorded origin
+        if let body {
+            if let known = markerCopies[key], known.source === body { onFoot = known.soldier } else { onFoot = ReplayEyes.isSoldier(body) }
+        } else {
+            // The dots: a soldier is a sphere 8 m across lifted 4 m, a vehicle a block lifted 2 m.
+            let e = marker.visualBounds(recursive: false, relativeTo: marker).extents
+            onFoot = e.y > 7 && e.x < 9 && e.z < 9
+            origin -= SIMD3<Float>(0, onFoot ? 4 : 2, 0)
+        }
+        let bodyRotation = marker.orientation
+        let forward = bodyRotation.act([0, 0, -1]), up = bodyRotation.act([0, 1, 0])
+        var velocity = SIMD3<Float>(0, 0, 0)
+        if let replay {
+            var vx: Float = 0, vy: Float = 0, vz: Float = 0
+            if openbf42ReplayObjectVelocity(replay, key, t, &vx, &vy, &vz) != 0 { velocity = SIMD3<Float>(vx, vy, -vz) }
+        }
+        let modelIndex = body != nil ? (table.markerModel[key] ?? -1) : -1
+        var radius: Float = 0
+        if let models, modelIndex >= 0 { radius = openbf42ReplayModelRadius(models, Int32(modelIndex)) }
+        if !onFoot && !(radius > 0.5) { radius = body.map { $0.visualBounds(recursive: true, relativeTo: $0).boundingRadius } ?? 4 }
+        var seat = OBRPlayerSeat()
+        let seated = replay.map { openbf42ReplayPlayerSeat($0, pid, t, &seat) != 0 } ?? false
+        // The driver's seat is the vehicle drawn (or a seat drawn on its own).
+        let driver = !onFoot && (!seated || seat.seat == key || seat.seat == seat.root)
+
+        // A new player, vehicle or way of being there: the views start over from behind him.
+        let fresh = !hasEye || viewSubject?.pid != pid || viewSubject?.key != key || onFoot != eyeOnFoot
+        if fresh {
+            chase = OBRChase()
+            flyby = OBRFlyby()
+            orbitAimed = false
+            viewSubject = (pid, key)
         }
 
-        mirror(table, now: now)
-        if let key, let copy = markerCopies[key]?.copy {
-            copy.isEnabled = copy.isEnabled && !onFoot // on foot the eye is inside their head
+        // His eyes on foot (by his stance, along his body's up); the seat's Camera node in a vehicle.
+        var look = OBREyeLook()
+        look.lift = 0.65; look.item = -1
+        var footEye = origin + up * 0.65
+        if onFoot {
+            if let replay { _ = openbf42ReplayEyeLook(replay, key, t, &look) }
+            footEye = ReplayEyes.vec(openbf42ReplayEyePosition(ReplayEyes.vec(origin), ReplayEyes.quat(bodyRotation), look.lift))
+        }
+        let seatView = onFoot ? nil : seatCamera(key: key, model: modelIndex, models: models, seat: seated ? seat : nil, driver: driver)
+        let anchor = onFoot ? footEye : (seatView?.position ?? marker.position + bodyRotation.act([0, 2.2, 0]))
+
+        var position: SIMD3<Float>
+        var rotation: simd_quatf
+        var near = lens.footNear
+        var fovTarget = lens.worldFov
+        switch mode {
+        case .firstPerson:
+            if onFoot {
+                position = footEye
+                rotation = ReplayEyes.quat(openbf42ReplayViewRotation(ReplayEyes.quat(bodyRotation), look.yaw, look.pitch))
+                if look.zoomed != 0, let models, modelIndex >= 0 { // his weapon's lens while he zooms, when it has one
+                    fovTarget = openbf42ReplayZoomFovDegrees(openbf42ReplayModelZoomFov(models, Int32(modelIndex), look.item))
+                }
+            } else {
+                position = anchor
+                rotation = seatView?.rotation ?? bodyRotation
+                near = lens.seatNear
+            }
+        case .chase:
+            let distance = openbf42ReplayChaseDistance(onFoot ? 1 : 0, radius)
+            position = ReplayEyes.vec(openbf42ReplayChaseEye(ground, &chase, 0, dt, ReplayEyes.vec(anchor), ReplayEyes.vec(forward), ReplayEyes.vec(up),
+                                                             ReplayEyes.vec(velocity), distance))
+            rotation = ReplayEyes.quat(openbf42ReplayLookAt(ReplayEyes.vec(position), ReplayEyes.vec(anchor)))
+        case .orbit:
+            let target = ReplayEyes.vec(openbf42ReplayOrbitTarget(onFoot ? 1 : 0, ReplayEyes.vec(origin), radius))
+            if !orbitAimed { // the first sight of him: behind him, as the game's own third-person view starts
+                orbitYaw = openbf42ReplayHeadingOf(ReplayEyes.vec(forward))
+                easedYaw = orbitYaw
+                easedPitch = orbitPitch
+                easedZoom = orbitZoom
+                orbitAimed = true
+            }
+            easedYaw = openbf42ReplayOrbitEase(easedYaw, orbitYaw, dt)
+            easedPitch = openbf42ReplayOrbitEase(easedPitch, orbitPitch, dt)
+            easedZoom = openbf42ReplayOrbitEase(easedZoom, orbitZoom, dt)
+            let distance = openbf42ReplayOrbitDistance(openbf42ReplayOrbitBase(onFoot ? 1 : 0, radius), easedZoom)
+            position = ReplayEyes.vec(openbf42ReplayOrbitEye(ground, ReplayEyes.vec(target), easedYaw, easedPitch, distance))
+            rotation = ReplayEyes.quat(openbf42ReplayLookAt(ReplayEyes.vec(position), ReplayEyes.vec(target)))
+        case .flyby:
+            position = ReplayEyes.vec(openbf42ReplayFlybyEye(ground, &flyby, onFoot ? 1 : 0, t, ReplayEyes.vec(anchor), ReplayEyes.vec(forward),
+                                                             ReplayEyes.vec(velocity), radius))
+            rotation = ReplayEyes.quat(openbf42ReplayLookAt(ReplayEyes.vec(position), ReplayEyes.vec(anchor)))
         }
 
-        eye.transform = Transform(scale: [1, 1, 1], rotation: eyeRot, translation: eyePos)
-        let fov: Float = eyeOnFoot ? 75 : 70
-        if fov != eyeFov {
-            eyeFov = fov
-            eye.camera = PerspectiveCameraComponent(near: 0.1, far: 2000, fieldOfViewInDegrees: fov, fieldOfViewOrientation: .vertical)
+        // His own model shows in every view but his first person on foot; the driver sees his cockpit from inside.
+        if let copy = markerCopies[key]?.copy {
+            if mode == .firstPerson && onFoot { copy.isEnabled = false } // the eye is inside his head
+            if mode == .firstPerson && !onFoot && driver { showCockpit(key: key, copy: copy, model: modelIndex, models: models) }
         }
+
+        // The lens: the game's, the weapon's zoom eased in; the far plane at the level's view distance or fog end.
+        currentFov = fresh ? fovTarget : openbf42ReplayEaseFov(currentFov, fovTarget, dt)
+        let far = openbf42ReplayFarPlane(viewDistance, mapFogEnd)
+        let wanted = SIMD3<Float>(near, far, currentFov)
+        if wanted != cameraLens {
+            cameraLens = wanted
+            eye.camera = PerspectiveCameraComponent(near: near, far: far, fieldOfViewInDegrees: currentFov, fieldOfViewOrientation: .vertical)
+        }
+        viewSettled = !fresh && simd_distance(position, eyePos) < 0.002 && abs(simd_dot(rotation.vector, eyeRot.vector)) > 0.99999
+            && currentFov == fovTarget
+        eyePos = position
+        eyeRot = rotation
+        hasEye = true
+        eyePid = pid
+        eyeOnFoot = onFoot
+        eye.transform = Transform(scale: [1, 1, 1], rotation: rotation, translation: position)
+        if let sky, skyRadius > 1 { // the dome round the eye, its furthest point at the view distance (inside the far plane)
+            let s = max(viewDistance, mapFogEnd) / (skyRadius + abs(skyHeight))
+            sky.transform = Transform(scale: SIMD3<Float>(repeating: s), rotation: simd_quatf(ix: 0, iy: 0, iz: 0, r: 1),
+                                      translation: position + SIMD3<Float>(0, skyHeight * s, 0))
+        }
+        if fresh || loggedView != "\(mode.rawValue) \(onFoot)" {
+            loggedView = "\(mode.rawValue) \(onFoot)"
+            replayLog("[replay] eyes: \(mode.title) " + (onFoot ? "on foot" : (driver ? "driving" : "in a seat"))
+                      + " (pid \(pid), object \(key), model \(modelIndex), radius \(String(format: "%.1f", radius)) m"
+                      + (onFoot ? "" : ", " + (seatView != nil ? "the seat's camera" : "no camera node: 2.2 m over the vehicle")) + ")")
+        }
+        draw(activeRenderer, pid: pid, t: t, now: now, viewModel: mode == .firstPerson && onFoot)
+    }
+
+    // Sway, fog, the weapon's hook and the picture, for the eye as placed.
+    private func draw(_ renderer: RealityRenderer, pid: Int32, t: Double, now: CFTimeInterval, viewModel visible: Bool) {
         updateSway(eye: eyePos, now: now)
-        updateFog(activeRenderer, eye: eyePos, now: now)
-        render(activeRenderer, now: now)
-        lastFrameTime = model.time
+        updateFog(renderer, eye: eyePos, now: now)
+        let anchor = viewModelAnchor, fov = currentFov * .pi / 180
+        render(renderer, now: now) {
+            if let anchor { ReplayEyes.viewModelUpdate?(anchor, pid, t, now, fov, visible) }
+        }
+        lastFrameTime = t
         lastFramePid = pid
         lastRender = now
     }
+
+    // The seat's Camera node in the eye's world (0.22.9): the passenger's own seat's, the driver's for the driver (or when
+    // the seat's is not known), else the vehicle's first; riding on the part it hangs from (a turret turns it).
+    private func seatCamera(key: UInt32, model: Int, models: OpaquePointer?, seat: OBRPlayerSeat?, driver: Bool)
+        -> (position: SIMD3<Float>, rotation: simd_quatf)? {
+        guard let models, model >= 0, let copy = markerCopies[key]?.copy else { return nil }
+        let count = Int(openbf42ReplayModelCameraCount(models, Int32(model)))
+        guard count > 0 else { return nil }
+        var chosen = -1
+        if !driver, let seat {
+            let name = withUnsafePointer(to: seat.seatTemplate) { $0.withMemoryRebound(to: CChar.self, capacity: 64) { String(cString: $0) } }
+            if !name.isEmpty {
+                for c in 0..<count where String(cString: openbf42ReplayModelCameraSeat(models, Int32(model), Int32(c))) == name { chosen = c; break }
+            }
+        }
+        var info = OBRModelCamera()
+        if chosen < 0 {
+            for c in 0..<count {
+                openbf42ReplayModelCamera(models, Int32(model), Int32(c), &info)
+                if info.driver != 0 { chosen = c; break }
+            }
+        }
+        openbf42ReplayModelCamera(models, Int32(model), Int32(max(chosen, 0)), &info)
+        var part: Entity = copy
+        if info.group > 0, let found = copy.findEntity(named: ReplayModelAnimator.partName(models, model: model, group: Int(info.group))) { part = found }
+        let local = Transform(scale: [1, 1, 1], rotation: simd_quatf(ix: info.qx, iy: info.qy, iz: info.qz, r: info.qw),
+                              translation: SIMD3<Float>(info.x, info.y, info.z)).matrix
+        let world = part.transformMatrix(relativeTo: nil) * local
+        let axes = simd_float3x3(columns: (simd_normalize(SIMD3<Float>(world.columns.0.x, world.columns.0.y, world.columns.0.z)),
+                                           simd_normalize(SIMD3<Float>(world.columns.1.x, world.columns.1.y, world.columns.1.z)),
+                                           simd_normalize(SIMD3<Float>(world.columns.2.x, world.columns.2.y, world.columns.2.z))))
+        return (SIMD3<Float>(world.columns.3.x, world.columns.3.y, world.columns.3.z), simd_quatf(axes))
+    }
+
+    // The driver's cockpit (0.22.9): the vehicle's seated alternative shown and what it replaces hidden, in his copy only
+    // (mirror() puts the table's state back on every part each frame).
+    private var cockpits: [UInt32: (copy: Entity, parts: [(entity: Entity, kind: Int32)])] = [:]
+    private func showCockpit(key: UInt32, copy: Entity, model: Int, models: OpaquePointer?) {
+        if cockpits[key]?.copy !== copy {
+            var found: [(entity: Entity, kind: Int32)] = []
+            if let models, model >= 0 { ReplayEyes.collectCockpit(copy, model: model, models: models, into: &found) }
+            cockpits[key] = (copy, found)
+            replayLog("[replay] eyes: model \(model): " + (found.isEmpty ? "no cockpit" : "the cockpit (\(found.filter { $0.kind == 4 }.count) parts inside, "
+                      + "\(found.filter { $0.kind == 5 }.count) hidden from inside)"))
+        }
+        for part in cockpits[key]?.parts ?? [] { part.entity.isEnabled = part.kind == 4 }
+    }
+    private static func collectCockpit(_ entity: Entity, model: Int, models: OpaquePointer, into found: inout [(entity: Entity, kind: Int32)]) {
+        for child in entity.children {
+            if child.name.hasPrefix("part:"), let last = child.name.split(separator: ":").last, let group = Int32(last) {
+                var info = OBRModelGroup()
+                openbf42ReplayModelGroupInfo(models, Int32(model), group, &info)
+                if info.kind == 4 || info.kind == 5 { found.append((child, info.kind)) }
+            }
+            collectCockpit(child, model: model, models: models, into: &found)
+        }
+    }
+
+    // The orbit's input (0.22.9, Skandia's): a drag turns it 0.005 rad a point and tilts it 0.004, a pinch zooms, a double
+    // tap puts it behind him again at its first tilt and distance. Only while the orbit is the view.
+    fileprivate func orbitDrag(_ translation: CGSize) {
+        guard mode == .orbit else { return }
+        if dragFrom == nil { dragFrom = (orbitYaw, orbitPitch) }
+        guard let from = dragFrom else { return }
+        orbitYaw = from.yaw - Float(translation.width) * lens.orbitTurn
+        orbitPitch = openbf42ReplayOrbitClampPitch(from.pitch + Float(translation.height) * lens.orbitTilt)
+        lastInteraction = CACurrentMediaTime()
+    }
+    fileprivate func orbitDragEnded() { dragFrom = nil }
+    fileprivate func orbitPinch(_ magnification: CGFloat) {
+        guard mode == .orbit, magnification > 0 else { return }
+        if pinchFrom == nil { pinchFrom = orbitZoom }
+        orbitZoom = openbf42ReplayOrbitClampZoom((pinchFrom ?? 1) / Float(magnification))
+        lastInteraction = CACurrentMediaTime()
+    }
+    fileprivate func orbitPinchEnded() { pinchFrom = nil }
+    fileprivate func orbitReset() {
+        guard mode == .orbit else { return }
+        orbitAimed = false
+        orbitPitch = lens.orbitStartPitch
+        orbitZoom = 1
+        lastInteraction = CACurrentMediaTime()
+    }
+
+    // Between the table's SIMD values and the bridge's.
+    fileprivate static func vec(_ v: SIMD3<Float>) -> OBRVec3 { OBRVec3(x: v.x, y: v.y, z: v.z) }
+    fileprivate static func vec(_ v: OBRVec3) -> SIMD3<Float> { SIMD3<Float>(v.x, v.y, v.z) }
+    fileprivate static func quat(_ q: simd_quatf) -> OBRQuat { OBRQuat(x: q.imag.x, y: q.imag.y, z: q.imag.z, w: q.real) }
+    fileprivate static func quat(_ q: OBRQuat) -> simd_quatf { simd_quatf(ix: q.x, iy: q.y, iz: q.z, r: q.w) }
 
     // A model lower than 2.5 m and no wider than a man with his arms out is a soldier; a jeep is longer
     // (3.3 m and more), a tank taller.
@@ -637,7 +1033,7 @@ final class ReplayEyes: ObservableObject {
         }
     }
 
-    private func render(_ renderer: RealityRenderer, now: CFTimeInterval) {
+    private func render(_ renderer: RealityRenderer, now: CFTimeInterval, beforeDrawing: () -> Void = {}) {
         guard let queue = drawables else { return }
         guard frames.tryBegin(now: now) else { return }
         let drawable: TextureResource.Drawable
@@ -653,6 +1049,7 @@ final class ReplayEyes: ObservableObject {
         }
         let dt = min(max(now - lastRender, 1.0 / 90.0), 0.25)
         let inFlight = frames
+        beforeDrawing() // 0.22.9: the weapon's hook, once for every frame drawn
         do {
             let output = try RealityRenderer.CameraOutput(.singleProjection(colorTexture: drawable.texture))
             try renderer.updateAndRender(deltaTime: dt, cameraOutput: output, onComplete: { _ in
@@ -726,16 +1123,22 @@ struct ReplayEyesView: View {
     @ObservedObject private var eyes = ReplayEyes.shared
     @Environment(\.dismissWindow) private var dismissWindow
     @Environment(\.physicalMetrics) private var metrics
+    @Environment(\.displayScale) private var displayScale
 
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
-                Image(systemName: "eye.fill").foregroundStyle(.secondary)
-                Text(eyes.followedName ?? "First person").font(.headline).lineLimit(1)
+                Image(systemName: eyes.mode == .firstPerson ? "eye.fill" : "video.fill").foregroundStyle(.secondary)
+                Text(eyes.followedName ?? "Camera").font(.headline).lineLimit(1)
                 if let note = eyes.note {
                     Text(note).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 0)
+                // 0.22.9: the views, remembered.
+                Picker("View", selection: $eyes.mode) {
+                    ForEach(ReplayCameraMode.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented).fixedSize()
             }
             .padding(.horizontal, 20).padding(.top, 12).padding(.bottom, 8)
             GeometryReader { proxy in
@@ -744,8 +1147,17 @@ struct ReplayEyesView: View {
                     content.add(ReplayEyes.shared.screen())
                 } update: { _ in
                     ReplayEyes.shared.fitScreen(width: Float(metrics.convert(size.width, to: .meters)),
-                                                height: Float(metrics.convert(size.height, to: .meters)))
+                                                height: Float(metrics.convert(size.height, to: .meters)), points: size, scale: displayScale)
                 }
+                // 0.22.9, the orbit: drag on the picture to turn and tilt it, pinch to zoom, double tap to go behind him again.
+                .gesture(DragGesture(minimumDistance: 4).targetedToAnyEntity()
+                    .onChanged { value in eyes.orbitDrag(value.translation) }
+                    .onEnded { _ in eyes.orbitDragEnded() })
+                .simultaneousGesture(MagnifyGesture().targetedToAnyEntity()
+                    .onChanged { value in eyes.orbitPinch(value.magnification) }
+                    .onEnded { _ in eyes.orbitPinchEnded() })
+                .simultaneousGesture(SpatialTapGesture(count: 2).targetedToAnyEntity()
+                    .onEnded { _ in eyes.orbitReset() })
                 .overlay {
                     if let hint = eyes.hint {
                         Text(hint).font(.title3).multilineTextAlignment(.center)

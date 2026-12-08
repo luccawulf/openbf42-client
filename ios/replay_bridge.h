@@ -173,10 +173,10 @@ int openbf42ReplayEyeLook(const OBRReplay* replay,uint32_t body,double t,OBREyeL
 // The level's view distance (game.setViewDistance; 500 when it says nothing), for the far plane.
 float openbf42ReplayMapViewDistance(const OBRMap* map);
 // The ground under the cameras, kept after the map is freed: the map's heights and its water.
-typedef struct OBRGround OBRGround;
-OBRGround* openbf42ReplayMapKeepGround(const OBRMap* map);
-float openbf42ReplayGroundAt(const OBRGround* ground,float x,float z); // table y of the ground at table x, z
-void openbf42ReplayFreeGround(OBRGround* ground);
+typedef struct OBRCameraGround OBRCameraGround;
+OBRCameraGround* openbf42ReplayMapCameraGround(const OBRMap* map);
+float openbf42ReplayCameraGroundAt(const OBRCameraGround* ground,float x,float z); // table y of the ground at table x, z
+void openbf42ReplayFreeCameraGround(OBRCameraGround* ground);
 // The level's sky (init/skyandsun.con's StandardMesh, as the game draws it round its camera), turned by its rotation
 // and in the table's handedness: parts, each with its own texture (image rows top first, v down as the game's);
 // heightOffset, metres the game raises it over the eye; radius, its furthest vertex from its centre.
@@ -203,11 +203,11 @@ void openbf42ReplayPictureSize(float width,float height,float scale,uint32_t* pi
 // there). anchor: the seat's Camera node (on foot his eye), forward and up the root's, velocity metres a second.
 typedef struct {OBRVec3 offset;int32_t ready;} OBRChase;
 float openbf42ReplayChaseDistance(int soldier,float radius);
-OBRVec3 openbf42ReplayChaseEye(const OBRGround* ground,OBRChase* state,int front,float dt,OBRVec3 anchor,OBRVec3 forward,OBRVec3 up,
+OBRVec3 openbf42ReplayChaseEye(const OBRCameraGround* ground,OBRChase* state,int front,float dt,OBRVec3 anchor,OBRVec3 forward,OBRVec3 up,
                                OBRVec3 velocity,float distance);
 // The game's fly-by (on foot: 8 m ahead and 3 aside, renewed 20 m beyond), one frame; now in seconds of real time.
 typedef struct {OBRVec3 point,heading;float lead;int32_t valid;double since;} OBRFlyby;
-OBRVec3 openbf42ReplayFlybyEye(const OBRGround* ground,OBRFlyby* state,int soldier,double now,OBRVec3 anchor,OBRVec3 forward,
+OBRVec3 openbf42ReplayFlybyEye(const OBRCameraGround* ground,OBRFlyby* state,int soldier,double now,OBRVec3 anchor,OBRVec3 forward,
                                OBRVec3 velocity,float radius);
 // Skandia's orbit: its base distance, the distance at a zoom, the bounds of pitch and zoom, what it circles and the eye.
 float openbf42ReplayOrbitBase(int soldier,float radius);
@@ -216,7 +216,7 @@ float openbf42ReplayOrbitClampPitch(float pitch);
 float openbf42ReplayOrbitClampZoom(float zoom);
 float openbf42ReplayOrbitEase(float current,float target,float dt);
 OBRVec3 openbf42ReplayOrbitTarget(int soldier,OBRVec3 origin,float radius);
-OBRVec3 openbf42ReplayOrbitEye(const OBRGround* ground,OBRVec3 target,float yaw,float pitch,float distance);
+OBRVec3 openbf42ReplayOrbitEye(const OBRCameraGround* ground,OBRVec3 target,float yaw,float pitch,float distance);
 #ifdef __cplusplus
 }
 #endif

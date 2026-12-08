@@ -345,7 +345,7 @@ struct BuiltGroup {
     // 0.22.9, on group 0 of a vehicle: its bounding radius and its Camera nodes (each on the root, BF's frame, with the
     // group it rides in and its seat's template).
     float boundingRadius=0;
-    struct Camera {std::string seat;int group=0;bool driver=false;bf::M4 frame=matrix_identity_float4x4;};
+    struct Camera {std::string seat;int group=0,id=0;bool driver=false;bf::M4 frame=matrix_identity_float4x4;};
     std::vector<Camera> cameras;
 };
 using Built=std::vector<BuiltGroup>;
@@ -498,8 +498,9 @@ Built vehicleGroups(const bf::VehicleModels& all,const bf::VehicleModel& declare
             }
         }
     }
-    // 0.22.9, the camera window: each Camera node (its seat's eye), and the root's bounding radius as the game measures
-    // it (ObjectNode::boundingRadius: a part's mesh radius about its origin, a child's distance plus its own radius).
+    // 0.22.9, the camera window: each Camera node, its seat's eye (the PlayerControlObject it belongs to, as
+    // vehicle_entry.cpp vehiclePositions finds them, the lowest cameraId first), and the root's bounding radius as the
+    // game measures it (ObjectNode::boundingRadius: a part's mesh radius about its origin, a child's distance plus its own).
     for(size_t ni=root;ni<model.nodes.size();++ni){
         if(!index.contains(root,ni)||model.nodes[ni].type!="camera")continue;
         BuiltGroup::Camera camera;
@@ -508,8 +509,10 @@ Built vehicleGroups(const bf::VehicleModels& all,const bf::VehicleModel& declare
         camera.driver=!owner||*owner==root;
         camera.group=groupOf[ni]>=0?groupOf[ni]:0;
         camera.frame=rigidFrame(onRoot(model.nodes[ni].model));
+        if(model.nodes[ni].properties.count("cameraid"))try{camera.id=int(model.nodes[ni].scalar("cameraid"));}catch(const std::exception&){}
         groups[0].cameras.push_back(std::move(camera));
     }
+    std::stable_sort(groups[0].cameras.begin(),groups[0].cameras.end(),[](const auto& a,const auto& b){return a.id<b.id;});
     auto meshRadius=[&](const std::string& mesh,bf::V3 scale){
         const auto found=all.meshes.find(mesh);
         if(mesh.empty()||found==all.meshes.end())return 0.f;

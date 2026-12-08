@@ -843,7 +843,7 @@ OBRVec3 vec(cam::Vec3 v){return {v.x,v.y,v.z};}
 cam::Quat quat(OBRQuat q){return {q.x,q.y,q.z,q.w};}
 OBRQuat quat(cam::Quat q){return {q.x,q.y,q.z,q.w};}
 }
-struct OBRGround {cam::HeightGrid grid;};
+struct OBRCameraGround {cam::HeightGrid grid;};
 
 int openbf42ReplayPlayerSeat(const OBRReplay* replay,int32_t pid,double t,OBRPlayerSeat* out){
     if(!out)return 0;
@@ -865,9 +865,9 @@ int openbf42ReplayEyeLook(const OBRReplay* replay,uint32_t body,double t,OBREyeL
     return eye.recorded?1:0;
 }
 float openbf42ReplayMapViewDistance(const OBRMap* map){return map?map->viewDistance:500.f;}
-OBRGround* openbf42ReplayMapKeepGround(const OBRMap* map){
+OBRCameraGround* openbf42ReplayMapCameraGround(const OBRMap* map){
     if(!map||map->info.side<2||map->heights.size()<size_t(map->info.side)*map->info.side)return nullptr;
-    auto ground=std::make_unique<OBRGround>();
+    auto ground=std::make_unique<OBRCameraGround>();
     auto& g=ground->grid;
     g.side=map->info.side;g.worldSize=map->info.worldSize;
     g.heights.reserve(map->heights.size());
@@ -875,8 +875,8 @@ OBRGround* openbf42ReplayMapKeepGround(const OBRMap* map){
     if(map->info.waterLevel>map->info.minHeight)g.water=map->info.waterLevel-map->info.minHeight;
     return ground.release();
 }
-float openbf42ReplayGroundAt(const OBRGround* ground,float x,float z){return ground?ground->grid.at(x,z):0.f;}
-void openbf42ReplayFreeGround(OBRGround* ground){delete ground;}
+float openbf42ReplayCameraGroundAt(const OBRCameraGround* ground,float x,float z){return ground?ground->grid.at(x,z):0.f;}
+void openbf42ReplayFreeCameraGround(OBRCameraGround* ground){delete ground;}
 static const OBRMap::SkyPart* skyPart(const OBRMap* map,int part){
     return map&&part>=0&&part<int(map->sky.size())?&map->sky[size_t(part)]:nullptr;
 }
@@ -918,7 +918,7 @@ void openbf42ReplayPictureSize(float width,float height,float scale,uint32_t* pi
     if(pixelHeight)*pixelHeight=h;
 }
 float openbf42ReplayChaseDistance(int soldier,float radius){return cam::chaseDistance(soldier!=0,radius);}
-OBRVec3 openbf42ReplayChaseEye(const OBRGround* ground,OBRChase* state,int front,float dt,OBRVec3 anchor,OBRVec3 forward,OBRVec3 up,
+OBRVec3 openbf42ReplayChaseEye(const OBRCameraGround* ground,OBRChase* state,int front,float dt,OBRVec3 anchor,OBRVec3 forward,OBRVec3 up,
                                OBRVec3 velocity,float distance){
     cam::ChaseState s;
     if(state){s.offset=vec(state->offset);s.ready=state->ready!=0;}
@@ -926,7 +926,7 @@ OBRVec3 openbf42ReplayChaseEye(const OBRGround* ground,OBRChase* state,int front
     if(state){state->offset=vec(s.offset);state->ready=s.ready?1:0;}
     return vec(eye);
 }
-OBRVec3 openbf42ReplayFlybyEye(const OBRGround* ground,OBRFlyby* state,int soldier,double now,OBRVec3 anchor,OBRVec3 forward,
+OBRVec3 openbf42ReplayFlybyEye(const OBRCameraGround* ground,OBRFlyby* state,int soldier,double now,OBRVec3 anchor,OBRVec3 forward,
                                OBRVec3 velocity,float radius){
     cam::FlybyState s;
     if(state){s.valid=state->valid!=0;s.point=vec(state->point);s.heading=vec(state->heading);s.lead=state->lead;s.since=state->since;}
@@ -940,6 +940,6 @@ float openbf42ReplayOrbitClampPitch(float pitch){return cam::clampOrbitPitch(pit
 float openbf42ReplayOrbitClampZoom(float zoom){return cam::clampOrbitZoom(zoom);}
 float openbf42ReplayOrbitEase(float current,float target,float dt){return cam::easeOrbit(current,target,dt);}
 OBRVec3 openbf42ReplayOrbitTarget(int soldier,OBRVec3 origin,float radius){return vec(cam::orbitTarget(soldier!=0,vec(origin),radius));}
-OBRVec3 openbf42ReplayOrbitEye(const OBRGround* ground,OBRVec3 target,float yaw,float pitch,float distance){
+OBRVec3 openbf42ReplayOrbitEye(const OBRCameraGround* ground,OBRVec3 target,float yaw,float pitch,float distance){
     return vec(cam::orbitEye(vec(target),yaw,pitch,distance,ground?&ground->grid:nullptr));
 }
