@@ -6,6 +6,7 @@
 #include "replay_models.h" // its soldier and vehicle models (0.22.6)
 #include "replay_effects.h" // the game's effects and projectiles (0.22.7)
 #include "replay_flags.h" // the game's own flags (0.22.9)
+#include "replay_viewmodel.h" // the followed player's weapon in first person (0.22.9)
 #ifdef __cplusplus
 extern "C" {
 #endif

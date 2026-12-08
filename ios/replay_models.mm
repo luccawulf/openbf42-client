@@ -10,6 +10,7 @@
 #import <Foundation/Foundation.h>
 #include "replay_models.h"
 #include "replay_flags.h"
+#include "replay_viewmodel.h" // 0.22.9: the skinning shared with the first-person arms (end of this file)
 #include "animated_bundle_model.hpp"
 #include "animation_profile.hpp"
 #include "animation_script.hpp"
@@ -1925,4 +1926,23 @@ float openbf42ReplayModelZoomFov(const OBRModels* models,int model,int32_t item)
     const int slot=bf::replay::heldSlot(item,rig.itemSlots,rig.mainSlot);
     const auto found=rig.itemZoomFov.find(slot);
     return found!=rig.itemZoomFov.end()&&std::isfinite(found->second)&&found->second>0?found->second:-1.f;
+}
+// Replay Table 0.22.9: the soldiers' skinning above, shared with the first-person arms (replay_viewmodel.mm), as is.
+namespace obr {
+void sharedAddMesh(SharedBatches& batches,const bf::Mesh& mesh,const bf::M4& world,bf::V3 scale){addMesh(batches,mesh,world,scale);}
+void sharedAddSkinnedMesh(SharedBatches& batches,SharedJoints& joints,const bf::Mesh& loaded,const bf::TrackSkin& skin,
+                          const bf::SkeletalPose& bind,bf::V3 scale,int still){
+    const bf::SkinnedMesh skinned(loaded,skin,bind); // skinned at rest, as buildBody's body parts
+    const std::function<int(const std::string&)> jointOf=[&](const std::string& n){return bind.find(n);};
+    const auto frameOf=[](const std::string&)->bf::M4{return matrix_identity_float4x4;};
+    addPosedMesh(batches,joints,skinned.mesh,loaded,scale,skinJoints(loaded,skin,jointOf,frameOf,still));
+}
+std::vector<OBRJointPose> sharedFitSkin(SharedBatches& batches,SharedJoints& joints,const bf::SkeletalPose& bind,const std::string& key){
+    SkinnedSoldier out;out.batches=std::move(batches);out.joints=std::move(joints);
+    out.rig=std::make_shared<SoldierRig>();
+    out.rig->bones=bind.bones.size();out.rig->still=int(out.rig->bones); // no items: bones, then the still joint
+    fitSoldierSkin(out,bind,key);
+    batches=std::move(out.batches);joints=std::move(out.joints);
+    return out.rig->bindJoints;
+}
 }
