@@ -404,6 +404,16 @@ final class ReplayFlagModels {
             copy.components.set(ReplayFlagCopyLit())
             lighting.relight(copy, sun: lighting.tableSun) // the eye's world is unturned
         }
+        // Another template's pole (the flag moved to another control point): copied again.
+        let pole = source.children.first(where: { $0.name == "pole" }), copyPole = copy.children.first(where: { $0.name == "pole" })
+        if pole?.components[ModelComponent.self]?.mesh !== copyPole?.components[ModelComponent.self]?.mesh {
+            copyPole?.removeFromParent()
+            if let pole {
+                let fresh = pole.clone(recursive: true)
+                copy.addChild(fresh)
+                lighting.relight(fresh, sun: lighting.tableSun)
+            }
+        }
         if copyCloth.isEnabled != cloth.isEnabled { copyCloth.isEnabled = cloth.isEnabled }
         guard cloth.isEnabled, let model = cloth.components[ModelComponent.self] else { return }
         if copyCloth.components[ModelComponent.self]?.mesh !== model.mesh { // a capture: the new flag, copied whole
