@@ -118,6 +118,15 @@ static void openbf42ToggleSurround(){
     if(closed){std::cout<<"[surround] closed"<<std::endl;surroundStopTracking();return;}
     std::cout<<"[surround] opening"<<std::endl;surround.wanted=true;openbf42OpenSurround();
 }
+// The game's Quit (0.22.9): the surround closes with the game.
+static void openbf42CloseSurround(){
+    surround.wanted=false;
+    for(UISceneSession* session in UIApplication.sharedApplication.openSessions)
+        if([session.role isEqualToString:UISceneSessionRoleImmersiveSpaceApplication]){
+            [UIApplication.sharedApplication requestSceneSessionDestruction:session options:nil errorHandler:nil];
+            std::cout<<"[surround] closed"<<std::endl;surroundStopTracking();
+        }
+}
 // While the surround is open the window is no longer the active scene (0.21.0 paused there and drew nothing).
 static bool openbf42SurroundKeepsRunning(){
     if(surround.wanted)return true;

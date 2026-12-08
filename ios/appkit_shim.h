@@ -59,6 +59,9 @@
 @property(nonatomic,readonly) BOOL isActive;
 @property(nonatomic,strong) OpenBF42Event* currentEvent;
 @property(nonatomic,copy) void (^pump)(void);
+// The game's Quit (0.22.9): the app's own menu takes over, on the next turn of the main queue (terminate: is called
+// from inside a frame). Without it terminate: only sends the app to the background, as before.
+@property(nonatomic,copy) void (^quit)(void);
 - (OpenBF42Event*)nextEventMatchingMask:(NSUInteger)mask untilDate:(NSDate*)date inMode:(NSRunLoopMode)mode dequeue:(BOOL)dequeue;
 - (void)sendEvent:(OpenBF42Event*)event;
 - (void)terminate:(id)sender;

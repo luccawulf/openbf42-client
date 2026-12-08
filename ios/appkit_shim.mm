@@ -21,9 +21,11 @@ void (^openbf42PointerCaptureChanged)(void)=nil;
     return nil; // the pump already delivered everything
 }
 - (void)sendEvent:(OpenBF42Event*)event { (void)event; }
-// iOS apps are not meant to quit themselves; leaving the game goes to the Home Screen.
+// iOS apps are not meant to quit themselves: the game's Quit goes back to the app's own menu (0.22.9; it only sent
+// the app to the Home Screen before, and on the headset did nothing at all).
 - (void)terminate:(id)sender {
     (void)sender;
+    if(void (^quit)(void)=self.quit){dispatch_async(dispatch_get_main_queue(),quit);return;}
     [UIApplication.sharedApplication performSelector:NSSelectorFromString(@"suspend")];
 }
 @end

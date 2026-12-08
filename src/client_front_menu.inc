@@ -244,6 +244,16 @@
     __weak TerrainView* weakView=self;
     frontIntroEnd=[NSTimer scheduledTimerWithTimeInterval:r->frontMovie.duration() repeats:NO block:^(NSTimer*){[weakView finishFrontIntro];}];
 }
+#if TARGET_OS_IPHONE
+// iOS and visionOS (0.22.9): Quit, confirmed, leaves the round by Disconnect's own path and closes the dialog; the
+// app's own menu then shows in front of the game (ios/app.mm parkGame), since an app does not quit itself there.
+- (void)leaveForLauncher {
+    frontNumbers.erase("Exit/ShowExit");
+    auto* round=self.renderer;
+    if(round->remoteLevel||round->jeepWorld||round->infantryEncounter)[self returnToFrontAfterRound];
+    else [self refreshFront];
+}
+#endif
 - (void)returnToFrontAfterRound {
     // DoneSkirmish requests +goToInterface 0 after the debriefing fade.
     [self loadFrontCatalog];

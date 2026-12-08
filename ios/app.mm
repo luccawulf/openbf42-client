@@ -290,6 +290,10 @@ void openbf42UseAutomaticGraphics(bool automatic){
     else markCustomGraphics();
 }
 
+// The game's Quit on iOS (0.22.9, src/client_front_menu.inc).
+@interface TerrainView (Leaving)
+- (void)leaveForLauncher;
+@end
 // AppKit declares these for the Mac; the shared view implements them.
 @interface TerrainView (Events)
 - (void)keyDown:(NSEvent*)event;
@@ -475,6 +479,7 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
     CMMotionManager* deviceMotion;std::array<double,3> padGravity; // gyro aiming
     bf::ios::PadLayout padLayout; // which button does what: docs/superpowers/specs/2026-12-04-ios-controller-layout-design.md
     bool modal;
+    bool parked; // 0.22.9: the game's Quit left it waiting behind the setup screen; Play brings it back
     NSUInteger modifiers;
     CFTimeInterval lastTick,lastPoll,windowStart;
     unsigned windowFrames,windowMoves,windowHovers,windowTouches;float lastStickX,lastStickY;
@@ -548,6 +553,7 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
     [input start];
     openbf42PointerCaptureChanged=^{[weakSelf setNeedsUpdateOfPrefersPointerLocked];};
     NSApp.pump=^{GameViewController* current=weakSelf;@autoreleasepool {[current pollDevices];[current drainInput];}};
+    NSApp.quit=^{[weakSelf parkGame];};
     [self refreshStatus];[self showDevices];
 }
 - (void)viewDidAppear:(BOOL)animated { [super viewDidAppear:animated];if(!typing.isFirstResponder)[self becomeFirstResponder]; }
@@ -803,6 +809,7 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
 
 // Same order as the Mac client's main().
 - (void)play {
+    if(gameView&&parked&&!setupView.busy){[self unparkGame];return;}
     if(!setupView.canPlay||setupView.busy||gameView)return; // a stopped game keeps its view until the app closes
 #if TARGET_OS_VISION
     openbf42CloseReplays(); // the replay volume and the game never run together
@@ -839,16 +846,53 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
         [self sizeDrawable];
         openbf42PointerLocation=CGPointMake(gameView.bounds.size.width/2,gameView.bounds.size.height/2);
         [gameView bindDeploymentControls];[gameView showStartupMenu];
-        link=[CADisplayLink displayLinkWithTarget:self selector:@selector(tick:)];
-        [self applyFrameRate];
-        lastTick=lastPoll=windowStart=CACurrentMediaTime();
-        [link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+        [self startFrames];
         UIApplication.sharedApplication.idleTimerDisabled=YES;
         [input clearMouse];[self becomeFirstResponder];[self setNeedsUpdateOfPrefersPointerLocked];logMemory("menu ready");
     }catch(const std::exception& e){
         [gameView removeFromSuperview];gameView=nil;setupView.hidden=NO;setupView.busy=NO;[self refreshStatus];
         setupView.status=[NSString stringWithFormat:@"The game could not start: %s",e.what()];std::cerr<<"Start failed: "<<e.what()<<std::endl;
     }
+}
+- (void)startFrames {
+    link=[CADisplayLink displayLinkWithTarget:self selector:@selector(tick:)];
+    [self applyFrameRate];
+    lastTick=lastPoll=windowStart=CACurrentMediaTime();windowFrames=0;windowWorst=windowBusy=0;
+    [link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+}
+// The game's Quit, confirmed (0.22.9): iOS apps don't quit themselves, so the game leaves its round by the
+// Disconnect path (src/client_front_menu.inc leaveForLauncher) and waits, silent and without frames, behind the
+// setup screen, where the Replays and the settings are. Play brings it back to its menu. The game itself stays
+// loaded: its console is made once per launch (src/client_console.inc), so a second game in one launch could not run.
+- (void)parkGame {
+    if(!gameView||!link||parked)return;
+    [gameView leaveForLauncher];
+#if TARGET_OS_VISION
+    openbf42CloseSurround();
+#endif
+    pending.clear();[self releaseHeld];[self releaseController];touchDown=false;[self quietDevices];
+    [gameView setGameFocused:NO];[gameView stopHostedTimer];[gameView releaseMouseCapture];[gameView suspendSound];
+    [link invalidate];link=nil;parked=true;
+    [self updateTouchControls];[self updateHeadMotion]; // without frames: the touch controls and AirPods follow stop
+    gameView.hidden=YES;stats.text=@"";setupView.hidden=NO;setupView.busy=NO;[self refreshStatus];
+    setupView.status=@"The game is waiting in its menu: Play goes back to it.";
+    UIApplication.sharedApplication.idleTimerDisabled=NO;
+    [self setNeedsUpdateOfPrefersPointerLocked];if(!self.presentedViewController&&!typing.isFirstResponder)[self becomeFirstResponder];
+    std::cout<<"[app] Quit: back to the app's menu, the game waits behind it"<<std::endl;
+    logMemory("game waiting");
+}
+- (void)unparkGame {
+#if TARGET_OS_VISION
+    openbf42CloseReplays(); // the replay volume and the game never run together
+#endif
+    parked=false;setupView.hidden=YES;gameView.hidden=NO;
+    Renderer* world=gameView.renderer->frontBackdrop?gameView.renderer->frontBackdrop:gameView.renderer;
+    world->previous=gameView.renderer->previous=std::chrono::steady_clock::now();
+    [self startFrames];
+    [gameView resumeSound];[gameView setGameFocused:YES];
+    UIApplication.sharedApplication.idleTimerDisabled=YES;
+    [input clearMouse];[self becomeFirstResponder];[self setNeedsUpdateOfPrefersPointerLocked];
+    std::cout<<"[app] back to the game's menu"<<std::endl;
 }
 - (void)sizeDrawable {
     if(!gameView)return;
@@ -1307,7 +1351,7 @@ static GCController* gyroController(){
     if(!active&&openbf42SurroundKeepsRunning()){std::cout<<"[surround] the window is in the background; the game runs on"<<std::endl;return;}
 #endif
     link.paused=!active;
-    if(!gameView)return;
+    if(!gameView||parked)return; // a waiting game stays silent (0.22.9)
     Renderer* world=gameView.renderer->frontBackdrop?gameView.renderer->frontBackdrop:gameView.renderer;
     if(active){
         world->previous=gameView.renderer->previous=std::chrono::steady_clock::now();lastTick=lastPoll=CACurrentMediaTime();
