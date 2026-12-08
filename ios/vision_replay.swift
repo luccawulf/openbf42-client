@@ -1368,7 +1368,7 @@ final class ReplayTable {
                 if entity.model?.mesh !== meshes[kind] { entity.model?.mesh = meshes[kind] }
                 entity.model?.materials = [materials[colour]]
             }
-            let lift: Float = prototype != nil ? 0.1 : (kind == 0 ? 4 : 2)
+            let lift: Float = prototype != nil ? 0 : (kind == 0 ? 4 : 2) // 0.22.9: models stand on their recorded origin (the 0.1 m was for the ring)
             entity.position = place(m.x, m.y, m.z) + [0, lift, 0]
             tops[key] = entity.position + [0, prototype != nil ? prototypeHeights[model] + 1.5 : (kind == 0 ? 6 : 8), 0]
             entity.orientation = simd_quatf(ix: -m.qx, iy: -m.qy, iz: m.qz, r: m.qw)
