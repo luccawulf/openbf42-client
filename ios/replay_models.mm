@@ -9,6 +9,7 @@
 // engine poses a soldier it is sent (the recording's states through the engine's state machine and clips).
 #import <Foundation/Foundation.h>
 #include "replay_models.h"
+#include "replay_flags.h"
 #include "animated_bundle_model.hpp"
 #include "animation_profile.hpp"
 #include "animation_script.hpp"
@@ -140,6 +141,8 @@ struct OBRModels {
     std::vector<std::string> recordedNames;
     int standAimHub=-1;
     std::map<std::pair<int,std::string>,int> gaitUppers; // per gait and item: the torso's state + 2 (0 not asked yet)
+    // The game's own flags (0.22.9, replay_flags.mm), built with the models; null when the recording has none.
+    std::unique_ptr<OBRFlagModels,void(*)(OBRFlagModels*)> flags{nullptr,obr::freeFlags};
 };
 
 namespace {
@@ -490,6 +493,7 @@ class ModelBuilder {
     std::set<std::string> vehicleNames;
     bool vehiclesTried=false;
     std::unique_ptr<bf::VehicleModels> vehicleModels;
+    std::string vehicleFolder; // the mode folder they were read with
     std::vector<std::string> kitNames;
     bool soldiersReady=false;
     // The engine's soldier animation states: the whole authored set (0.22.7, as the game numbers them), else
@@ -515,6 +519,8 @@ public:
         assets(files),mode(std::move(modeName)),vehicleNames(std::move(vehicleList)),kitNames(std::move(kitList)){}
     Built vehicle(const std::string& name);
     SkinnedSoldier soldier(const std::string& name,const std::string& kit,const std::string& key);
+    // The level's control point templates for the flags (0.22.9): the vehicles' catalogue, and the folder read.
+    const bf::VehicleModels* controlPoints(std::string& folder){const auto* all=vehicles();folder=vehicleFolder;return all;}
     // The animation states the soldiers were read with (null when no soldier was asked for), and whether
     // they are the whole authored set.
     const bf::AnimationStates* soldierStates() const {return animations?&animations->definitions:nullptr;}
@@ -535,6 +541,7 @@ const bf::VehicleModels* ModelBuilder::vehicles(){
         std::cout<<"[replay] the "<<mode<<" folder has no spawn files: the vehicles are read with Conquest's"<<std::endl;
         folder="conquest";
     }
+    vehicleFolder=folder;
     try{
         vehicleModels=std::make_unique<bf::VehicleModels>(bf::VehicleModels::load(assets,assets.levelPrefix(),folder,bf::ConquestCatalog{},true,vehicleNames));
         size_t requested=0;
@@ -1100,6 +1107,9 @@ OBRModels* openbf42ReplayLoadModels(const char* mod,const char* level,const char
             models->lowerStart.reset();models->upperStart.reset();models->states.reset();
             std::cerr<<"[replay] the soldiers stand: their animation states are unusable: "<<e.what()<<std::endl;
         }
+        // 0.22.9: the game's own flags (replay_flags.mm), when the recording has any; else the table keeps 0.22.8's.
+        try{models->flags.reset(obr::buildFlags(assets,replay,[&](std::string& folder){return builder.controlPoints(folder);},builder.soldierStates()));}
+        catch(const std::exception& e){std::cout<<"[replay] flags: "<<e.what()<<"; the 0.22.8 pole and cloth"<<std::endl;}
         models->files=std::move(files);
         // 0.22.8: each soldier's shots, and every clip the recording can need, read now (this is the loading task).
         indexShots(*models,replay);
@@ -1185,6 +1195,7 @@ void openbf42ReplayModelGroupBatchLight(const OBRModels* models,int model,int gr
     *light={l.lit?1:0,l.depthWrite?1:0,l.diffuse[0],l.diffuse[1],l.diffuse[2]};
 }
 void openbf42ReplayFreeModels(OBRModels* models){delete models;}
+OBRFlagModels* openbf42ReplayModelsFlags(OBRModels* models){return models?models->flags.get():nullptr;} // 0.22.9
 void openbf42ReplayModelsReleaseGeometry(OBRModels* models){
     if(!models)return;
     for(auto& model:models->models)for(auto& group:model.groups){

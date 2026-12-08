@@ -454,7 +454,7 @@ final class ReplayEyes: ObservableObject {
             setNote(nil)
             // Paused and still: twice a second is enough (the Look switches still show), unless trees sway in view
             // (0.22.9: they sway in real time, as in the game, so they keep the full rate).
-            let still = swayCopies.isEmpty ? 0.5 : 1.0 / 30.0
+            let still = swayCopies.isEmpty && !ReplayFlagModels.waving ? 0.5 : 1.0 / 30.0 // 0.22.9: and while a flag waves
             if settled && model.time == lastFrameTime && pid == lastFramePid && now - lastRender < still { return }
         } else {
             setNote("not on the battlefield right now")
@@ -557,11 +557,8 @@ final class ReplayEyes: ObservableObject {
             switch entry.kind {
             case .sheet: // the Enhanced water's ripples drift every frame
                 if let model = child.components[ModelComponent.self] { entry.copy.components.set(model) }
-            case .flag: // the cloth takes its owner's colour
-                if slow, let cloth = child.children.first, let model = cloth.components[ModelComponent.self],
-                   let copyCloth = entry.copy.children.first {
-                    copyCloth.components.set(model)
-                }
+            case .flag: // 0.22.9: the game's flag waves (its joints every frame, its mesh on a capture); 0.22.8's cloth its colour
+                ReplayFlagModels.mirror(child, entry.copy, slow: slow)
             default:
                 break
             }

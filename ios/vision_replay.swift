@@ -223,11 +223,12 @@ final class ReplayModel: ObservableObject {
                 if let models = loaded.3 {
                     phase = .loading("Making the soldiers and vehicles…")
                     let prototypes = await ReplayModelPrototypes.build(models)
+                    let flagModels = await ReplayFlagModels.build(models) // 0.22.9: the game's own flags, in the models' light
                     // Keep what posing the moving parts needs; the meshes and textures are in RealityKit now (0.22.7).
                     openbf42ReplayModelsReleaseGeometry(models)
                     animator = ReplayModelAnimator(replay: replay, models: models)
-                    if token == loadToken { table.setModels(prototypes) }
-                }
+                    if token == loadToken { table.setModels(prototypes); table.flagModels = flagModels }
+                } else { replayLog("[replay] flags: no models, so the 0.22.8 pole and cloth") }
                 var player: ReplayEffectsPlayer?
                 var effectsLeft = loaded.4 // what is still the bridge's to free if this load stops
                 if let effects = loaded.4, openbf42ReplayEffectCount(effects) == 0 { // read but empty: the stand-ins instead
@@ -434,6 +435,7 @@ final class ReplayTable {
     var showNames = true { didSet { placeLabels() } }
     private(set) var markers: [UInt32: ModelEntity] = [:]
     var animator: ReplayModelAnimator?               // turns the models' moving parts (0.22.7)
+    var flagModels: ReplayFlagModels?                // the game's own flags (0.22.9); nil: 0.22.8's pole and cloth
     private var dressedModels: [UInt32: Entity] = [:] // each marker's model clone
     private var flags: [ModelEntity] = []
     private var shots: [ModelEntity] = []
@@ -897,6 +899,7 @@ final class ReplayTable {
     private var fogClock: Double = -1
     func updateFog(now: Double) {
         updateSway(now: now) // 0.22.8: the swaying trees ride on the fog's per-frame call
+        flagModels?.animate(now: now) // 0.22.9: and the flags wave, in real time
         ReplayMeshLighting.shared.flush(now: now, in: world) // and the models' sun and fog, a few times a second at most
         guard !litSurfaces.isEmpty, fogClock < 0 || now - fogClock > 0.2 else { return }
         if !fogEnabled && fogOffApplied { return }
@@ -992,6 +995,7 @@ final class ReplayTable {
         for icon in ctfIcons.values { icon.removeFromParent() }
         ctfActive = false; ctfIcons = [:]; ctfAt = [:]; ctfIconTextures = [:]; carrierImages = [:]; carriers = [:]; ctfHomes = []; riderObject = [:]
         prototypes = []; prototypeHeights = []; markerModel = [:]; dressedModels = [:]; followPid = nil; focus = .zero; focusTarget = nil; targetZoom = nil
+        flagModels?.clear(); flagModels = nil // 0.22.9: before the models (which own the bridge's flags) are freed
         clearHome()
     }
 
@@ -1411,9 +1415,11 @@ final class ReplayTable {
 
         if ctfActive { showCtf(replay: replay, at: t) }
 
-        // Flags: a pole with a cloth in the owner's colour, and the control point's name above.
+        // Flags: the game's own (0.22.9, vision_replay_flags.swift), else a pole with a cloth in the owner's colour; the
+        // control point's name above.
         let flagCount = Int(flagBuffer.withUnsafeMutableBufferPointer { openbf42ReplayFlags(replay, t, $0.baseAddress, Int32($0.count)) })
-        while flags.count < flagCount {
+        if let flagModels { flagModels.show(flagBuffer, count: flagCount, in: world) { self.place($0, $1, $2) } }
+        while flagModels == nil && flags.count < flagCount {
             // True scale (0.22.6): a 10 m pole with a 4.5 x 3 m cloth.
             let pole = ModelEntity(mesh: .generateCylinder(height: 10, radius: 0.15), materials: [poleMaterial])
             let cloth = ModelEntity(mesh: .generateBox(width: 4.5, height: 3, depth: 0.1), materials: [neutralFlag])
@@ -1428,12 +1434,11 @@ final class ReplayTable {
             pole.isEnabled = i < flagCount
             guard i < flagCount else { continue }
             let f = flagBuffer[i]
-            let base = place(f.x, f.y, f.z)
-            pole.position = base + [0, 5, 0]
+            pole.position = place(f.x, f.y, f.z) + [0, 5, 0]
             let material: UnlitMaterial = f.team == 1 || f.team == 2 ? materials[Int(f.team)] : neutralFlag
             (pole.children.first as? ModelEntity)?.model?.materials = [material]
-            labelAnchors[f.id] = base + [0, 14, 0]
         }
+        for f in flagBuffer.prefix(flagCount) { labelAnchors[f.id] = place(f.x, f.y, f.z) + [0, 14, 0] }
         placeLabels()
 
         // Shots of the last moments, as short tracers along the muzzle's direction.
