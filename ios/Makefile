@@ -62,10 +62,13 @@ $(OUT)/minilzo.o: vendor/minilzo/minilzo.c | $(OUT)
 SHELL_OBJECTS = $(OUT)/app.o $(OUT)/desktop_input_reader.o $(OUT)/appkit_shim.o $(OUT)/game_importer.o $(OUT)/setup_view.o $(OUT)/haptics.o
 ifeq ($(PLATFORM),xros)
 # Surround mode (0.21.0): the SwiftUI immersive space is Swift; the rest is in app.mm.
-SHELL_OBJECTS += $(OUT)/vision_swift.o $(OUT)/replay_bridge.o $(OUT)/replay_models.o $(OUT)/replay_effects.o
+SHELL_OBJECTS += $(OUT)/vision_swift.o $(OUT)/replay_bridge.o $(OUT)/replay_models.o $(OUT)/replay_effects.o $(OUT)/replay_viewmodel.o
 # Replay Table (0.22.0): the C side of the replay volume.
 # Replay Table (0.22.6): the soldiers' and vehicles' models.
-$(OUT)/replay_models.o: ios/replay_models.mm ios/replay_models.h ios/replay_bridge.h src/replay_statics.hpp | $(OUT)
+$(OUT)/replay_models.o: ios/replay_models.mm ios/replay_models.h ios/replay_viewmodel.h ios/replay_bridge.h src/replay_statics.hpp | $(OUT)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -fobjc-arc -MMD -MP -c $< -o $@
+# Replay Table (0.22.9): the followed player's weapon in first person.
+$(OUT)/replay_viewmodel.o: ios/replay_viewmodel.mm ios/replay_viewmodel.h ios/replay_models.h ios/replay_bridge.h src/replay_viewmodel.hpp src/replay_statics.hpp | $(OUT)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -fobjc-arc -MMD -MP -c $< -o $@
 # Replay Table (0.22.7): the game's own effects and projectiles.
 $(OUT)/replay_effects.o: ios/replay_effects.mm ios/replay_effects.h ios/replay_bridge.h src/replay_effects_math.hpp | $(OUT)
@@ -75,8 +78,8 @@ $(OUT)/replay_bridge.o: ios/replay_bridge.mm ios/replay_bridge.h src/replay_reco
 SWIFT_LIBS = -L$(SDK)/usr/lib/swift -L$(dir $(shell xcrun --sdk xros --find swiftc))../lib/swift/xros -Wl,-rpath,/usr/lib/swift
 VISION_FRAMEWORKS = -framework CompositorServices -framework ARKit -framework SwiftUI -framework RealityKit
 # One whole-module compile for the Swift files (surround 0.21.0, Replay Table 0.22.0), into one object.
-$(OUT)/vision_swift.o: ios/vision_surround.swift ios/vision_replay.swift ios/vision_replay_models.swift ios/vision_replay_mesh_material.swift ios/vision_replay_material.swift ios/vision_replay_eyes.swift ios/vision_replay_effects.swift ios/vision_bridge.h ios/replay_bridge.h ios/replay_models.h ios/replay_effects.h | $(OUT)
-	xcrun --sdk xros swiftc -parse-as-library -O -wmo -target arm64-apple-xros$(OS_MIN) -sdk $(SDK) -module-name OpenBF42Surround 		-import-objc-header ios/vision_bridge.h -c ios/vision_surround.swift ios/vision_replay.swift ios/vision_replay_models.swift ios/vision_replay_mesh_material.swift ios/vision_replay_material.swift ios/vision_replay_eyes.swift ios/vision_replay_effects.swift -o $@
+$(OUT)/vision_swift.o: ios/vision_surround.swift ios/vision_replay.swift ios/vision_replay_models.swift ios/vision_replay_mesh_material.swift ios/vision_replay_viewmodel.swift ios/vision_replay_material.swift ios/vision_replay_eyes.swift ios/vision_replay_effects.swift ios/vision_bridge.h ios/replay_bridge.h ios/replay_models.h ios/replay_effects.h ios/replay_viewmodel.h | $(OUT)
+	xcrun --sdk xros swiftc -parse-as-library -O -wmo -target arm64-apple-xros$(OS_MIN) -sdk $(SDK) -module-name OpenBF42Surround 		-import-objc-header ios/vision_bridge.h -c ios/vision_surround.swift ios/vision_replay.swift ios/vision_replay_models.swift ios/vision_replay_mesh_material.swift ios/vision_replay_viewmodel.swift ios/vision_replay_material.swift ios/vision_replay_eyes.swift ios/vision_replay_effects.swift -o $@
 endif
 $(OUT)/app.o: ios/app.mm src/viewer.mm $(wildcard ios/*.h ios/*.hpp src/*.inc) | $(OUT)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -fobjc-arc -Wno-unused-function -MMD -MP -c $< -o $@
