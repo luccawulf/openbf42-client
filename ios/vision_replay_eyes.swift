@@ -653,7 +653,12 @@ final class ReplayEyes: ObservableObject {
         let modelIndex = body != nil ? (table.markerModel[key] ?? -1) : -1
         let onFoot: Bool
         var origin = marker.position // 0.22.9: a model stands on the recorded origin
-        if let body {
+        // Dead or waiting to spawn (0.22.9): the player looks through their spectator camera, and so does every view.
+        let spectating = table.isSpectator(key)
+        if spectating {
+            onFoot = false
+            setNote("watching: dead or waiting to spawn")
+        } else if let body {
             // A soldier's model has his skeleton (a stationary gun or a seat drawn alone is as small as a man, not skinned).
             if let models, modelIndex >= 0 { onFoot = openbf42ReplayModelJointCount(models, Int32(modelIndex)) > 0 }
             else if let known = markerCopies[key], known.source === body { onFoot = known.soldier } else { onFoot = ReplayEyes.isSoldier(body) }
@@ -702,6 +707,10 @@ final class ReplayEyes: ObservableObject {
         var rotation: simd_quatf
         var near = lens.footNear
         var fovTarget = lens.worldFov
+        if spectating { // what the player saw while out of the fight
+            position = marker.position
+            rotation = marker.orientation
+        } else {
         switch mode {
         case .firstPerson:
             if onFoot {
@@ -741,6 +750,8 @@ final class ReplayEyes: ObservableObject {
             rotation = ReplayEyes.quat(openbf42ReplayLookAt(ReplayEyes.vec(position), ReplayEyes.vec(anchor)))
         }
 
+        } // the views
+
         // His own model shows in every view but his first person on foot; the driver sees his cockpit from inside.
         if let copy = markerCopies[key]?.copy {
             if mode == .firstPerson && onFoot { copy.isEnabled = false } // the eye is inside his head
@@ -768,9 +779,9 @@ final class ReplayEyes: ObservableObject {
             sky.transform = Transform(scale: SIMD3<Float>(repeating: s), rotation: simd_quatf(ix: 0, iy: 0, iz: 0, r: 1),
                                       translation: position + SIMD3<Float>(0, skyHeight * s, 0))
         }
-        if fresh || loggedView != "\(mode.rawValue) \(onFoot)" {
-            loggedView = "\(mode.rawValue) \(onFoot)"
-            replayLog("[replay] eyes: \(mode.title) " + (onFoot ? "on foot" : (driver ? "driving" : "in a seat"))
+        if fresh || loggedView != "\(mode.rawValue) \(onFoot) \(spectating)" {
+            loggedView = "\(mode.rawValue) \(onFoot) \(spectating)"
+            replayLog("[replay] eyes: \(mode.title) " + (spectating ? "through the spectator camera" : onFoot ? "on foot" : (driver ? "driving" : "in a seat"))
                       + " (pid \(pid), object \(key), model \(modelIndex), radius \(String(format: "%.1f", radius)) m"
                       + (onFoot ? "" : ", " + (seatView != nil ? "the seat's camera" : "no camera node: 2.2 m over the vehicle")) + ")")
         }

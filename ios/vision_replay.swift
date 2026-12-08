@@ -229,6 +229,11 @@ final class ReplayModel: ObservableObject {
                     openbf42ReplayModelsReleaseGeometry(models)
                     animator = ReplayModelAnimator(replay: replay, models: models)
                     if token == loadToken { table.setModels(prototypes); table.flagModels = flagModels }
+                    if token == loadToken { // the followed player's arms and weapon in first person (0.22.9)
+                        phase = .loading("Making the first-person weapons…")
+                        ReplayModel.wireViewModel()
+                        await ReplayViewModel.shared.prepare(models: models, replay: replay)
+                    }
                 } else { replayLog("[replay] flags: no models, so the 0.22.8 pole and cloth") }
                 var player: ReplayEffectsPlayer?
                 var effectsLeft = loaded.4 // what is still the bridge's to free if this load stops
@@ -243,6 +248,7 @@ final class ReplayModel: ObservableObject {
                 } else if loaded.4 == nil { replayLog("[replay] the game's effects could not be read: stand-in effects") }
                 guard token == loadToken else {
                     player?.close(); animator = nil
+                    ReplayViewModel.shared.reset() // its rigs read the models: before they go
                     if let effects = effectsLeft { openbf42ReplayFreeEffects(effects) }
                     if let models = loaded.3 { openbf42ReplayFreeModels(models) }
                     openbf42ReplayFree(replay)
@@ -282,6 +288,18 @@ final class ReplayModel: ObservableObject {
         }
     }
 
+    // The camera window's weapon hook (0.22.9): the rig hangs from its "viewmodel anchor" under the eye, posed each frame
+    // just before the picture is drawn; the window gives its vertical FOV in radians, the rig takes degrees.
+    static func wireViewModel() {
+        ReplayEyes.viewModelUpdate = { anchor, pid, t, now, fov, visible in
+            let weapon = ReplayViewModel.shared
+            if weapon.root.parent !== anchor { anchor.addChild(weapon.root) }
+            weapon.nearPlane = 0.2 // the window's near plane on foot, the only time the weapon shows
+            weapon.update(pid: pid, t: t, now: now, worldFov: fov * 180 / .pi, visible: visible)
+        }
+        ReplayEyes.viewModelReset = { ReplayViewModel.shared.root.removeFromParent() }
+    }
+
     private var loadToken = 0
     func unload() {
         loadToken += 1
@@ -290,6 +308,7 @@ final class ReplayModel: ObservableObject {
         ReplayEyes.shared.enabled = false; ReplayEyes.shared.reset() // closes the first-person window
         table.effectsPlayer?.close(); table.effectsPlayer = nil   // its emitters, flights and the bridge's effects
         table.clear()
+        ReplayViewModel.shared.reset()              // the first-person weapons (0.22.9): they read the models
         ReplayMeshLighting.shared.reset()           // the models' shared materials (0.22.8)
         table.animator = nil; animator = nil         // they read the models and the recording: first out
         if let models { openbf42ReplayFreeModels(models) }
@@ -1343,6 +1362,7 @@ final class ReplayTable {
     // Now it is RefractorForge's camera (src/replay_spectator.hpp) in the team's colour, turned the way they look,
     // with its see-through view cone; it goes when they spawn. Tap it to follow them as for any player.
     private var spectators: [UInt32: Int] = [:] // marker key -> the team colour its camera is dressed in
+    func isSpectator(_ key: UInt32) -> Bool { spectators[key] != nil }
     private lazy var spectatorMeshes: [MeshResource?] = (0..<3).map { ReplayTable.spectatorMesh(part: $0) }
     private lazy var spectatorBodies: [SimpleMaterial] = ReplayTable.teamColours.map {
         SimpleMaterial(color: $0, roughness: 0.45, isMetallic: false)
@@ -1807,7 +1827,7 @@ struct ReplayControls: View {
                 Button("10 ft away") { model.table.zoomToLifeSize() }
                     .disabled(model.following == nil)
                 // A second window: what the followed player sees.
-                Toggle("First person", isOn: $eyes.enabled).fixedSize()
+                Toggle("Camera", isOn: $eyes.enabled).fixedSize() // 0.22.9: first person, chase, orbit and fly-by
             }
             // Turns the map so that side faces you (its south edge faces you at first).
             HStack(spacing: 12) {
