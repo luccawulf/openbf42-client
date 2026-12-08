@@ -92,7 +92,10 @@ void surroundStopTracking(){
 }
 
 static void surroundFrameLoop(cp_layer_renderer_t layer,uint64_t loop);
+static void openbf42CloseSurround();
 void openbf42SurroundStarted(cp_layer_renderer_t layer){
+    // The game's Quit while it was opening (0.22.9 review): nobody wants it any more, so it closes at once.
+    if(!surround.wanted){std::cout<<"[surround] opened after the game was left: closing it"<<std::endl;dispatch_async(dispatch_get_main_queue(),^{openbf42CloseSurround();});return;}
     surround.layer=layer;surround.haveStart=false;surround.frames=0;surround.since=CACurrentMediaTime();
     if(!surround.session){
         surround.session=ar_session_create();

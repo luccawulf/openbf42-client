@@ -961,12 +961,16 @@ public:
     const std::vector<Shot>& shots() const {return shots_;}
     // Every player the round names, by pid.
     std::vector<std::pair<int,std::string>> players() const {return {names_.begin(),names_.end()};}
+    // One entry per control point (0.22.9 review): a restarted round sends its points again with their places, and
+    // the latest of them stands (the two disagreeing made the table swap a flag's cloth twice a frame).
     std::vector<Flag> flagsAt(double t) const {
         std::vector<Flag> out;
         for(const auto& flag:flags_){
             if(t<flag.since)continue;
             int team=-1;for(const auto& [when,who]:flag.teams){if(when>t)break;team=who;}
-            out.push_back({flag.id,flag.name,flag.x,flag.y,flag.z,team});
+            const Flag latest{flag.id,flag.name,flag.x,flag.y,flag.z,team};
+            auto same=std::find_if(out.begin(),out.end(),[&](const Flag& f){return f.id==flag.id;});
+            if(same!=out.end())*same=latest;else out.push_back(latest); // flags_ is in time order
         }
         return out;
     }

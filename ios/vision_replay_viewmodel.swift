@@ -61,6 +61,7 @@ final class ReplayViewModel {
     // recording (OBRReplay). Call it after ReplayModelPrototypes.build, and await it before freeing either.
     func prepare(models: OpaquePointer, replay: OpaquePointer) async {
         reset()
+        preparing = replay
         let mine = token
         let lighting = ReplayMeshLighting.shared
         func stale() -> Bool { mine != token || lighting.owner != models }
@@ -149,8 +150,10 @@ final class ReplayViewModel {
         var entities = [ModelEntity?]()
         var orders = [[Int]]()
         var most = 1, arms = 0, weapons = 0, triangles = 0, refused = 0
+        // A load that stops part way takes the rigs it already hung under the lens with it (0.22.9 review).
+        let abandon = { for entity in entities { entity?.removeFromParent() }; openbf42ReplayFreeViewModels(built) }
         for r in 0..<rigCount {
-            if stale() { openbf42ReplayFreeViewModels(built); return }
+            if stale() { abandon(); return }
             var info = OBRViewRigInfo()
             openbf42ReplayViewRigInfo(built, Int32(r), &info)
             most = max(most, Int(info.jointCount))
@@ -168,7 +171,7 @@ final class ReplayViewModel {
                 shared.append(look.index)
             }
             let entity = await ReplayViewModel.rigEntity(built, rig: r, joints: Int(info.jointCount), batches: batches, looks: looks)
-            if stale() { openbf42ReplayFreeViewModels(built); return }
+            if stale() { abandon(); return }
             guard let entity else {
                 refused += 1
                 entities.append(nil); orders.append([])
@@ -243,7 +246,15 @@ final class ReplayViewModel {
     }
 
     // Lets go of the rigs and the bridge's models (a new recording, a closed one). Stops a prepare under way.
+    // A load that stops lets go of the weapons only if they are its own (0.22.9 review): a newer recording's load may
+    // already be making or holding its own.
+    private var preparing: OpaquePointer?
+    func reset(for recording: OpaquePointer) {
+        if preparing == recording || replay == recording { reset() }
+    }
+
     func reset() {
+        preparing = nil
         token += 1
         for rig in rigs { rig?.removeFromParent() }
         rigs = []

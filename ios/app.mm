@@ -866,7 +866,11 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
 // loaded: its console is made once per launch (src/client_console.inc), so a second game in one launch could not run.
 - (void)parkGame {
     if(!gameView||!link||parked)return;
-    [gameView leaveForLauncher];
+    // Not inside a frame (0.22.9 review): a level loading in this frame turns the run loop, and the round must not go
+    // from under it; the next turn of the main queue tries again.
+    if(inTick){dispatch_async(dispatch_get_main_queue(),^{[self parkGame];});return;}
+    try{[gameView leaveForLauncher];} // Disconnect's own path, guarded as Disconnect is inside a frame
+    catch(const std::exception& e){[self stopWith:[NSString stringWithUTF8String:e.what()]?:@"Leaving the round failed"];return;}
 #if TARGET_OS_VISION
     openbf42CloseSurround();
 #endif

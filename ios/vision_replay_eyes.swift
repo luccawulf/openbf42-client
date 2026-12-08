@@ -116,8 +116,25 @@ final class ReplayEyes: ObservableObject {
     private var skyMesh: MeshResource?
     private var skyMaterials: [UnlitMaterial] = []
     private var skyHeight: Float = 0, skyRadius: Float = 0
+    // The dome round the eye with its nearest point at the view distance (0.22.9 review: scaled by its furthest point, a
+    // dome with a height offset came in front of distant hills and planes), and the far plane out to its furthest point.
+    private var skyScale: Float {
+        skyRadius > 1 ? max(viewDistance, mapFogEnd) / max(skyRadius - abs(skyHeight), skyRadius * 0.25) : 0
+    }
+    private var farPlane: Float {
+        let far = openbf42ReplayFarPlane(viewDistance, mapFogEnd)
+        return sky != nil && skyRadius > 1 ? max(far, skyScale * (skyRadius + abs(skyHeight)) * 1.01) : far
+    }
+    // How far a view may stand from the one followed (0.22.9 review): an orbit of a carrier or a B-17 pinched far out
+    // fell behind the sky and past the far plane.
+    private var viewReach: Float { 0.8 * max(viewDistance, mapFogEnd) }
     private var sky: Entity?
     private var viewModelAnchor: Entity?
+    // The weapon's own pass (0.22.9 review): as the game draws its first-person view, over the finished picture with a
+    // depth of its own, so a wall or sandbags a metre away never cut the gun. Its camera follows the eye.
+    private var weaponRenderer: RealityRenderer?
+    private var weaponEye: PerspectiveCamera?
+    private var weaponLens: Float = 0
 
     // The views' own state (0.22.9): the chase's eased offset, the fly-by's point, the orbit's angles (targets and eased).
     private var chase = OBRChase()
@@ -331,9 +348,9 @@ final class ReplayEyes: ObservableObject {
     // Lets go of the copied scene and its renderer (the window's texture stays while the window is open).
     func stop() {
         let wasRunning = renderer != nil
-        if let renderer {
-            renderer.entities.removeAll()
-            retired.append(renderer)
+        for pass in [renderer, weaponRenderer].compactMap({ $0 }) { // the world's and the weapon's
+            pass.entities.removeAll()
+            retired.append(pass)
             Task { @MainActor in
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
                 let eyes = ReplayEyes.shared
@@ -341,6 +358,9 @@ final class ReplayEyes: ObservableObject {
             }
         }
         renderer = nil
+        weaponRenderer = nil
+        weaponEye = nil
+        weaponLens = 0
         camera = nil
         eyeWorld = nil
         sourceTerrain = nil
@@ -570,14 +590,29 @@ final class ReplayEyes: ObservableObject {
 
         // 0.22.9: the game's lens, and the far plane at the level's view distance or fog end.
         let eye = PerspectiveCamera()
-        let far = openbf42ReplayFarPlane(viewDistance, mapFogEnd)
+        let far = farPlane
         currentFov = lens.worldFov
         eye.camera = PerspectiveCameraComponent(near: lens.footNear, far: far, fieldOfViewInDegrees: lens.worldFov, fieldOfViewOrientation: .vertical)
         cameraLens = SIMD3<Float>(lens.footNear, far, lens.worldFov)
         // The weapon's place (0.22.9): the viewmodel module hangs the first-person arms and weapon from it.
         let anchor = Entity()
         anchor.name = "viewmodel anchor"
-        eye.addChild(anchor)
+        if let pass = try? RealityRenderer() {
+            pass.cameraSettings.colorBackground = .outputTexture() // drawn over the world's picture
+            pass.cameraSettings.isToneMappingEnabled = false
+            pass.cameraSettings.antialiasing = .multisample4X
+            if let light = environment { pass.lighting.resource = light; pass.lighting.intensityExponent = 0.5 }
+            let weaponCamera = PerspectiveCamera()
+            weaponCamera.addChild(anchor)
+            pass.entities.append(weaponCamera)
+            pass.activeCamera = weaponCamera
+            weaponRenderer = pass
+            weaponEye = weaponCamera
+            weaponLens = 0
+        } else {
+            eye.addChild(anchor) // no second renderer: the weapon is drawn with the world
+            replayLog("[replay] eyes: no pass of its own for the weapon; it is drawn with the world")
+        }
         made.entities.append(world)
         made.entities.append(eye)
         // The level's own sky (0.22.9), kept round the eye just inside the far plane.
@@ -741,12 +776,14 @@ final class ReplayEyes: ObservableObject {
             easedYaw = openbf42ReplayOrbitEase(easedYaw, orbitYaw, dt)
             easedPitch = openbf42ReplayOrbitEase(easedPitch, orbitPitch, dt)
             easedZoom = openbf42ReplayOrbitEase(easedZoom, orbitZoom, dt)
-            let distance = openbf42ReplayOrbitDistance(openbf42ReplayOrbitBase(onFoot ? 1 : 0, radius), easedZoom)
+            let distance = min(openbf42ReplayOrbitDistance(openbf42ReplayOrbitBase(onFoot ? 1 : 0, radius), easedZoom), viewReach)
             position = ReplayEyes.vec(openbf42ReplayOrbitEye(ground, ReplayEyes.vec(target), easedYaw, easedPitch, distance))
             rotation = ReplayEyes.quat(openbf42ReplayLookAt(ReplayEyes.vec(position), ReplayEyes.vec(target)))
         case .flyby:
             position = ReplayEyes.vec(openbf42ReplayFlybyEye(ground, &flyby, onFoot ? 1 : 0, t, ReplayEyes.vec(anchor), ReplayEyes.vec(forward),
                                                              ReplayEyes.vec(velocity), radius))
+            let lead = position - anchor
+            if simd_length(lead) > viewReach { position = anchor + lead * (viewReach / simd_length(lead)) }
             rotation = ReplayEyes.quat(openbf42ReplayLookAt(ReplayEyes.vec(position), ReplayEyes.vec(anchor)))
         }
 
@@ -760,7 +797,7 @@ final class ReplayEyes: ObservableObject {
 
         // The lens: the game's, the weapon's zoom eased in; the far plane at the level's view distance or fog end.
         currentFov = fresh ? fovTarget : openbf42ReplayEaseFov(currentFov, fovTarget, dt)
-        let far = openbf42ReplayFarPlane(viewDistance, mapFogEnd)
+        let far = farPlane
         let wanted = SIMD3<Float>(near, far, currentFov)
         if wanted != cameraLens {
             cameraLens = wanted
@@ -774,8 +811,15 @@ final class ReplayEyes: ObservableObject {
         eyePid = pid
         eyeOnFoot = onFoot
         eye.transform = Transform(scale: [1, 1, 1], rotation: rotation, translation: position)
-        if let sky, skyRadius > 1 { // the dome round the eye, its furthest point at the view distance (inside the far plane)
-            let s = max(viewDistance, mapFogEnd) / (skyRadius + abs(skyHeight))
+        if let weaponEye { // the weapon's pass sees from the same place, through the same lens
+            weaponEye.transform = eye.transform
+            if weaponLens != currentFov {
+                weaponLens = currentFov
+                weaponEye.camera = PerspectiveCameraComponent(near: 0.05, far: 20, fieldOfViewInDegrees: currentFov, fieldOfViewOrientation: .vertical)
+            }
+        }
+        if let sky, skyRadius > 1 { // the dome round the eye, its nearest point at the view distance (see skyScale)
+            let s = skyScale
             sky.transform = Transform(scale: SIMD3<Float>(repeating: s), rotation: simd_quatf(ix: 0, iy: 0, iz: 0, r: 1),
                                       translation: position + SIMD3<Float>(0, skyHeight * s, 0))
         }
@@ -1060,11 +1104,28 @@ final class ReplayEyes: ObservableObject {
         let dt = min(max(now - lastRender, 1.0 / 90.0), 0.25)
         let inFlight = frames
         beforeDrawing() // 0.22.9: the weapon's hook, once for every frame drawn
+        // The weapon's pass when the weapon shows: once the world's picture is finished, over it.
+        let weapon = weaponRenderer != nil && ReplayViewModel.shared.root.isEnabled
+            && ReplayViewModel.shared.root.parent === viewModelAnchor ? weaponRenderer : nil
         do {
             let output = try RealityRenderer.CameraOutput(.singleProjection(colorTexture: drawable.texture))
             try renderer.updateAndRender(deltaTime: dt, cameraOutput: output, onComplete: { _ in
-                drawable.present()
-                inFlight.end()
+                guard let weapon else {
+                    drawable.present()
+                    inFlight.end()
+                    return
+                }
+                Task { @MainActor in
+                    do {
+                        try weapon.updateAndRender(deltaTime: dt, cameraOutput: output, onComplete: { _ in
+                            drawable.present()
+                            inFlight.end()
+                        })
+                    } catch {
+                        drawable.present() // the world's picture, without the weapon
+                        inFlight.end()
+                    }
+                }
             })
             rendered += 1
             failures = 0

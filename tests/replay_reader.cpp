@@ -430,6 +430,14 @@ int main(){
         check(!detail::cameraName("yamatomediumturretwithcamera")&&detail::cameraName("multiplayerfreecamera"),
               "a gun \"WithCamera\" is not a player's camera");
     }
+    { // flags_restarted (0.22.9 review): a point sent again by a restarted round is one flag, the latest
+        const auto r=Recording::parse("{\"k\":\"h\",\"v\":5,\"hz\":10}\n"
+            "{\"k\":\"cp\",\"t\":0,\"id\":7,\"name\":\"Mill\",\"team\":1,\"pos\":[100,10,200]}\n"
+            "{\"k\":\"cp\",\"t\":50,\"id\":7,\"team\":2}\n"
+            "{\"k\":\"cp\",\"t\":100,\"id\":7,\"name\":\"Mill\",\"team\":1,\"pos\":[100,10,200]}\n");
+        const auto before=r.flagsAt(60);check(before.size()==1&&before[0].team==2,"before the restart: one flag, taken by team 2");
+        const auto after=r.flagsAt(120);check(after.size()==1&&after[0].team==1,"after it: still one flag, back with team 1");
+    }
     { // bad_lines_skipped
         check(rec.skippedLines()==2,"garbage and truncated lines are skipped");
         check(Recording::parse("").markersAt(0).empty(),"empty input");

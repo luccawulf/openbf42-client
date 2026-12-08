@@ -217,7 +217,9 @@ final class ReplayModel: ObservableObject {
                     if let effects = loaded.4 { openbf42ReplayFreeEffects(effects) }
                     throw error
                 }
-                await ReplayEyes.shared.prepare(map: map) // 0.22.9: the camera window's ground, sky and far plane, before the map goes
+                if token == loadToken { // 0.22.9: the camera window's ground, sky and far plane, before the map goes
+                    await ReplayEyes.shared.prepare(map: map)
+                }
                 openbf42ReplayFreeMap(map)
                 guard token == loadToken else { table.clear(); freeLoaded(); replayLog("[replay] a closed load stops"); return }
                 var animator: ReplayModelAnimator?
@@ -248,7 +250,7 @@ final class ReplayModel: ObservableObject {
                 } else if loaded.4 == nil { replayLog("[replay] the game's effects could not be read: stand-in effects") }
                 guard token == loadToken else {
                     player?.close(); animator = nil
-                    ReplayViewModel.shared.reset() // its rigs read the models: before they go
+                    ReplayViewModel.shared.reset(for: replay) // its rigs read the models: before they go (if they are this load's)
                     if let effects = effectsLeft { openbf42ReplayFreeEffects(effects) }
                     if let models = loaded.3 { openbf42ReplayFreeModels(models) }
                     openbf42ReplayFree(replay)
@@ -294,7 +296,7 @@ final class ReplayModel: ObservableObject {
         ReplayEyes.viewModelUpdate = { anchor, pid, t, now, fov, visible in
             let weapon = ReplayViewModel.shared
             if weapon.root.parent !== anchor { anchor.addChild(weapon.root) }
-            weapon.nearPlane = 0.2 // the window's near plane on foot, the only time the weapon shows
+            weapon.nearPlane = 0.05 // the near plane of the weapon's own pass (vision_replay_eyes.swift)
             weapon.update(pid: pid, t: t, now: now, worldFov: fov * 180 / .pi, visible: visible)
         }
         ReplayEyes.viewModelReset = { ReplayViewModel.shared.root.removeFromParent() }
@@ -1011,7 +1013,7 @@ final class ReplayTable {
         markers = [:]; flags = []; shots = []; labels = [:]; labelAnchors = [:]; playerLabels = [:]; playerAnchors = [:]
         for effect in liveEffects { effect.entity.removeFromParent() }
         markerPid = [:]; smoke = [:]; smokeAt = [:]; liveEffects = []; flagTeams = []; water = nil; waterMaterial = nil; waterOriginal = nil
-        litSurfaces = []; terrainSurface = -1; atlasLight = nil; fogClock = -1; fogOffApplied = false
+        litSurfaces = []; terrainSurface = -1; atlasLight = nil; fogClock = -1; fogOffApplied = false; spectators = [:]
         for icon in ctfIcons.values { icon.removeFromParent() }
         ctfActive = false; ctfIcons = [:]; ctfAt = [:]; ctfIconTextures = [:]; carrierImages = [:]; carriers = [:]; ctfHomes = []; riderObject = [:]
         prototypes = []; prototypeHeights = []; markerModel = [:]; dressedModels = [:]; followPid = nil; focus = .zero; focusTarget = nil; targetZoom = nil
