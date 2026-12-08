@@ -11,7 +11,7 @@ permissions:
 jobs:
   headers:
     runs-on: macos-26-intel
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - name: Copy headers
         run: |
@@ -37,6 +37,18 @@ jobs:
           for fw in RealityKit RealityFoundation; do
             find "$F/$fw.framework" -name '*.swiftinterface' -path '*arm64*' | head -1 | xargs -I{} cp {} "out/$fw.swiftinterface" || true
           done
+          # Replay Table (0.22.9): RealityKit's ShaderGraph node definitions (which nodes a geometry modifier may read).
+          mkdir -p out/mtlx
+          X="$(xcode-select -p)/../.."
+          for root in "$X" /System/Library/Frameworks/RealityFoundation.framework /System/Library/Frameworks/RealityKit.framework /System/Library/PrivateFrameworks; do
+            find "$root" -iname '*.mtlx' 2>/dev/null >> out/mtlx-files.txt || true
+          done
+          grep -l -i "realitykit\|geometrymodifier\|geometry_modifier" $(cat out/mtlx-files.txt) 2>/dev/null | head -40 > out/mtlx-realitykit.txt || true
+          n=0; while read -r f; do n=$((n+1)); cp "$f" "out/mtlx/$n-$(basename "$f")" || true; done < out/mtlx-realitykit.txt
+          for root in "$X/Contents/Applications" /System/Library/Frameworks/RealityFoundation.framework /System/Library/PrivateFrameworks; do
+            timeout 300 grep -r -a -o -h -E "ND_realitykit_[A-Za-z0-9_]+|ND_texcoord_[A-Za-z0-9_]+" "$root" 2>/dev/null | sort -u >> out/nd-names.txt || true
+          done
+          sort -u -o out/nd-names.txt out/nd-names.txt || true
           tar czf vision-sdk-headers.tgz out
       - uses: actions/upload-artifact@v4
         with:
