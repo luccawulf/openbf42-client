@@ -42,6 +42,11 @@ final class ReplayFlagModels {
 
     private init(flags: OpaquePointer) { self.flags = flags }
 
+    private static func register() {
+        if registered { return }
+        ReplayFlagMark.registerComponent(); ReplayFlagCopyLit.registerComponent(); registered = true
+    }
+
     // The level's flags as RealityKit prototypes, once the models' prototypes are made (they share the models'
     // lighting materials). nil when the bridge has none (it logged why): the table draws 0.22.8's.
     static func build(_ models: OpaquePointer) async -> ReplayFlagModels? {
@@ -49,7 +54,7 @@ final class ReplayFlagModels {
             replayLog("[replay] flags: the game's flags are not available here; the 0.22.8 pole and cloth")
             return nil
         }
-        if !registered { ReplayFlagMark.registerComponent(); ReplayFlagCopyLit.registerComponent(); registered = true }
+        register()
         let lighting = ReplayMeshLighting.shared
         func stale() -> Bool { lighting.owner != models } // a newer load took the shared materials over
         let templates = await lighting.load()
@@ -395,6 +400,7 @@ final class ReplayFlagModels {
     static func mirror(_ source: Entity, _ copy: Entity, slow: Bool) {
         guard let cloth = source.children.first(where: { $0.name == "cloth" }),
               var copyCloth = copy.children.first(where: { $0.name == "cloth" }) else { return }
+        register() // before a component of ours is looked for
         guard source.components.has(ReplayFlagMark.self) else {
             if slow, let model = cloth.components[ModelComponent.self] { copyCloth.components.set(model) }
             return
