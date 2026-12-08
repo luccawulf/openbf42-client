@@ -130,6 +130,9 @@ public:
     bool seated() const;
     void updateInput(double seconds,const std::function<SoldierPreviewInput()>& sample);
     simd::float4x4 cameraWorld() const;
+    // cameraWorld() in the soldier's own frame (look and shake, without his place on the map), so
+    // drawing can hang the hands off the camera exactly however far out the map he is.
+    simd::float4x4 cameraInSoldier() const;
     // The same camera as the next simulation step would turn it with this much
     // mouse movement (scaled like SoldierPreviewInput). For drawing only.
     simd::float4x4 cameraWorldAfterMouse(float mouseX,float mouseY) const;

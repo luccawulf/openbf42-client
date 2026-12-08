@@ -161,7 +161,11 @@ public:
     // Present only after actual local construction, camera binding and player
     // registration. Caller may then send the explicit player-created ACK.
     std::optional<uint8_t> takeCreatedLocalPlayer();
-    bool cameraTransform(simd::float4x4&,float renderSeconds=0,bool forDrawing=false)const;
+    // anchor (drawing only): when the camera is the first-person cockpit pose, that pose as {what it
+    // hangs on, its place there}, so the hands and cockpit can be drawn without map-sized floats.
+    bool cameraTransform(simd::float4x4&,float renderSeconds=0,bool forDrawing=false,std::pair<M4,M4>* anchor=nullptr)const;
+    // displayTransform() as {the drawn pose of its root (or of a node placed absolutely), the node in that frame}.
+    std::pair<M4,M4> displayAnchor(ObjectNode&)const;
     std::optional<int32_t> lastConfirmedInput()const;
     bool databaseReady()const;
     RemoteControlMap controlMap()const;

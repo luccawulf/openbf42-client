@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "jeep_live.hpp"
+#include "precise_pose.hpp"
 #include "camera_vehicle_fov.hpp"
 #include "emitted_object_world.hpp"
 #include "particle_effects.hpp"
@@ -745,6 +746,20 @@ M4 JeepLiveWorld::cameraObjectWorld() const {
     demand(driving(),"No live vehicle camera");auto& graph=occupiedDynamics().graph;
     auto index=occupiedPosition().definition.camera;
     return originalMatrixMultiply(occupiedCamera().relative(),graph.nodes[index]->object.parent->worldTransform());
+}
+std::optional<std::pair<M4,M4>> JeepLiveWorld::cameraAnchor() {
+    if(deathCamera.active||!driving())return std::nullopt;
+    auto& graph=occupiedDynamics().graph;auto& camera=occupiedCamera();
+    // cameraWorld(0)'s first-person branch: the offset and shake are local to the camera.
+    if(!camera.firstPerson()||(cameraShakes&&camera.hasTransformation()))return std::nullopt;
+    auto& root=graph.nodes.front()->object;
+    auto* mount=graph.nodes[occupiedPosition().definition.camera]->object.parent;
+    if(!mount)return std::nullopt;
+    const auto mountInRoot=poseInAncestor(*mount,root);
+    if(!mountInRoot)return std::nullopt;
+    const auto inRoot=originalMatrixMultiply(camera.relative(),*mountInRoot);
+    const bool shaken=cameraShakes&&currentSoldier;
+    return std::pair<M4,M4>{root.worldTransform(),shaken?camera.applyViewOffset(inRoot,currentSoldier->cameraShakeTransform()):camera.applyViewOffset(inRoot)};
 }
 M4 JeepLiveWorld::cameraWorld(float seconds) {
     auto& graph=occupiedDynamics().graph;auto& camera=occupiedCamera();auto world=cameraObjectWorld();

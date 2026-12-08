@@ -20,6 +20,7 @@ static bf::SystemExactTime clientSystemClock(bf::nativeAiPerformanceCounter());
 #include "client_data.hpp"
 #include "frame_buffers.hpp"
 #include "view_smoothing.hpp"
+#include "precise_pose.hpp"
 #include "map_clouds.hpp"
 #include "cloud_field.hpp"
 #include "sky_reading.hpp"
@@ -261,6 +262,9 @@ struct AnimatedBundleDraw {
     uint64_t visualFrame=~uint64_t(0);
     bool active=false;
 };
+// How what rides along moves from where the game's step left its frame to where that frame is drawn
+// (the hands with the view, a vehicle's crew with its hull), worked in double so a large map adds no shake.
+struct DrawRide {bf::PrecisePose from,to;bf::PrecisePose carry(const bf::PrecisePose& p)const{return p.on(from.inverse()).on(to);}};
 #if TARGET_OS_IPHONE
 // Something drawn in the last frame that casts a shadow in this one.
 struct ShadowCaster {id<MTLBuffer> vertices,indices;NSUInteger count;float4x4 world;bool near,far;}; // into the near map, the long one
@@ -1095,7 +1099,7 @@ struct StereoEyePass{bool active=false;simd::float4x4 headEye=matrix_identity_fl
     std::vector<bf::ViewSmoother> partViews;std::vector<bf::ViewPose> shownParts;int64_t partModel;bool partsSmoothed;
     // Every other vehicle's hull in a local game (bots' planes, tanks, ships), and this frame's shift
     // from where the step left each one to where it is drawn; what rides on them moves with it (iOS).
-    bf::FleetSmoother fleetView;std::vector<float4x4> fleetShift;
+    bf::FleetSmoother fleetView;std::vector<float4x4> fleetShift;std::vector<DrawRide> fleetCarry; // fleetShift as rides, for drawing
     std::vector<std::pair<float3,float>> feedbackBlasts; // where and how big, since rumble last asked (iOS)
     std::array<float,4> spawnHover; // the spawn menu button under the pointer, for its hover tick (iOS)
     float2 padMove; // the controller's left stick as a share of full, in a local game (iOS); 0 otherwise
@@ -1515,6 +1519,7 @@ struct StereoEyePass{bool active=false;simd::float4x4 headEye=matrix_identity_fl
 - (void)stepVehicleParts:(const bf::ViewPose&)root;
 #endif
 - (bf::M4)partWorld:(size_t)model node:(size_t)node;
+- (bf::PrecisePose)precisePartWorld:(size_t)model node:(size_t)node;
 #if TARGET_OS_IPHONE
 - (bf::PlayerFeedback)playerFeedback;
 #endif
@@ -5076,6 +5081,7 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
 // player's own vehicle keeps its identity here: vehicleToView covers it.
 - (void)updateFleetShift {
     fleetShift.assign(jeepWorld?jeepWorld->modelCount():0,matrix_identity_float4x4);
+    fleetCarry.assign(fleetShift.size(),DrawRide{});
     if(![self smoothsFleet])return;
     const float part=jeepWorld->stepPart();const auto driven=jeepWorld->drivenModel();
     const auto standing=jeepWorld->standingOnModel(*physicsPreview); // what the player walks on keeps stepping with him
@@ -5083,7 +5089,8 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
         if((driven&&*driven==model)||jeepWorld->modelRemoved(model))continue;
         if(!bf::fleetSmooths(jeepWorld->modelIsShip(model),standing&&*standing==model))continue;
         auto root=jeepWorld->modelWorld(model,0);for(int c=0;c<3;++c)root.columns[c].xyz=simd_normalize(root.columns[c].xyz);
-        fleetShift[model]=bf::originalMatrixMultiply(bf::originalRigidInverse(root),viewMatrix4(fleetView.apply(model,viewPose(root),part)));
+        const auto shown=viewMatrix4(fleetView.apply(model,viewPose(root),part));
+        fleetShift[model]=bf::originalMatrixMultiply(bf::originalRigidInverse(root),shown);fleetCarry[model]={bf::PrecisePose(root),bf::PrecisePose(shown)};
     }
 }
 // Parts keep their scale apart from the blend, which works on rotations alone.
@@ -5151,6 +5158,25 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
 #else
 - (bf::M4)partWorld:(size_t)model node:(size_t)node { return jeepWorld->modelWorld(model,node); } // the Mac draws each step as it is
 #endif
+// partWorld, but for the player's own vehicle built from the hull's pose and the part's place on the hull
+// in double, so the cockpit stays put around a first-person camera far out on a large map.
+- (bf::PrecisePose)precisePartWorld:(size_t)model node:(size_t)node {
+    const auto driven=jeepWorld->drivenModel();
+    if(!driven||*driven!=model)return bf::PrecisePose([self partWorld:model node:node]);
+    auto& graph=jeepWorld->dynamics(model).graph;auto& hull=graph.nodes.front()->object;
+    const auto onHull=bf::poseInAncestor(graph.nodes.at(node)->object,hull);
+    if(!onHull)return bf::PrecisePose([self partWorld:model node:node]);
+    const auto exact=bf::PrecisePose(*onHull).on(bf::PrecisePose(hull.worldTransform()));
+#if TARGET_OS_IPHONE
+    if(partsSmoothed&&partModel==int64_t(model)&&node<partViews.size()){ // blended on the stepped hull, as partWorld does
+        float3 scale;const auto root=[self steppedVehicleRoot];
+        auto blended=viewMatrix4(partViews[node].apply(unscaledPose(exact.relativeTo(bf::PrecisePose(root)),scale),jeepWorld->stepPart()));
+        for(int c=0;c<3;++c)blended.columns[c].xyz*=scale[c];
+        return bf::PrecisePose(blended).on(bf::PrecisePose(root));
+    }
+#endif
+    return exact;
+}
 - (void)encodeWorld:(id<MTLRenderCommandEncoder>)enc width:(float)width height:(float)height hud:(BOOL)hud {
     const bool eyePass=stereoEye.active; // a headset eye: the window's frame already moved the clocks and ran the effects
     if(photo.active&&!eyePass){ // photo mode (0.18.0): the free camera, flown by the keys (TerrainView), the mouse or a stick
@@ -5166,24 +5192,42 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
     float3 target={0,sea,0};
     float3 eye=target+float3{std::sin(yaw)*std::cos(pitch),std::sin(pitch),std::cos(yaw)*std::cos(pitch)}*distance;
     if(walking) {eye=player.feet+float3{-extent/2,player.eyeHeight(),-extent/2};target=eye+float3{sinf(yaw)*cosf(pitch),sinf(pitch),cosf(yaw)*cosf(pitch)};}
-    float4x4 view=bf::viewMatrix(eye,target),handsToView=matrix_identity_float4x4,vehicleToView=matrix_identity_float4x4;
+    float4x4 view=bf::viewMatrix(eye,target),vehicleToView=matrix_identity_float4x4;
     bool seatSmoothed=false; // the seat view and the cockpit around it have their own correction
+    // The view's camera in double and unshifted, and the view relative to it (a head turn, the headset's
+    // eye). Models are placed relative to this camera, so a large map's coarse floats never reach what is
+    // close to it: the hands, the weapon and the cockpit stay put on a 32 km map as on a 2 km one.
+    std::optional<bf::PrecisePose> viewCamera;float4x4 viewFromCamera=matrix_identity_float4x4;
+    DrawRide handsCarry,vehicleCarry; // what follows the drawn view and the drawn hull between steps
     if(physicsPreview) {
         auto camera=jeepWorld?jeepWorld->playerCamera(*physicsPreview):physicsPreview->cameraWorld();
+        // The same camera from what it hangs on (the soldier, or the hull under a first-person seat),
+        // used only where it is the game's camera give or take the float's rounding.
+        bf::PrecisePose steppedCamera(camera);
+        {
+            std::optional<std::pair<bf::M4,bf::M4>> anchor;
+            if(jeepWorld&&jeepWorld->driving())anchor=jeepWorld->cameraAnchor();
+            else if(!jeepWorld||!jeepWorld->deathCameraActive())anchor=std::pair<bf::M4,bf::M4>{physicsPreview->state().object.worldTransform(),physicsPreview->cameraInSoldier()};
+            if(anchor){const auto hung=bf::PrecisePose(anchor->second).on(bf::PrecisePose(anchor->first));if(hung.agrees(camera))steppedCamera=hung;}
+        }
+        viewCamera=steppedCamera;
 #if TARGET_OS_IPHONE
         if([self smoothsFootView]&&!snapshotCamera){
-            const auto stepped=physicsPreview->cameraWorld();camera=viewMatrix4(footView.apply(viewPose([self steppedFootCamera]),jeepWorld->stepPart()));
-            handsToView=bf::originalMatrixMultiply(bf::originalRigidInverse(stepped),camera); // the hands and weapon follow the view
+            camera=viewMatrix4(footView.apply(viewPose([self steppedFootCamera]),jeepWorld->stepPart()));
+            viewCamera=bf::PrecisePose(camera);handsCarry={steppedCamera,*viewCamera}; // the hands and weapon follow the view
         }
         partsSmoothed=false;
         if([self smoothsVehicleView]&&!snapshotCamera){
             const auto root=[self steppedVehicleRoot];const auto rootPose=viewPose(root);const float part=jeepWorld->stepPart();
             const auto shownRoot=vehicleView.apply(rootPose,part);
             vehicleToView=bf::originalMatrixMultiply(bf::originalRigidInverse(root),viewMatrix4(shownRoot));
+            vehicleCarry={bf::PrecisePose(root),bf::PrecisePose(viewMatrix4(shownRoot))};
             partsSmoothed=partModel==int64_t(*jeepWorld->drivenModel())&&!partViews.empty();
             if(jeepWorld->firstPersonVehicleCamera()){ // the view turns on the hull: blended there, then placed on the drawn hull
-                const auto shown=viewMatrix4(bf::poseOn(seatView.apply(bf::poseRelativeTo(viewPose(camera),rootPose),part),shownRoot));
-                handsToView=bf::originalMatrixMultiply(bf::originalRigidInverse(camera),shown);camera=shown;seatSmoothed=true;
+                const auto seat=seatView.apply(viewPose(steppedCamera.relativeTo(bf::PrecisePose(root))),part);
+                const auto shown=viewMatrix4(bf::poseOn(seat,shownRoot));
+                camera=shown;seatSmoothed=true;
+                viewCamera=bf::PrecisePose(viewMatrix4(seat)).on(vehicleCarry.to);handsCarry={steppedCamera,*viewCamera};
             }else if(const auto mode=jeepWorld->vehicleCameraMode();mode!=bf::VehicleCameraMode::Target){
                 // Outside views follow the vehicle as drawn but stay level: they don't share its turns, rolls and pitches.
                 // Chase, front and trace views travel with it; the flyby camera stands and only aims.
@@ -5193,6 +5237,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
                 camera=viewMatrix4(bf::aimAtShown(viewPose(camera),{target.x,target.y,target.z},{shown.x,shown.y,shown.z},mode!=bf::VehicleCameraMode::Flyby));
                 if(mode==bf::VehicleCameraMode::Chase||mode==bf::VehicleCameraMode::Front) // the original keeps them 1 m above the ground
                     camera.columns[3].y=std::max(camera.columns[3].y,1.f+terrain.facetedCollisionSurfaceAt(camera.columns[3].x,camera.columns[3].z).height);
+                viewCamera=bf::PrecisePose(camera);
             }
         }
 #endif
@@ -5201,18 +5246,27 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         view=bf::originalRigidInverse(camera);
     }
     if(infantryEncounter) {
-        auto camera=[self infantryCamera];camera.columns[3].xyz+=float3{-extent/2,0,-extent/2};
+        auto camera=[self infantryCamera];viewCamera=bf::PrecisePose(camera);camera.columns[3].xyz+=float3{-extent/2,0,-extent/2};
         eye=camera.columns[3].xyz;view=bf::originalRigidInverse(camera);
     }
     if(remoteLevel&&remoteLevel->remoteWorld()){
-        bf::M4 camera;if(remoteLevel->remoteWorld()->cameraTransform(camera,0,true)){
+        bf::M4 camera;std::pair<bf::M4,bf::M4> hung{};
+        if(remoteLevel->remoteWorld()->cameraTransform(camera,0,true,&hung)){
+            viewCamera=bf::PrecisePose(camera);
+            if(hung.first.columns[3].w==1){ // first person: the camera from what it hangs on
+                const auto exact=bf::PrecisePose(hung.second).on(bf::PrecisePose(hung.first));if(exact.agrees(camera))viewCamera=exact;
+            }
             camera.columns[3].xyz+=float3{-extent/2,0,-extent/2};eye=camera.columns[3].xyz;target=eye+camera.columns[2].xyz;
             view=bf::originalRigidInverse(camera);
         }
     }
     if(snapshotCamera) {
-        auto camera=*snapshotCamera;camera.columns[3].xyz+=float3{-extent/2,0,-extent/2};
+        auto camera=*snapshotCamera;viewCamera=bf::PrecisePose(camera);camera.columns[3].xyz+=float3{-extent/2,0,-extent/2};
         eye=camera.columns[3].xyz;view=bf::originalRigidInverse(camera);
+    }
+    if(!viewCamera){ // the map overview and the walk: the camera the look-at view was made from
+        auto camera=bf::originalRigidInverse(view);camera.columns[3]=float4{eye.x,eye.y,eye.z,1};
+        bf::PrecisePose unshifted(camera);unshifted.x+=double(extent)/2;unshifted.z+=double(extent)/2;viewCamera=unshifted;
     }
     // renderer.fieldOfView is passed directly to RenderView::setFieldOfView
     // (console 0x5b8114..0x5b8134). Willy's zero vehicleFov leaves it intact.
@@ -5242,7 +5296,8 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         const float shake=std::max(bf::thunderShake(now-weatherStart,weatherLook.lightning),bf::explosionFlashes().shake(bf::explosionClock(),cameraWorldPosition)); // thunder, or a close explosion
         if(shake>0){
             const auto turn=bf::thunderShakeAngles(shake,now);
-            view=simd_matrix4x4(simd_quaternion(turn.x,simd::float3{1,0,0}))*simd_matrix4x4(simd_quaternion(turn.y,simd::float3{0,1,0}))*view;
+            const auto turnView=simd_matrix4x4(simd_quaternion(turn.x,simd::float3{1,0,0}))*simd_matrix4x4(simd_quaternion(turn.y,simd::float3{0,1,0}));
+            view=turnView*view;viewFromCamera=turnView*viewFromCamera;
         }
     }
 #endif
@@ -5250,6 +5305,11 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         const auto camera=bf::originalRigidInverse(view);
         const auto base=jeepWorld&&jeepWorld->driving()?camera:bf::stereo::levelCamera(camera);
         view=simd::inverse(base*stereoEye.headEye);
+        // The same relative to the view's camera: its turn alone, levelled the same way and moved to the eye.
+        auto cameraTurn=viewCamera->matrix();cameraTurn.columns[3]=float4{0,0,0,1};
+        const auto turned=cameraTurn*simd::inverse(viewFromCamera);
+        const auto baseTurn=jeepWorld&&jeepWorld->driving()?turned:bf::stereo::levelCamera(turned);
+        viewFromCamera=simd::inverse(baseTurn*stereoEye.headEye)*cameraTurn;
     }
     const float farPlane=gameplay?fog.viewDistance:30000.f;
     auto projection=eyePass?bf::stereo::withReverseDepthRange(bf::stereo::leftHandedProjection(stereoEye.projection),.05f,farPlane):
@@ -5708,7 +5768,8 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
             [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:batch.count indexType:MTLIndexTypeUInt32 indexBuffer:batch.indices indexBufferOffset:0];
         }
     };
-    const float4x4* moveWith=nullptr; // set while drawing what rides in the player's vehicle
+    const DrawRide* moveWith=nullptr; // set while drawing what rides in the player's vehicle
+    const bf::PrecisePose drawCamera=*viewCamera;
     auto inPlayersVehicle=[&](const bf::ObjectNode& object){
         if(!jeepWorld||!jeepWorld->driving()||snapshotCamera)return false;
         const auto* top=&object;while(top->parent)top=top->parent;
@@ -5718,25 +5779,27 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
     [self updateFleetShift];
 #endif
     // A soldier in a seat moves with his vehicle as it is drawn: the player's, or a bot's (iOS).
-    auto seatedShift=[&](const bf::ObjectNode& object)->const float4x4*{
-        if(inPlayersVehicle(object))return &vehicleToView;
+    auto seatedShift=[&](const bf::ObjectNode& object)->const DrawRide*{
+        if(inPlayersVehicle(object))return &vehicleCarry;
 #if TARGET_OS_IPHONE
         if(jeepWorld&&!fleetShift.empty()){
             const auto* top=&object;while(top->parent)top=top->parent;
             for(size_t model=0;model<fleetShift.size();++model)
-                if(!jeepWorld->modelRemoved(model)&&top==&jeepWorld->dynamics(model).graph.nodes.front()->object)return &fleetShift[model];
+                if(!jeepWorld->modelRemoved(model)&&top==&jeepWorld->dynamics(model).graph.nodes.front()->object)return &fleetCarry[model];
         }
 #endif
         return nullptr;
     };
-    auto drawVehicle=[&](const std::string& mesh,float3 scale,float4x4 world,uint8_t alpha,const std::vector<DrawBatch>* instanceBatches=nullptr,float fov=-1,bool cockpit=false,bool cabinShell=false) {
+    auto drawVehicle=[&](const std::string& mesh,float3 scale,const bf::PrecisePose& placed,uint8_t alpha,const std::vector<DrawBatch>* instanceBatches=nullptr,float fov=-1,bool cockpit=false,bool cabinShell=false) {
         if(mesh.empty()||alpha==0)return;
         if(!instanceBatches&&!vehicleBatches.count(mesh))throw std::runtime_error("Missing native mesh batches: "+mesh);
-        if(moveWith)world=bf::originalMatrixMultiply(world,cockpit&&seatSmoothed&&!partsSmoothed?handsToView:*moveWith);
-        world.columns[3].xyz+=float3{-extent/2,0,-extent/2};
-        for(unsigned axis=0;axis<3;++axis)world.columns[axis].xyz*=scale[axis];
+        const auto at=moveWith?(cockpit&&seatSmoothed&&!partsSmoothed?handsCarry:*moveWith).carry(placed):placed;
+        auto shifted=at;shifted.x-=double(extent)/2;shifted.z-=double(extent)/2;
+        // Placed relative to the camera in double: nothing near the camera goes through a map-sized float.
+        auto world=shifted.matrix(),modelView=viewFromCamera*at.relativeTo(drawCamera);
+        for(unsigned axis=0;axis<3;++axis){world.columns[axis].xyz*=scale[axis];modelView.columns[axis].xyz*=scale[axis];}
         const auto selectedProjection=fov!=-1&&!eyePass?bf::metalReversedProjectionMatrix(width/height,fov,.05f,gameplay?fog.viewDistance:30000.f):projection;
-        const auto clip=selectedProjection*view*world,modelView=view*world;
+        const auto clip=selectedProjection*modelView;
 #if TARGET_OS_IPHONE
         // With long shadows on, the near map takes only what casts wholly inside it and the long map the rest (planes
         // overhead too), so nothing is drawn twice; each has its own budget, so far things can't crowd out near ones.
@@ -5787,8 +5850,10 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
             }
             for(auto* part=&object;part&&part!=remoteInfantryView.soldier;part=part->parent)if(part==remoteInfantryView.weapon){
                 if(remoteInfantryView.sampled){
-                    const auto relative=bf::originalMatrixMultiply(object.worldTransform(),bf::originalRigidInverse(remoteInfantryView.soldier->worldTransform()));
-                    drawVehicle(key,instance.scale(),bf::originalMatrixMultiply(relative,remoteInfantryView.renderRoot),255,nullptr,remoteInfantryView.fov);
+                    // In the soldier's frame from the relative poses, so it stays on the hands however far out he is.
+                    const auto relative=bf::poseInAncestor(object,*remoteInfantryView.soldier).value_or(
+                        bf::originalMatrixMultiply(object.worldTransform(),bf::originalRigidInverse(remoteInfantryView.soldier->worldTransform())));
+                    drawVehicle(key,instance.scale(),bf::PrecisePose(relative).on(remoteInfantryView.renderRoot),255,nullptr,remoteInfantryView.fov);
                 }
                 return;
             }
@@ -5798,7 +5863,12 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         }
         const bool internal=cabin&&cabinRoot==&object.root()&&remoteLevel->remoteWorld()->localCrosshairCameraMode()==3;
         const bool cockpit=internal&&cabinMesh(key);
-        drawVehicle(key,instance.scale(),displayed,255,nullptr,-1,cockpit,internal&&!cockpit&&cabinHull(key));
+        bf::PrecisePose placed(displayed);
+        if(internal){ // the cockpit around a first-person camera: from the hull's drawn pose and the part's place on it
+            const auto hung=remoteLevel->remoteWorld()->displayAnchor(object);
+            const auto exact=bf::PrecisePose(hung.second).on(bf::PrecisePose(hung.first));if(exact.agrees(displayed))placed=exact;
+        }
+        drawVehicle(key,instance.scale(),placed,255,nullptr,-1,cockpit,internal&&!cockpit&&cabinHull(key));
     });
     const auto* flagGame=infantryEncounter?infantryEncounter->objectiveGame():nullptr;
     const auto& flagCatalog=flagGame?flagGame->catalog():conquestCatalog;
@@ -5814,7 +5884,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         for(size_t p=0;p<draw.parts.size();++p) {
             const auto& part=draw.model->parts[p].definition;
             if(!bf::soldierVisualPartVisible(part,true,physicsPreview->seated(),0))continue;
-            drawVehicle(part.mesh,part.scale,bf::originalMatrixMultiply(physicsPreview->state().object.worldTransform(),handsToView),255,
+            drawVehicle(part.mesh,part.scale,handsCarry.carry(physicsPreview->state().object.worldTransform()),255,
                 &draw.parts[p].batches,draw.model->currentFieldOfView());
         }
         const auto* inventory=jeepWorld->soldierInventory();
@@ -5824,13 +5894,13 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
                     if(!item->second->nodeVisible(node,physicsPreview->state().object.worldTransform(),cameraWorldPosition,fieldOfView))continue;
                     (void)mesh;const auto& definition=item->second->definition.nodes[node];
                     drawVehicle(definition.mesh,definition.scale,
-                        bf::originalMatrixMultiply(bf::originalMatrixMultiply(item->second->transforms[node],physicsPreview->state().object.worldTransform()),handsToView),
+                        handsCarry.carry(bf::PrecisePose(item->second->transforms[node]).on(physicsPreview->state().object.worldTransform())),
                         255,nullptr,draw.model->currentFieldOfView());
                 }
     }
     if(soldierBody.active&&soldierBody.renderEnabled&&physicsPreview&&jeepWorld&&!(physicsPreview->state().object.flags&1)) {
         const auto world=physicsPreview->state().object.worldTransform();
-        moveWith=physicsPreview->seated()&&inPlayersVehicle(physicsPreview->state().object)?&vehicleToView:nullptr;
+        moveWith=physicsPreview->seated()&&inPlayersVehicle(physicsPreview->state().object)?&vehicleCarry:nullptr;
         drawSoldierBody(*soldierBody.model,soldierBody.parts,soldierBody.face,*physicsPreview,255,drawVehicle);
         const auto* inventory=jeepWorld->soldierInventory();
         if(inventory&&inventory->kit())for(const auto& part:soldierKitModels.at(bf::canonical(inventory->kit()->name))->parts)if(part.visible)
@@ -5939,9 +6009,9 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
     }
     if(!flagGame&&!remoteWorld)for(size_t vi=0;vi<(jeepWorld?jeepWorld->modelCount():vehicleModels.vehicles.size());++vi) {
         if(jeepWorld&&jeepWorld->modelRemoved(vi))continue;
-        moveWith=jeepWorld&&!snapshotCamera&&jeepWorld->drivenModel()==vi?&vehicleToView:nullptr;
+        moveWith=jeepWorld&&!snapshotCamera&&jeepWorld->drivenModel()==vi?&vehicleCarry:nullptr;
 #if TARGET_OS_IPHONE
-        if(!moveWith&&vi<fleetShift.size())moveWith=&fleetShift[vi]; // a bot's vehicle, drawn between steps
+        if(!moveWith&&vi<fleetCarry.size())moveWith=&fleetCarry[vi]; // a bot's vehicle, drawn between steps
 #endif
         stillReceiver=jeepWorld&&simd_length(jeepWorld->dynamics(vi).body.linear.velocity)<6; // a parked plane, a ship at anchor
         // Requested clean F9 presentation. Camera offset and mode math are
@@ -5975,11 +6045,11 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
             const bool useCockpit=occupied&&(inside||node.seatedUntilExit);
             if(occupied&&modelIndex.hasSeatedAncestor(ni,inside))hidden=true;
             if(hidden)continue;
-            auto world=jeepWorld?[self partWorld:vi node:ni]:bf::originalMatrixMultiply(node.model,vehicle.world);
+            bf::PrecisePose world=jeepWorld?[self precisePartWorld:vi node:ni]:bf::PrecisePose(bf::originalMatrixMultiply(node.model,vehicle.world));
             auto mesh=node.mesh;auto scale=node.meshScale;
             if(useCockpit&&(node.seatedAlternative||!node.seatedMesh.empty())) {
                 mesh=node.seatedMesh;scale=node.seatedScale;
-                world=bf::originalMatrixMultiply(node.seatedRelative,[self partWorld:vi node:size_t(node.parent)]);
+                world=bf::PrecisePose(node.seatedRelative).on([self precisePartWorld:vi node:size_t(node.parent)]);
             }
             if(mesh.empty())continue; // The authored selected child may have no geometry.
             const std::vector<DrawBatch>* instanceBatches=nullptr;
@@ -6102,10 +6172,10 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         fleetRides.push_back({root.worldPosition(),root.boundingRadius(graph.context)+2,model});
     }
 #endif
-    auto riding=[&](const float4x4& world)->const float4x4*{
-        if(rideRadius>0&&simd_distance(world.columns[3].xyz,rideCentre)<rideRadius)return &vehicleToView;
+    auto riding=[&](const float4x4& world)->const DrawRide*{
+        if(rideRadius>0&&simd_distance(world.columns[3].xyz,rideCentre)<rideRadius)return &vehicleCarry;
 #if TARGET_OS_IPHONE
-        for(const auto& ride:fleetRides)if(simd_distance(world.columns[3].xyz,ride.centre)<ride.radius)return &fleetShift[ride.model];
+        for(const auto& ride:fleetRides)if(simd_distance(world.columns[3].xyz,ride.centre)<ride.radius)return &fleetCarry[ride.model];
 #endif
         return nullptr;
     };
@@ -6130,7 +6200,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         if(!particleMeshBatches.count(visual.mesh))throw std::runtime_error("Missing native particle mesh batches: "+visual.mesh);
         moveWith=visual.firstPersonFov<=0?riding(visual.world):nullptr;
         // The flash at the muzzle follows the view like the weapon it belongs to.
-        drawVehicle(visual.mesh,visual.scale,visual.firstPersonFov>0?bf::originalMatrixMultiply(visual.world,handsToView):visual.world,
+        drawVehicle(visual.mesh,visual.scale,visual.firstPersonFov>0?handsCarry.carry(visual.world):bf::PrecisePose(visual.world),
             visual.alpha,&particleMeshBatches.at(visual.mesh),visual.firstPersonFov);
         if(visual.firstPersonFov>0)++firstPersonParticleMeshes;
     }
