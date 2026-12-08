@@ -356,7 +356,8 @@ final class ReplayEyes: ObservableObject {
         }
         litCopies = []
         collectLit(world)
-        swayCopies = litCopies.indices.filter { litCopies[$0].material.getParameter(name: "SwayTime") != nil }
+        // 0.22.9: by the parameter's name (a value never set may read back as nil, which left no tree swaying here).
+        swayCopies = litCopies.indices.filter { litCopies[$0].material.parameterNames.contains("SwayTime") }
         if let first = litCopies.first?.material {
             if case .float(let v)? = first.getParameter(name: "FogStart") { fogStart = v }
             if case .float(let v)? = first.getParameter(name: "FogEnd") { fogEnd = v }
@@ -451,8 +452,10 @@ final class ReplayEyes: ObservableObject {
             eyePid = pid
             eyeOnFoot = onFoot
             setNote(nil)
-            // Paused and still: twice a second is enough (the Look switches still show).
-            if settled && model.time == lastFrameTime && pid == lastFramePid && now - lastRender < 0.5 { return }
+            // Paused and still: twice a second is enough (the Look switches still show), unless trees sway in view
+            // (0.22.9: they sway in real time, as in the game, so they keep the full rate).
+            let still = swayCopies.isEmpty ? 0.5 : 1.0 / 30.0
+            if settled && model.time == lastFrameTime && pid == lastFramePid && now - lastRender < still { return }
         } else {
             setNote("not on the battlefield right now")
             guard hasEye, eyePid == pid else { return } // nothing of theirs to show yet

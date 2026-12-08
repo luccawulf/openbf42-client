@@ -922,9 +922,10 @@ final class ReplayTable {
 
     // A mesh with a second set of texture coordinates (uv1) for the lightmap, which MeshDescriptor cannot
     // carry. Positions, normals in table metres; the game's v runs down the image, RealityKit's up.
-    // sways (0.22.8): a swaying tree's 8 floats a vertex, carried in uv2..uv5 for the swaying material, the bounds
-    // grown by the furthest a vertex sways so RealityKit never culls a tree that leans into view. cards: a leaf card's
-    // corner offsets in uv6 (with uv2..uv5, zero when there is no sway), the bounds grown by twice the card's reach.
+    // sways (0.22.8): a swaying tree's 8 floats a vertex, carried in uv2 and uv3 (four floats each, as RealityKit keeps
+    // uv2..uv7: 0.22.9) for the swaying material, the bounds grown by the furthest a vertex sways so RealityKit never culls
+    // a tree that leans into view. cards: a leaf card's corner offsets in uv4's x and y (with uv2 and uv3, zero when there
+    // is no sway), the bounds grown by twice the card's reach.
     static func mesh(positions p: UnsafePointer<Float>, normals nm: UnsafePointer<Float>, uvs uv: UnsafePointer<Float>, uv1s: UnsafePointer<Float>?,
                      sways: UnsafePointer<Float>? = nil, cards: UnsafePointer<Float>? = nil, vertexCount n: Int,
                      indices: UnsafePointer<UInt32>, indexCount: Int) async throws -> MeshResource {
@@ -935,11 +936,10 @@ final class ReplayTable {
             .init(semantic: .uv1, format: .float2, offset: 32),
         ]
         if sways != nil || cards != nil {
-            attributes += [.init(semantic: .uv2, format: .float2, offset: 40), .init(semantic: .uv3, format: .float2, offset: 48),
-                           .init(semantic: .uv4, format: .float2, offset: 56), .init(semantic: .uv5, format: .float2, offset: 64)]
+            attributes += [.init(semantic: .uv2, format: .float4, offset: 40), .init(semantic: .uv3, format: .float4, offset: 56)]
         }
-        if cards != nil { attributes.append(.init(semantic: .uv6, format: .float2, offset: 72)) }
-        let floats = cards != nil ? 20 : sways != nil ? 18 : 10
+        if cards != nil { attributes.append(.init(semantic: .uv4, format: .float4, offset: 72)) }
+        let floats = cards != nil ? 22 : sways != nil ? 18 : 10
         let descriptor = LowLevelMesh.Descriptor(vertexCapacity: n, vertexAttributes: attributes,
                                                  vertexLayouts: [.init(bufferIndex: 0, bufferStride: floats * 4)], indexCapacity: indexCount, indexType: .uint32)
         let mesh = try LowLevelMesh(descriptor: descriptor)
@@ -962,7 +962,7 @@ final class ReplayTable {
                     for k in 0..<8 { out[o + 10 + k] = 0 }
                 }
                 if let cards {
-                    out[o + 18] = cards[2 * v]; out[o + 19] = cards[2 * v + 1]
+                    out[o + 18] = cards[2 * v]; out[o + 19] = cards[2 * v + 1]; out[o + 20] = 0; out[o + 21] = 0
                     cardReach = max(cardReach, 2 * simd_length(SIMD2<Float>(cards[2 * v], cards[2 * v + 1])))
                 }
             }

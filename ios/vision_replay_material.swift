@@ -513,29 +513,33 @@ enum ReplayLitMaterial {
         """
     }
 
-    // A swaying tree's vertex (0.22.8): uv2 (move x, y), uv3 (move z, rate), uv4 (origin x, y), uv5 (origin z, phase),
+    // A swaying tree's vertex (0.22.8; 0.22.9 four floats a channel): uv2 (move x, y, z, rate), uv3 (origin x, y, z, phase),
     // as src/replay_statics.hpp keeps them (SwaySlot; tests/replay_statics.cpp reads this graph's wiring back). offset = move x sin(rate SwayTime + phase) x fade x SwayAmount, where fade
     // = clamp((SwayLimit - d^2) / SwayBand, 0, 1) for the tree's origin d metres from SwayCentre (the game's own fade).
-    // `cards`: a leaf card's vertex also has uv6 (its corner, right and up of its centre, in metres), and stands at
+    // `cards`: a leaf card's vertex also has uv4 (x, y: its corner, right and up of its centre, in metres), and stands at
     // centre + corner facing +z; it turns to the camera: centre + right x corner.x + up x corner.y, with right and up
     // square to the line from the camera (up as near the map's up as that allows; a hair of +x keeps them defined
     // looking straight down).
     private static func swayNodes(_ p: String, cards: Bool, worldCamera: Bool) -> String {
         var uv = ""
-        for i in 2...(cards ? 6 : 5) {
+        // 0.22.9: RealityKit keeps uv2..uv7 as four floats (its UV2..UV7 geomprops are vector4, read by
+        // ND_texcoord_vector4); 0.22.8 read them as pairs with ND_texcoord_vector2, which gave nothing, so no tree swayed.
+        for i in 2...(cards ? 4 : 3) {
             uv += """
                 def Shader "UV\(i)"
                 {
-                    uniform token info:id = "ND_texcoord_vector2"
+                    uniform token info:id = "ND_texcoord_vector4"
                     int inputs:index = \(i)
-                    float2 outputs:out
+                    float4 outputs:out
                 }
                 def Shader "Sep\(i)"
                 {
-                    uniform token info:id = "ND_separate2_vector2"
-                    float2 inputs:in.connect = <\(p)/UV\(i).outputs:out>
+                    uniform token info:id = "ND_separate4_vector4"
+                    float4 inputs:in.connect = <\(p)/UV\(i).outputs:out>
                     float outputs:outx
                     float outputs:outy
+                    float outputs:outz
+                    float outputs:outw
                 }
 
             """
@@ -546,21 +550,21 @@ enum ReplayLitMaterial {
                 uniform token info:id = "ND_combine3_vector3"
                 float inputs:in1.connect = <\(p)/Sep2.outputs:outx>
                 float inputs:in2.connect = <\(p)/Sep2.outputs:outy>
-                float inputs:in3.connect = <\(p)/Sep3.outputs:outx>
+                float inputs:in3.connect = <\(p)/Sep2.outputs:outz>
                 float3 outputs:out
             }
             def Shader "Pivot"
             {
                 uniform token info:id = "ND_combine3_vector3"
-                float inputs:in1.connect = <\(p)/Sep4.outputs:outx>
-                float inputs:in2.connect = <\(p)/Sep4.outputs:outy>
-                float inputs:in3.connect = <\(p)/Sep5.outputs:outx>
+                float inputs:in1.connect = <\(p)/Sep3.outputs:outx>
+                float inputs:in2.connect = <\(p)/Sep3.outputs:outy>
+                float inputs:in3.connect = <\(p)/Sep3.outputs:outz>
                 float3 outputs:out
             }
             def Shader "Turn"
             {
                 uniform token info:id = "ND_multiply_float"
-                float inputs:in1.connect = <\(p)/Sep3.outputs:outy>
+                float inputs:in1.connect = <\(p)/Sep2.outputs:outw>
                 float inputs:in2.connect = <\(p).inputs:SwayTime>
                 float outputs:out
             }
@@ -568,7 +572,7 @@ enum ReplayLitMaterial {
             {
                 uniform token info:id = "ND_add_float"
                 float inputs:in1.connect = <\(p)/Turn.outputs:out>
-                float inputs:in2.connect = <\(p)/Sep5.outputs:outy>
+                float inputs:in2.connect = <\(p)/Sep3.outputs:outw>
                 float outputs:out
             }
             def Shader "Wave"
@@ -671,8 +675,8 @@ enum ReplayLitMaterial {
             def Shader "Corner"
             {
                 uniform token info:id = "ND_combine3_vector3"
-                float inputs:in1.connect = <\(p)/Sep6.outputs:outx>
-                float inputs:in2.connect = <\(p)/Sep6.outputs:outy>
+                float inputs:in1.connect = <\(p)/Sep4.outputs:outx>
+                float inputs:in2.connect = <\(p)/Sep4.outputs:outy>
                 float inputs:in3 = 0
                 float3 outputs:out
             }
@@ -727,14 +731,14 @@ enum ReplayLitMaterial {
             {
                 uniform token info:id = "ND_multiply_vector3FA"
                 float3 inputs:in1.connect = <\(p)/Right.outputs:out>
-                float inputs:in2.connect = <\(p)/Sep6.outputs:outx>
+                float inputs:in2.connect = <\(p)/Sep4.outputs:outx>
                 float3 outputs:out
             }
             def Shader "AlongUp"
             {
                 uniform token info:id = "ND_multiply_vector3FA"
                 float3 inputs:in1.connect = <\(p)/Up.outputs:out>
-                float inputs:in2.connect = <\(p)/Sep6.outputs:outy>
+                float inputs:in2.connect = <\(p)/Sep4.outputs:outy>
                 float3 outputs:out
             }
             def Shader "Turned"

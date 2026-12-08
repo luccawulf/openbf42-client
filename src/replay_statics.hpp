@@ -40,10 +40,11 @@ struct StaticBatch {BatchKey key;std::vector<float> positions,normals,uvs,uv1s,s
 // no retail or Desert Combat tree sets it.
 struct TreeSwayIn {float dirX=0,dirY=0,rangeDegrees=0,primaryRate=.2f,phase=0,speed=1;};
 constexpr int swayFloats=8;
-// Each sway float's place: float k of a vertex goes to uv(2 + k/2), its x for even k and y for odd (vision_replay.swift
-// mesh()), and the swaying material reads it from there (tests/replay_statics.cpp checks that graph's wiring).
+// Each sway float's place (0.22.9): float k of a vertex goes to uv(2 + k/4), component x, y, z, w for k%4 (vision_replay.swift
+// mesh()); RealityKit keeps uv2..uv7 as four floats, and the swaying material reads them with ND_texcoord_vector4
+// (tests/replay_statics.cpp checks that graph's wiring). 0.22.8 used pairs (uv2..uv5) read as two floats: nothing swayed.
 enum SwaySlot:int {swayMoveX,swayMoveY,swayMoveZ,swayRate,swayOriginX,swayOriginY,swayOriginZ,swayPhase};
-constexpr int cardChannel=6; // a leaf card's corner offsets: uv6 (x right, y up)
+constexpr int cardChannel=4; // a leaf card's corner offsets: uv4's x (right) and y (up)
 constexpr float swayLodDistance=40,swayFadeFactor=.7f;
 // Table metres: x - half, y - base, -(z - half). The terrain uses the same frame.
 struct TableFrame {float half=0,base=0;};

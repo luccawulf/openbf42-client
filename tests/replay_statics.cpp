@@ -34,8 +34,8 @@ static std::string feeds(const std::string& text,const std::string& node,const s
     const auto dot=target.find(".outputs:");
     return dot==std::string::npos?target:target.substr(0,dot)+"."+target.substr(dot+9);
 }
-// Where the mesh puts sway float k (SwaySlot): uv(2 + k/2), x or y, read by the graph's Sep<n> node.
-static std::string slot(int k){return "Sep"+std::to_string(2+k/2)+(k%2?".outy":".outx");}
+// Where the mesh puts sway float k (SwaySlot): uv(2 + k/4), component k%4, read by the graph's Sep<n> node (0.22.9).
+static std::string slot(int k){static const char* parts[]={".outx",".outy",".outz",".outw"};return "Sep"+std::to_string(2+k/4)+parts[k%4];}
 
 static std::vector<VertexIn> triangle(){
     return {{0,0,0, 0,0,1, 0,0},{1,0,0, 0,0,1, 1,0},{0,1,0, 0,0,1, 0,1}};
@@ -221,11 +221,16 @@ int main(){
         const auto offset=feeds(graph,"Modifier","modelPositionOffset");
         check(offset.find("Total")!=std::string::npos&&offset.find("Push")!=std::string::npos,"the geometry modifier takes the cards' Total, else the sway's Push");
         const auto table=source("ios/vision_replay.swift");
-        check(table.find("out[o + 10 + k] = sways[8 * v + k]")!=std::string::npos&&table.find("semantic: .uv2, format: .float2, offset: 40")!=std::string::npos&&
-              table.find("semantic: .uv4, format: .float2, offset: 56")!=std::string::npos&&table.find("semantic: .uv5, format: .float2, offset: 64")!=std::string::npos,
-              "the mesh writes sway float k at uv(2 + k/2)");
-        check(table.find("semantic: .uv6, format: .float2, offset: 72")!=std::string::npos&&table.find("out[o + 18] = cards[2 * v]; out[o + 19] = cards[2 * v + 1]")!=std::string::npos,
-              "and the card's corner at uv6");
+        check(table.find("out[o + 10 + k] = sways[8 * v + k]")!=std::string::npos&&table.find("semantic: .uv2, format: .float4, offset: 40")!=std::string::npos&&
+              table.find("semantic: .uv3, format: .float4, offset: 56")!=std::string::npos,
+              "the mesh writes sway float k at uv(2 + k/4), four floats a channel");
+        check(table.find("semantic: .uv4, format: .float4, offset: 72")!=std::string::npos&&table.find("out[o + 18] = cards[2 * v]; out[o + 19] = cards[2 * v + 1]")!=std::string::npos,
+              "and the card's corner at uv4");
+        // 0.22.9: RealityKit's uv2..uv7 are four floats (its UV2..UV7 geomprops are vector4), read only by ND_texcoord_vector4.
+        const auto channel=graph.find("def Shader \"UV\\(i)\""); // the loop that makes UV2..UV4
+        check(channel!=std::string::npos&&graph.find("ND_texcoord_vector4",channel)<graph.find("def Shader",channel+10),
+              "the sway's channels are read as four floats");
+        check(graph.find("ND_separate2_vector2")==std::string::npos,"no channel is read as a pair");
     }
     { // building_textures (0.22.8): up to 1024 px while the level's budget holds, the most-seen first
         check(buildingTextureSide(4096,0,0)==1024&&buildingTextureSide(512,0,0)==512&&buildingTextureSide(256,0,0)==256,"own size up to 1024");
