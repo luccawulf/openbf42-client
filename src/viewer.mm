@@ -4813,7 +4813,19 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
             else vehicleAudio->enable(false);
         }catch(const std::exception& e){audioProblem=e.what();vehicleAudio.reset();}
         [self updateStatus];
-    }else player.update(terrain,scene,input,yaw,float(std::min(.25,dt)));
+    }else{
+#if TARGET_OS_IPHONE
+        // The on-screen or a real controller's left stick (padMove), as on foot in a round: one of eight directions,
+        // walking when pushed lightly. Walk mode read only the keyboard, so explore mode couldn't move (0.2.2).
+        if(padMove.x!=0||padMove.y!=0){
+            const bf::ios::StickShare share{padMove.x,padMove.y};const auto way=bf::ios::stickDirection(share);
+            if(way.forward)input.forward=float(way.forward);
+            if(way.strafe)input.strafe=float(way.strafe);
+            if(bf::ios::stickWalks(share))input.walk=true;
+        }
+#endif
+        player.update(terrain,scene,input,yaw,float(std::min(.25,dt)));
+    }
 }
 - (void)updateRadioMenu:(float)seconds {
     // Score::outputScore runs before MenuMapNode::setFullscreen. Retain the
@@ -5044,7 +5056,7 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     auto draw=[&](id<MTLTexture> map,const float4x4& matrix,float slopeClamp,bool far)->BOOL{
         auto pass=[MTLRenderPassDescriptor renderPassDescriptor];pass.depthAttachment.texture=map;
         pass.depthAttachment.loadAction=MTLLoadActionClear;pass.depthAttachment.storeAction=MTLStoreActionStore;pass.depthAttachment.clearDepth=1;
-        auto enc=[command renderCommandEncoderWithDescriptor:pass];if(!enc)return NO;
+        auto enc=[command renderCommandEncoderWithDescriptor:pass];if(!enc)return NO;enc.label=@"shadow map";
         [enc setRenderPipelineState:casting];[enc setDepthStencilState:depthTest];[enc setCullMode:MTLCullModeNone];
         [enc setDepthBias:0 slopeScale:2.f clamp:slopeClamp]; // more on slopes; the constant part is in sunlight()
         for(const auto& caster:casters){
@@ -5523,6 +5535,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
     // Reuse the source cells at the original unwrapped tile offsets. Coalesce
     // adjacent visible cells from the shared index buffer into one submission.
     terrainTrianglesAvailable=terrainTrianglesDrawn=0;
+    [enc pushDebugGroup:@"terrain"];
     float terrainRadius=bf::WaterSurface::visibleRadius(fieldOfView,width/height,gameplay?fog.viewDistance:extent*1.5f);
     if(!terrain.landscape)for(const auto offset:terrain.renderTileOffsets(eye+float3{extent/2,0,extent/2},terrainRadius)) {
         auto world=matrix_identity_float4x4;world.columns[3].xyz=offset;
@@ -5552,6 +5565,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
     [enc setVertexBytes:&mvp length:sizeof(mvp) atIndex:1];
     [enc setVertexBytes:&view length:sizeof(view) atIndex:6];
     const float meshViewDistance=gameplay?fog.viewDistance:0.f;
+    [enc popDebugGroup];[enc pushDebugGroup:@"scenery"];
     if(directionalMeshLighting)[enc setVertexBytes:&meshViewDistance length:sizeof(meshViewDistance) atIndex:10];
     if(!landscapeBatches.empty()){
         const float reference=-1;
@@ -5639,10 +5653,12 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
     for(auto& batch:batches) {
         if(batch.transparent)transparentScenery.push_back(&batch);else drawScenery(batch);
     }
+    [enc popDebugGroup];[enc pushDebugGroup:@"trees (BFV forest)"];
     if(scene.bfvForest){
         const float zoom=fieldOfView==startupWorldFieldOfView?1.f:bf::originalRenderViewFovModifier(fieldOfView,startupWorldFieldOfView);
         forestDraw.draw(enc,device,depthState,transparentDepthState,*scene.bfvForest,cameraWorldPosition,extent,mvp,view,zoom,standardMeshLighting);
     }
+    [enc popDebugGroup];[enc pushDebugGroup:@"undergrowth"];
     if(undergrowth){
         [enc setVertexBytes:&mvp length:sizeof(mvp) atIndex:1];
         [enc setVertexBytes:&view length:sizeof(view) atIndex:6];
@@ -5662,6 +5678,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
                 indexType:MTLIndexTypeUInt32 indexBuffer:draw.patch->indices indexBufferOffset:0];
         }
     }
+    [enc popDebugGroup];
     cockpitOpaqueBatches=cockpitTransparentBatches=rigidBatchesDrawn=rigidBatchesCulled=0;
     struct DeferredVehicleBatch { DrawBatch batch;float4x4 modelView,clip;uint8_t alpha;bool cockpit,cabinShell; };
     std::vector<DeferredVehicleBatch> transparentVehicles,firstPersonMeshes;
@@ -6265,6 +6282,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
             [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:n*n*6 indexType:MTLIndexTypeUInt32 indexBuffer:(n==16?waterIndices:shoreIndices) indexBufferOffset:0];
         }
     };
+    [enc pushDebugGroup:@"water"];
     [enc setRenderPipelineState:enhanced?enhancedWaterPipeline:waterPipeline];[enc setDepthStencilState:transparentDepthState];
     if(enhanced){
         const auto light=standardMeshLighting.sunDirection; // a map may give none
@@ -6319,6 +6337,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         [enc setFragmentTexture:waterHalfVectors atIndex:0];[enc setFragmentTexture:waterNormal atIndex:1];
         drawWater();
     }
+    [enc popDebugGroup];
     [enc setFragmentBytes:&fogColor length:sizeof(fogColor) atIndex:4];
     float fullOpacity=1;[enc setFragmentBytes:&fullOpacity length:sizeof(fullOpacity) atIndex:2];
     if(!finiteWaterDraws.empty()){
@@ -6584,13 +6603,34 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
     pass.depthAttachment.clearDepth=bf::metalDepthClearValue;
     if(driveWorld)[frameWorld prepareWorldFrame];
     stage="drawing";
+#if TARGET_OS_IPHONE
+    // A GPU fault makes iOS drop the app's later frames (0.2.2: "gpu 0.0 ms", a broken picture). Ask Metal which
+    // pass faulted and which labelled part of it was drawing, and log the first few.
+    MTLCommandBufferDescriptor* commandDescriptor=[MTLCommandBufferDescriptor new];
+    commandDescriptor.errorOptions=MTLCommandBufferErrorOptionEncoderExecutionStatus;
+    auto command=[queue commandBufferWithDescriptor:commandDescriptor];
+    [command addCompletedHandler:^(id<MTLCommandBuffer> done){
+        if(done.status!=MTLCommandBufferStatusError)return;
+        static std::atomic<int> reported{0};if(reported.fetch_add(1)>=6)return;
+        std::ostringstream line;line<<"[gpu] frame failed: "<<(done.error?done.error.localizedDescription.UTF8String:"no description");
+        NSArray* encoders=done.error.userInfo[MTLCommandBufferEncoderInfoErrorKey];
+        for(id<MTLCommandBufferEncoderInfo> info in encoders){
+            const char* state=info.errorState==MTLCommandEncoderErrorStateFaulted?"FAULTED":info.errorState==MTLCommandEncoderErrorStateAffected?"affected":
+                info.errorState==MTLCommandEncoderErrorStateCompleted?"done":info.errorState==MTLCommandEncoderErrorStatePending?"pending":"unknown";
+            line<<" | "<<(info.label.length?info.label.UTF8String:"(unlabelled)")<<" "<<state;
+            if(info.debugSignposts.count)line<<" in "<<[info.debugSignposts componentsJoinedByString:@" > "].UTF8String;
+        }
+        std::cerr<<line.str()<<std::endl;
+    }];
+#else
     auto command=[queue commandBuffer];
+#endif
 #if TARGET_OS_IPHONE
     [self encodeShadowMap:command];if(frontBackdrop)[frontBackdrop encodeShadowMap:command];
     [frameWorld prepareSunRays:command width:NSUInteger(view.drawableSize.width) height:NSUInteger(view.drawableSize.height)];
 #endif
     [frameWorld prepareSunQuery:pass command:command];
-    auto encoder=[command renderCommandEncoderWithDescriptor:pass];
+    auto encoder=[command renderCommandEncoderWithDescriptor:pass];encoder.label=@"world";
     try{
         [self encode:encoder width:view.drawableSize.width height:view.drawableSize.height];
         [self finishMenuFrame];

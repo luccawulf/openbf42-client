@@ -226,7 +226,7 @@
         return pass;
     };
     auto command=[frameQueue commandBuffer];command.label=@"Volumetric clouds";
-    auto march=[command renderCommandEncoderWithDescriptor:into(cloudCurrent,cloudCurrentDistance)]; // this frame's raw clouds
+    auto march=[command renderCommandEncoderWithDescriptor:into(cloudCurrent,cloudCurrentDistance)];march.label=@"clouds"; // this frame's raw clouds
     [march setRenderPipelineState:cloudMarchPipeline];
     [march setVertexBytes:frame length:sizeof(frame) atIndex:0];[march setFragmentBytes:frame length:sizeof(frame) atIndex:0];
     [march setFragmentTexture:cloudHillsTexture atIndex:0];[march setFragmentTexture:cloudNoiseTexture atIndex:1];
@@ -247,7 +247,7 @@
         [march setFragmentBytes:&wakes length:sizeof(wakes) atIndex:1];
     }
     [march drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];[march endEncoding];
-    auto resolve=[command renderCommandEncoderWithDescriptor:into(cloudTargets[write],cloudDistances[write])]; // over the last frames', steadied
+    auto resolve=[command renderCommandEncoderWithDescriptor:into(cloudTargets[write],cloudDistances[write])];resolve.label=@"clouds resolve"; // over the last frames', steadied
     [resolve setRenderPipelineState:cloudResolvePipeline];
     [resolve setVertexBytes:frame length:sizeof(frame) atIndex:0];[resolve setFragmentBytes:frame length:sizeof(frame) atIndex:0];
     [resolve setFragmentTexture:cloudCurrent atIndex:0];[resolve setFragmentTexture:cloudCurrentDistance atIndex:1];
