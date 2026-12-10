@@ -567,7 +567,7 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
     // The headset has no on-screen controls: a gamepad, keyboard or mouse plays.
 #else
     auto* r=gameView.renderer;
-    const bool inRound=link&&!modal&&r&&(r->jeepWorld||r->remoteLevel)&&r->mouseCaptured;
+    const bool inRound=link&&!modal&&r&&(r->jeepWorld||r->remoteLevel||r->exploring)&&r->mouseCaptured;
     const bool show=bf::ios::touchControlsShown(int(savedChoice(@"iosTouchControls",0,3)),[self controllerConnected],input.keyboardConnected,input.mouseConnected,inRound);
     if(show==touchShown)return;
     touchShown=show;
@@ -638,8 +638,9 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
             const auto levels=bf::levelNames([self startupLevel].parent_path());
             NSMutableArray<NSString*>* titles=[NSMutableArray new];
             for(const auto& level:levels)[titles addObject:@(bf::levelTitle(level).c_str())];
-            message=[NSString stringWithFormat:@"Battlefield Vietnam is added: %zu levels found. %@. Playing them comes in a later version of this app.",
+            message=[NSString stringWithFormat:@"Battlefield Vietnam is added: %zu levels found. %@. Play opens one to walk around (no game round yet).",
                 levels.size(),[titles componentsJoinedByString:@", "]];
+            ready=!levels.empty();
         }
 #else
         else{
@@ -821,9 +822,65 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
 #endif
     NSUserDefaults* defaults=NSUserDefaults.standardUserDefaults;const int quality=openbf42GraphicsQuality();
     [defaults setInteger:quality==3?4:quality forKey:@"OpenBF42Samples"];[defaults setInteger:2<<quality forKey:@"OpenBF42Anisotropy"];
-    loadLightChoices();setupView.status=@"Starting…";setupView.busy=YES;
+    loadLightChoices();
+#ifdef OPENBF42_BFV
+    [self chooseLevel];return; // BFV port, phase 1: walk around a level
+#endif
+    setupView.status=@"Starting…";setupView.busy=YES;
     dispatch_async(dispatch_get_main_queue(),^{[self startGame];});
 }
+#ifdef OPENBF42_BFV
+// BFV port, phase 1: Play lists the levels, and the chosen one opens to walk around: its scenery, light,
+// water and sky, with no game round. Close the app to leave it.
+- (void)chooseLevel {
+    UIAlertController* alert=[UIAlertController alertControllerWithTitle:@"Walk around a level"
+        message:@"Scenery, light, water and sky; no soldiers, vehicles or round yet. Close the app to leave the level." preferredStyle:UIAlertControllerStyleAlert];
+    for(const auto& level:bf::levelNames([self startupLevel].parent_path())){
+        NSString* name=@(level.c_str());
+        [alert addAction:[UIAlertAction actionWithTitle:@(bf::levelTitle(level).c_str()) style:UIAlertActionStyleDefault handler:^(UIAlertAction*){[self exploreLevel:name];}]];
+    }
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+- (void)exploreLevel:(NSString*)name {
+    setupView.status=[NSString stringWithFormat:@"Opening %s…",bf::levelTitle(name.UTF8String).c_str()];setupView.busy=YES;
+    dispatch_async(dispatch_get_main_queue(),^{
+        logMemory("before exploring");
+        try{
+            clientSystemClock.resetExactTime();
+            const auto level=[self startupLevel].parent_path()/(std::string(name.UTF8String)+".rfa");
+            const auto game=bf::GameModCatalog::discover(gameDataPath()).activate(bf::currentGame.modFolder);
+            auto assets=std::make_shared<bf::Vfs>();assets->mountLevel(level);
+            const auto terrain=bf::Terrain::load(*assets,level.stem().string());
+            Renderer* explore=loadExploreRenderer(terrain,*assets,level,game);
+            explore->levelAssetsOwner=assets;explore->focused=true;
+            self->gameView=[[GameView alloc] initWithFrame:self.view.bounds device:explore->device];
+            openbf42ApplyMetalHud();
+            GameView* view=self->gameView;
+            view.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
+            view.colorPixelFormat=clientColorFormat;view.depthStencilPixelFormat=MTLPixelFormatDepth32Float;
+            view.clearColor=MTLClearColorMake(.55,.70,.78,1);view.paused=YES;view.enableSetNeedsDisplay=NO;view.autoResizeDrawable=NO;
+            view.renderer=explore;view.delegate=explore;
+            [self.view insertSubview:view belowSubview:self->stats];self->setupView.hidden=YES;self->setupView.busy=NO;
+#if TARGET_OS_VISION
+            GCEventInteraction* controllerToGame=[GCEventInteraction new];controllerToGame.handledEventTypes=GCUIEventTypeGamepad;
+            [view addInteraction:controllerToGame];
+#endif
+            [self sizeDrawable];
+            self->link=[CADisplayLink displayLinkWithTarget:self selector:@selector(tick:)];
+            [self applyFrameRate];
+            self->lastTick=self->lastPoll=self->windowStart=CACurrentMediaTime();
+            [self->link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+            UIApplication.sharedApplication.idleTimerDisabled=YES;
+            [self->input clearMouse];[self becomeFirstResponder];[self setNeedsUpdateOfPrefersPointerLocked];logMemory("level ready");
+            std::cout<<"[explore] "<<level.filename().string()<<": "<<terrain.worldSize<<" m"<<std::endl;
+        }catch(const std::exception& e){
+            [self->gameView removeFromSuperview];self->gameView=nil;self->setupView.hidden=NO;self->setupView.busy=NO;[self refreshStatus];
+            self->setupView.status=[NSString stringWithFormat:@"The level could not open: %s",e.what()];std::cerr<<"Explore failed: "<<e.what()<<std::endl;
+        }
+    });
+}
+#endif
 - (void)startGame {
     logMemory("before starting");
     try{

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "soldier_lifecycle.hpp"
+#include "game_profile.hpp"
 #include "collision_transform.hpp"
 #include <algorithm>
 #include <cmath>
@@ -160,7 +161,7 @@ SoldierSpawnCatalog SoldierSpawnCatalog::load(Vfs& v,const std::string& levelPre
         else if(cmd=="spawnpointmanager.group"){current=std::stoi(args);auto&g=c.groups[current];g.id=current;if(!label.empty())g.name=label;}
         else if(current){auto&g=c.groups[current];if(cmd=="spawnpointmanager.groupteam")g.team=std::stoi(args);else if(cmd=="spawnpointmanager.groupactive")g.active=std::stoi(args)!=0;else if(cmd=="spawnpointmanager.groupenabletochangeteam")g.teamCanChange=std::stoi(args)!=0;else if(cmd=="spawnpointmanager.onlyforhuman")g.disableBots=std::stoi(args)!=0;else if(cmd=="spawnpointmanager.onlyforai")g.disableHumans=std::stoi(args)!=0;}
     });};
-    groups("bf1942/game/globalspawngroups.con");groups(directory+"spawnpointmanagersettings.con");
+    groups(bf::gamePath("game/globalspawngroups.con"));groups(directory+"spawnpointmanagersettings.con");
     auto t=v.contains(directory+"soldierspawntemplates.con")?templates(v.text(directory+"soldierspawntemplates.con")):std::map<std::string,Fields>{};
     auto add=[&](SoldierSpawnPoint p){auto&g=c.groups[p.group];g.id=p.group;g.points.push_back(c.points.size());c.points.push_back(std::move(p));};
     if(v.contains(directory+"soldierspawns.con"))for(const auto& p:parsePlacements(v.text(directory+"soldierspawns.con"))){auto found=t.find(canonical(p.name));if(found==t.end())throw std::runtime_error("Missing original spawn template: "+p.name);auto sp=point(p.name,found->second);sp.authoredWorld=placementTransform(p.position,p.rotation,p.scale);add(std::move(sp));}

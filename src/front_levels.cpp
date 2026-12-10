@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "front_levels.hpp"
+#include "game_profile.hpp"
 #include "game_mods.hpp"
 #include "ai_startup.hpp"
 #include "front_skirmish.hpp"
@@ -36,7 +37,7 @@ std::vector<FrontLevel> readLevels(const std::vector<std::filesystem::path>& arc
     for(const auto& archive:archives){
         Vfs files;mount(files,archive);
         bf::FrontLevel level;level.archive=archive;level.name=archive.stem().string();
-        auto prefix="bf1942/levels/"+canonical(level.name)+"/";
+        auto prefix=bf::gamePath("levels/")+canonical(level.name)+"/";
         std::replace(level.name.begin(),level.name.end(),'_',' ');
         level.available[1]=files.contains(prefix+"SinglePlayerAxis.con");
         level.available[2]=files.contains(prefix+"SinglePlayerAllied.con");

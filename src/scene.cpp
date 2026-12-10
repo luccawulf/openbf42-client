@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "game_mode_names.hpp"
+#include "game_profile.hpp"
 #include "scene.hpp"
 #include "bfv_forest.hpp"
 #include "tree_mesh_stream.hpp"
@@ -43,19 +44,24 @@ Mesh decodeStandardMesh(const Bytes& bytes,bool omitInvalidUvTriangles,Nonfinite
     }
     collisionTriangles(result);
     auto lods=r.count(32);demand(lods>0,"No StandardMesh LOD");auto materials=r.count(1024);
-    struct Header {std::string name;uint32_t type,stride,nv,ni;};std::vector<Header> headers;
-    for(uint32_t i=0;i<materials;++i){Header h;h.name=r.string();r.skip(12);h.type=r.u32();r.u32();h.stride=r.u32();h.nv=r.count(65536);h.ni=r.count(3000000);r.u32();
-        demand((h.type==4||h.type==5) && (h.stride==32||h.stride==40),"Unsupported mesh vertex layout");headers.push_back(h);}
+    // The vertex layout is the material's vertex-format flags (rend::getStride, BFV client 0x00640f20, as
+    // Skandia's bfstats reader documents); the file's stride only sizes the block read. BF1942 and most of
+    // Battlefield Vietnam match the two; 929 Vietnam parts store 32-byte vertices in a 64-byte-per-vertex block.
+    struct Header {std::string name;uint32_t type,flags,stride,nv,ni,size;};std::vector<Header> headers;
+    for(uint32_t i=0;i<materials;++i){Header h;h.name=r.string();r.skip(12);h.type=r.u32();h.flags=r.u32();h.stride=r.u32();h.nv=r.count(65536);h.ni=r.count(3000000);r.u32();
+        h.size=h.flags==0x411?32:h.flags==0x2411?40:0; // position, normal, texture set 0; and the lightmap set
+        demand((h.type==4||h.type==5)&&h.size&&h.stride>=h.size,"Unsupported mesh vertex layout");headers.push_back(h);}
     for(auto& h:headers) {
-        MeshPart part;part.material=canonical(h.name);r.need(size_t(h.nv)*h.stride+size_t(h.ni)*2);
+        MeshPart part;part.material=canonical(h.name);r.need(size_t(h.nv)*h.stride+size_t(h.ni)*2);const size_t block=r.p+size_t(h.nv)*h.stride;
         for(uint32_t j=0;j<h.nv;++j){MeshVertex v;v.position=vec(r);v.normal=vec(r);
             for(unsigned axis=0;axis<2;++axis) {
                 if(!omitInvalidUvTriangles&&nonfiniteUv==NonfiniteMeshUv::Reject)v.uv[axis]=r.f32();
                 else {uint32_t bits=r.u32();float value;std::memcpy(&value,&bits,4);v.uv[axis]=value;}
             }
             // Only lightmapped meshes have the longer vertices.
-            if(h.stride==40)for(unsigned axis=0;axis<2;++axis){uint32_t bits=r.u32();float value;std::memcpy(&value,&bits,4);v.lightmapUv[axis]=std::isfinite(value)?value:0;}
+            if(h.size==40)for(unsigned axis=0;axis<2;++axis){uint32_t bits=r.u32();float value;std::memcpy(&value,&bits,4);v.lightmapUv[axis]=std::isfinite(value)?value:0;}
             part.vertices.push_back(v);}
+        r.p=block; // the rest of a wider block is not read as vertices
         std::vector<uint32_t> values;for(uint32_t j=0;j<h.ni;++j){auto ix=r.u16();demand(ix<h.nv,"Render index out of range");values.push_back(ix);}
         if(h.type==4){demand(h.ni%3==0,"Triangle list is incomplete");part.indices=std::move(values);}
         else for(size_t j=2;j<values.size();++j){auto a=values[j-2],b=values[j-1],c=values[j];if(a!=b&&b!=c&&a!=c){if(j&1)std::swap(a,b);part.indices.insert(part.indices.end(),{a,b,c});}}
@@ -249,7 +255,7 @@ Scene Scene::load(Vfs& assets,const std::string& prefix,const Terrain* terrain,c
     // Setup enables tree sway, executes the shared world script, and later
     // executes the level script. Either script can override the switch.
     console.projectCommand=treeRendererSetting;
-    if(!prefix.empty()&&assets.contains("bf1942/game/init.con"))console.run({"bf1942/game/init.con"});
+    if(!prefix.empty()&&assets.contains(bf::gamePath("game/init.con")))console.run({bf::gamePath("game/init.con")});
     console.projectCommand=[&](const std::string& key){
         return treeRendererSetting(key)||key=="environmentsound.load"||key.rfind("objecttemplate.",0)==0||
             key.rfind("geometrytemplate.",0)==0||key.rfind("lodselectortemplate.",0)==0;

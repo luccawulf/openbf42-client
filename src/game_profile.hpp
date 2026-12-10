@@ -34,6 +34,18 @@ inline std::filesystem::path levelsFolder(const GameProfile& game){
     return std::filesystem::path("Mods")/game.modFolder/"Archives"/game.gameArchives/game.levels;
 }
 inline std::filesystem::path firstLevelFile(const GameProfile& game){return levelsFolder(game)/game.firstLevel;}
+// The game's folder inside its archives, as archive paths spell it once canonical (lower case): every
+// game script and level lives under it. "bf1942" in OpenBF42, "bfvietnam" in the Battlefield Vietnam app.
+inline std::string gameFolder(){
+    std::string folder=currentGame.gameArchives;
+    std::transform(folder.begin(),folder.end(),folder.begin(),[](unsigned char c){return char(std::tolower(c));});
+    return folder;
+}
+// A path under that folder: gamePath("game/init.con") is "bf1942/game/init.con" in OpenBF42.
+inline std::string gamePath(const std::string& rest){return gameFolder()+"/"+rest;}
+// The same folder as the retail install spells it on disk ("Bf1942", "BfVietnam"), for the original's own
+// archive names; lookups ignore case either way.
+inline std::string archiveFolder(){return currentGame.game==Game::Bf1942?std::string("Bf1942"):std::string(currentGame.gameArchives);}
 
 // The levels in a levels folder, sorted: one per archive, with the patch archives (Name_001.rfa) merged
 // into their level. "alt" archives are separate layouts and stay separate.

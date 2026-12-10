@@ -34,6 +34,9 @@ struct WaterAppearance {
     simd::float2 direction1,direction2,normalDirection;
     float tile1,tile2,normalTile,scroll1,scroll2,normalScroll,alphaDepth,colorDepth,shallowAlpha,streak;
     bool specularEnabled;
+    // False for Battlefield Vietnam's maps, which set their water by colour and depth only (its shader draws
+    // the rest): no texture layers, scrolling or sun streak. Drawn as Enhanced water in their colours.
+    bool authoredLayers=true;
     static WaterAppearance load(const std::string&);
     // All three original water setters use TextureManager::load, including
     // its missing-file fallback and the level's alternative texture paths.

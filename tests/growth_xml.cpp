@@ -34,10 +34,26 @@ int main(){
     CHECK(problem(page("<empty/>")).empty()); // an element without attributes
     CHECK(!problem(page(type("lots"))).empty());
     CHECK(problem(page(type("1x")))=="Invalid BFV growth number"); // thrown inside the reader
-    CHECK(problem(page("<open>")).find("Invalid BFV overGrowth XML at line 3")==0);
+    // An element left open: closing tags pair with the open elements as the game reads them, so the
+    // outermost one is what's left unclosed, at the end of the document.
+    CHECK(problem(page("<open>")).find("Invalid BFV overGrowth XML")==0);
     CHECK(problem(page("","<!DOCTYPE WRAPPER_TREE [<!ENTITY x \"y\">]>\n")).find("Invalid BFV overGrowth XML")==0);
     CHECK(problem("").find("Invalid BFV overGrowth XML")==0);
     CHECK(problem("<WRAPPER_TREE></WRAPPER_TREE>")=="Missing BFV growth layer");
     CHECK(problem("<WRAPPER_TREE/><more/>").find("Invalid BFV overGrowth XML")==0);
+    // Battlefield Vietnam's Operation Irving starts its overGrowth.wst with a space before the declaration,
+    // which the game accepts; so do a byte-order mark and blank lines.
+    CHECK(problem(page(type("0.25")," <?xml version=\"1.0\"?>\r\n")).empty());
+    CHECK(problem(page(type("0.25"),"\xEF\xBB\xBF\r\n\t<?xml version=\"1.0\"?>\n")).empty());
+    CHECK(read(page(type("0.25")," <?xml version=\"1.0\"?>\r\n")).materials[2].size()==2);
+    // Khe Sanh, Lang Vei and Cedar Falls close an element with another's name (<wetDirt> ... </juicyGrass>).
+    // The game takes any closing tag as closing the element that is open; so does the reader.
+    const std::string slip="<materials><"+material+"><types><palm geometryName=\"Palm_M1\" probability=\"0.5\">"
+        "</wrongName></types></somethingElse></materials>";
+    CHECK(problem(page(slip)).empty());
+    CHECK(read(page(slip)).materials[2].size()==1&&read(page(slip)).materials[2][0].probability==.5f);
+    CHECK(problem(page("<a attr=\"x > y\"><b/></c>")).empty()); // a '>' inside a quoted value isn't a tag's end
+    CHECK(problem(page("<!-- </nothing> --><a></b>")).empty()); // nor is a closing tag inside a comment
+    CHECK(problem(page("</extra>")).find("Invalid BFV overGrowth XML")==0); // closing more than is open is still wrong
     std::cout<<"growth description tests passed\n";
 }

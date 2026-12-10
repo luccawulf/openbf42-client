@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "ai_infantry_objective.hpp"
+#include "game_profile.hpp"
 #include "ai_control_point_status.hpp"
 #include "ai_infantry_take_cover_behavior.hpp"
 #include "ai_strategic_roster.hpp"
@@ -52,7 +53,7 @@ struct AiInfantryObjective::Impl {
             return r.status==Status::Unsupported?AiStartupCommandResult{Status::Applied,{}}:r;
         });
         console.relativePaths=true;
-        readHost(console,"bf1942/game/aibehaviours.con");
+        readHost(console,bf::gamePath("game/aibehaviours.con"));
         readHost(console,t.prefix+"/ai/strategicareas.con");
         for(auto* area:areas.areas())if(area->controlPointId==int(point)){
             demand(!target,"Ambiguous landing beach strategic area");target=&areas.areaFor(*area);

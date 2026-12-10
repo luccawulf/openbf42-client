@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "menu_font.hpp"
+#include "game_profile.hpp"
 #include "game_mods.hpp"
 #include "binary.hpp"
 #include <sstream>
@@ -298,7 +299,7 @@ MenuLexicon MenuLexicon::load(Vfs& v,const std::string& language) {
         }
         demand(loaded,"Cannot read active mod dependency lexicons");return result;
     }
-    auto path=std::filesystem::path(v.source("bf1942/game/init/menu.con"));
+    auto path=std::filesystem::path(v.source(bf::gamePath("game/init/menu.con")));
     while(!path.empty()&&canonical(path.filename().string())!="archives"){
         auto parent=path.parent_path();if(parent==path)break;path=parent;
     }

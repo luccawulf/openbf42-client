@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "vfs.hpp"
+#include "game_profile.hpp"
 #include "game_mods.hpp"
 #include <algorithm>
 #include <regex>
@@ -270,7 +271,7 @@ void Vfs::mountLevelFiles(const std::filesystem::path& path) {
     }
     std::sort(levels.begin(),levels.end(),archiveOrder);
     for(const auto& p:levels)mount(p);
-    levelPrefix_="bf1942/levels/"+base;
+    levelPrefix_=bf::gamePath("levels/")+base;
 }
 void Vfs::mountLevel(const std::filesystem::path& path) {
     auto root=path.parent_path();
@@ -278,7 +279,7 @@ void Vfs::mountLevel(const std::filesystem::path& path) {
         auto next=root.parent_path();if(next==root)break;root=next;
     }
     if(canonical(root.filename().string())!="archives"){
-        mount(path);levelPrefix_="bf1942/levels/"+canonical(path.stem().string());return;
+        mount(path);levelPrefix_=bf::gamePath("levels/")+canonical(path.stem().string());return;
     }
     const auto modRoot=root.parent_path();
     if(canonical(modRoot.parent_path().filename().string())!="mods")

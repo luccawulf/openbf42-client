@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "armor_effect_selection.hpp"
+#include "game_profile.hpp"
 #include "gameplay_audio.hpp"
 #include "sound_panning.hpp"
 #include "object_sound_language.hpp"
@@ -520,7 +521,7 @@ VehicleEffectSounds VehicleEffectSounds::load(Vfs& v,const VehicleModels& models
         });
         active.erase(file);
     };
-    readMatrix("bf1942/game/materialmanagersettings.con");
+    readMatrix(bf::gamePath("game/materialmanagersettings.con"));
     for(const auto& [cell,entries]:out.collisionCells)if(usedAttackGroups.count(cell.first))for(const auto& [angle,name]:entries)ensureEffect(name);
     return out;
 }

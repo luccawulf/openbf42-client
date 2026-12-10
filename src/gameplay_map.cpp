@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "gameplay_map.hpp"
+#include "game_profile.hpp"
 #include "frame_share.hpp"
 #include "spawn_menu.hpp"
 #include <algorithm>
@@ -89,7 +90,7 @@ GameplayMapProfile GameplayMapProfile::load(Vfs& v,const std::string& levelPrefi
             if(command=="game.setsonarrotationspeed"){float value;demand(bool(in>>value)&&std::isfinite(value),"Invalid original sonar rotation declaration");out.sonarRotationSpeed=value;}
         }
     };
-    read("bf1942/game/init/menu.con");if(!levelPrefix.empty()){auto prefix=canonical(levelPrefix);while(!prefix.empty()&&prefix.back()=='/')prefix.pop_back();read(prefix+"/menu/init.con");}
+    read(bf::gamePath("game/init/menu.con"));if(!levelPrefix.empty()){auto prefix=canonical(levelPrefix);while(!prefix.empty()&&prefix.back()=='/')prefix.pop_back();read(prefix+"/menu/init.con");}
     return out;
 }
 std::vector<std::string> GameplayMapProfile::textures() const {return {border,soldier,localRing,scoutCamera,sonarSweep,sonarDot};}

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "conquest_round.hpp"
+#include "game_profile.hpp"
 #include "binary.hpp"
 #include <cstdio>
 #include <limits>
@@ -31,7 +32,7 @@ ConquestRoundText ConquestRoundText::load(Vfs& v,const std::string& prefix) {
             }
         }
     };
-    parse("bf1942/game/init/menu.con");parse(canonical(prefix)+"/menu/init.con");return out;
+    parse(bf::gamePath("game/init/menu.con"));parse(canonical(prefix)+"/menu/init.con");return out;
 }
 void ConquestCaptureMessages::capture(const ConquestControlPointDefinition& point,const ConquestControlEvent& event,bool playing,const MenuLexicon& lexicon) {
     if(!playing||!event.teamChanged||event.previousTeam==-1||(event.team!=1&&event.team!=2))return;

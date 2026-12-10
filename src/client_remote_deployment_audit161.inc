@@ -56,7 +56,7 @@
             if(!renderer->vehicleAudio)return false;
             const auto sounds=renderer->vehicleAudio->audibleGameplaySources();
             return std::any_of(sounds.begin(),sounds.end(),[&](const auto& source){
-                return source.performance=="bf1942/game/gameplay.ssc"&&source.patch==patch&&source.recording.find(sample)!=std::string::npos;
+                return source.performance==bf::gamePath("game/gameplay.ssc")&&source.patch==patch&&source.recording.find(sample)!=std::string::npos;
             });
         });
     };

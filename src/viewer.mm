@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <TargetConditionals.h>
+#include "game_profile.hpp"
 #if TARGET_OS_IPHONE
 #import "../ios/platform.h"
 #include "../ios/pad_layout.hpp"
@@ -264,6 +265,9 @@ struct AnimatedBundleDraw {
 };
 // How what rides along moves from where the game's step left its frame to where that frame is drawn
 // (the hands with the view, a vehicle's crew with its hull), worked in double so a large map adds no shake.
+// Set while a Renderer is made to explore a level (BFV port, phase 1): its scenery, light, water and sky only,
+// walked on foot, with no game round (no soldiers, vehicles, HUD or sounds).
+static bool exploringNextRenderer=false;
 struct DrawRide {bf::PrecisePose from,to;bf::PrecisePose carry(const bf::PrecisePose& p)const{return p.on(from.inverse()).on(to);}};
 #if TARGET_OS_IPHONE
 // Something drawn in the last frame that casts a shadow in this one.
@@ -1054,6 +1058,7 @@ struct StereoEyePass{bool active=false;simd::float4x4 headEye=matrix_identity_fl
     bf::ModLockFeedback lockFeedback;
     float yaw, pitch, distance, extent, sea;
     bool walking;
+    bool exploring; // a level opened to walk around, without a game round (BFV port, phase 1)
     bf::Terrain terrain;
     bf::ObjectIdentityRegistry hostedIdentities; // Outlives camera, player and projectile owners.
     bool rosterMode;
@@ -1897,6 +1902,7 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
 - (instancetype)initWithTerrain:(const bf::Terrain&)t assets:(bf::Vfs&)assets rosterMode:(BOOL)hosted singleplayer:(BOOL)singleplayer levelScript:(const std::string&)levelScript remoteJoin:(BOOL)remote activeGame:(const bf::GameModActivation&)mod {
     selectedLevelScript=levelScript;
     self=[super init]; if (!self) return nil;
+    exploring=exploringNextRenderer;
 #if TARGET_OS_IPHONE
     textureLimit=openbf42TextureLimit();compressedTextures=openbf42CompressedTextures();
     if(textureLimit)textureBudget.emplace(textureLimit);
@@ -1924,6 +1930,7 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     }
     objectManagerCameraPosition={0,0,0};
     soundRandom.seed=1;equippedKitIndex=1;
+    if(!exploring){ // the soldier and the physics materials: a game round's
     soldierScript=assets.text("objects/soldiers/common/commonsoldierdata.inc");
     player.loadPoseCameras(soldierScript);previewSettings=bf::SoldierPreviewSettings::load(soldierScript);
     {auto armed=bf::loadArmedAnimations(assets);
@@ -1933,8 +1940,9 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     poseCameras=bf::SoldierPoseCameras::load(assets.text("objects/soldiers/common/commonsoldierdata.inc"));
     // Explicit definitions-only material stage. General console startup remains
     // unresolved; this is a visible integration preview, not a complete port.
-    contactProfile=bf::loadContactMaterials(assets,"bf1942/game/materialmanagerdefine.con");
+    contactProfile=bf::loadContactMaterials(assets,bf::gamePath("game/materialmanagerdefine.con"));
     if(!contactProfile.complete())previewProblem="Material definitions are incomplete; physics preview unavailable.";
+    }
     terrain=t;scene=bf::Scene::load(assets,t.prefix,&t,remoteWorld?bf::onlineModeScriptName(levelScript):std::string{});
     if(night)night->placeInteriors(scene,terrain);
     const auto pickupsFile=t.prefix+"/openbf42/pickups.bin";
@@ -1947,6 +1955,42 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     for(const auto& issue:scene.scriptDiagnostics)std::cerr<<"Scene script: "<<issue<<'\n';
     sceneAnimation=std::make_unique<bf::SceneAnimation>(scene);
     for(const auto& [id,issue]:sceneAnimation->unsupported)std::cerr<<"Scenery animation "<<id<<": "<<issue<<'\n';
+    std::cout << "Mounted " << assets.archiveCount() << " archives; " << scene.placementCount << " placements; " << scene.instances.size() << " mesh instances; " << scene.meshes.size() << " unique meshes; " << scene.colliders.size() << " colliders\n";
+    for(auto& [why,count]:scene.skipped)std::cout << "Skipped " << count << " " << why << '\n';
+    auto texture=[&](const bf::Image& image) {
+        auto td=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:image.width height:image.height mipmapped:YES];
+        td.storageMode=MTLStorageModeShared;td.usage=MTLTextureUsageShaderRead;
+        id<MTLTexture> tex=[device newTextureWithDescriptor:td];
+        if(!tex)throw std::runtime_error("Cannot allocate texture");
+        [tex replaceRegion:MTLRegionMake2D(0,0,image.width,image.height) mipmapLevel:0 withBytes:image.rgba.data() bytesPerRow:image.width*4];
+        auto cb=[queue commandBuffer];auto blit=[cb blitCommandEncoder];[blit generateMipmapsForTexture:tex];[blit endEncoding];[cb commit];[cb waitUntilCompleted];
+        if(cb.status==MTLCommandBufferStatusError)throw std::runtime_error("Texture mip generation failed");
+        return tex;
+    };
+    auto retailTexture=[&](const std::string& path) {
+        if(path.size()>=4&&bf::canonical(path).substr(path.size()-4)==".tga")return texture(bf::decodeMenuTGA(assets.read(path)));
+        // Sky, water, growth and effect textures: the same size limit as the world's (iOS; none on the Mac).
+        auto levels=bf::decodeDDSMipmaps(assets.read(path),textureLimit);const auto& first=levels.front();
+        auto td=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:first.width height:first.height mipmapped:levels.size()>1];
+        td.mipmapLevelCount=levels.size();td.storageMode=MTLStorageModeShared;td.usage=MTLTextureUsageShaderRead;
+        id<MTLTexture> tex=[device newTextureWithDescriptor:td];if(!tex)throw std::runtime_error("Cannot allocate retail environment texture");
+        for(size_t i=0;i<levels.size();++i){const auto& level=levels[i];[tex replaceRegion:MTLRegionMake2D(0,0,level.width,level.height) mipmapLevel:i withBytes:level.rgba.data() bytesPerRow:level.width*4];}
+        textureBytes+=tex.allocatedSize;
+        return tex;
+    };
+    if(assets.contains(t.prefix+"/growth/undergrowth.wst")){
+        undergrowth.emplace(assets,t.prefix);
+        undergrowth->atlas=retailTexture(undergrowth->texturePath);
+        if(forestDraw.resident)residentGrass.emplace(*undergrowth,t,device);
+    }
+    const auto precipitationFile=t.prefix+"/openbf42/precipitation.bin";
+    if(assets.contains(precipitationFile)){
+        precipitation.emplace(assets.read(precipitationFile));
+        precipitationTexture=retailTexture(t.prefix+"/openbf42/precipitation.dds");
+    }
+    whiteTexture=texture(bf::Image{1,1,{255,255,255,255}});
+    auto uiTexture=[&](const bf::Image& image){return [self uiTexture:image];};
+    if(!exploring){ // the game round: vehicles, kits, weapons, effects, sounds, HUD and fonts
     // Online CTF uses its own layout (0.20.0); every other mode keeps the Conquest one.
     const std::string placementMode=singleplayer?"SinglePlayer":remoteWorld?bf::onlineModeDirectory(levelScript):"Conquest";
     conquestCatalog=bf::ConquestCatalog::loadScript(assets,t.prefix,levelScript,!remoteWorld);
@@ -2055,17 +2099,17 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
                 bank.load(assets,script,definition.radioLanguage,alias);script=alias;
             }
             teamSoldierSounds[team]=std::move(profile);
-            const std::string gameplay="bf1942/game/gameplay.ssc";
+            const std::string gameplay=bf::gamePath("game/gameplay.ssc");
             const auto alias=gameplay+"@"+bf::canonical(definition.radioLanguage);
             bank.load(assets,gameplay,definition.radioLanguage,alias);teamOutsidePerformances[team]=alias;
         }
-        outsideSoundPerformance="bf1942/game/gameplay.ssc";outsideWarningArmed=true;
+        outsideSoundPerformance=bf::gamePath("game/gameplay.ssc");outsideWarningArmed=true;
         bank.load(assets,outsideSoundPerformance,"USEnglish");
         // Online games play announcements in UsEnglish, like the gameplay patches above.
-        ctfSoundsLoaded=remoteWorld&&bf::onlineModeStem(selectedLevelScript)=="ctf"&&assets.contains("bf1942/game/ctf.ssc");
-        if(ctfSoundsLoaded)bank.load(assets,"bf1942/game/ctf.ssc","USEnglish");
+        ctfSoundsLoaded=remoteWorld&&bf::onlineModeStem(selectedLevelScript)=="ctf"&&assets.contains(bf::gamePath("game/ctf.ssc"));
+        if(ctfSoundsLoaded)bank.load(assets,bf::gamePath("game/ctf.ssc"),"USEnglish");
         if(collectibles)for(const auto& item:collectibles->definitions)bank.load(assets,item.performance,"");
-        bank.load(assets,"bf1942/game/heartbeats.ssc","");
+        bank.load(assets,bf::gamePath("game/heartbeats.ssc"),"");
         // BfMenu getDefaultLanguage maps the current English UI to UsEnglish,
         // independently of the occupied soldier team/language.
         bank.load(assets,"menu/menuradiosound.ssc","UsEnglish");
@@ -2088,40 +2132,6 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
         if(const char* log=std::getenv("BF1942_AUDIO_SOURCE_LOG"))if(*log)try{vehicleAudio->enableSourceDiagnostics(log);}
             catch(const std::exception& error){std::cerr<<"Optional audio source log: "<<error.what()<<'\n';}
     }catch(const std::exception& e){audioProblem=e.what();}
-    std::cout << "Mounted " << assets.archiveCount() << " archives; " << scene.placementCount << " placements; " << scene.instances.size() << " mesh instances; " << scene.meshes.size() << " unique meshes; " << scene.colliders.size() << " colliders\n";
-    for(auto& [why,count]:scene.skipped)std::cout << "Skipped " << count << " " << why << '\n';
-    auto texture=[&](const bf::Image& image) {
-        auto td=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:image.width height:image.height mipmapped:YES];
-        td.storageMode=MTLStorageModeShared;td.usage=MTLTextureUsageShaderRead;
-        id<MTLTexture> tex=[device newTextureWithDescriptor:td];
-        if(!tex)throw std::runtime_error("Cannot allocate texture");
-        [tex replaceRegion:MTLRegionMake2D(0,0,image.width,image.height) mipmapLevel:0 withBytes:image.rgba.data() bytesPerRow:image.width*4];
-        auto cb=[queue commandBuffer];auto blit=[cb blitCommandEncoder];[blit generateMipmapsForTexture:tex];[blit endEncoding];[cb commit];[cb waitUntilCompleted];
-        if(cb.status==MTLCommandBufferStatusError)throw std::runtime_error("Texture mip generation failed");
-        return tex;
-    };
-    auto retailTexture=[&](const std::string& path) {
-        if(path.size()>=4&&bf::canonical(path).substr(path.size()-4)==".tga")return texture(bf::decodeMenuTGA(assets.read(path)));
-        // Sky, water, growth and effect textures: the same size limit as the world's (iOS; none on the Mac).
-        auto levels=bf::decodeDDSMipmaps(assets.read(path),textureLimit);const auto& first=levels.front();
-        auto td=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:first.width height:first.height mipmapped:levels.size()>1];
-        td.mipmapLevelCount=levels.size();td.storageMode=MTLStorageModeShared;td.usage=MTLTextureUsageShaderRead;
-        id<MTLTexture> tex=[device newTextureWithDescriptor:td];if(!tex)throw std::runtime_error("Cannot allocate retail environment texture");
-        for(size_t i=0;i<levels.size();++i){const auto& level=levels[i];[tex replaceRegion:MTLRegionMake2D(0,0,level.width,level.height) mipmapLevel:i withBytes:level.rgba.data() bytesPerRow:level.width*4];}
-        textureBytes+=tex.allocatedSize;
-        return tex;
-    };
-    if(assets.contains(t.prefix+"/growth/undergrowth.wst")){
-        undergrowth.emplace(assets,t.prefix);
-        undergrowth->atlas=retailTexture(undergrowth->texturePath);
-        if(forestDraw.resident)residentGrass.emplace(*undergrowth,t,device);
-    }
-    const auto precipitationFile=t.prefix+"/openbf42/precipitation.bin";
-    if(assets.contains(precipitationFile)){
-        precipitation.emplace(assets.read(precipitationFile));
-        precipitationTexture=retailTexture(t.prefix+"/openbf42/precipitation.dds");
-    }
-    whiteTexture=texture(bf::Image{1,1,{255,255,255,255}});
     for(const std::string name:{"ceblast_flash","ceblast_smoke","cetrail_smoke"}){
         const auto path=t.prefix+"/openbf42/"+name+".dds";
         if(assets.contains(path))particleTextures[name]=retailTexture(path);
@@ -2162,7 +2172,6 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     localPlayerName=bf::originalCreatedPlayerName(bf::originalValidPlayerName(nativeName?nativeName.UTF8String:"",
         bf::menuUTF8(lexicon.at("DEFAULT_PLAYER_NAME"))),0,[](const auto&){return false;});
     personalScores.weights=bf::PlayerScoreWeights::load(assets,2); // Original Conquest settings script.
-    auto uiTexture=[&](const bf::Image& image){return [self uiTexture:image];};
     hudProfile=bf::HudProfile::load(assets);kitInteraction={};
     auto uiNames=spawnMenuProfile.textures();
     for(size_t model=0;model<vehicleModels.vehicles.size();++model) {
@@ -2302,6 +2311,8 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     }
     std::cout<<"Original skeletal track instances="<<vehicleTracks.size()<<" (live suspension and parent-engine differential UV phase)\n";
     std::cout<<"Original vehicle models="<<vehicleModels.vehicles.size()<<" unique meshes="<<vehicleModels.meshes.size()<<'\n';
+    } // the game round
+    if(exploring)defaultModelColor=bf::defaultShaderSolidColor(assets.text(t.prefix+"/init.con"));
     // PatchTerrain::drawWater returns immediately for maps with zero water level.
     const bool visibleWater=!t.finiteWater&&bf::WaterSurface::hasVisibleCells(t);
     waterAppearance=visibleWater?bf::WaterAppearance::load(assets.text(t.prefix+"/init.con")):bf::WaterAppearance{};
@@ -2315,7 +2326,8 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
         }
     }
 #if TARGET_OS_IPHONE
-    enhancedWater=visibleWater&&openbf42EnhancedWater();
+    // Battlefield Vietnam's maps give their water colours only (its shader drew the rest): Enhanced water, always.
+    enhancedWater=visibleWater&&(openbf42EnhancedWater()||!waterAppearance.authoredLayers);
 #endif
     if(t.finiteWater) {
         if(!t.finiteWater->parts.empty())finiteWaterDetail=retailTexture(t.prefix+"/texture/ce_water/noise.dds");
@@ -2353,7 +2365,8 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
             [environmentTexture replaceRegion:MTLRegionMake2D(0,0,image.width,image.height) mipmapLevel:0 slice:face withBytes:image.rgba.data() bytesPerRow:image.width*4 bytesPerImage:image.rgba.size()];
         }
     }
-    if(visibleWater){
+    if(visibleWater&&!waterAppearance.authoredLayers)waterTexture1=waterTexture2=whiteTexture; // nothing to read
+    else if(visibleWater){
         waterAppearance.resolveTextures(assets,t.prefix);
         waterTexture1=retailTexture(waterAppearance.layer1);
         waterTexture2=retailTexture(waterAppearance.layer2);
@@ -2409,7 +2422,8 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     }catch(const std::exception& e){std::cerr<<"Enhanced water tiles: "<<e.what()<<std::endl;}
     skyZenith=fog.color; // a map without a sky mesh reflects its fog overhead too
     waterHue=float3{.26f,.35f,.35f};
-    if(enhancedWater)try{ // the colour of the map's water without its pattern
+    if(enhancedWater&&!waterAppearance.authoredLayers)waterHue=waterAppearance.shallow; // the map's own water colour
+    else if(enhancedWater)try{ // the colour of the map's water without its pattern
         auto average=[&](const std::string& path){
             return path.size()>=4&&bf::canonical(path).substr(path.size()-4)==".tga"?bf::averageColour(bf::decodeMenuTGA(assets.read(path))):
                 bf::averageColour(bf::decodeDDSMipmaps(assets.read(path),textureLimit).back());
@@ -2760,7 +2774,7 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     conquestMessages.gameInfo(name+" "+bf::menuUTF8(lexicon.at(bf::ctfLexiconKey(what))),team);
     if(!ctfSoundsLoaded||!vehicleAudio)return;
     try{
-        bf::GameplaySoundEvent event;event.owner=(uint64_t(4)<<60)+5;event.performance="bf1942/game/ctf.ssc";
+        bf::GameplaySoundEvent event;event.owner=(uint64_t(4)<<60)+5;event.performance=bf::gamePath("game/ctf.ssc");
         event.patches={unsigned(bf::ctfSoundPatch(what,team))};event.attachToListener=true;vehicleAudio->sound(event);
     }catch(const std::exception& error){audioProblem=error.what();vehicleAudio.reset();}
 }
@@ -2779,7 +2793,7 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     for(unsigned patch:output.gameplayPatches)[self playGameplayPatch:patch];
     if(output.heartbeat!=bf::ConquestFeedbackOutput::Heartbeat::Unchanged){
         bf::GameplaySoundEvent event;event.owner=(uint64_t(4)<<60)+2;
-        event.performance="bf1942/game/heartbeats.ssc";event.attachToListener=true;
+        event.performance=bf::gamePath("game/heartbeats.ssc");event.attachToListener=true;
         event.stop=output.heartbeat==bf::ConquestFeedbackOutput::Heartbeat::Stop;
         event.controls.engine=output.heartbeatPitch;event.controls.external1=output.heartbeatVolume;
         vehicleAudio->sound(event);
@@ -6739,6 +6753,18 @@ static Renderer* loadMapRenderer(const bf::Terrain& terrain,bf::Vfs& assets,cons
     renderer->nameTagRanges=remote?bf::originalNameTagRanges(remote->level.maxNameTagDistance,remote->level.maxNameTagDistanceScope):bf::originalNameTagSettings(serverText);
     std::istringstream optionLines(generalText);std::string optionLine;
     while(std::getline(optionLines,optionLine)){std::istringstream line(optionLine);std::string name;int value=0;line>>name;if(bf::canonical(name)=="game.setstaticminimap"&&line>>value)renderer->staticMinimap=value!=0;}
+    return renderer;
+}
+// A level to walk around (BFV port, phase 1): its scenery, light, water and sky, without a game round.
+static Renderer* loadExploreRenderer(const bf::Terrain& terrain,bf::Vfs& assets,const std::filesystem::path& path,const bf::GameModActivation& mod){
+    using Role=bf::LevelScriptMode::Role;
+    assets.levelScriptMode={Role::ClientServer,2u};
+    exploringNextRenderer=true;Renderer* renderer=nil;
+    try{renderer=[[Renderer alloc] initWithTerrain:terrain assets:assets rosterMode:NO singleplayer:NO levelScript:"Conquest.con" remoteJoin:NO activeGame:mod];}
+    catch(...){exploringNextRenderer=false;throw;}
+    exploringNextRenderer=false;
+    renderer->levelArchive=path;renderer->gameMod=mod;
+    [renderer toggleWalking];renderer->mouseCaptured=true; // on foot, looking with the stick or the mouse
     return renderer;
 }
 

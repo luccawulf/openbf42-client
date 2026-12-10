@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "audio_test_output.hpp"
+#include "game_profile.hpp"
 #include "native_vehicle_audio.hpp"
 #include "head_turn.hpp"
 #include <atomic>
@@ -195,7 +196,7 @@ void NativeVehicleAudio::bindObjectSounds(std::shared_ptr<ObjectGameplaySound> s
 }
 void NativeVehicleAudio::reloadTeamSounds(Vfs& files,const ObjectSoundRuntimeDirectories& directories){
     GameplaySoundBank recordings;
-    for(const std::string key:{"menu/menuradiosound.ssc","bf1942/game/gameplay.ssc","bf1942/game/ctf.ssc"}){
+    for(const std::string key:{std::string("menu/menuradiosound.ssc"),bf::gamePath("game/gameplay.ssc"),bf::gamePath("game/ctf.ssc")}){
         {
             std::lock_guard<std::mutex> lock(sceneMutex);
             if(!gameplay||!gameplay->definition().performances.count(key))continue;

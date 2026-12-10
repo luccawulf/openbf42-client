@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "vehicle_console_enums.hpp"
+#include "game_profile.hpp"
 #include "crosshair.hpp"
 #include "binary.hpp"
 #include "ui_viewport.hpp"
@@ -136,7 +137,7 @@ CrosshairProfile CrosshairProfile::fromAssets(const Bytes& bytes,const std::stri
 }
 CrosshairProfile CrosshairProfile::load(Vfs& v,const std::string& generalOptions,const std::string& serverSettings,bool riflePreview) {
     const auto rifle=riflePreview?v.text("objects/handweapons/m1garand/objects.con"):std::string{};
-    return fromAssets(v.read("menu/ingame"),v.text("bf1942/game/init/menu.con"),rifle,generalOptions,serverSettings);
+    return fromAssets(v.read("menu/ingame"),v.text(bf::gamePath("game/init/menu.con")),rifle,generalOptions,serverSettings);
 }
 std::vector<CrosshairQuad> CrosshairProfile::paint(const CrosshairState& s,float width,float height) const {
     std::vector<CrosshairQuad> out;

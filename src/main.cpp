@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "rfa.hpp"
+#include "game_profile.hpp"
 #include "scene.hpp"
 #include "vehicle_model.hpp"
 #include "vehicle_physics.hpp"
@@ -48,7 +49,7 @@ int main(int argc, char** argv) {
             auto loaded=bf::VehicleModels::load(v,t.prefix);auto first=std::find_if(loaded.vehicles.begin(),loaded.vehicles.end(),[](const auto& m){return m.name=="willy";});
             bf::demand(first!=loaded.vehicles.end(),"No Willy for pair fixture");auto willy=*first;
             std::fill(t.heights.begin(),t.heights.end(),120);std::fill(t.heightSamples.begin(),t.heightSamples.end(),uint16_t(120*256/t.yScale));std::fill(t.packedMaterials.begin(),t.packedMaterials.end(),0);
-            auto materials=bf::loadContactMaterials(v,"bf1942/game/materialmanagerdefine.con");bf::Scene scene;
+            auto materials=bf::loadContactMaterials(v,bf::gamePath("game/materialmanagerdefine.con"));bf::Scene scene;
             auto common=v.text("objects/soldiers/common/commonsoldierdata.inc");auto settings=bf::SoldierPreviewSettings::load(common);
             auto cameras=bf::SoldierPoseCameras::load(common);auto animations=bf::loadMovementAnimations(v);auto limits=bf::SoldierLookLimits::load(common);
             std::cout.precision(9);
@@ -115,7 +116,7 @@ int main(int argc, char** argv) {
             std::fill(t.heights.begin(),t.heights.end(),120);
             std::fill(t.heightSamples.begin(),t.heightSamples.end(),uint16_t(120*256/t.yScale));
             std::fill(t.packedMaterials.begin(),t.packedMaterials.end(),0);
-            auto materials=bf::loadContactMaterials(v,"bf1942/game/materialmanagerdefine.con");bf::Scene scene;
+            auto materials=bf::loadContactMaterials(v,bf::gamePath("game/materialmanagerdefine.con"));bf::Scene scene;
             auto common=v.text("objects/soldiers/common/commonsoldierdata.inc");auto settings=bf::SoldierPreviewSettings::load(common);
             auto cameras=bf::SoldierPoseCameras::load(common);auto animations=bf::loadMovementAnimations(v);auto limits=bf::SoldierLookLimits::load(common);
             for(unsigned scenario=0;scenario<3;++scenario) {
@@ -145,7 +146,7 @@ int main(int argc, char** argv) {
         }
         if(command=="vehicle-collision-audit") {
             bf::Vfs v;v.mountLevel(argv[2]);auto t=bf::Terrain::load(v,std::filesystem::path(argv[2]).stem().string());
-            auto models=bf::VehicleModels::load(v,t.prefix);auto materials=bf::loadContactMaterials(v,"bf1942/game/materialmanagerdefine.con");
+            auto models=bf::VehicleModels::load(v,t.prefix);auto materials=bf::loadContactMaterials(v,bf::gamePath("game/materialmanagerdefine.con"));
             bf::Scene scene;bf::JeepLiveWorld world(models,t,scene,materials.materials);
             bf::demand(world.collisionAssemblies()==models.vehicles.size(),"Vehicle assembly omitted from soldier collision grid");
             for(auto& model:models.vehicles) {
@@ -178,7 +179,7 @@ int main(int argc, char** argv) {
         if(command=="soldier-vehicle-trace") {
             bf::Vfs v;v.mountLevel(argv[2]);auto t=bf::Terrain::load(v,std::filesystem::path(argv[2]).stem().string());
             auto models=bf::VehicleModels::load(v,t.prefix);bf::Scene scene; // Isolate vehicle contacts from nearby sandbags and wire.
-            auto materials=bf::loadContactMaterials(v,"bf1942/game/materialmanagerdefine.con");bf::demand(materials.complete(),"Incomplete materials");
+            auto materials=bf::loadContactMaterials(v,bf::gamePath("game/materialmanagerdefine.con"));bf::demand(materials.complete(),"Incomplete materials");
             auto common=v.text("objects/soldiers/common/commonsoldierdata.inc");auto settings=bf::SoldierPreviewSettings::load(common);
             auto cameras=bf::SoldierPoseCameras::load(common);auto animations=bf::loadMovementAnimations(v);auto limits=bf::SoldierLookLimits::load(common);
             for(unsigned moved=0;moved<2;++moved)for(unsigned awake=0;awake<2;++awake)for(unsigned pose=0;pose<(moved?1u:3u);++pose)for(unsigned side=0;side<4;++side) {
@@ -216,7 +217,7 @@ int main(int argc, char** argv) {
         if(command=="jeep-live-trace") {
             bf::Vfs v;v.mountLevel(argv[2]);auto t=bf::Terrain::load(v,std::filesystem::path(argv[2]).stem().string());
             auto models=bf::VehicleModels::load(v,t.prefix);auto scene=bf::Scene::load(v,t.prefix);
-            auto materials=bf::loadContactMaterials(v,"bf1942/game/materialmanagerdefine.con");bf::demand(materials.complete(),"Incomplete materials");
+            auto materials=bf::loadContactMaterials(v,bf::gamePath("game/materialmanagerdefine.con"));bf::demand(materials.complete(),"Incomplete materials");
             auto common=v.text("objects/soldiers/common/commonsoldierdata.inc");auto settings=bf::SoldierPreviewSettings::load(common);
             auto cameras=bf::SoldierPoseCameras::load(common);auto animations=bf::loadMovementAnimations(v);auto limits=bf::SoldierLookLimits::load(common);
             bf::JeepLiveWorld world(models,t,scene,materials.materials);bf::demand(!world.jeeps.empty(),"No Willy");
@@ -269,7 +270,7 @@ int main(int argc, char** argv) {
         }
         if(command=="jeep-drive-trace") {
             bf::Vfs v;v.mountLevel(argv[2]);auto terrain=bf::Terrain::load(v,std::filesystem::path(argv[2]).stem().string());auto models=bf::VehicleModels::load(v,terrain.prefix);
-            auto materials=bf::loadContactMaterials(v,"bf1942/game/materialmanagerdefine.con");bf::demand(materials.complete(),"Unresolved contact material profile");
+            auto materials=bf::loadContactMaterials(v,bf::gamePath("game/materialmanagerdefine.con"));bf::demand(materials.complete(),"Unresolved contact material profile");
             auto original=std::find_if(models.vehicles.begin(),models.vehicles.end(),[](const auto& m){return m.name=="willy";});bf::demand(original!=models.vehicles.end(),"No Willy found");
             // Deliberate flat test surface. It isolates drivetrain/control
             // changes from unknown entry, obstacles, damage and water paths.
@@ -312,7 +313,7 @@ int main(int argc, char** argv) {
         }
         if(command=="jeep-terrain-trace") {
             bf::Vfs v;v.mountLevel(argv[2]);auto t=bf::Terrain::load(v,std::filesystem::path(argv[2]).stem().string());auto models=bf::VehicleModels::load(v,t.prefix);
-            auto materials=bf::loadContactMaterials(v,"bf1942/game/materialmanagerdefine.con");bf::demand(materials.complete(),"Unresolved contact material profile");
+            auto materials=bf::loadContactMaterials(v,bf::gamePath("game/materialmanagerdefine.con"));bf::demand(materials.complete(),"Unresolved contact material profile");
             std::cout.precision(9);size_t jeeps=0;
             std::cout<<"scope=offline unoccupied terrain-only suspension fixture; excludes objects, damage, water, entry and driving\n";
             for(const auto& vehicle:models.vehicles)if(vehicle.name=="willy") {
@@ -444,7 +445,7 @@ int main(int argc, char** argv) {
             bf::Vfs v;v.mountLevel(argv[2]);auto t=bf::Terrain::load(v,std::filesystem::path(argv[2]).stem().string());auto scene=bf::Scene::load(v,t.prefix);
             auto common=v.text("objects/soldiers/common/commonsoldierdata.inc");auto settings=bf::SoldierPreviewSettings::load(common);
             auto cameras=bf::SoldierPoseCameras::load(common);auto animations=bf::loadMovementAnimations(v);auto limits=bf::SoldierLookLimits::load(common);
-            auto materials=bf::loadContactMaterials(v,"bf1942/game/materialmanagerdefine.con");bf::demand(materials.complete(),"Unresolved materials");
+            auto materials=bf::loadContactMaterials(v,bf::gamePath("game/materialmanagerdefine.con"));bf::demand(materials.complete(),"Unresolved materials");
             unsigned id=0;std::cout.precision(9);
             for(const auto& instance:scene.instances)if(instance.ladder)for(const std::string scenario:{"up","down","jump"}) {
                 auto& mesh=scene.meshes.at(instance.mesh);auto direction=instance.matrix.columns[2].xyz;
@@ -518,7 +519,7 @@ int main(int argc, char** argv) {
             bf::Vfs v;v.mountLevel(argv[2]);auto t=bf::Terrain::load(v,std::filesystem::path(argv[2]).stem().string());auto scene=bf::Scene::load(v,t.prefix);
             auto common=v.text("objects/soldiers/common/commonsoldierdata.inc");auto settings=bf::SoldierPreviewSettings::load(common);
             auto cameras=bf::SoldierPoseCameras::load(common);auto animations=bf::loadSwimmingAnimations(v);auto limits=bf::SoldierLookLimits::load(common);
-            auto materials=bf::loadContactMaterials(v,"bf1942/game/materialmanagerdefine.con");bf::demand(materials.complete(),"Unresolved materials");
+            auto materials=bf::loadContactMaterials(v,bf::gamePath("game/materialmanagerdefine.con"));bf::demand(materials.complete(),"Unresolved materials");
             bf::V3 spawn{};bool found=false;
             for(float z=128;z<t.worldSize-128&&!found;z+=16)for(float x=128;x<t.worldSize-128&&!found;x+=16) {
                 bool clear=true;for(float dz=-48;dz<=48;dz+=8)for(float dx=-48;dx<=48;dx+=8)if(t.facetedCollisionSurfaceAt(x+dx,z+dz).height>t.waterLevel-4)clear=false;
@@ -548,7 +549,7 @@ int main(int argc, char** argv) {
             bf::Vfs v;v.mountLevel(argv[2]);auto t=bf::Terrain::load(v,std::filesystem::path(argv[2]).stem().string());auto scene=bf::Scene::load(v,t.prefix);
             auto common=v.text("objects/soldiers/common/commonsoldierdata.inc");auto settings=bf::SoldierPreviewSettings::load(common);
             auto cameras=bf::SoldierPoseCameras::load(common);auto animations=bf::loadSwimmingAnimations(v);auto limits=bf::SoldierLookLimits::load(common);
-            auto materials=bf::loadContactMaterials(v,"bf1942/game/materialmanagerdefine.con");bf::demand(materials.complete(),"Unresolved materials");
+            auto materials=bf::loadContactMaterials(v,bf::gamePath("game/materialmanagerdefine.con"));bf::demand(materials.complete(),"Unresolved materials");
             // Deterministic clear west-facing shoreline corridor, selected from
             // the loaded terrain and existing static bounds; no terrain edits.
             bf::V3 spawn={0,0,0};bool found=false;
@@ -585,7 +586,7 @@ int main(int argc, char** argv) {
             bf::Vfs v;v.mountLevel(argv[2]);auto t=bf::Terrain::load(v,std::filesystem::path(argv[2]).stem().string());auto scene=bf::Scene::load(v,t.prefix);
             auto common=v.text("objects/soldiers/common/commonsoldierdata.inc");auto settings=bf::SoldierPreviewSettings::load(common);
             auto cameras=bf::SoldierPoseCameras::load(common);auto animations=swimming?bf::loadSwimmingAnimations(v):bf::loadLandAnimations(v);
-            auto materials=bf::loadContactMaterials(v,"bf1942/game/materialmanagerdefine.con");bf::demand(materials.complete(),"Unresolved material definitions");
+            auto materials=bf::loadContactMaterials(v,bf::gamePath("game/materialmanagerdefine.con"));bf::demand(materials.complete(),"Unresolved material definitions");
             bf::V3 spawn={t.worldSize*.65f,0,t.worldSize*.60f};spawn.y=t.facetedCollisionSurfaceAt(spawn.x,spawn.z).height+1;
             constexpr float heading=-1.57f;auto limits=bf::SoldierLookLimits::load(common);
             bf::SoldierPreview p(t,scene,materials.materials,settings.mass,settings.drag,spawn,&animations.definitions,&cameras,heading,&limits,swimming);
@@ -620,7 +621,7 @@ int main(int argc, char** argv) {
             bf::Vfs v;v.mountLevel(argv[2]);auto t=bf::Terrain::load(v,std::filesystem::path(argv[2]).stem().string());auto scene=bf::Scene::load(v,t.prefix);
             auto common=v.text("objects/soldiers/common/commonsoldierdata.inc");auto settings=bf::SoldierPreviewSettings::load(common);
             auto cameras=bf::SoldierPoseCameras::load(common);auto animations=bf::loadLandAnimations(v);
-            auto materials=bf::loadContactMaterials(v,"bf1942/game/materialmanagerdefine.con");bf::demand(materials.complete(),"Unresolved material definitions");
+            auto materials=bf::loadContactMaterials(v,bf::gamePath("game/materialmanagerdefine.con"));bf::demand(materials.complete(),"Unresolved material definitions");
             bf::V3 spawn={t.worldSize*.65f,0,t.worldSize*.60f};spawn.y=t.facetedCollisionSurfaceAt(spawn.x,spawn.z).height+1;
             constexpr float heading=-1.57f;
             bf::SoldierPreview p(t,scene,materials.materials,settings.mass,settings.drag,spawn,&animations.definitions,&cameras,heading);
@@ -649,7 +650,7 @@ int main(int argc, char** argv) {
             bf::Vfs v;v.mountLevel(argv[2]);auto t=bf::Terrain::load(v,std::filesystem::path(argv[2]).stem().string());auto scene=bf::Scene::load(v,t.prefix);
             auto common=v.text("objects/soldiers/common/commonsoldierdata.inc");auto settings=bf::SoldierPreviewSettings::load(common);
             auto cameras=bf::SoldierPoseCameras::load(common);auto animations=bf::loadUprightAnimations(v);
-            auto materials=bf::loadContactMaterials(v,"bf1942/game/materialmanagerdefine.con");bf::demand(materials.complete(),"Unresolved material definitions");
+            auto materials=bf::loadContactMaterials(v,bf::gamePath("game/materialmanagerdefine.con"));bf::demand(materials.complete(),"Unresolved material definitions");
             bf::V3 spawn={t.worldSize*.65f,0,t.worldSize*.60f};spawn.y=t.facetedCollisionSurfaceAt(spawn.x,spawn.z).height+1;
             bf::SoldierPreview p(t,scene,materials.materials,settings.mass,settings.drag,spawn,&animations.definitions,&cameras);
             std::set<std::string> visited;
@@ -674,7 +675,7 @@ int main(int argc, char** argv) {
             if(argc!=4||std::string(argv[3])!="fixture")throw std::runtime_error("Use soldier-jump-preview-trace MAP fixture");
             bf::Vfs v;v.mountLevel(argv[2]);auto t=bf::Terrain::load(v,std::filesystem::path(argv[2]).stem().string());auto scene=bf::Scene::load(v,t.prefix);
             auto settings=bf::SoldierPreviewSettings::load(v.text("objects/soldiers/common/commonsoldierdata.inc"));auto animations=bf::loadUprightAnimations(v);
-            auto materials=bf::loadContactMaterials(v,"bf1942/game/materialmanagerdefine.con");bf::demand(materials.complete(),"Unresolved material definitions");
+            auto materials=bf::loadContactMaterials(v,bf::gamePath("game/materialmanagerdefine.con"));bf::demand(materials.complete(),"Unresolved material definitions");
             bf::V3 spawn={t.worldSize*.65f,0,t.worldSize*.60f};spawn.y=t.facetedCollisionSurfaceAt(spawn.x,spawn.z).height+1;
             bf::SoldierPreview p(t,scene,materials.materials,settings.mass,settings.drag,spawn,&animations.definitions);
             std::cout<<"FIXTURE ONLY: flattened static scene; unarmed upright body; zero animation offset; private random seed 1; 60 Hz display / 30 Hz input\n"
@@ -695,7 +696,7 @@ int main(int argc, char** argv) {
             bf::Vfs v;v.mountLevel(argv[2]);auto t=bf::Terrain::load(v,std::filesystem::path(argv[2]).stem().string());
             auto scene=bf::Scene::load(v,t.prefix);
             auto settings=bf::SoldierPreviewSettings::load(v.text("objects/soldiers/common/commonsoldierdata.inc"));
-            auto materials=bf::loadContactMaterials(v,"bf1942/game/materialmanagerdefine.con");
+            auto materials=bf::loadContactMaterials(v,bf::gamePath("game/materialmanagerdefine.con"));
             bf::demand(materials.complete(),"Unresolved material definitions");
             bf::V3 spawn={t.worldSize*.65f,0,t.worldSize*.60f};spawn.y=t.facetedCollisionSurfaceAt(spawn.x,spawn.z).height+1;
             auto animations=bf::loadUprightAnimations(v);
@@ -1101,7 +1102,7 @@ int main(int argc, char** argv) {
             bf::Vfs v;v.mountLevel(argv[2]);auto t=bf::Terrain::load(v,std::filesystem::path(argv[2]).stem().string());
             // Explicitly use the self-contained definition stage, not an
             // unresolved projection of the whole material startup chain.
-            auto loaded=bf::loadContactMaterials(v,"bf1942/game/materialmanagerdefine.con");
+            auto loaded=bf::loadContactMaterials(v,bf::gamePath("game/materialmanagerdefine.con"));
             if(!loaded.complete())throw std::runtime_error("Material definition stage is incomplete");
             bf::PositionalPhysics p;bf::SoldierCollisionPoints body;bf::SoldierResponse response(1);
             const float x=t.worldSize*0.65f,z=t.worldSize*0.60f;

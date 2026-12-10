@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "respawn_settings.hpp"
+#include "game_profile.hpp"
 #include <sstream>
 namespace bf {
 namespace {
@@ -30,7 +31,7 @@ RespawnClock loadRespawnSettings(Vfs& v,const std::string& prefix,const std::str
     console.readProperty=[&](const std::string& name){return v.levelScriptMode.readProperty(name);};
     console.relativePaths=true;console.constant=originalAiStartupConstant;console.projectCommand=setting;
     auto root=std::filesystem::path(prefix);
-    for(const auto& path:{std::string("bf1942/game/init.con"),(root/"init.con").generic_string()})
+    for(const auto& path:{std::string(bf::gamePath("game/init.con")),(root/"init.con").generic_string()})
         demand(console.run({path,{}}),("Missing respawn startup script: "+path).c_str());
     const auto modePath=(root/mode).generic_string();
     demand(console.run({modePath,{"host"}}),("Missing respawn mode script: "+modePath).c_str());

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "combat_area.hpp"
+#include "game_profile.hpp"
 #include "binary.hpp"
 #include "console_arguments.hpp"
 #include <cmath>
@@ -56,7 +57,7 @@ CombatAreaSettings CombatAreaSettings::load(Vfs& v,const std::string& levelPrefi
         });active.erase(path);
     };
     std::string prefix=canonical(levelPrefix);if(!prefix.empty()&&prefix.back()!='/')prefix+='/';
-    read("bf1942/game/init.con");read(prefix+"init.con");read(prefix+modeScript);
+    read(bf::gamePath("game/init.con"));read(prefix+"init.con");read(prefix+modeScript);
     return settings;
 }
 bool CombatAreaSettings::outside(simd::float3 p,unsigned material,simd::float2 terrain) const {

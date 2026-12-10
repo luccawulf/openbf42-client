@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "soldier_response.hpp"
+#include "game_profile.hpp"
 #include "vfs.hpp"
 #include <array>
 #include <optional>
@@ -39,5 +40,5 @@ struct ContactMaterialLoad {
 // Unresolved run targets/commands are reported, never silently called complete.
 // Native numeric validation and resource limits are not retail parser behavior.
 ContactMaterialLoad loadContactMaterials(Vfs&,
-    const std::string& entry="bf1942/game/materialmanagersettings.con");
+    const std::string& entry=bf::gamePath("game/materialmanagersettings.con"));
 }

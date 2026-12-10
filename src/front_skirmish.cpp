@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "front_skirmish.hpp"
+#include "game_profile.hpp"
 #include "ai_startup.hpp"
 #include "game_mods.hpp"
 #include "server_player_creation.hpp"
@@ -106,7 +107,7 @@ std::optional<unsigned> FrontSkirmishSettings::levelPlayers(Vfs& files,const std
     const auto script=root/(team==1?"SinglePlayerAxis.con":"SinglePlayerAllied.con");
     // GameServer::init initializes capacity16 (0x3e53b0); game and level
     // startup can replace it before the selected team script runs.
-    if(!console.run({"bf1942/game/init.con",{}})||!console.run({(root/"init.con").generic_string(),{}})||
+    if(!console.run({bf::gamePath("game/init.con"),{}})||!console.run({(root/"init.con").generic_string(),{}})||
         !console.run({script.generic_string(),{"host"}}))return {};
     return result;
 }

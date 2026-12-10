@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "vehicle_model.hpp"
+#include "game_profile.hpp"
 #include <array>
 #include <functional>
 #include <optional>
@@ -28,7 +29,7 @@ public:
     float defaultDamageMod=0;
     float damageFor(uint32_t material) const;
     float damageMod(uint32_t attacker,uint32_t defender) const;
-    static DamageMaterials load(Vfs&,const std::string& entry="bf1942/game/materialmanagersettings.con");
+    static DamageMaterials load(Vfs&,const std::string& entry=bf::gamePath("game/materialmanagersettings.con"));
     size_t scriptCount=0;
     std::vector<std::string> issues;
 };

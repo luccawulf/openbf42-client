@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "network_join_content.hpp"
+#include "game_profile.hpp"
 #include <algorithm>
 #include <stdexcept>
 
@@ -44,7 +45,7 @@ NetworkJoinContent resolveNetworkJoinContent(const GameModCatalog& catalog,
     // Match complete namespace identity, not a basename stripped from an
     // arbitrary remote path; the selected OS path comes only from the catalog.
     auto selected=std::find_if(archives.begin(),archives.end(),[&](const auto& archive){
-        return "bf1942/levels/"+canonical(archive.stem().string())==prefix;
+        return bf::gamePath("levels/")+canonical(archive.stem().string())==prefix;
     });
     if(selected==archives.end())
         throw std::runtime_error("Server level is not installed in mod "+activation.mod().id+": "+prefix);
@@ -88,7 +89,7 @@ void runNetworkJoinLoadOrder(const NetworkJoinContent& content,const NetworkJoin
     if(!p.run||!p.objectFiles||!p.isAiLevel||!p.gamePlayMode||!p.consoleCrcActive||!p.setConsoleCrcActive||
        !p.setDdsCrcActive||!p.enginePhase)
         throw std::invalid_argument("Incomplete original network content load providers");
-    p.run({"bf1942/Game/GlobalSpawnGroups.con"});
+    p.run({bf::gamePath("Game/GlobalSpawnGroups.con")});
     p.enginePhase(NetworkJoinLoadPhase::ResetDdsChecksum);
     p.setDdsCrcActive(true);p.setConsoleCrcActive(true);
     p.enginePhase(NetworkJoinLoadPhase::ClearObjectTemplates);

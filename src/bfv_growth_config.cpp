@@ -2,7 +2,11 @@
 #include "bfv_growth_config.hpp"
 #include "binary.hpp"
 #include <expat.h>
+#include <cctype>
+#include <cstring>
 #include <exception>
+#include <string_view>
+#include <vector>
 #include <memory>
 #include <sstream>
 
@@ -81,6 +85,37 @@ std::string BfvGrowthConfig::materialMapPath(const std::string& level,const std:
     if(std::filesystem::path(result).extension().empty())result+=".raw";
     return result;
 }
+// The game's reader takes any closing tag as closing the element that is open: Khe Sanh, Lang Vei and Cedar
+// Falls close <wetDirt> with </juicyGrass>. Expat refuses that, so each closing tag is rewritten to name the
+// open element. Everything else, comments, CDATA and quoted values included, is copied as it is; a closing
+// tag with nothing open is left for the parser to refuse.
+static std::string closeAsOpened(const char* data,size_t size) {
+    std::string out;out.reserve(size);std::vector<std::string> open;size_t i=0;
+    auto starts=[&](size_t at,const char* text){const size_t n=std::strlen(text);return at+n<=size&&std::memcmp(data+at,text,n)==0;};
+    auto copyThrough=[&](const char* end){
+        const std::string_view rest(data+i,size-i);const auto found=rest.find(end);
+        const size_t stop=found==std::string_view::npos?size:i+found+std::strlen(end);
+        out.append(data+i,stop-i);i=stop;
+    };
+    while(i<size){
+        if(data[i]!='<'){out+=data[i++];continue;}
+        if(starts(i,"<!--")){copyThrough("-->");continue;}
+        if(starts(i,"<![CDATA[")){copyThrough("]]>");continue;}
+        size_t j=i+1;char quote=0;
+        for(;j<size;++j){const char c=data[j];if(quote){if(c==quote)quote=0;}else if(c=='"'||c=='\'')quote=c;else if(c=='>')break;}
+        if(j>=size){out.append(data+i,size-i);break;} // unterminated: the parser reports it
+        if(i+1<size&&data[i+1]=='/'&&!open.empty()){out+="</"+open.back()+">";open.pop_back();}
+        else{
+            if(i+1<size&&data[i+1]!='/'&&data[i+1]!='?'&&data[i+1]!='!'&&data[j-1]!='/'){
+                size_t k=i+1;while(k<j&&!std::isspace(static_cast<unsigned char>(data[k]))&&data[k]!='/'&&data[k]!='>')++k;
+                open.emplace_back(data+i+1,k-i-1);
+            }
+            out.append(data+i,j-i+1);
+        }
+        i=j+1;
+    }
+    return out;
+}
 BfvGrowthConfig readBfvGrowthConfig(const Bytes& bytes,const std::string& layer) {
     demand(bytes.size()<=4*1024*1024,"Oversized BFV growth description");
     using Parser=std::unique_ptr<std::remove_pointer_t<XML_Parser>,decltype(&XML_ParserFree)>;
@@ -99,7 +134,13 @@ BfvGrowthConfig readBfvGrowthConfig(const Bytes& bytes,const std::string& layer)
     XML_SetStartDoctypeDeclHandler(parser.get(),[](void* user,const char*,const char*,const char*,int) {
         XML_StopParser(static_cast<WstReader*>(user)->parser,XML_FALSE);
     });
-    const auto status=XML_Parse(parser.get(),reinterpret_cast<const char*>(bytes.data()),int(bytes.size()),XML_TRUE);
+    // Battlefield Vietnam's own reader accepts a byte-order mark and blank space before the declaration
+    // (Operation Irving's overGrowth.wst starts with a space); expat does not, so skip them.
+    size_t start=0;
+    if(bytes.size()>=3&&bytes[0]==0xEF&&bytes[1]==0xBB&&bytes[2]==0xBF)start=3;
+    while(start<bytes.size()&&(bytes[start]==' '||bytes[start]=='\t'||bytes[start]=='\r'||bytes[start]=='\n'))++start;
+    const auto text=closeAsOpened(reinterpret_cast<const char*>(bytes.data()+start),bytes.size()-start);
+    const auto status=XML_Parse(parser.get(),text.data(),int(text.size()),XML_TRUE);
     if(reader.failed)std::rethrow_exception(reader.failed);
     if(status!=XML_STATUS_OK)
         throw std::runtime_error("Invalid BFV "+layer+" XML at line "+std::to_string(XML_GetCurrentLineNumber(parser.get()))+

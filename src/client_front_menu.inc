@@ -862,7 +862,7 @@
         const auto cacheDirectory=cacheRoot?std::filesystem::path(cacheRoot):
             std::filesystem::path([NSSearchPathForDirectoriesInDomains(NSCachesDirectory,NSUserDomainMask,YES).firstObject fileSystemRepresentation])/"OpenBF42"/"LoadCounters";
         const auto cachePath=cacheDirectory/(std::to_string(cacheKey)+".dat");
-        const auto originalTotal=bf::loadOriginalLoadCounter(*assets,"bf1942/levels/"+bf::canonical(level.archive.stem().string()));
+        const auto originalTotal=bf::loadOriginalLoadCounter(*assets,bf::gamePath("levels/")+bf::canonical(level.archive.stem().string()));
         const auto cachedTotal=bf::readNativeLoadCounter(cachePath,identity);
         frontLoadStat.reset(cachedTotal.value_or(originalTotal.value_or(0)));
         std::clog<<"Loading bytes: expected="<<frontLoadStat.expectedBytes<<" source="<<(cachedTotal?"native-cache":originalTotal?"original-counter":"unknown")<<'\n';

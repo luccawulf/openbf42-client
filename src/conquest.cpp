@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "conquest.hpp"
+#include "game_profile.hpp"
 #include "ai_startup.hpp"
 #include "console_vector.hpp"
 #include "console_arguments.hpp"
@@ -172,7 +173,7 @@ static ConquestCatalog loadModeCatalog(Vfs& v,const std::string& levelPrefix,con
            key=="objecttemplate.active"||key=="objecttemplate.effectonspawn"||key=="objecttemplate.seteffectonspawn")return true;
         return key.rfind("objecttemplate.",0)==0&&builder.hasActiveControlPoint();
     };
-    console.run({"bf1942/game/init.con"});
+    console.run({bf::gamePath("game/init.con")});
     console.run({prefix+"init.con"});
     console.run({prefix+modeScript,{hosting?"host":"client"}});
     for(const auto& diagnostic:console.diagnostics){

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "player_score.hpp"
+#include "game_profile.hpp"
 #include "binary.hpp"
 #include <algorithm>
 #include <cmath>
@@ -32,8 +33,8 @@ void PlayerScoreWeights::applyScript(const std::string& script,const std::string
     demand(!comment,("Unterminated score script comment: "+source).c_str());
 }
 PlayerScoreWeights PlayerScoreWeights::load(Vfs& v,int mode){
-    PlayerScoreWeights out;const std::string ordinary="bf1942/game/scoremanagersettings.con";
-    std::string path=mode==3?"bf1942/game/scoremanagersettingstdm.con":mode==1?"bf1942/game/scoremanagersettingsctf.con":ordinary;
+    PlayerScoreWeights out;const std::string ordinary=bf::gamePath("game/scoremanagersettings.con");
+    std::string path=mode==3?bf::gamePath("game/scoremanagersettingstdm.con"):mode==1?bf::gamePath("game/scoremanagersettingsctf.con"):ordinary;
     if(!v.contains(path))path=ordinary;
     if(v.contains(path))out.applyScript(v.text(path),path);
     return out;

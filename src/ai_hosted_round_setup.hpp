@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "ai_server_passenger_frame.hpp"
+#include "game_profile.hpp"
 #include "ai_infantry_change.hpp"
 #include "ai_server_vehicle_frame.hpp"
 #include "ai_bot_registration.hpp"
@@ -147,7 +148,7 @@ AiHostedLifetime openAiHostedRound(Setup& setup,Vfs& assets,const std::filesyste
         });
     console.relativePaths=true;console.constant=originalAiStartupConstant;
     // These are unchanged authored inputs, not a substitute for full Game/Setup startup.
-    demand(console.run({"bf1942/game/aidefault.con"})&&console.run({"bf1942/game/aibehaviours.con"})&&
+    demand(console.run({bf::gamePath("game/aidefault.con")})&&console.run({bf::gamePath("game/aibehaviours.con")})&&
         console.run({"objects/items/basekit/ai/objects.con"})&&
         console.run({*originalAiNameScript(prefix,true,2)}),"Original bot and Kit declarations missing");
     // The original level command creates Main on this same owner graph. The
@@ -162,7 +163,7 @@ AiHostedLifetime openAiHostedRound(Setup& setup,Vfs& assets,const std::filesyste
         });
     levelSettings.relativePaths=true;levelSettings.constant=originalAiStartupConstant;
     const auto levelScript=match?match->levelScript():std::string("Coop.con");
-    demand(levelSettings.run({"bf1942/game/init.con"})&&levelSettings.run({prefix+"init.con"})&&
+    demand(levelSettings.run({bf::gamePath("game/init.con")})&&levelSettings.run({prefix+"init.con"})&&
         levelSettings.run({prefix+levelScript,{"host"}}),"Could not run selected hosted level declarations");
     if(!aiWorld.main.main||!aiWorld.main.main->owner->pathfinding().setup().loaded()){
         std::string message="Hosted navigation did not load";

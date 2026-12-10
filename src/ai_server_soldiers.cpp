@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "ai_server_soldiers.hpp"
+#include "game_profile.hpp"
 #include "ai_infantry_encounter_sight.hpp"
 #include "ai_object_declarations.hpp"
 #include "ai_projectile_perception.hpp"
@@ -40,7 +41,7 @@ AiServerSoldiers::AiServerSoldiers(Vfs& assets,const Terrain& terrain,const Sold
             AiLiveInformationWorld& live,const AiPathfindingSetup& path,ParticleRandom& random,
             const std::function<uint32_t()>& word,AiServerSoldierWorldSources services,const VehicleModels* placedModels)
         :assets_(assets),players_(players),scene_(Scene::load(assets,terrain.prefix,&terrain)),
-        contacts_(loadContactMaterials(assets,"bf1942/game/materialmanagerdefine.con")),damage_(DamageMaterials::load(assets)),
+        contacts_(loadContactMaterials(assets,bf::gamePath("game/materialmanagerdefine.con"))),damage_(DamageMaterials::load(assets)),
         inventory_(SoldierInventoryCatalog::load(assets,spawnKitNames(spawns))),
         weapons_(serverWeapons(assets,inventory_,placedModels,scene_.aiHierarchy)),
         kits_(inventoryWorldModels_,terrain,scene_,contacts_.materials,&damage_),

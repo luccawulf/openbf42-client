@@ -237,6 +237,16 @@ WaterAppearance WaterAppearance::load(const std::string& script) {
     auto s=[&](const char* name){return scalar(c.at(std::string("water.")+name));};
     auto v=[&](const char* name){return vector(c.at(std::string("water.")+name));};
     auto d=[&](const char* name){return direction(c.at(std::string("water.")+name));};
+    if(!c.count("water.texlayer1")&&!c.count("water.texlayer2")&&!c.count("water.normalmap")){ // a Battlefield Vietnam map
+        w.authoredLayers=false;
+        w.shallow=c.count("water.shallowcolor")?v("shallowcolor"):c.count("water.color")?v("color"):simd::float3{1,1,1};
+        w.deep=c.count("water.deepcolor")?v("deepcolor"):w.shallow;w.specular={1,1,1};w.light={0,-1,0};
+        w.direction1=w.direction2=w.normalDirection={0,0};w.tile1=w.tile2=w.normalTile=1;w.scroll1=w.scroll2=w.normalScroll=0;
+        w.alphaDepth=c.count("water.wateralphadepth")?s("wateralphadepth"):1.7f;
+        w.colorDepth=c.count("water.watercolordepth")?s("watercolordepth"):5.f;
+        w.shallowAlpha=c.count("water.watershallowalpha")?s("watershallowalpha"):0.f;w.streak=0;w.specularEnabled=false;
+        demand(w.alphaDepth>=0&&w.colorDepth>0,"Invalid water depth settings");return w;
+    }
     w.layer1=canonical(c.at("water.texlayer1"))+".dds";w.layer2=canonical(c.at("water.texlayer2"))+".dds";w.normalMap=canonical(c.at("water.normalmap"))+".dds";
     w.shallow=c.count("water.shallowcolor")?v("shallowcolor"):simd::float3{1,1,1};
     w.deep=c.count("water.deepcolor")?v("deepcolor"):simd::float3{.3f,.3f,.3f};w.specular=v("specularcolor");

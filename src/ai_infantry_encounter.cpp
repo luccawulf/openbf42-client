@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "ai_infantry_encounter_internal.hpp"
+#include "game_profile.hpp"
 #include "ai_cover_selection.hpp"
 #include "ai_infantry_objective.hpp"
 #include "ai_server_playing.hpp"
@@ -21,7 +22,7 @@ AiEncounterWorld::AiEncounterWorld(Vfs& assets,const Terrain& t,const Scene& sce
     :terrain(t),practice(practiceMode),pool({[this]{return originalSpawnRandom(seed);},uniform}),
     paths(assets,t.prefix+"/",{t.worldSize,t.worldSize}),navTerrain(originalAiPatchTerrain(t)),
     fog(WorldFog::load(assets.text(t.prefix+"/init.con"))),cameras(SoldierPoseCameras::load(assets.text("objects/soldiers/common/commonsoldierdata.inc"))),
-    materials(loadContactMaterials(assets,"bf1942/game/materialmanagerdefine.con")),damage(DamageMaterials::load(assets)),
+    materials(loadContactMaterials(assets,bf::gamePath("game/materialmanagerdefine.con"))),damage(DamageMaterials::load(assets)),
     deployment(SoldierSpawnCatalog::load(assets,t.prefix,VehicleModels{},"singleplayer")),
     kits(SoldierInventoryCatalog::load(assets,{deployment.kits.at({2,1}),deployment.kits.at({1,1})})),
     objectHierarchy(scene.aiHierarchy),catalog(VehicleWeaponCatalog::load(assets,kits.weaponProjection(),{},&objectHierarchy)),
@@ -55,7 +56,7 @@ AiEncounterWorld::AiEncounterWorld(Vfs& assets,const Terrain& t,const Scene& sce
         return r;
     });
     base.relativePaths=true;base.constant=originalAiStartupConstant;
-    demand(base.run({"bf1942/game/aidefault.con"})&&capacity.radio(),"Encounter requires original AI capacity and radio");
+    demand(base.run({bf::gamePath("game/aidefault.con")})&&capacity.radio(),"Encounter requires original AI capacity and radio");
     if(practice)trackedProjectiles=std::make_unique<AiBotProjectileSlots>([this]{return capacity.maximumBots();},
         [](const ObjectNode& o){return const_cast<ObjectNode&>(o).worldPosition();});
     if(practice)declarationOwners=std::make_unique<AiServerSpawnBehaviorCatalog>(live,[this]{return capacity.maximumBots();});
@@ -64,7 +65,7 @@ AiEncounterWorld::AiEncounterWorld(Vfs& assets,const Terrain& t,const Scene& sce
         if(r.status==AiStartupCommandStatus::Unsupported)r=behaviors.dispatch(c);
         return r.status==AiStartupCommandStatus::Unsupported?morals.dispatch(c):r;
     });
-    demand(entries.run({"bf1942/game/AIBehaviours.con"}),"Encounter interpreter declaration failed");
+    demand(entries.run({bf::gamePath("game/AIBehaviours.con")}),"Encounter interpreter declaration failed");
     AiStartupConsole gridSetup(read,[&](const auto& c){
         auto r=gridSettings.dispatch(c);
         if(r.status==AiStartupCommandStatus::Unsupported)r=worldMapSettings.dispatch(c);
@@ -77,7 +78,7 @@ AiEncounterWorld::AiEncounterWorld(Vfs& assets,const Terrain& t,const Scene& sce
         return r;
     });
     gridSetup.relativePaths=true;gridSetup.constant=originalAiStartupConstant;
-    demand(gridSetup.run({"bf1942/game/aidefault.con"})&&gridSetup.run({t.prefix+"/ai.con",{"host"}}),
+    demand(gridSetup.run({bf::gamePath("game/aidefault.con")})&&gridSetup.run({t.prefix+"/ai.con",{"host"}}),
         "Missing infantry environment grid settings");
     AiEnvironmentGridSources shape{[this]{return gridSettings.sides();},[this]{return gridSettings.dimension();},
         [&t]{return t.worldSize;},[&t]{return t.worldSize;},{}};

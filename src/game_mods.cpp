@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "game_mods.hpp"
+#include "game_profile.hpp"
 #include "texture_archives.hpp"
 #include <algorithm>
 #include <fstream>
@@ -152,7 +153,7 @@ std::filesystem::path GameModActivation::resolveFile(const std::string& name)con
 std::vector<std::filesystem::path> GameModActivation::levelArchives()const {
     std::map<std::string,std::filesystem::path> selected;
     for(const auto& path:mod_.modPaths){
-        const auto directory=gameModFile(dataDirectory_,path+"Archives/Bf1942/Levels");if(directory.empty())continue;
+        const auto directory=gameModFile(dataDirectory_,path+"Archives/"+bf::archiveFolder()+"/Levels");if(directory.empty())continue;
         for(const auto& archive:Vfs::levelArchives(directory))
             selected.emplace(canonical(archive.stem().string()),archive);
     }
@@ -161,7 +162,7 @@ std::vector<std::filesystem::path> GameModActivation::levelArchives()const {
     return result;
 }
 void GameModActivation::registerLevelDirectory(Vfs& files,const std::string& modPath)const {
-    const auto directory=gameModFile(dataDirectory_,modPath+"Archives/Bf1942/Levels");
+    const auto directory=gameModFile(dataDirectory_,modPath+"Archives/"+bf::archiveFolder()+"/Levels");
     if(directory.empty())return;
     // FileSystem::findFiles inserts the relative name into a NoCaseStringCompare
     // map. FileManager::addMergeDirectory registers its entries in reverse.
@@ -179,9 +180,9 @@ void GameModActivation::registerLevelDirectory(Vfs& files,const std::string& mod
         const auto underscore=group.rfind('_');
         if(underscore!=std::string::npos&&underscore+1<group.size()&&group[underscore+1]>='0'&&group[underscore+1]<='9')
             group.resize(underscore);
-        auto& providers=files.deferredOriginalGroups_["bf1942/levels/"+group];
+        auto& providers=files.deferredOriginalGroups_[bf::gamePath("levels/")+group];
         if(std::none_of(providers.begin(),providers.end(),[&](const auto& provider){return provider.first==path;}))
-            providers.emplace_back(path,"Bf1942/Levels/"+relative.generic_string());
+            providers.emplace_back(path,bf::archiveFolder()+"/Levels/"+relative.generic_string());
     }
 }
 void GameModActivation::mountShared(Vfs& files)const {
@@ -197,13 +198,21 @@ void GameModActivation::mountShared(Vfs& files)const {
     // addArchive, but malformed installed archives report their real failure.
     static const char* archives[]={"shaders.rfa","objects.rfa","animations.rfa","font.rfa","treeMesh.rfa",
         "texture_001.rfa","texture.rfa","sound_001.rfa","sound.rfa","standardMesh_001.rfa","standardMesh.rfa",
-        "ai.rfa","aiMeshes.rfa","menu_001.rfa","Bf1942/game.rfa"};
+        "ai.rfa","aiMeshes.rfa","menu_001.rfa",nullptr};
+    // Battlefield Vietnam's retail set: no shaders or tree meshes, but patched animations, effects and music.
+    static const char* vietnamArchives[]={"objects.rfa","animations_001.rfa","animations.rfa","effects.rfa","font.rfa",
+        "texture_001.rfa","texture.rfa","sound_001.rfa","sound.rfa","standardMesh_001.rfa","standardMesh.rfa",
+        "ai.rfa","aiMeshes.rfa","music.rfa","menu_001.rfa",nullptr};
+    const auto gameArchive=bf::archiveFolder()+"/game.rfa"; // Bf1942/game.rfa, or the Battlefield Vietnam one
     const auto textures=textureArchiveChoice(); // the iOS Original/HD switch; empty on the Mac
-    for(const auto& modPath:mod_.modPaths)for(const auto* archive:archives){
+    const auto* names=bf::currentGame.game==bf::Game::Vietnam?vietnamArchives:archives;
+    for(const auto& modPath:mod_.modPaths)for(const char* const* name=names;;++name){
+        const char* archive=*name?*name:gameArchive.c_str();
         auto path=gameModFile(dataDirectory_,modPath+"Archives/"+archive);
         if(isTextureArchive(archive)&&!textures.hdRoot.empty())
             path=chosenTextureArchive(path,gameModFile(textures.hdRoot,modPath+"Archives/"+archive),textures.useHd);
         if(!path.empty())files.mountOriginalArchive(path,archive);
+        if(!*name)break; // the game's own archive comes last
     }
     // Menu base archives are registered in a second dependency pass.
     for(const auto& modPath:mod_.modPaths){
@@ -219,11 +228,11 @@ void GameModActivation::mountLevelFiles(Vfs& files,const std::filesystem::path& 
     const auto known=levelArchives();
     if(std::none_of(known.begin(),known.end(),[&](const auto& path){return canonical(path.stem().string())==level;}))
         throw std::runtime_error("Level is not in the active mod search paths: "+map.string());
-    const auto group="bf1942/levels/"+level;
+    const auto group=bf::gamePath("levels/")+level;
     if(!files.deferredOriginalGroups_.count(group)&&!files.originalGroups_.count(group))
         for(const auto& modPath:mod_.modPaths)registerLevelDirectory(files,modPath);
     files.openDeferredOriginalGroup(group);
-    files.levelPrefix_="bf1942/levels/"+level;
+    files.levelPrefix_=bf::gamePath("levels/")+level;
 }
 void GameModActivation::mountLevel(Vfs& files,const std::filesystem::path& map)const {
     mountShared(files);mountLevelFiles(files,map);

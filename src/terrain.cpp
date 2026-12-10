@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "terrain.hpp"
+#include "game_profile.hpp"
 #include "finite_water_surface.hpp"
 #include "terrain_heightmap.hpp"
 #include "mesh_landscape.hpp"
@@ -136,7 +137,7 @@ Terrain Terrain::load(Archive& archive) {
     });
 }
 Terrain Terrain::load(Vfs& assets,const std::string& level) {
-    return loadTerrain("bf1942/levels/"+level+"/init/terrain.con",[&](const std::string& n){return assets.read(n);},
+    return loadTerrain(bf::gamePath("levels/")+level+"/init/terrain.con",[&](const std::string& n){return assets.read(n);},
         [&](const std::string& n){return assets.readOriginal(n,false);});
 }
 void Terrain::loadMaterialMap(const Bytes& raw,uint32_t size) {
