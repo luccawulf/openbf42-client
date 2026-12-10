@@ -11,6 +11,7 @@
 #include <system_error>
 #include <utility>
 #include <vector>
+#include "../src/game_profile.hpp"
 
 namespace bf::ios {
 enum class ImportKind {Game,Mod,HdTextures,Unknown};
@@ -107,50 +108,54 @@ inline bool findHdTextures(ImportPlan& plan,const std::filesystem::path& folder,
     if(plan.files.empty())return false;
     plan.kind=ImportKind::HdTextures;return true;
 }
-// What the picked folder holds, before anything is compared with the device.
-inline ImportPlan findImport(const std::filesystem::path& picked,const std::function<bool(const std::filesystem::path&)>& isHdArchive){
+// What the picked folder holds, before anything is compared with the device. Each app takes its own
+// game (the profile): Battlefield 1942 with its expansions and HD textures, or Battlefield Vietnam.
+inline ImportPlan findImport(const std::filesystem::path& picked,const std::function<bool(const std::filesystem::path&)>& isHdArchive,
+    const GameProfile& profile=bf1942Profile){
     ImportPlan plan;plan.source=picked;std::error_code error;
     if(!std::filesystem::is_directory(picked,error)){plan.problem="That folder could not be opened.";return plan;}
-    auto holdsGame=[](const std::filesystem::path& folder){
-        return !childNamed(folder,"BF1942.exe").empty()&&!childNamed(childNamed(folder,"Mods"),"bf1942").empty();
+    const bool bf1942=profile.game==Game::Bf1942;
+    const std::string program=profile.program,title=profile.title,modName=bf1942?"bf1942":profile.modFolder;
+    auto holdsGame=[&](const std::filesystem::path& folder){
+        return !childNamed(folder,program).empty()&&!childNamed(childNamed(folder,"Mods"),profile.modFolder).empty();
     };
     if(!holdsGame(picked))
         for(std::filesystem::directory_iterator it(picked,error),end;!error&&it!=end;it.increment(error))
             if(std::error_code ignored;it->is_directory(ignored)&&holdsGame(it->path())){plan.source=it->path();break;}
     const auto& folder=plan.source;
-    const auto mods=childNamed(folder,"Mods"),base=mods.empty()?mods:childNamed(mods,"bf1942");
-    if(childNamed(folder,"BF1942.exe").empty()&&findHdTextures(plan,folder,isHdArchive))return plan;
+    const auto mods=childNamed(folder,"Mods"),base=mods.empty()?mods:childNamed(mods,profile.modFolder);
+    if(bf1942&&childNamed(folder,program).empty()&&findHdTextures(plan,folder,isHdArchive))return plan;
     if(!base.empty()){
-        const auto program=childNamed(folder,"BF1942.exe");
-        if(program.empty()){
-            plan.problem=std::string("BF1942.exe was not found next to Mods. Pick the Battlefield 1942 folder itself")+
-                (isHdArchive?", or a folder with HD Remaster textures.":".");
+        const auto found=childNamed(folder,program);
+        if(found.empty()){
+            plan.problem=program+" was not found next to Mods. Pick the "+title+" folder itself"+
+                (bf1942&&isHdArchive?", or a folder with HD Remaster textures.":".");
             return plan;
         }
-        auto levels=childNamed(base,"Archives");if(!levels.empty())levels=childNamed(levels,"bf1942");if(!levels.empty())levels=childNamed(levels,"levels");
-        if(levels.empty()||childNamed(levels,"Wake.rfa").empty()){
-            plan.problem="Mods/bf1942 is incomplete: Archives/bf1942/levels/Wake.rfa is missing.";return plan;
+        auto levels=childNamed(base,"Archives");if(!levels.empty())levels=childNamed(levels,profile.gameArchives);if(!levels.empty())levels=childNamed(levels,profile.levels);
+        if(levels.empty()||childNamed(levels,profile.firstLevel).empty()){
+            plan.problem="Mods/"+modName+" is incomplete: Archives/"+profile.gameArchives+"/"+profile.levels+"/"+profile.firstLevel+" is missing.";return plan;
         }
         plan.kind=ImportKind::Game;
-        plan.files.push_back({program,"BF1942.exe"});
-        addFolder(plan,base,"Mods/BF1942");
-        for(const auto* expansion:{"XPack1","XPack2"})
+        if(bf1942)plan.files.push_back({found,"BF1942.exe"}); // Battlefield Vietnam's program is never needed
+        addFolder(plan,base,std::filesystem::path("Mods")/profile.modFolder);
+        if(bf1942)for(const auto* expansion:{"XPack1","XPack2"})
             if(const auto extra=childNamed(mods,expansion);!extra.empty())addFolder(plan,extra,std::filesystem::path("Mods")/expansion);
         return plan;
     }
     const auto name=picked.filename().string();
-    if(lowered(name)=="bf1942"){plan.problem="Pick the folder that holds BF1942.exe and Mods, not the bf1942 folder inside it.";return plan;}
+    if(lowered(name)==lowered(profile.modFolder)){plan.problem="Pick the folder that holds "+program+" and Mods, not the "+modName+" folder inside it.";return plan;}
     if(!childNamed(picked,"init.con").empty()){
         plan.kind=ImportKind::Mod;plan.modName=name;addFolder(plan,picked,std::filesystem::path("Mods")/name);return plan;
     }
-    plan.problem="No Battlefield 1942 or mod was found there. Pick the folder with BF1942.exe and Mods, or a mod folder with init.con.";
+    plan.problem="No "+title+" or mod was found there. Pick the folder with "+program+" and Mods, or a mod folder with init.con.";
     return plan;
 }
 // data and hdRoot are the device's Data and HD Textures folders; either may be empty (nothing is skipped
 // there). HD texture archives go to hdRoot, everything else to data. docs/superpowers/specs/2026-12-03-ios-hd-textures-design.md
 inline ImportPlan planImport(const std::filesystem::path& picked,const std::filesystem::path& data,const std::filesystem::path& hdRoot,
-    const std::function<bool(const std::filesystem::path&)>& isHdArchive){
-    auto plan=findImport(picked,isHdArchive);
+    const std::function<bool(const std::filesystem::path&)>& isHdArchive,const GameProfile& profile=bf1942Profile){
+    auto plan=findImport(picked,isHdArchive,profile);
     if(plan.kind==ImportKind::HdTextures){plan.hdFiles=std::move(plan.files);plan.files.clear();
         std::error_code error;std::vector<std::pair<std::filesystem::path,std::filesystem::path>> kept;
         for(auto& file:plan.hdFiles){
@@ -170,7 +175,7 @@ inline std::vector<InstalledMod> removableMods(const std::filesystem::path& data
     const auto folder=childNamed(data,"Mods");if(folder.empty())return mods;
     for(std::filesystem::directory_iterator it(folder,error),end;!error&&it!=end;it.increment(error)){
         InstalledMod mod;mod.name=it->path().filename().string();const auto name=lowered(mod.name);
-        if(name=="bf1942"||name=="xpack1"||name=="xpack2"||childNamed(it->path(),"init.con").empty())continue;
+        if(name=="bf1942"||name=="xpack1"||name=="xpack2"||name=="bfvietnam"||childNamed(it->path(),"init.con").empty())continue;
         std::error_code unread;
         for(std::filesystem::recursive_directory_iterator file(it->path(),unread),last;!unread&&file!=last;file.increment(unread)){
             std::error_code ignored;
