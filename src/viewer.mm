@@ -6715,6 +6715,27 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
 #include "../tools/viewer_terrain_draw_audit.inc"
 #endif
 
+// A default settings file the game installed with the mod (Settings/...), as the game reads it at startup.
+static std::string installedSettingsText(const bf::GameModActivation& mod,const std::string& name){
+    const auto file=mod.resolveFile(name);std::ifstream input(file);
+    bf::demand(bool(input),("Missing installed default settings: "+name).c_str());
+    return std::string(std::istreambuf_iterator<char>(input),{});
+}
+// The camera: the world's field of view (VideoDefault's renderer.fieldOfView), look sensitivity, land and air views.
+// A game round and explore mode both need it; a frame can't be drawn without the field of view.
+static void loadViewSettings(Renderer* renderer,const bf::GameModActivation& mod){
+    const auto settingsText=[&](const std::string& name){return installedSettingsText(mod,name);};
+    renderer->mouseSettings=bf::SoldierMouseSettings::load(settingsText("Settings/Default/Controls/Infantry.con"));
+    const auto video=settingsText("Settings/VideoDefault.con");
+    renderer->vehicleViewSettings=bf::VehicleViewSettings::load(settingsText("Settings/Default/Controls/Land.con"),video);
+    // VideoOptions executes VideoDefault after the profile script.
+    // Keep its world baseline separate from mutable artillery zoom.
+    renderer->startupWorldFieldOfView=renderer->vehicleViewSettings.fieldOfView;
+    renderer->renderViewFieldOfView=renderer->startupWorldFieldOfView;
+    renderer->airViewSettings=bf::VehicleViewSettings::load(settingsText("Settings/Default/Controls/Air.con"),video,true);
+    const auto air=savedAirSettings(mod);renderer->airViewSettings.mouseSensitivity=air.mouseSensitivity;renderer->airViewSettings.invert=air.invert;
+    renderer->vehicleViewSettings.mouseSensitivity=air.landSeaSensitivity;renderer->vehicleViewSettings.invert=air.landSeaInvert;
+}
 static Renderer* loadMapRenderer(const bf::Terrain& terrain,bf::Vfs& assets,const std::filesystem::path& path,BOOL hosted,bool skirmish=false,const bf::GameModActivation* active=nullptr,const bf::FrontMatchSettings* match=nullptr,const bf::net::NetworkJoinContent* remote=nullptr) {
     auto inferred=active?std::optional<bf::GameModActivation>():std::optional<bf::GameModActivation>(
         bf::GameModCatalog::discover(path.parent_path().parent_path().parent_path().parent_path().parent_path().parent_path())
@@ -6731,21 +6752,8 @@ static Renderer* loadMapRenderer(const bf::Terrain& terrain,bf::Vfs& assets,cons
     renderer->levelArchive=path;renderer->gameMod=mod;
     NSString* profile=[clientPreferences stringForKey:@"OpenBF42Profile"];if(!profile)profile=@"Custom";
     renderer->chatControls=bf::ChatControls::load(mod,profile.UTF8String);
-    auto settingsText=[&](const std::string& name){
-        const auto file=mod.resolveFile(name);std::ifstream input(file);
-        bf::demand(bool(input),("Missing installed default settings: "+name).c_str());
-        return std::string(std::istreambuf_iterator<char>(input),{});
-    };
-    renderer->mouseSettings=bf::SoldierMouseSettings::load(settingsText("Settings/Default/Controls/Infantry.con"));
-    const auto video=settingsText("Settings/VideoDefault.con");
-    renderer->vehicleViewSettings=bf::VehicleViewSettings::load(settingsText("Settings/Default/Controls/Land.con"),video);
-    // VideoOptions executes VideoDefault after the profile script.
-    // Keep its world baseline separate from mutable artillery zoom.
-    renderer->startupWorldFieldOfView=renderer->vehicleViewSettings.fieldOfView;
-    renderer->renderViewFieldOfView=renderer->startupWorldFieldOfView;
-    renderer->airViewSettings=bf::VehicleViewSettings::load(settingsText("Settings/Default/Controls/Air.con"),video,true);
-    const auto air=savedAirSettings(mod);renderer->airViewSettings.mouseSensitivity=air.mouseSensitivity;renderer->airViewSettings.invert=air.invert;
-    renderer->vehicleViewSettings.mouseSensitivity=air.landSeaSensitivity;renderer->vehicleViewSettings.invert=air.landSeaInvert;
+    loadViewSettings(renderer,mod);
+    const auto settingsText=[&](const std::string& name){return installedSettingsText(mod,name);};
     const auto generalText=settingsText("Settings/Profiles/Default/GeneralOptions.con");
     const auto serverText=settingsText("Settings/ServerSettings.con");
     renderer->crosshair=bf::CrosshairProfile::load(assets,generalText,serverText,remote==nullptr);
@@ -6764,6 +6772,7 @@ static Renderer* loadExploreRenderer(const bf::Terrain& terrain,bf::Vfs& assets,
     catch(...){exploringNextRenderer=false;throw;}
     exploringNextRenderer=false;
     renderer->levelArchive=path;renderer->gameMod=mod;
+    loadViewSettings(renderer,mod); // the field of view: without it the first frame stops (0.2.1)
     [renderer toggleWalking];renderer->mouseCaptured=true; // on foot, looking with the stick or the mouse
     return renderer;
 }

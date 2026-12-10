@@ -6,6 +6,11 @@
 // Usage: bfv_level_check <level archive .rfa>
 #include "bfv_undergrowth.hpp"
 #include "dds.hpp"
+#include "front_controls.hpp"
+#include "game_mods.hpp"
+#include "soldier_look.hpp"
+#include "vehicle_seat.hpp"
+#include <fstream>
 #include "environment.hpp"
 #include "game_profile.hpp"
 #include "scene.hpp"
@@ -96,6 +101,25 @@ int main(int argc,char** argv){
             if(water.authoredLayers){water.resolveTextures(assets,terrain.prefix);picture(water.layer1);picture(water.layer2);}
             if(water.specularEnabled)picture(water.normalMap);
             std::cout<<"      "<<(water.authoredLayers?"texture layers":"colours only")<<(water.specularEnabled?", specular":"")<<"\n";
+        });
+        // The camera settings the renderer loads after it (viewer.mm loadViewSettings). 0.2.1 skipped these in
+        // explore mode; the field of view stayed 0 and the first frame stopped at "Invalid water view range".
+        stage("camera settings (field of view, look, land and air views)",[&]{
+            const auto root=path.parent_path().parent_path().parent_path().parent_path().parent_path().parent_path();
+            const auto mod=bf::GameModCatalog::discover(root).activate(path.parent_path().parent_path().parent_path().parent_path().filename().string());
+            const auto text=[&](const std::string& name){
+                std::ifstream input(mod.resolveFile(name));
+                if(!input)throw std::runtime_error("Missing installed default settings: "+name);
+                return std::string(std::istreambuf_iterator<char>(input),{});
+            };
+            (void)bf::SoldierMouseSettings::load(text("Settings/Default/Controls/Infantry.con"));
+            const auto video=text("Settings/VideoDefault.con");
+            const auto land=bf::VehicleViewSettings::load(text("Settings/Default/Controls/Land.con"),video);
+            (void)bf::VehicleViewSettings::load(text("Settings/Default/Controls/Air.con"),video,true);
+            (void)bf::FrontAirSettings::load(mod,"Custom");
+            const auto fog=bf::WorldFog::load(assets.text(init));
+            (void)bf::WaterSurface::visibleRadius(land.fieldOfView,4.f/3.f,fog.viewDistance);
+            std::cout<<"      field of view "<<land.fieldOfView<<" rad, view distance "<<fog.viewDistance<<" m\n";
         });
         if(assets.contains(terrain.prefix+"/growth/undergrowth.wst"))stage("undergrowth (plant meshes and atlas)",[&]{
             const auto u=bf::loadBfvUndergrowth(assets,terrain.prefix);
