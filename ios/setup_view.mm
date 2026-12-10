@@ -220,7 +220,11 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
         [self setting:@"Gyro aiming" control:gyro],[self setting:@"Gyro speed" control:gyroSpeed],[self setting:@"Gyro" control:gyroWhen],
         [self setting:@"Controller look speed" control:speeds],[self setting:@"Controller look up and down" control:inversion],
         [self setting:@"Battery saver (30 fps; also in Low Power Mode)" control:batterySaver],[self setting:@"Performance numbers" control:stats],[self setting:@"Metal HUD" control:metalHud],devicesLabel,
-        [self labelWithText:[NSString stringWithFormat:@"Version %@, from OpenBF42 Client build %@. Unofficial fan project, not affiliated with EA. Uses your own game files. Weather and its sounds by ZaliaS (Battlefield 1943 Reborn), with his permission.",version,client]
+        [self labelWithText:[NSString stringWithFormat:@"Version %@, from OpenBF42 Client build %@. "
+#ifdef OPENBF42_BFV
+            "The Battlefield Vietnam app, built from OpenBF42's code. "
+#endif
+            "Unofficial fan project, not affiliated with EA. Uses your own game files. Weather and its sounds by ZaliaS (Battlefield 1943 Reborn), with his permission.",version,client]
             font:[UIFont systemFontOfSize:12] color:UIColor.lightGrayColor]]];
     UIStackView* right=[self columnWith:settings];
     UIStackView* columns=[[UIStackView alloc] initWithArrangedSubviews:@[left,right]];

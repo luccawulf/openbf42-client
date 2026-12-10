@@ -626,22 +626,34 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
     setupView.devices=found.count?[@"Connected: " stringByAppendingString:[found componentsJoinedByString:@", "]]:
         @"Touch controls show in a round; a Bluetooth keyboard and mouse or a game controller also work.";
 }
-- (std::filesystem::path)startupLevel { return bf::gameModFile(gameDataPath(),"Mods/BF1942/Archives/bf1942/levels/Wake.rfa"); }
+- (std::filesystem::path)startupLevel { return bf::gameModFile(gameDataPath(),bf::firstLevelFile(bf::currentGame).generic_string()); }
 - (void)refreshStatus {
-    NSString* message=@"Add your Battlefield 1942 folder to begin. Pick the folder that holds BF1942.exe and Mods.";bool ready=false;
+    const auto& game=bf::currentGame;
+    NSString* message=[NSString stringWithFormat:@"Add your %s folder to begin. Pick the folder that holds %s and Mods.",game.title,game.program];bool ready=false;
     try{
         if(!std::filesystem::is_directory(gameDataPath()))ready=false;
-        else if([self startupLevel].empty())message=@"The game files are incomplete: Wake.rfa is missing. Add the Battlefield 1942 folder again.";
+        else if([self startupLevel].empty())message=[NSString stringWithFormat:@"The game files are incomplete: %s is missing. Add the %s folder again.",game.firstLevel,game.title];
+#ifdef OPENBF42_BFV
+        else{ // BFV port phase 0: the app knows the game and its levels; playing them comes in phase 1
+            const auto levels=bf::levelNames([self startupLevel].parent_path());
+            NSMutableArray<NSString*>* titles=[NSMutableArray new];
+            for(const auto& level:levels)[titles addObject:@(bf::levelTitle(level).c_str())];
+            message=[NSString stringWithFormat:@"Battlefield Vietnam is added: %zu levels found. %@. Playing them comes in a later version of this app.",
+                levels.size(),[titles componentsJoinedByString:@", "]];
+        }
+#else
         else{
             ready=true;const size_t mods=bf::GameModCatalog::discover(gameDataPath()).mods().size();
             message=[NSString stringWithFormat:@"Ready. %zu %@ installed.",mods,mods==1?@"game or mod":@"games and mods"];
         }
+#endif
     }catch(const std::exception& e){message=[NSString stringWithFormat:@"The game files could not be read: %s",e.what()];}
     setupView.status=message;setupView.canPlay=ready;if(ready&&!setupView.picture)[self showPicture];
     std::cout<<message.UTF8String<<std::endl;
 }
 // One of the original loading pictures, read from the player's own files.
 - (void)showPicture {
+    if(bf::currentGame.game!=bf::Game::Bf1942)return; // Battlefield Vietnam's pictures: a later phase
     const std::array<const char*,7> names{"desert","eastern","eastern2","pacific","pacific2","western","western2"};
     try{
         const auto archive=bf::gameModFile(gameDataPath(),"Mods/BF1942/Archives/menu.rfa");if(archive.empty())return;

@@ -65,7 +65,7 @@ void openbf42ImportFolder(NSURL* picked,const fs::path& data,const fs::path& hdT
         auto stage=target.parent_path()/(stagePrefix+std::string(NSUUID.UUID.UUIDString.UTF8String));
         try{
             dispatch_async(dispatch_get_main_queue(),^{progress(@"Looking through the folder…");});
-            const auto plan=bf::ios::planImport(picked.fileSystemRepresentation,target,hdTarget,[](const fs::path& file){return openbf42LooksLikeHdArchive(file);});
+            const auto plan=bf::ios::planImport(picked.fileSystemRepresentation,target,hdTarget,[](const fs::path& file){return openbf42LooksLikeHdArchive(file);},bf::currentGame);
             if(plan.kind==bf::ios::ImportKind::Unknown)throw std::runtime_error(plan.problem);
             std::cout<<"[import] "<<plan.files.size()<<" files for Data, "<<plan.hdFiles.size()<<" for HD Textures, "<<plan.unchanged<<" already on the device"<<std::endl;
             if(plan.files.empty()&&plan.hdFiles.empty()){
@@ -108,7 +108,11 @@ void openbf42ImportFolder(NSURL* picked,const fs::path& data,const fs::path& hdT
             NSString* message=plan.kind==bf::ios::ImportKind::Mod?
                 [NSString stringWithFormat:@"Added the mod %@. Choose it under Custom Game.",text(plan.modName)]:
                 plan.kind==bf::ios::ImportKind::HdTextures?@"Added HD textures. Choose them under Textures.":
+#ifdef OPENBF42_BFV
+                @"Battlefield Vietnam is added. Its levels are listed on this screen.";
+#else
                 hdAdded?@"Battlefield 1942 is ready to play. HD textures added.":@"Battlefield 1942 is ready to play.";
+#endif
             finish(YES,message);
         }catch(const std::exception& error){
             std::error_code ignored;fs::remove_all(stage,ignored);finish(NO,text(error.what()));

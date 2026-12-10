@@ -4,6 +4,9 @@
 # Output goes to build/ios. Game files are never part of the build.
 # PLATFORM=xros builds the native Vision Pro app (phase 1) into build/xros; the default is iOS.
 PLATFORM ?= ios
+# GAME=bfv builds the Battlefield Vietnam app (BFV port, phase 0): the same code with its own name,
+# app ID, icon and version, so it sits beside OpenBF42 on a device. The default is OpenBF42.
+GAME ?= bf1942
 ifeq ($(PLATFORM),xros)
 SDK_NAME = xros
 OS_MIN ?= 26.0
@@ -16,11 +19,23 @@ OS_MIN = $(IOS_MIN)
 OUT = build/ios
 IPA_NAME = OpenBF42Test
 endif
+ifeq ($(GAME),bfv)
+GAME_FLAGS = -DOPENBF42_BFV
+IPA_NAME := $(if $(filter xros,$(PLATFORM)),OpenBFVVision,OpenBFV)
+APP_ICONS = ios/bfv/icons
+VISION_ICON = ios/bfv/vision_icon/compiled
+BFV_APP_NAME = OpenBFV
+BFV_VERSION = 0.1.0
+BFV_BUILD = 1
+else
+APP_ICONS = ios/icons
+VISION_ICON = ios/vision_icon/compiled
+endif
 SDK := $(shell xcrun --sdk $(SDK_NAME) --show-sdk-path)
 CXX = xcrun --sdk $(SDK_NAME) clang++
 CC = xcrun --sdk $(SDK_NAME) clang
 TARGET = -target arm64-apple-$(PLATFORM)$(OS_MIN) -isysroot $(SDK)
-CPPFLAGS = -Isrc -Iios -Ivendor/minilzo
+CPPFLAGS = -Isrc -Iios -Ivendor/minilzo $(GAME_FLAGS)
 # iOS 15 (0.17.0): anything newer must be checked with @available, or the build stops.
 CXXFLAGS = $(TARGET) -std=c++17 -O2 -ferror-limit=200 -Werror=unguarded-availability -Werror=unguarded-availability-new
 
@@ -86,11 +101,18 @@ $(OUT)/link-check: $(OUT)/link_check.o $(ADAPTERS) $(MOVIE) $(OUT)/libopenbf42co
 $(OUT)/OpenBF42Test: $(SHELL_OBJECTS) $(ADAPTERS) $(MOVIE) $(OUT)/libopenbf42core.a
 	$(CXX) $(TARGET) $(SHELL_OBJECTS) $(ADAPTERS) $(MOVIE) $(OUT)/libopenbf42core.a $(FRAMEWORKS) $(VISION_FRAMEWORKS) $(SWIFT_LIBS) -Wl,-dead_strip -Wl,-stack_size,0x800000 -o $@
 # Ad-hoc signed only. Sideloadly re-signs the app for the person installing it.
-$(OUT)/$(IPA_NAME).ipa: $(OUT)/OpenBF42Test ios/Info.plist $(wildcard ios/vision_icon/compiled/*) LICENSE $(wildcard ios/icons/*.png) $(wildcard ios/weather/*.m4a) licenses/ZaliaS-BF1943-Reborn.txt
+$(OUT)/$(IPA_NAME).ipa: $(OUT)/OpenBF42Test ios/Info.plist $(wildcard $(VISION_ICON)/*) LICENSE $(wildcard $(APP_ICONS)/*.png) $(wildcard ios/weather/*.m4a) licenses/ZaliaS-BF1943-Reborn.txt
 	rm -rf $(OUT)/Payload $@
 	mkdir -p $(APP)
 	cp $(OUT)/OpenBF42Test $(APP)/
 	cp ios/Info.plist $(APP)/Info.plist
+ifeq ($(GAME),bfv)
+	plutil -replace CFBundleIdentifier -string org.openbf42.bfv $(APP)/Info.plist
+	plutil -replace CFBundleName -string $(BFV_APP_NAME) $(APP)/Info.plist
+	plutil -replace CFBundleDisplayName -string $(BFV_APP_NAME) $(APP)/Info.plist
+	plutil -replace CFBundleShortVersionString -string $(BFV_VERSION) $(APP)/Info.plist
+	plutil -replace CFBundleVersion -string $(BFV_BUILD) $(APP)/Info.plist
+endif
 ifeq ($(PLATFORM),xros)
 	# The Vision Pro app shares the iOS plist (one version number) with its platform keys changed.
 	plutil -replace CFBundleSupportedPlatforms -json '["XROS"]' $(APP)/Info.plist
@@ -102,11 +124,11 @@ ifeq ($(PLATFORM),xros)
 	plutil -replace UIApplicationSceneManifest.UIApplicationSupportsMultipleScenes -bool YES $(APP)/Info.plist
 	# The layered 3D icon, compiled from ios/vision_icon by the "Vision Pro icon" workflow (actool needs
 	# Apple silicon); see ios/build_vision_icon.sh. Its Info.plist keys come with it.
-	cp ios/vision_icon/compiled/Assets.car $(APP)/
-	/usr/libexec/PlistBuddy -c "Merge ios/vision_icon/compiled/partial.plist" $(APP)/Info.plist
+	cp $(VISION_ICON)/Assets.car $(APP)/
+	/usr/libexec/PlistBuddy -c "Merge $(VISION_ICON)/partial.plist" $(APP)/Info.plist
 	plutil -replace NSWorldSensingUsageDescription -string "Surround mode follows your head to show the battlefield all around you." $(APP)/Info.plist
 endif
-	cp ios/icons/*.png $(APP)/
+	cp $(APP_ICONS)/*.png $(APP)/
 	cp ios/weather/*.m4a $(APP)/ && cp ios/weather/LICENSE.txt $(APP)/weather-sounds-LICENSE.txt && cp licenses/ZaliaS-BF1943-Reborn.txt $(APP)/
 	cp LICENSE THIRD_PARTY.md vendor/front_movie/COPYING.LGPLv2.1 vendor/front_movie/NOTICE.txt $(APP)/
 	plutil -lint $(APP)/Info.plist
