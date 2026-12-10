@@ -1502,6 +1502,13 @@ int main(int argc,char** argv) {
             catch(...){std::cerr<<"Fatal: unknown exception"<<std::endl;}
             std::abort();
         });
+#ifdef OPENBF42_BFV
+        // BFV port 0.2.6, finding the GPU hang: Metal's own checks, read when Metal starts. API validation stops the app
+        // with the exact misuse ("missing buffer at index N" and so on); shader validation catches a shader reading a
+        // missing resource or past one's end. Both write to stderr, which is this log. Slower; for testing only.
+        setenv("MTL_DEBUG_LAYER","1",1);setenv("MTL_SHADER_VALIDATION","1",1);
+        setenv("MTL_SHADER_VALIDATION_REPORT_TO_STDERR","1",1);
+#endif
         utsname machine{};uname(&machine);
         std::cout<<"OpenBF42 iOS "<<[[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] UTF8String]<<" on "<<machine.machine
             <<", iOS "<<UIDevice.currentDevice.systemVersion.UTF8String<<", main stack "<<pthread_get_stacksize_np(pthread_self())/1024<<" KB"<<std::endl;
