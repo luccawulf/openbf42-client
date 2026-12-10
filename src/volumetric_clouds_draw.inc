@@ -105,7 +105,7 @@
         description.usage=MTLTextureUsageShaderRead;
         id<MTLTexture> texture=[device newTextureWithDescriptor:description];if(!texture)throw std::runtime_error("cannot allocate the sky picture");
         [texture replaceRegion:MTLRegionMake2D(0,0,bf::waterSkyWidth,bf::waterSkyHeight) mipmapLevel:0 withBytes:picture.data() bytesPerRow:bf::waterSkyWidth*4];
-        auto command=[queue commandBuffer];auto blit=[command blitCommandEncoder];[blit generateMipmapsForTexture:texture];[blit endEncoding];[command commit];
+        auto command=[queue commandBuffer];auto blit=[command blitCommandEncoder];if(texture.mipmapLevelCount>1)[blit generateMipmapsForTexture:texture];[blit endEncoding];[command commit];
         waterSkyTexture=texture;
         const double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();
         std::cout<<"[water] "<<level<<": reflects the "<<(clean?"clean":"painted")<<" sky, picture made in "<<std::lround(ms)<<" ms"<<std::endl;

@@ -43,7 +43,7 @@
     [trace setTexture:terrainTexture?:whiteTexture atIndex:0];[trace setTexture:reflectionPicture atIndex:1];
     [trace dispatchThreadgroups:MTLSizeMake((size.width+7)/8,(size.height+7)/8,1) threadsPerThreadgroup:MTLSizeMake(8,8,1)];
     [trace endEncoding];
-    id<MTLBlitCommandEncoder> mips=[command blitCommandEncoder];[mips generateMipmapsForTexture:reflectionPicture];[mips endEncoding];
+    id<MTLBlitCommandEncoder> mips=[command blitCommandEncoder];if(reflectionPicture.mipmapLevelCount>1)[mips generateMipmapsForTexture:reflectionPicture];[mips endEncoding];
     [command addCompletedHandler:^(id<MTLCommandBuffer> done){openbf42ReflectionGpu(done.GPUEndTime-done.GPUStartTime);}];
     [command commit];
     return YES;

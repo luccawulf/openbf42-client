@@ -1508,6 +1508,8 @@ int main(int argc,char** argv) {
         // missing resource or past one's end. Both write to stderr, which is this log. Slower; for testing only.
         setenv("MTL_DEBUG_LAYER","1",1);setenv("MTL_SHADER_VALIDATION","1",1);
         setenv("MTL_SHADER_VALIDATION_REPORT_TO_STDERR","1",1);
+        // 0.2.7: log each problem and carry on (0.2.6 stopped at a harmless one), so one run shows them all.
+        setenv("MTL_DEBUG_LAYER_ERROR_MODE","nslog",1);setenv("MTL_DEBUG_LAYER_WARNING_MODE","nslog",1);
 #endif
         utsname machine{};uname(&machine);
         std::cout<<"OpenBF42 iOS "<<[[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] UTF8String]<<" on "<<machine.machine

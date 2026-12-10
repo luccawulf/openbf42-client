@@ -1966,7 +1966,7 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
         id<MTLTexture> tex=[device newTextureWithDescriptor:td];
         if(!tex)throw std::runtime_error("Cannot allocate texture");
         [tex replaceRegion:MTLRegionMake2D(0,0,image.width,image.height) mipmapLevel:0 withBytes:image.rgba.data() bytesPerRow:image.width*4];
-        auto cb=[queue commandBuffer];auto blit=[cb blitCommandEncoder];[blit generateMipmapsForTexture:tex];[blit endEncoding];[cb commit];[cb waitUntilCompleted];
+        auto cb=[queue commandBuffer];auto blit=[cb blitCommandEncoder];if(tex.mipmapLevelCount>1)[blit generateMipmapsForTexture:tex]; // a 1x1 picture has no smaller levels (Metal validation, 0.2.6)[blit endEncoding];[cb commit];[cb waitUntilCompleted];
         if(cb.status==MTLCommandBufferStatusError)throw std::runtime_error("Texture mip generation failed");
         return tex;
     };
@@ -4263,7 +4263,7 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
         texture=[device newTextureWithDescriptor:td];if(!texture)throw std::runtime_error("Cannot allocate texture");
         [texture replaceRegion:MTLRegionMake2D(0,0,image.width,image.height) mipmapLevel:0 withBytes:image.rgba.data() bytesPerRow:image.width*4];
         auto command=[queue commandBuffer];auto blit=[command blitCommandEncoder];
-        [blit generateMipmapsForTexture:texture];[blit endEncoding];[command commit];[command waitUntilCompleted];
+        if(texture.mipmapLevelCount>1)[blit generateMipmapsForTexture:texture];[blit endEncoding];[command commit];[command waitUntilCompleted];
         if(command.status==MTLCommandBufferStatusError)throw std::runtime_error("Texture mip generation failed");
     }
     textureBytes+=texture.allocatedSize;++worldTextureCount;
@@ -4302,7 +4302,7 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
                     bf::demand(texture!=nil,"Cannot allocate original model texture");
                     [texture replaceRegion:MTLRegionMake2D(0,0,image.width,image.height) mipmapLevel:0 withBytes:image.rgba.data() bytesPerRow:image.width*4];
                     auto command=[queue commandBuffer];auto blit=[command blitCommandEncoder];
-                    [blit generateMipmapsForTexture:texture];[blit endEncoding];[command commit];[command waitUntilCompleted];
+                    if(texture.mipmapLevelCount>1)[blit generateMipmapsForTexture:texture];[blit endEncoding];[command commit];[command waitUntilCompleted];
                     bf::demand(command.status!=MTLCommandBufferStatusError,"Model texture mip generation failed");
                     vehicleTextures[part.texture]=texture;
                 }
