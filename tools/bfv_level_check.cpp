@@ -4,11 +4,15 @@
 // Desktop only (reads your installed game files; nothing is copied anywhere). Build with OPENBF42_BFV for
 // Battlefield Vietnam, against the engine sources and a simd stand-in off Apple.
 // Usage: bfv_level_check <level archive .rfa>
+#include "bfv_undergrowth.hpp"
 #include "dds.hpp"
 #include "environment.hpp"
 #include "game_profile.hpp"
 #include "scene.hpp"
 #include "terrain.hpp"
+#include "vehicle_model.hpp"
+#include "menu_font.hpp"
+#include "mesh_landscape.hpp"
 #include "vfs.hpp"
 #include <functional>
 #include <iostream>
@@ -60,6 +64,44 @@ int main(int argc,char** argv){
         stage("water",[&]{(void)bf::WaterAppearance::load(assets.text(init));});
         stage("sky",[&]{(void)bf::SkyAppearance::load(assets,terrain.prefix);});
         stage("object lighting",[&]{(void)bf::StandardMeshLighting::load(assets,terrain.prefix);});
+        // The rest of what the explore renderer reads before the first frame (viewer.mm initWithTerrain).
+        const auto picture=[&](const std::string& path){ // as its retailTexture does
+            if(path.size()>=4&&bf::canonical(path).substr(path.size()-4)==".tga")(void)bf::decodeMenuTGA(assets.read(path));
+            else (void)bf::decodeDDSMipmaps(assets.read(path),1024);
+        };
+        stage("default object colour",[&]{(void)bf::defaultShaderSolidColor(assets.text(init));});
+        stage("terrain textures",[&]{
+            if(terrain.landscape){for(const auto& part:terrain.landscape->parts){
+                if(!part.texture.empty())picture(terrain.prefix+"/"+part.texture);
+                if(!part.detailTexture.empty())picture(terrain.prefix+"/"+part.detailTexture);}
+            }else{
+                const auto atlas=terrain.textureAtlas(assets);
+                const auto detail=terrain.detailTextureAsset(assets);
+                if(detail.empty())throw std::runtime_error("no terrain detail texture");
+                picture(detail);
+                std::cout<<"      atlas "<<atlas.width<<" x "<<atlas.height<<", detail "<<detail<<"\n";
+            }
+        });
+        stage("sky textures",[&]{
+            const auto sky=bf::SkyAppearance::load(assets,terrain.prefix);
+            for(const auto& part:sky.mesh.parts)picture(part.texture);
+            std::cout<<"      "<<sky.mesh.parts.size()<<" sky parts from "<<sky.meshPath<<"\n";
+        });
+        stage("environment map",[&]{
+            const auto env=bf::AuthoredEnvironmentMap::load(assets,terrain.prefix);
+            if(!env.texture2D.empty())picture(env.texture2D);
+        });
+        stage("water textures",[&]{
+            auto water=bf::WaterAppearance::load(assets.text(init));
+            if(water.authoredLayers){water.resolveTextures(assets,terrain.prefix);picture(water.layer1);picture(water.layer2);}
+            if(water.specularEnabled)picture(water.normalMap);
+            std::cout<<"      "<<(water.authoredLayers?"texture layers":"colours only")<<(water.specularEnabled?", specular":"")<<"\n";
+        });
+        if(assets.contains(terrain.prefix+"/growth/undergrowth.wst"))stage("undergrowth (plant meshes and atlas)",[&]{
+            const auto u=bf::loadBfvUndergrowth(assets,terrain.prefix);
+            (void)bf::decodeDDS(assets.read(u.texturePath));
+            std::cout<<"      "<<u.meshes.size()<<" plant meshes, "<<u.side<<" map, view "<<u.viewDistance<<" m, atlas "<<u.texturePath<<"\n";
+        });
     }
     std::cout<<(failures?"FAILED stages: ":"all stages passed")<<(failures?std::to_string(failures):"")<<"\n";
     return failures?1:0;

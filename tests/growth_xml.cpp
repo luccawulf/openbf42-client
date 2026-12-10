@@ -33,7 +33,21 @@ int main(){
     CHECK(types[1].name=="fern");CHECK(types[1].probability==1);
     CHECK(problem(page("<empty/>")).empty()); // an element without attributes
     CHECK(!problem(page(type("lots"))).empty());
-    CHECK(problem(page(type("1x")))=="Invalid BFV growth number"); // thrown inside the reader
+    CHECK(problem(page(type("lots")))=="Invalid BFV growth number"); // thrown inside the reader
+    // The game reads a number from its leading digits, as atof does: Hue writes minRadiusDistToOthers="0`"
+    // and Flaming Dart probability="0.2 ". Text with no number at the start is still refused.
+    CHECK(read(page(type("1x"))).materials[2][0].probability==1);
+    CHECK(read(page(type("0.2 "))).materials[2][0].probability==.2f);
+    CHECK(read(page(type(" .5`"))).materials[2][0].probability==.5f);
+    // Flaming Dart writes scale="CRDUniform//.8/1.2/false" and "CRDUniform/.6 /1.2/false": empty fields are
+    // skipped, as strtok does, so these are still 0.8 to 1.2 and 0.6 to 1.2.
+    const auto scaled=[&](const std::string& scale){
+        return read(page("<materials><"+material+"><types><p geometryName=\"p\" scale=\""+scale+"\"/></types></"+material+"></materials>")).materials[2].at(0);
+    };
+    CHECK(scaled("CRDUniform//.8/1.2/false").minScale==.8f&&scaled("CRDUniform//.8/1.2/false").maxScale==1.2f);
+    CHECK(scaled("CRDUniform/.6 /1.2/false").minScale==.6f&&scaled("CRDUniform/.6 /1.2/false").uniformScale);
+    CHECK(problem(page("<materials><"+material+"><types><p geometryName=\"p\" scale=\"CRDUniform/1/false\"/></types></"+material+"></materials>"))
+        =="Incomplete BFV growth distribution"); // a field really missing is still wrong
     // An element left open: closing tags pair with the open elements as the game reads them, so the
     // outermost one is what's left unclosed, at the end of the document.
     CHECK(problem(page("<open>")).find("Invalid BFV overGrowth XML")==0);

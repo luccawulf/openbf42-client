@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Included after the viewer's shared Metal Vertex definition.
-#include "bfv_growth_config.hpp"
-#include "standard_mesh_material.hpp"
+#include "bfv_undergrowth.hpp"
 struct BfvUndergrowthDraw {
     struct Patch {
         id<MTLBuffer> vertices=nil,indices=nil;
@@ -22,39 +21,12 @@ struct BfvUndergrowthDraw {
     size_t visiblePatches=0,visiblePlants=0;
 
     BfvUndergrowthDraw(bf::Vfs& resources,const std::string& prefix){
-        auto config=bf::readBfvGrowthConfig(resources.read(prefix+"/growth/undergrowth.wst"),"underGrowth");
-        materials=std::move(config.materials);
-        float mapSide=config.number("materialMapSideSize",512.f);
-        bf::demand(mapSide>=1&&mapSide<=65536&&std::floor(mapSide)==mapSide,"Invalid BFV undergrowth dimensions");
-        side=unsigned(mapSide);
-        bf::demand((side&(side-1))==0,"BFV growth mask size must be a power of two");
-        viewDistance=config.number("viewDistance",70);
-        bf::demand(viewDistance>0&&viewDistance<=1024,"Invalid BFV undergrowth distance");
-        fadeFraction=std::clamp(config.number("fadeRange",.3f),0.f,1.f);
-        nearHeight=config.number("closeToGroundFadeHeight",1);
-        nearAlpha=std::clamp(config.number("closeToGroundFadeAlpha",.4f),0.f,1.f);
-        nearDistance=config.number("closeToGroundFadeDist",12);
-        density=std::clamp(config.number("densityScale",1),0.f,1.f);
-        bf::demand(nearHeight>=0&&nearDistance>=0,"Invalid BFV undergrowth near fade");
+        auto source=bf::loadBfvUndergrowth(resources,prefix);
+        materials=std::move(source.materials);meshes=std::move(source.meshes);map=std::move(source.map);side=source.side;
+        viewDistance=source.viewDistance;fadeFraction=source.fadeFraction;nearHeight=source.nearHeight;
+        nearAlpha=source.nearAlpha;nearDistance=source.nearDistance;density=source.density;
+        texturePath=std::move(source.texturePath);
         patchWidth=256.f/std::floor(256.f/(viewDistance/4.f));
-        map=resources.read(config.materialMapPath(prefix,"undergrowthmap"));
-        bf::demand(map.size()==size_t(side)*side,"Incomplete BFV undergrowth material map");
-        bf::demand(std::all_of(map.begin(),map.end(),[](uint8_t v){return v<=15;}),"Unknown BFV undergrowth material");
-        for(auto& choices:materials)for(auto& type:choices){
-            auto [i,added]=meshes.try_emplace(type.name);
-            if(added)i->second=bf::decodeStandardMesh(resources.read(prefix+"/standardmesh/"+type.name+".sm"));
-            const auto& mesh=i->second;
-            bf::demand(!mesh.parts.empty(),"Missing BFV undergrowth mesh geometry");
-            // 0x71da50 and 0x71eeb0 select LOD 0, subset 0.
-            const auto& part=mesh.parts.front();
-            type.vertices=int(part.vertices.size());type.indices=int(part.indices.size());
-            type.radius=mesh.bounds.originRadius();
-        }
-        auto declarations=bf::originalStandardMeshShaderDeclarations(resources.text(prefix+"/standardmesh/undergrowth.rs"));
-        auto shader=std::find_if(declarations.begin(),declarations.end(),[](const auto& s){return s.name=="undergrowth";});
-        bf::demand(shader!=declarations.end()&&!shader->texture.empty(),"Missing level undergrowth atlas");
-        texturePath=prefix+"/"+shader->texture;
-        if(texturePath.size()<4||texturePath.compare(texturePath.size()-4,4,".dds")!=0)texturePath+=".dds";
     }
     unsigned materialAt(float x,float z,float worldSize)const {
         const float factor=float(side)/worldSize;

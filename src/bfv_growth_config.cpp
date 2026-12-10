@@ -4,6 +4,7 @@
 #include <expat.h>
 #include <cctype>
 #include <cstring>
+#include <cstdlib>
 #include <exception>
 #include <string_view>
 #include <vector>
@@ -13,11 +14,18 @@
 namespace bf {
 namespace {
 using Attributes=std::map<std::string,std::string>;
+// The game reads numbers as atof does: leading digits count and anything after them is ignored
+// (Hue's minRadiusDistToOthers="0`", Flaming Dart's probability="0.2 "). No digits at all is refused.
 float numberValue(const std::string& source) {
-    size_t end=0;
-    const float result=std::stof(source,&end);
-    demand(end==source.size()&&std::isfinite(result),"Invalid BFV growth number");
+    char* end=nullptr;
+    const float result=std::strtof(source.c_str(),&end);
+    demand(end!=source.c_str()&&std::isfinite(result),"Invalid BFV growth number");
     return result;
+}
+std::string trimmed(const std::string& text) {
+    const auto first=text.find_first_not_of(" \t\r\n");
+    if(first==std::string::npos)return {};
+    return text.substr(first,text.find_last_not_of(" \t\r\n")-first+1);
 }
 float numberOr(const Attributes& attrs,const std::string& key,float fallback) {
     auto it=attrs.find(canonical(key));
@@ -26,11 +34,12 @@ float numberOr(const Attributes& attrs,const std::string& key,float fallback) {
 void distribution(const Attributes& attrs,const char* key,float& lo,float& hi,bool& uniform,bool& sign) {
     auto it=attrs.find(canonical(key));
     if(it==attrs.end())return;
+    // Fields are split as strtok does, so an empty field is skipped: Flaming Dart's "CRDUniform//.8/1.2/false".
     std::istringstream fields(it->second);
-    std::array<std::string,4> parts;
-    for(auto& part:parts)
-        demand(bool(std::getline(fields,part,'/'))&&!part.empty(),"Incomplete BFV growth distribution");
-    demand(fields.eof(),"Trailing BFV growth distribution field");
+    std::vector<std::string> parts;
+    for(std::string part;std::getline(fields,part,'/');)if(!trimmed(part).empty())parts.push_back(trimmed(part));
+    demand(parts.size()>=4,"Incomplete BFV growth distribution");
+    demand(parts.size()==4,"Trailing BFV growth distribution field");
     const auto name=canonical(parts[0]),signedValue=canonical(parts[3]);
     demand(name=="crduniform"||name=="crdnone","Unsupported BFV growth distribution");
     demand(signedValue=="true"||signedValue=="false","Invalid BFV growth distribution sign");
