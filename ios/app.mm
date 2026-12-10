@@ -837,12 +837,26 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
         message:@"Scenery, light, water and sky; no soldiers, vehicles or round yet. Close the app to leave the level." preferredStyle:UIAlertControllerStyleAlert];
     for(const auto& level:bf::levelNames([self startupLevel].parent_path())){
         NSString* name=@(level.c_str());
-        [alert addAction:[UIAlertAction actionWithTitle:@(bf::levelTitle(level).c_str()) style:UIAlertActionStyleDefault handler:^(UIAlertAction*){[self exploreLevel:name];}]];
+        [alert addAction:[UIAlertAction actionWithTitle:@(bf::levelTitle(level).c_str()) style:UIAlertActionStyleDefault handler:^(UIAlertAction*){[self chooseDrawing:name];}]];
     }
     [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
 }
-- (void)exploreLevel:(NSString*)name {
+// 0.2.4: what to draw, to find which part makes the iPad's GPU hang (0.2.3's log: "Caused GPU Hang Error").
+- (void)chooseDrawing:(NSString*)name {
+    UIAlertController* alert=[UIAlertController alertControllerWithTitle:@"What to draw"
+        message:@"Testing: if the picture breaks, close the app and try the next choice down." preferredStyle:UIAlertControllerStyleAlert];
+    const std::pair<NSString*,unsigned> choices[]={{@"Everything",0},{@"Without undergrowth",1},{@"Without trees",2},{@"Without water",4},
+        {@"Without buildings and objects",8},{@"Terrain and sky only",15}};
+    for(const auto& [title,hide]:choices){
+        const unsigned value=hide;NSString* label=title;
+        [alert addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(UIAlertAction*){
+            std::cout<<"[explore] drawing: "<<label.UTF8String<<std::endl;[self exploreLevel:name hide:value];}]];
+    }
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+- (void)exploreLevel:(NSString*)name hide:(unsigned)hide {
     setupView.status=[NSString stringWithFormat:@"Opening %s…",bf::levelTitle(name.UTF8String).c_str()];setupView.busy=YES;
     dispatch_async(dispatch_get_main_queue(),^{
         logMemory("before exploring");
@@ -853,7 +867,7 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
             auto assets=std::make_shared<bf::Vfs>();assets->mountLevel(level);
             const auto terrain=bf::Terrain::load(*assets,level.stem().string());
             Renderer* explore=loadExploreRenderer(terrain,*assets,level,game);
-            explore->levelAssetsOwner=assets;explore->focused=true;
+            explore->levelAssetsOwner=assets;explore->focused=true;explore->exploreHide=hide;
             self->gameView=[[GameView alloc] initWithFrame:self.view.bounds device:explore->device];
             openbf42ApplyMetalHud();
             GameView* view=self->gameView;
@@ -1417,6 +1431,13 @@ static GCController* gyroController(){
         line=[line stringByAppendingFormat:@"  reflect %.1f ms",reflectTime/1000./passes];
     NSString* devices=[NSString stringWithFormat:@"keyboard %@  mouse %@  controller %@  pointer %@  mouse %.0f moves/s  hover %.0f/s  touches %.0f/s  stick %.2f,%.2f  at %.0f,%.0f",input.keyboardConnected?@"yes":@"no",
         input.mouseConnected?@"yes":@"no",[self controllerConnected]?@"yes":@"no",[self pointerLocked]?@"locked":@"free",windowMoves/elapsed,windowHovers/elapsed,windowTouches/elapsed,lastStickX,lastStickY,openbf42PointerLocation.x,openbf42PointerLocation.y];
+#ifdef OPENBF42_BFV
+    if(Renderer* world=gameView.renderer;world&&world->exploring&&world->walking){ // where the walk is, even if the picture is stuck
+        const auto feet=world->player.feet;
+        std::cout<<"[walk] at "<<int(feet.x)<<", "<<int(feet.y)<<", "<<int(feet.z)<<"  facing "<<int(std::lround(world->yaw*57.2958f))<<" deg  move stick "
+            <<world->padMove.x<<", "<<world->padMove.y<<std::endl;
+    }
+#endif
     const std::string problem=gameView.renderer->previewProblem;
     NSString* detail=problem.empty()?(self.view.window.subtitle?:@""):[NSString stringWithUTF8String:problem.c_str()];
     // Problems and menu status always show; the numbers only when asked for.

@@ -1319,6 +1319,9 @@ struct StereoEyePass{bool active=false;simd::float4x4 headEye=matrix_identity_fl
     std::optional<BfvUndergrowthDraw> undergrowth;
     std::optional<BfvResidentGrass> residentGrass;
     bool auditHideUndergrowth;
+    // Explore mode's "what to draw" (BFV port 0.2.4, finding a GPU hang): 1 undergrowth, 2 BFV trees, 4 water,
+    // 8 buildings and objects left out.
+    unsigned exploreHide;
     id<MTLRenderPipelineState> undergrowthPipeline,residentGrassPipeline;
     std::vector<size_t> treeSwayInstances;
     std::optional<float> auditTreeSwayTime;
@@ -5608,6 +5611,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
     }
     std::vector<const DrawBatch*> transparentScenery;
     auto drawScenery=[&](const DrawBatch& batch){
+        if(exploreHide&8)return;
         [enc setVertexBytes:&mvp length:sizeof(mvp) atIndex:1];
         [enc setVertexBytes:&view length:sizeof(view) atIndex:6];
         [enc setFrontFacingWinding:MTLWindingClockwise];
@@ -5654,12 +5658,12 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         if(batch.transparent)transparentScenery.push_back(&batch);else drawScenery(batch);
     }
     [enc popDebugGroup];[enc pushDebugGroup:@"trees (BFV forest)"];
-    if(scene.bfvForest){
+    if(scene.bfvForest&&!(exploreHide&2)){
         const float zoom=fieldOfView==startupWorldFieldOfView?1.f:bf::originalRenderViewFovModifier(fieldOfView,startupWorldFieldOfView);
         forestDraw.draw(enc,device,depthState,transparentDepthState,*scene.bfvForest,cameraWorldPosition,extent,mvp,view,zoom,standardMeshLighting);
     }
     [enc popDebugGroup];[enc pushDebugGroup:@"undergrowth"];
-    if(undergrowth){
+    if(undergrowth&&!(exploreHide&1)){
         [enc setVertexBytes:&mvp length:sizeof(mvp) atIndex:1];
         [enc setVertexBytes:&view length:sizeof(view) atIndex:6];
         [enc setCullMode:MTLCullModeBack];[enc setFrontFacingWinding:MTLWindingClockwise];
@@ -6265,6 +6269,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         if(auditDisableSurfaceCulling||!boundsOutsideClip(waterBounds,clip))
             visibleWater.push_back({instance.sourceCell,world,modelView,clip});
     }
+    if(exploreHide&4)visibleWater.clear();
     waterCellsAvailable=waterInstances.size();waterCellsDrawn=visibleWater.size();
     [enc setVertexBytes:&surfaceState length:sizeof(surfaceState) atIndex:8];
     [enc setFragmentBytes:&surfaceState length:sizeof(surfaceState) atIndex:2];
