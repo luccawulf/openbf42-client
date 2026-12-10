@@ -845,10 +845,10 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
 // 0.2.4: what to draw, to find which part makes the iPad's GPU hang (0.2.3's log: "Caused GPU Hang Error").
 - (void)chooseDrawing:(NSString*)name {
     UIAlertController* alert=[UIAlertController alertControllerWithTitle:@"What to draw"
-        message:@"Testing: terrain and sky with one more part. Close the app between tries." preferredStyle:UIAlertControllerStyleAlert];
-    // 0.2.4: leaving one part out still hung each time, so each part is now tried on its own with terrain and sky.
-    const std::pair<NSString*,unsigned> choices[]={{@"Terrain and sky + undergrowth",2|4|8},{@"Terrain and sky + trees",1|4|8},
-        {@"Terrain and sky + water",1|2|8},{@"Terrain and sky + buildings and objects",1|2|4},{@"Terrain and sky only",15},{@"Everything",0}};
+        message:@"Everything, or parts of the level on their own (for testing)." preferredStyle:UIAlertControllerStyleAlert];
+    // Kept for testing (0.2.4 to 0.2.7 used it to find a GPU hang, caused by a screen without the world's multisampling).
+    const std::pair<NSString*,unsigned> choices[]={{@"Everything",0},{@"Terrain and sky + undergrowth",2|4|8},{@"Terrain and sky + trees",1|4|8},
+        {@"Terrain and sky + water",1|2|8},{@"Terrain and sky + buildings and objects",1|2|4},{@"Terrain and sky only",15}};
     for(const auto& [title,hide]:choices){
         const unsigned value=hide;NSString* label=title;
         [alert addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(UIAlertAction*){
@@ -876,6 +876,10 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
             view.colorPixelFormat=clientColorFormat;view.depthStencilPixelFormat=MTLPixelFormatDepth32Float;
             view.clearColor=MTLClearColorMake(.55,.70,.78,1);view.paused=YES;view.enableSetNeedsDisplay=NO;view.autoResizeDrawable=NO;
             view.renderer=explore;view.delegate=explore;
+            // The world's shaders are built for its multisampling (4x here); the screen must match. A game round sets it in
+            // bindDeploymentControls, which explore mode skips: a 1x screen hung the A10X's GPU (0.2.7's Metal validation:
+            // "texture sample count (1) does not match the renderPipelineState sampleCount (4)").
+            view.sampleCount=explore->worldSamples;
             [self.view insertSubview:view belowSubview:self->stats];self->setupView.hidden=YES;self->setupView.busy=NO;
 #if TARGET_OS_VISION
             GCEventInteraction* controllerToGame=[GCEventInteraction new];controllerToGame.handledEventTypes=GCUIEventTypeGamepad;
@@ -1502,13 +1506,11 @@ int main(int argc,char** argv) {
             catch(...){std::cerr<<"Fatal: unknown exception"<<std::endl;}
             std::abort();
         });
-#ifdef OPENBF42_BFV
-        // BFV port 0.2.6, finding the GPU hang: Metal's own checks, read when Metal starts. API validation stops the app
-        // with the exact misuse ("missing buffer at index N" and so on); shader validation catches a shader reading a
-        // missing resource or past one's end. Both write to stderr, which is this log. Slower; for testing only.
-        setenv("MTL_DEBUG_LAYER","1",1);setenv("MTL_SHADER_VALIDATION","1",1);
-        setenv("MTL_SHADER_VALIDATION_REPORT_TO_STDERR","1",1);
-        // 0.2.7: log each problem and carry on (0.2.6 stopped at a harmless one), so one run shows them all.
+#if defined(OPENBF42_BFV) && defined(OPENBF42_METAL_VALIDATION)
+        // Metal's own checks, read when Metal starts (BFV port 0.2.6 to 0.2.7: they found the GPU hang). Build with
+        // OPENBF42_METAL_VALIDATION to switch them on again: each misuse is logged (stderr, this log) and the app goes on.
+        // Very slow, and the log grows by megabytes a second.
+        setenv("MTL_DEBUG_LAYER","1",1);setenv("MTL_SHADER_VALIDATION","1",1);setenv("MTL_SHADER_VALIDATION_REPORT_TO_STDERR","1",1);
         setenv("MTL_DEBUG_LAYER_ERROR_MODE","nslog",1);setenv("MTL_DEBUG_LAYER_WARNING_MODE","nslog",1);
 #endif
         utsname machine{};uname(&machine);
