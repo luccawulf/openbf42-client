@@ -141,6 +141,8 @@ jobs:
   # The native Vision Pro app (phase 1): the same app built for visionOS, in parallel with the iOS
   # build. It cannot stop the iOS IPA from being made.
   visionos:
+    # OpenBFV (bfv-port) builds no Vision Pro app until the user asks for one again.
+    if: github.ref_name != 'bfv-port'
     runs-on: macos-26-intel
     timeout-minutes: 90
     steps:
