@@ -845,9 +845,10 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
 // 0.2.4: what to draw, to find which part makes the iPad's GPU hang (0.2.3's log: "Caused GPU Hang Error").
 - (void)chooseDrawing:(NSString*)name {
     UIAlertController* alert=[UIAlertController alertControllerWithTitle:@"What to draw"
-        message:@"Testing: if the picture breaks, close the app and try the next choice down." preferredStyle:UIAlertControllerStyleAlert];
-    const std::pair<NSString*,unsigned> choices[]={{@"Everything",0},{@"Without undergrowth",1},{@"Without trees",2},{@"Without water",4},
-        {@"Without buildings and objects",8},{@"Terrain and sky only",15}};
+        message:@"Testing: terrain and sky with one more part. Close the app between tries." preferredStyle:UIAlertControllerStyleAlert];
+    // 0.2.4: leaving one part out still hung each time, so each part is now tried on its own with terrain and sky.
+    const std::pair<NSString*,unsigned> choices[]={{@"Terrain and sky + undergrowth",2|4|8},{@"Terrain and sky + trees",1|4|8},
+        {@"Terrain and sky + water",1|2|8},{@"Terrain and sky + buildings and objects",1|2|4},{@"Terrain and sky only",15},{@"Everything",0}};
     for(const auto& [title,hide]:choices){
         const unsigned value=hide;NSString* label=title;
         [alert addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(UIAlertAction*){
@@ -1435,7 +1436,9 @@ static GCController* gyroController(){
     if(Renderer* world=gameView.renderer;world&&world->exploring&&world->walking){ // where the walk is, even if the picture is stuck
         const auto feet=world->player.feet;
         std::cout<<"[walk] at "<<int(feet.x)<<", "<<int(feet.y)<<", "<<int(feet.z)<<"  facing "<<int(std::lround(world->yaw*57.2958f))<<" deg  move stick "
-            <<world->padMove.x<<", "<<world->padMove.y<<std::endl;
+            <<world->padMove.x<<", "<<world->padMove.y<<"  undergrowth "<<(world->undergrowth?world->undergrowth->visiblePatches:0)
+            <<" patches "<<(world->undergrowth?world->undergrowth->visiblePlants:0)<<" plants  trees "<<world->forestDraw.nearCount<<" near "
+            <<world->forestDraw.farCount<<" far  water cells "<<world->waterCellsDrawn<<std::endl;
     }
 #endif
     const std::string problem=gameView.renderer->previewProblem;
