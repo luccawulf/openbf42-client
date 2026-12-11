@@ -2494,6 +2494,7 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
         const auto& instance=scene.instances[i];
         if(instance.moving||instance.bfvForest||(collectibles&&collectibles->owns(i)))continue;
         for(const auto& part:scene.meshes.at(instance.mesh).parts) {
+            if(bf::hiddenMaterialPart(part))continue; // a hidden helper part, such as o_bigbridge01_xtra90
             auto& batch=grouped[{part.texture,part.transparent,part.depthWrite,part.twoSided,part.alphaTest,part.alphaTestRef}];auto base=uint32_t(batch.vertices.size());
             batch.treeSway|=treeSlots[i]!=0;
             const auto layer=lightmapLayers.find(i);
@@ -2527,7 +2528,7 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
         const auto& instance=scene.instances[i];if(!instance.moving&&!(collectibles&&collectibles->owns(i)))continue;
         MovingSceneDraw moving;moving.instance=i;moving.treeSlot=treeSlots[i];const auto& parts=scene.meshes.at(instance.mesh).parts;
         for(size_t p=0;p<parts.size();++p){
-            const auto& part=parts[p];if(part.indices.empty())continue;auto sceneryData=sceneryVertices(part,instance.matrix,t.worldSize,defaultModelColor,directionalMeshLighting?&standardMeshLighting:nullptr,moving.treeSlot);
+            const auto& part=parts[p];if(part.indices.empty()||bf::hiddenMaterialPart(part))continue;auto sceneryData=sceneryVertices(part,instance.matrix,t.worldSize,defaultModelColor,directionalMeshLighting?&standardMeshLighting:nullptr,moving.treeSlot);
             DrawBatch draw;draw.treeSway=moving.treeSlot!=0;draw.alphaTest=part.alphaTest;draw.alphaTestRef=part.alphaTestRef;
             draw.transparent=part.transparent;draw.depthWrite=part.depthWrite;draw.twoSided=part.twoSided;
 

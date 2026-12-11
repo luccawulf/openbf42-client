@@ -83,7 +83,11 @@ void applyStandardMeshMaterialScript(Mesh& mesh,Vfs& assets,const LevelTexturePa
             part.defaultShader=true;part.standardMaterial=false;part.transparent=false;part.depthWrite=true;part.lighting=false;part.twoSided=true;part.environmentMap=false;part.alphaTest=false;part.alphaTestRef=0;continue;
         }
         const auto& p=shader->second;part.defaultShader=false;part.standardMaterial=true;
-        auto flag=[&](const std::string& name,bool fallback){const auto found=p.find(name);return found!=p.end()&&found->second.kind==Property::Boolean?found->second.boolean:fallback;};
+        // Battlefield Vietnam also writes switches as numbers ("transparent 1;", "lighting 0;").
+        auto flag=[&](const std::string& name,bool fallback){const auto found=p.find(name);if(found==p.end())return fallback;
+            if(found->second.kind==Property::Boolean)return found->second.boolean;
+            if(found->second.kind==Property::Number)return found->second.number!=0;
+            return fallback;};
         part.transparent=flag("transparent",false);part.lighting=flag("lighting",true);part.twoSided=flag("twosided",false);part.depthWrite=flag("depthwrite",true);
         part.environmentMap=flag("envmap",false);
         // Script names are canonicalized; original typed getters leave the
@@ -93,6 +97,8 @@ void applyStandardMeshMaterialScript(Mesh& mesh,Vfs& assets,const LevelTexturePa
         part.materialDiffuse=materialVector("materialdiffuse");part.materialSpecular=materialVector("materialspecular");
         part.materialAmbient=materialVector("materialambient",simd::float3{0,0,0});
         part.selfIllum=materialVector("selfillum",simd::float3{0,0,0});
+        const auto opacity=p.find("opacity");
+        part.opacity=opacity!=p.end()&&opacity->second.kind==Property::Number&&std::isfinite(opacity->second.number)?std::clamp(opacity->second.number,0.f,1.f):1.f;
         const auto power=p.find("materialspecularpower");part.materialSpecularPower=power!=p.end()&&power->second.kind==Property::Number?power->second.number:20.f;
         part.alphaTest=true;part.alphaTestRef=0;
         if(const auto ref=p.find("alphatestref");ref!=p.end()&&ref->second.kind==Property::Number){

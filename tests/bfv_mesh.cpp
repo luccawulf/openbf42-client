@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // StandardMesh vertices are laid out by the material's vertex-format flags; the file's vertex size only
 // says how many bytes to read. 929 of Battlefield Vietnam's mesh parts store 32-byte vertices (flags 0x411)
-// in 64-byte steps, of which the game reads the first 32 bytes per vertex (BFV port, phase 1).
+// in 64-byte steps: all the 32-byte vertices first, then a second table of 32 bytes a vertex with its
+// lightmap uv, tangent and binormal (BFV port 0.2.10: lightmapped buildings were black without it).
 // Runs on any machine against the engine (scene.cpp and what it needs), with a simd stand-in off Apple.
 #include "scene.hpp"
 #include <cstdlib>
@@ -20,7 +21,7 @@ struct Writer {
 };
 // One triangle, version 10, one material. Each vertex is position (i,i,i), normal up, uv (i/10, 0) and,
 // with the lightmap set, lightmap uv (0.5, i/10). `step` is the file's vertex size; the rest is filler.
-static bf::Bytes mesh(uint32_t flags,uint32_t step,bool lightmap){
+static bf::Bytes mesh(uint32_t flags,uint32_t step,bool lightmap,bool secondTable=false){
     Writer w;w.u32(10);w.u32(0);for(int i=0;i<6;++i)w.f32(i<3?-1.f:3.f);w.u8(0);
     w.u32(0); // no collision LODs
     w.u32(1);w.u32(1); // one LOD, one material
@@ -31,7 +32,10 @@ static bf::Bytes mesh(uint32_t flags,uint32_t step,bool lightmap){
         for(int k=0;k<3;++k)v.f32(float(i));v.f32(0);v.f32(1);v.f32(0);v.f32(i/10.f);v.f32(0);
         if(lightmap){v.f32(.5f);v.f32(i/10.f);}
     }
-    v.bytes.resize(size_t(step)*3,0xAB); // the unread rest of the block: filler that must not be read as vertices
+    if(secondTable)for(int i=0;i<3;++i){ // lightmap uv (0.25+i/10, 0.75), tangent +x, binormal -z
+        v.f32(.25f+i/10.f);v.f32(.75f);v.f32(1);v.f32(0);v.f32(0);v.f32(0);v.f32(0);v.f32(-1);
+    }
+    v.bytes.resize(size_t(step)*3,0xAB); // the rest of the block: filler that must not be read as vertices
     w.bytes.insert(w.bytes.end(),v.bytes.begin(),v.bytes.end());
     for(uint16_t i=0;i<3;++i)w.u16(i);
     return w.bytes;
@@ -51,6 +55,12 @@ static void vietnamsWideStepReadsOnlyTheVertexItself(){
     const auto bytes=mesh(0x411,64,false);
     checkTriangle(bf::decodeStandardMesh(bytes,false,bf::NonfiniteMeshUv::PreserveOriginal),false);
 }
+static void vietnamsSecondTableGivesTheLightmapUv(){
+    current="0x411 in 64-byte steps, lightmap uv in the second table";
+    const auto m=bf::decodeStandardMesh(mesh(0x411,64,false,true),false,bf::NonfiniteMeshUv::PreserveOriginal);
+    checkTriangle(m,false);
+    for(int i=0;i<3;++i)CHECK(m.parts[0].vertices[i].lightmapUv.x==.25f+i/10.f&&m.parts[0].vertices[i].lightmapUv.y==.75f);
+}
 static void bf1942LayoutsAreUnchanged(){
     current="BF1942 layouts";
     checkTriangle(bf::decodeStandardMesh(mesh(0x411,32,false)),false);
@@ -65,7 +75,8 @@ static void aStepTooSmallForTheFlagsIsRefused(){
 
 int main(){
     vietnamsWideStepReadsOnlyTheVertexItself();
+    vietnamsSecondTableGivesTheLightmapUv();
     bf1942LayoutsAreUnchanged();
     aStepTooSmallForTheFlagsIsRefused();
-    std::cout<<"3 mesh layout tests passed\n";
+    std::cout<<"4 mesh layout tests passed\n";
 }

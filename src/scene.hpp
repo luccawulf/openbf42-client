@@ -28,7 +28,13 @@ struct MeshPart {
     // ShaderManager::load fallback for an absent subshader, not a substituted
     // texture. The renderer uses its authored DefaultShader solid color.
     bool defaultShader=false;
+    // Battlefield Vietnam's opacity (0 to 1), the minimum a see-through part keeps where its texture is clear
+    // (RefractorForge's RsShader notes). Read here; only the hidden case below acts on it so far.
+    float opacity=1;
 };
+// A see-through, untextured part with opacity 0 shows nothing in the game (the user saw Hastings' bridge helper
+// o_bigbridge01_xtra90 that way); OpenBFV 0.2.9 drew it lit, solid and white.
+inline bool hiddenMaterialPart(const MeshPart& part){return part.transparent&&part.opacity<=0&&part.texture.empty();}
 struct Triangle {V3 a,b,c;uint16_t material=0;};
 struct Mesh {
     GeometryBounds bounds; // Serialized geometry bounds; no instance scale applied.

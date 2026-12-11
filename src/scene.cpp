@@ -46,7 +46,8 @@ Mesh decodeStandardMesh(const Bytes& bytes,bool omitInvalidUvTriangles,Nonfinite
     auto lods=r.count(32);demand(lods>0,"No StandardMesh LOD");auto materials=r.count(1024);
     // The vertex layout is the material's vertex-format flags (rend::getStride, BFV client 0x00640f20, as
     // Skandia's bfstats reader documents); the file's stride only sizes the block read. BF1942 and most of
-    // Battlefield Vietnam match the two; 929 Vietnam parts store 32-byte vertices in a 64-byte-per-vertex block.
+    // Battlefield Vietnam match the two; 929 Vietnam parts store 32-byte vertices in a 64-byte-per-vertex block,
+    // the vertices first and then a second table (below).
     struct Header {std::string name;uint32_t type,flags,stride,nv,ni,size;};std::vector<Header> headers;
     for(uint32_t i=0;i<materials;++i){Header h;h.name=r.string();r.skip(12);h.type=r.u32();h.flags=r.u32();h.stride=r.u32();h.nv=r.count(65536);h.ni=r.count(3000000);r.u32();
         h.size=h.flags==0x411?32:h.flags==0x2411?40:0; // position, normal, texture set 0; and the lightmap set
@@ -61,6 +62,12 @@ Mesh decodeStandardMesh(const Bytes& bytes,bool omitInvalidUvTriangles,Nonfinite
             // Only lightmapped meshes have the longer vertices.
             if(h.size==40)for(unsigned axis=0;axis<2;++axis){uint32_t bits=r.u32();float value;std::memcpy(&value,&bits,4);v.lightmapUv[axis]=std::isfinite(value)?value:0;}
             part.vertices.push_back(v);}
+        // Battlefield Vietnam's 64-byte steps hold two tables: the 32-byte vertices, then 32 bytes for each with its
+        // lightmap uv, tangent and binormal. Lightmapped buildings sampled their lightmap's corner (black) without it.
+        if(h.size==32&&h.stride>=64)for(auto& v:part.vertices){
+            for(unsigned axis=0;axis<2;++axis){uint32_t bits=r.u32();float value;std::memcpy(&value,&bits,4);v.lightmapUv[axis]=std::isfinite(value)?value:0;}
+            r.skip(24);
+        }
         r.p=block; // the rest of a wider block is not read as vertices
         std::vector<uint32_t> values;for(uint32_t j=0;j<h.ni;++j){auto ix=r.u16();demand(ix<h.nv,"Render index out of range");values.push_back(ix);}
         if(h.type==4){demand(h.ni%3==0,"Triangle list is incomplete");part.indices=std::move(values);}
