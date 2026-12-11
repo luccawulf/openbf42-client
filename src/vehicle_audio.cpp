@@ -33,18 +33,26 @@ SoundSample SoundSample::decode(const std::vector<uint8_t>& b) {
     auto tag=[&](size_t p,const char* s){return p+4<=b.size()&&std::equal(b.begin()+p,b.begin()+p+4,s);};
     demand(tag(0,"RIFF")&&tag(8,"WAVE"),"Unsupported sound container");
     size_t end=size_t(u32(4))+8;demand(end<=b.size()&&end>=12,"Invalid WAV size");
-    SoundSample out;size_t data=0,length=0;bool format=false;unsigned channels=0;
+    SoundSample out;size_t data=0,length=0;bool format=false;unsigned channels=0,bytes=2;
     for(size_t p=12;p+8<=end;) {
         size_t n=u32(p+4),q=p+8;demand(n<=end-q,"Truncated WAV chunk");
         if(tag(p,"fmt ")){demand(n>=16,"Truncated PCM format");channels=u16(q+2);
-            demand(u16(q)==1&&(channels==1||channels==2)&&u16(q+12)==channels*2&&u16(q+14)==16,"Expected original mono/stereo PCM16 WAV");out.rate=u32(q+4);format=true;}
+            // BF1942's sounds are 16-bit; Battlefield Vietnam's sound/22khz copies are 8-bit (unsigned) PCM.
+            const unsigned bits=u16(q+14);bytes=bits/8;
+            demand(u16(q)==1&&(channels==1||channels==2)&&(bits==8||bits==16)&&u16(q+12)==channels*bytes,"Expected original mono/stereo PCM8/PCM16 WAV");
+            out.rate=u32(q+4);format=true;}
         if(tag(p,"data")){data=q;length=n;}
         p=q+n+(n&1);
     }
-    demand(format&&out.rate>0&&data&&length>0&&length%(channels*2)==0,"Missing WAV format/data");out.mono.reserve(length/(channels*2));
-    if(channels==2)out.right.reserve(length/4);
-    for(size_t i=0;i<length;i+=channels*2){out.mono.push_back(float(int16_t(u16(data+i)))/32768.f);
-        if(channels==2)out.right.push_back(float(int16_t(u16(data+i+2)))/32768.f);}
+    const size_t frame=size_t(channels)*bytes;
+    if(format&&frame)length-=length%frame; // a trailing partial sample is ignored
+    demand(format&&out.rate>0&&data,"Missing WAV format/data");
+    // Battlefield Vietnam ships a few empty sounds (sound/44kHz/hullcreak1.wav: a data chunk of 0 bytes): one silent sample.
+    if(length==0){out.mono.push_back(0.f);if(channels==2)out.right.push_back(0.f);return out;}
+    out.mono.reserve(length/frame);
+    if(channels==2)out.right.reserve(length/frame);
+    auto sample=[&](size_t at){return bytes==1?(float(b[at])-128.f)/128.f:float(int16_t(u16(at)))/32768.f;};
+    for(size_t i=0;i<length;i+=frame){out.mono.push_back(sample(data+i));if(channels==2)out.right.push_back(sample(data+i+bytes));}
     return out;
 }
 float SoundLayer::gain(const SoundControls& c,float groupVolume) const {

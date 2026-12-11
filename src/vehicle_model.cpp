@@ -150,6 +150,7 @@ struct Catalog {
             else if(key=="geometrytemplate.setskin"&&!geometry.empty())geometries[geometry].skin=canonical(args);
             else if(key.rfind("objecttemplate.",0)==0&&!object.empty()) {
                 auto& o=objects[object];auto property=key.substr(15);
+                if(property=="enginetype")property="setenginetype"; // Battlefield Vietnam's spelling (ObjectTemplate.engineType c_ETCar)
                 if(property=="setmaterial")property="material";
                 if(o.type=="spring"&&(property=="strength"||property=="setstrength"||property=="getstrength"||
                     property=="damping"||property=="setdamping"||property=="getdamping")){
@@ -274,7 +275,14 @@ struct Catalog {
                 else if(property=="setposition"||property=="setrotation"){
                     applyTemplateChildTransform(property,args,activeMember,o.children);
                 }
-                else if(property!="setobjecttemplate")o.properties[property]=args;
+                else if(property!="setobjecttemplate"){
+                    o.properties[property]=args;
+#ifdef OPENBF42_BFV
+                    // Battlefield Vietnam drops "set" from most setters (minRotation, torque, gearUp, where BF1942 writes
+                    // setMinRotation...): keep its value under the "set" name too, unless that one is written as well.
+                    if(property.rfind("set",0)!=0&&!o.properties.count("set"+property))o.properties["set"+property]=args;
+#endif
+                }
             }
             }catch(const OriginalConsoleRejectedCommand& e){
                 consoleWarnings.push_back(source+":"+std::to_string(sourceLine)+": "+key+": "+e.what());
@@ -390,6 +398,9 @@ float VehicleNode::scalar(const std::string& key) const {
     if(authored==properties.end())
         throw std::runtime_error(source+":"+std::to_string(sourceLine)+": "+name+" requires "+key);
     const auto& value=authored->second;size_t used;float result=std::stof(value,&used);
+#ifdef OPENBF42_BFV
+    used=value.size(); // the game reads the leading number: Battlefield Vietnam's AC-47 writes "gearDown 0.3i"
+#endif
     demand(used==value.size()&&std::isfinite(result),"Invalid vehicle scalar: "+key);return result;
 }
 Mesh loadVehicleMesh(Vfs& assets,const std::string& path,bool partial){return mesh(assets,path,partial,LevelTexturePaths(assets,assets.levelPrefix()));}

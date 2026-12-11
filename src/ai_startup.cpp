@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "game_profile.hpp"
+#include <cstdlib>
 #include "ai_startup.hpp"
 #include "vehicle_turret.hpp"
 #include "console_arguments.hpp"
@@ -39,14 +41,24 @@ std::optional<std::string> originalAiStartupConstant(const std::string& name){
         {"c_nighostalways","-1"},
         {"c_seatshowhalfbodysoldier","1"},{"c_seatshowfullbodysoldier","2"},
         {"c_seatshowheadofsoldier","4"},{"c_seatshowstandingsoldier","16"},{"c_seatisoutside","8"},
-        {"c_cglandscape","1"},{"c_cgstaticobjects","2"},{"c_cgladders","4"},{"c_cgprojectiles","8"}};
+        {"c_cglandscape","1"},{"c_cgstaticobjects","2"},{"c_cgladders","4"},{"c_cgprojectiles","8"},
+#ifdef OPENBF42_BFV
+        // Battlefield Vietnam's additions. c_final and c_blood are the retail build's switches (on); the poses follow
+        // the soldier pose order (standing, crouching, lying). The helicopter engine type and the three new seat flags
+        // aren't recovered from BfVietnam.exe: unused values here, matched by name where they matter.
+        {"c_final","1"},{"c_blood","1"},
+        {"c_bfsoldierstanding","0"},{"c_bfsoldiercrouching","1"},{"c_bfsoldierlying","2"},
+        {"c_ethelicopter","33"},
+        {"c_seatshowweapons","32"},{"c_seatforcesittingsoldier","64"},{"c_onlyai","128"},
+#endif
+    };
     const auto key=lower(name);
     if(key.rfind("c_pi",0)==0)if(auto id=VehicleTurretInput::namedChannel(key))return std::to_string(*id);
     const auto i=values.find(key);return i==values.end()?std::nullopt:std::optional<std::string>{i->second};
 }
 void originalAiConfigureMode(bool single,int mode,int side,const AiStartupModeProviders& p){
     required(p.setModeScript);required(p.setGameMode);
-    if(single||mode==4){required(p.run);p.run({"Bf1942/Game/AIDefault.con"});p.run({"Bf1942/Game/AIBehaviours.con"});}
+    if(single||mode==4){required(p.run);p.run({archiveFolder()+"/Game/AIDefault.con"});p.run({archiveFolder()+"/Game/AIBehaviours.con"});}
     if(single){p.setGameMode(2);p.setModeScript(side==1?"SinglePlayerAxis.con":"SinglePlayerAllied.con");return;}
     const char* script=nullptr;switch(mode){case 1:script="ctf.con";break;case 2:script="conquest.con";break;case 3:script="tdm.con";break;case 4:script="coop.con";break;case 5:script="ObjectiveMode.con";break;default:demand(false,"Original Setup game type is not defined");}
     p.setModeScript(script);p.setGameMode(mode);
@@ -88,6 +100,10 @@ std::string AiStartupConsole::substitute(const std::string& word,bool retainExte
     return word;
 }
 bool AiStartupConsole::expression(const std::vector<std::string>& a)const{
+#ifdef OPENBF42_BFV
+    // Battlefield Vietnam tests a value on its own ("if c_final" in objects/common/objects.con): true unless it reads 0.
+    if(a.size()==1){char* end=nullptr;const double value=std::strtod(a[0].c_str(),&end);return end!=a[0].c_str()?value!=0:!a[0].empty();}
+#endif
     demand(a.size()==3,"Unsupported console expression (admitted: string equality/inequality)");
     if(a[0].empty()||a[2].empty())throw OriginalConsoleError("Error: Syntax error in expression!");
     if(a[1]=="="||a[1]=="=="||a[1]=="equals")return a[0]==a[2];

@@ -225,6 +225,11 @@ struct MovingSceneDraw {
     size_t instance;uint64_t revision=~uint64_t(0);uint32_t treeSlot=0;
     std::vector<DrawBatch> batches;std::vector<size_t> parts;
 };
+#ifdef OPENBF42_BFV
+static constexpr bool bfvSceneryLight=true; // scenery is lit by the level's lights, Battlefield Vietnam's way
+#else
+static constexpr bool bfvSceneryLight=false;
+#endif
 static std::vector<Vertex> sceneryVertices(const bf::MeshPart& part,bf::M4 m,float extent,bf::V3 defaultColor, const bf::StandardMeshLighting* worldLight,uint32_t treeSlot=0,int lightmap=-1) {
     float3x3 linear{m.columns[0].xyz,m.columns[1].xyz,m.columns[2].xyz};
     auto normals=transpose(inverse(linear));std::vector<Vertex> out;out.reserve(part.vertices.size());
@@ -241,6 +246,20 @@ static std::vector<Vertex> sceneryVertices(const bf::MeshPart& part,bf::M4 m,flo
                 color[channel]=std::clamp(ambient+diffuse,0.f,255.f)/255.f;
             }
         }
+#ifdef OPENBF42_BFV
+        // Battlefield Vietnam's light (RefractorForge, EngineLight.cs, measured in game). The sun and a back light from
+        // its opposite bearing, times the material's diffuse; a lightmapped part keeps just that for its lightmap to
+        // scale (bakedLight adds LMambientColor), any other part adds its ambient and self-illumination, clamped.
+        if(worldLight&&!part.defaultShader){
+            float3 lit{1,1,1};
+            if(part.lighting){
+                const float3 toSun=worldLight->sunDirection,back{-toSun.x,toSun.y,-toSun.z};
+                const float3 direct=part.materialDiffuse*(worldLight->diffuse*std::max(0.f,dot(n,toSun))+worldLight->secondaryDiffuse*std::max(0.f,dot(n,back)));
+                lit=lightmap>=0?direct:simd_clamp(direct+part.materialAmbient*worldLight->ambient+part.selfIllum,float3(0),float3(1));
+            }
+            color={lit.x,lit.y,lit.z,1};
+        }
+#endif
         // Animated trees keep local positions. Their shared per-frame transform
         // already includes the authored scale and centering used by static scenery.
         if(treeSlot)pos=simd_make_float4(v.position,1.f);
@@ -568,7 +587,15 @@ float3 bakedLight(Out in,texture2d_array<float> lightmaps,texture2d<float> palet
     if(in.uv.z<2)return in.color.rgb;
     const float layer=floor(in.uv.z*.5f);
     const float shade=lightmaps.sample(bakedSampler,float2(in.uv.z-layer*2-.5f,in.uv.w),uint(layer)-1).r;
+#ifdef OPENBF42_BFV
+    // Battlefield Vietnam (RefractorForge, EngineLight.cs, measured in game): the lightmap's blue channel P scales the
+    // direct light the vertex carries (sun and back light times the material's diffuse); the level's LMambientColor,
+    // in the palette's second row, is added: saturate(P * direct + LMambient).
+    const float p=palette.sample(bakedSampler,float2((shade*255+.5f)/256,.25f)).b;
+    return saturate(p*in.color.rgb+palette.sample(bakedSampler,float2(.5f/256,.75f)).rgb);
+#else
     return 2*palette.sample(bakedSampler,float2((shade*255+.5f)/256,.5f)).rgb; // stored at half, so sunlight can brighten a texture
+#endif
 }
 // Ray-traced water reflections (0.19.0): once per map, each building triangle's colour as the world draws it
 // (its texture, blurred, times bakedLight at its middle), packed into one uint for the trace kernel.
@@ -1632,7 +1659,12 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     worldSampler=[device newSamplerStateWithDescriptor:sampling];
     if(!worldSampler)throw std::runtime_error("Cannot create world texture sampler");
     NSError* error=nil;
-    auto compile=[MTLCompileOptions new];if(!night)compile.preprocessorMacros=@{@"OPENBF42_DAY":@1};
+    auto compile=[MTLCompileOptions new];
+    {NSMutableDictionary* macros=[NSMutableDictionary dictionary];if(!night)macros[@"OPENBF42_DAY"]=@1;
+#ifdef OPENBF42_BFV
+        macros[@"OPENBF42_BFV"]=@1; // Battlefield Vietnam's lightmap formula (bakedLight)
+#endif
+        compile.preprocessorMacros=macros;}
     compile.languageVersion=MTLLanguageVersion2_4; // the newest iOS 15 knows, on every device alike
     id<MTLLibrary> lib=[device newLibraryWithSource:[NSString stringWithUTF8String:shader] options:compile error:&error];
     if (!lib) throw std::runtime_error(error.localizedDescription.UTF8String);
@@ -2498,7 +2530,7 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
             auto& batch=grouped[{part.texture,part.transparent,part.depthWrite,part.twoSided,part.alphaTest,part.alphaTestRef}];auto base=uint32_t(batch.vertices.size());
             batch.treeSway|=treeSlots[i]!=0;
             const auto layer=lightmapLayers.find(i);
-            auto sceneryData=sceneryVertices(part,instance.matrix,t.worldSize,defaultModelColor,directionalMeshLighting?&standardMeshLighting:nullptr,treeSlots[i],layer==lightmapLayers.end()?-1:layer->second);
+            auto sceneryData=sceneryVertices(part,instance.matrix,t.worldSize,defaultModelColor,(directionalMeshLighting||bfvSceneryLight)?&standardMeshLighting:nullptr,treeSlots[i],layer==lightmapLayers.end()?-1:layer->second);
             batch.vertices.insert(batch.vertices.end(),sceneryData.begin(),sceneryData.end());
             for(auto index:part.indices)batch.indices.push_back(base+index);
         }
@@ -2528,7 +2560,7 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
         const auto& instance=scene.instances[i];if(!instance.moving&&!(collectibles&&collectibles->owns(i)))continue;
         MovingSceneDraw moving;moving.instance=i;moving.treeSlot=treeSlots[i];const auto& parts=scene.meshes.at(instance.mesh).parts;
         for(size_t p=0;p<parts.size();++p){
-            const auto& part=parts[p];if(part.indices.empty()||bf::hiddenMaterialPart(part))continue;auto sceneryData=sceneryVertices(part,instance.matrix,t.worldSize,defaultModelColor,directionalMeshLighting?&standardMeshLighting:nullptr,moving.treeSlot);
+            const auto& part=parts[p];if(part.indices.empty()||bf::hiddenMaterialPart(part))continue;auto sceneryData=sceneryVertices(part,instance.matrix,t.worldSize,defaultModelColor,(directionalMeshLighting||bfvSceneryLight)?&standardMeshLighting:nullptr,moving.treeSlot);
             DrawBatch draw;draw.treeSway=moving.treeSlot!=0;draw.alphaTest=part.alphaTest;draw.alphaTestRef=part.alphaTestRef;
             draw.transparent=part.transparent;draw.depthWrite=part.depthWrite;draw.twoSided=part.twoSided;
 
@@ -4352,11 +4384,21 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     auto description=[MTLTextureDescriptor new];description.textureType=MTLTextureType2DArray;description.pixelFormat=MTLPixelFormatR8Unorm;
     description.width=description.height=size;description.arrayLength=maps.size();description.usage=MTLTextureUsageShaderRead;
     objectLightmaps=[device newTextureWithDescriptor:description];
-    lightmapPalette=[device newTextureWithDescriptor:[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:256 height:1 mipmapped:NO]];
+#ifdef OPENBF42_BFV
+    constexpr NSUInteger paletteRows=2; // the second row's first pixel is the level's LMambientColor (bakedLight)
+#else
+    constexpr NSUInteger paletteRows=1;
+#endif
+    lightmapPalette=[device newTextureWithDescriptor:[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:256 height:paletteRows mipmapped:NO]];
     if(!objectLightmaps||!lightmapPalette){objectLightmaps=lightmapPalette=nil;return {};} // light is optional, the map is not
     for(size_t n=0;n<maps.size();++n)
         [objectLightmaps replaceRegion:MTLRegionMake2D(0,0,size,size) mipmapLevel:0 slice:n withBytes:maps[n].data() bytesPerRow:size bytesPerImage:size*size];
     [lightmapPalette replaceRegion:MTLRegionMake2D(0,0,256,1) mipmapLevel:0 withBytes:colors.data() bytesPerRow:1024];
+#ifdef OPENBF42_BFV
+    {std::vector<uint8_t> floorRow(1024,0);const auto a=standardMeshLighting.lightmapAmbient;
+        for(int c=0;c<3;++c)floorRow[size_t(c)]=uint8_t(std::lround(std::clamp(a[c],0.f,1.f)*255));floorRow[3]=255;
+        [lightmapPalette replaceRegion:MTLRegionMake2D(0,1,256,1) mipmapLevel:0 withBytes:floorRow.data() bytesPerRow:1024];}
+#endif
     std::cout<<"Object lightmaps: "<<maps.size()<<" layers for "<<layers.size()<<" buildings"<<std::endl;
 #else
     (void)assets;(void)t;
@@ -5645,7 +5687,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         if(moving.revision!=instance.poseRevision){
             const auto& parts=scene.meshes.at(instance.mesh).parts;
             for(size_t p=0;p<moving.parts.size();++p){
-                auto sceneryData=sceneryVertices(parts[moving.parts[p]],instance.matrix,extent,defaultModelColor,directionalMeshLighting?&standardMeshLighting:nullptr,moving.treeSlot);
+                auto sceneryData=sceneryVertices(parts[moving.parts[p]],instance.matrix,extent,defaultModelColor,(directionalMeshLighting||bfvSceneryLight)?&standardMeshLighting:nullptr,moving.treeSlot);
                 // Retain the previous upload for any in-flight Metal command.
                 moving.batches[p].vertices=[device newBufferWithBytes:sceneryData.data() length:sceneryData.size()*sizeof(Vertex) options:MTLResourceStorageModeShared];
                 bf::demand(moving.batches[p].vertices!=nil,"Cannot refresh animated scenery geometry");
@@ -6802,7 +6844,12 @@ static Renderer* loadMapRenderer(const bf::Terrain& terrain,bf::Vfs& assets,cons
     loadViewSettings(renderer,mod);
     const auto settingsText=[&](const std::string& name){return installedSettingsText(mod,name);};
     const auto generalText=settingsText("Settings/Profiles/Default/GeneralOptions.con");
+#ifdef OPENBF42_BFV
+    // Battlefield Vietnam installs no Settings/ServerSettings.con: its defaults are BF1942's empty settings.
+    const auto serverText=std::filesystem::exists(mod.resolveFile("Settings/ServerSettings.con"))?settingsText("Settings/ServerSettings.con"):std::string{};
+#else
     const auto serverText=settingsText("Settings/ServerSettings.con");
+#endif
     renderer->crosshair=bf::CrosshairProfile::load(assets,generalText,serverText,remote==nullptr);
     if(remote&&remote->rules)renderer->crosshair.centerPoint=remote->rules->crosshairCenterPoint;
     renderer->nameTagRanges=remote?bf::originalNameTagRanges(remote->level.maxNameTagDistance,remote->level.maxNameTagDistanceScope):bf::originalNameTagSettings(serverText);

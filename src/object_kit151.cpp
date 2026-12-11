@@ -11,7 +11,7 @@ bool applyActiveKitProperty(ObjectKitPartTemplate151::ActiveProperties& part,con
     if(name=="setactiveacceleration"||name=="setpassiveacceleration"){
         originalConsoleArgumentCount(args.size(),1,1);
         const auto v=originalConsoleReusedFloatComponents<3>(args.front(),name);
-        (name=="setactiveacceleration"?part.activeAcceleration:part.passiveAcceleration)={v[0],v[1],v[2]};
+        auto& acceleration=name=="setactiveacceleration"?part.activeAcceleration:part.passiveAcceleration;acceleration={v[0],v[1],v[2]};
         return true;
     }
     if(name=="settrigger"||name=="setactivater"){

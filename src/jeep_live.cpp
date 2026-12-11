@@ -171,7 +171,10 @@ JeepLiveWorld::JeepLiveWorld(const VehicleModels& m,const Terrain& t,const Scene
     deathCameraObject.flags=ObjectNode::rootFlag;
     supplyPlacements=s.supplies;
     scenery.obstacleSound=[this](uint64_t id,M4 pose){if(obstacleSound)obstacleSound(id,pose);};
-    for(const auto& model:m.vehicles)addVehicle(model);
+    for(const auto& model:m.vehicles){
+        try{addVehicle(model);}
+        catch(const std::exception& e){throw std::runtime_error("vehicle "+model.name+": "+e.what());} // which one, in the log
+    }
     spawnerHolds.bind(bodies);
 }
 void JeepLiveWorld::bindRootStepExtension(size_t index){

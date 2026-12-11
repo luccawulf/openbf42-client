@@ -79,7 +79,7 @@ void originalChatLiveInput(JeepLiveInput& input,float throttle){
 IngameChat IngameChat::load(const Bytes& bytes){
     IngameChat out;MemeRecords m(bytes);unsigned found=0;
     for(size_t p=m.payload;p+8<=bytes.size();++p){Reader scan{bytes,p};const auto size=scan.u32();const auto name=scan.u16(),type=scan.u16();
-        if(size<8||size>bytes.size()-p||name>=m.names.size()||type>=m.names.size()||m.names[type]!="dice::meme::BfEditNode")continue;
+        if(size<8||size>bytes.size()-p||name>=m.names.size()||type>=m.names.size()||m.names[type]!="dice::meme::BfEditNode"||!m.shaped(p))continue;
         const auto node=m.record(p);size_t q=m.afterNext(node);(void)m.shortString(q);const auto data=m.record(q);
         if(m.binding(data)!="Chat/ChatBox")continue;
         Reader tail{bytes,q+data.size,p+size};const int maximum=int32_t(tail.u32());const auto action=m.record(tail.p);

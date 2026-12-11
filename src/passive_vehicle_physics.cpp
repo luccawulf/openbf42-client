@@ -55,6 +55,7 @@ PassiveVehiclePhysics::PassiveVehiclePhysics(const VehicleModel& model,const std
             else if(type=="c_etship")shipEngines.emplace(i,ShipVehicleEngine(n));
             else if(type=="c_ettorpedo")torpedoEngines.emplace(i,ShipVehicleEngine(n));
             else if(type=="c_ettank")trackedEngines.emplace(i,TrackedVehicleEngine(n));
+            else if(type=="c_ethelicopter"){} // BFV helicopters: they can be boarded; flight comes with phase 3 (flight.js)
             else {demand(type=="c_etcar","Unrecovered passive engine type");groundEngines.emplace(i,CarEngine(stoppedGroundEngine(n)));}
         }
         if(n.type=="landinggear")landingGear.emplace(i,AircraftLandingGear::load(n));

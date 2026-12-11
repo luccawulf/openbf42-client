@@ -403,7 +403,7 @@ AiStartupCommandResult ObjectTemplateRegistry::dispatchImpl(const AiStartupComma
                 const auto& arg=args.front();
                 if(property=="setspawnrotation"||property=="setspawnpositionoffset"){
                     const auto v=originalConsoleReusedFloatComponents<3>(arg,property);
-                    (property=="setspawnrotation"?point.rotation:point.offset)={v[0],v[1],v[2]};
+                    auto& target=property=="setspawnrotation"?point.rotation:point.offset;target={v[0],v[1],v[2]};
                 }else if(property=="setspawnid")point.id=integer(arg);
                 else if(property=="setgroup")point.group=integer(arg);
                 else if(property=="setspawnpreventiondelay")point.preventionDelay=number(arg);

@@ -126,17 +126,26 @@ CrosshairProfile CrosshairProfile::fromAssets(const Bytes& bytes,const std::stri
     // 0xf1824..0xf1858: settled move, turn, fire, misc and AI terms are zero.
     // Both menu getters read +0x190 (0xeb68c and 0xeb694).
     const auto minimum=rifle.empty()?0.f:numbers(rifle,"objecttemplate.setmindev",1)[0];
-    out.radiusMultiplier=numbers(menuInit,"game.setcrosshairradius",1)[0];
-    out.sizeMultiplier=numbers(menuInit,"game.setcrosshairsize",1)[0];
+    // Battlefield Vietnam's init/menu.con writes Game.CrossHairRadius and Game.CrossHairSize, without "set".
+    const auto spelled=[&](const char* bf1942,const char* vietnam){return canonical(menuInit).find(bf1942)!=std::string::npos?bf1942:vietnam;};
+    out.radiusMultiplier=numbers(menuInit,spelled("game.setcrosshairradius","game.crosshairradius"),1)[0];
+    out.sizeMultiplier=numbers(menuInit,spelled("game.setcrosshairsize","game.crosshairsize"),1)[0];
     out.idleRadius=minimum*out.radiusMultiplier;
     out.idleDeviation=minimum*out.sizeMultiplier;
     out.hitIndication=numbers(serverSettings,"game.serverhitindication",1,{0})[0]!=0;
+#ifdef OPENBF42_BFV
+    out.centerPoint=numbers(serverSettings,"game.servercrosshaircenterpoint",1,{1})[0]!=0; // BFV ships no server settings: on, BF1942's default
+#else
     out.centerPoint=numbers(serverSettings,"game.servercrosshaircenterpoint",1)[0]!=0;
+#endif
     demand(out.thickness>=0&&out.outlineThickness>=0&&out.idleRadius>=0&&out.idleDeviation>=0,"Invalid crosshair dimensions");
     return out;
 }
 CrosshairProfile CrosshairProfile::load(Vfs& v,const std::string& generalOptions,const std::string& serverSettings,bool riflePreview) {
-    const auto rifle=riflePreview?v.text("objects/handweapons/m1garand/objects.con"):std::string{};
+    // The preview rifle sizes the crosshair before a weapon is chosen: BF1942's M1 Garand, or Battlefield Vietnam's M16.
+    std::string rifle;
+    if(riflePreview)for(const char* file:{"objects/handweapons/m1garand/objects.con","objects/handweapons/m16/objects.con"})
+        if(v.contains(file)){rifle=v.text(file);break;}
     return fromAssets(v.read("menu/ingame"),v.text(bf::gamePath("game/init/menu.con")),rifle,generalOptions,serverSettings);
 }
 std::vector<CrosshairQuad> CrosshairProfile::paint(const CrosshairState& s,float width,float height) const {

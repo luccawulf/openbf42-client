@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "team_skin.hpp"
 #include "vehicle_console_enums.hpp"
 #include "hud_profile.hpp"
 #include "gameplay_hud_layout.hpp"
@@ -18,9 +19,11 @@ template<class F>void commands(const std::string& text,F f){std::istringstream l
 using Fields=std::map<std::string,std::string>;
 std::map<std::string,Fields> hudTemplates(Vfs& files,const std::string& level,const std::set<std::string>& wanted) {
     std::map<std::string,Fields> result;Fields* active=nullptr;
+    // Battlefield Vietnam spells the soldier's pose icons without "set" (ObjectTemplate.soldierStandingIcon).
     static const std::set<std::string> indexed{"setkiticon","setkitname","setkitactivename"};
     static const std::set<std::string> scalar{"sethealthbaricon","sethealthbarfullicon","setteamflagicon",
-        "setsoldierstandingicon","setsoldiercrouchicon","setsoldierproneicon"};
+        "setsoldierstandingicon","setsoldiercrouchicon","setsoldierproneicon",
+        "soldierstandingicon","soldiercrouchicon","soldierproneicon","teamflagicon"};
     AiStartupConsole console([&](const std::string& path)->std::optional<std::string>{
         if(!files.contains(path))return {};return files.text(path);
     },[&](const AiStartupCommand& cmd){
@@ -57,7 +60,13 @@ std::map<std::string,Fields> hudTemplates(Vfs& files,const std::string& level,co
     for(const auto& name:originalAiObjectConOrder("",sources,false))console.run({name});
     return result;
 }
-std::string value(const Fields& fields,const char* key){auto i=fields.find(key);demand(i!=fields.end(),"Original kit/soldier HUD property missing");return i->second;}
+std::string value(const Fields& fields,const char* key){
+    auto i=fields.find(key);
+    if(i==fields.end()&&std::string(key).rfind("set",0)==0)i=fields.find(std::string(key).substr(3)); // BFV's spelling
+#ifdef OPENBF42_BFV
+    if(i==fields.end())return {}; // BFV drops some of BF1942's HUD icons (the kit health bars, the team flag)
+#endif
+    demand(i!=fields.end(),"Original kit/soldier HUD property missing");return i->second;}
 std::string indexed(const Fields& fields,const char* key,int wanted){
     const auto found=fields.find(std::string(key)+"/"+std::to_string(wanted));
     // getKitIcon0xf380c/getKitName0xf3914/getKitActiveName0xf3a1c
@@ -69,7 +78,7 @@ KitMenuProfile KitMenuProfile::load(Vfs& v,const std::string& levelPrefix) {
     auto prefix=canonical(levelPrefix);if(!prefix.empty()&&prefix.back()!='/')prefix+='/';KitMenuProfile profile;std::map<int,std::string> soldierNames;
     commands(v.text(prefix+"init.con"),[&](auto cmd,auto args){
         if(cmd=="game.setkit"){std::istringstream in(args);int team=0,index=-1;std::string name;demand(bool(in>>team>>index>>name),"Invalid original level kit binding");MenuKit kit;kit.objectTemplate=canonical(name);profile.teams[team].emplace(index,std::move(kit));}
-        else if(cmd=="game.setteamskin"){std::istringstream in(args);int team=0;std::string name;demand(bool(in>>team>>name),"Invalid original soldier binding");soldierNames[team]=canonical(name);}
+        else if(cmd=="game.setteamskin"){demand(args.find_first_not_of(" \t")!=std::string::npos,"Invalid original soldier binding");if(auto skin=teamSkinArguments(args))soldierNames[skin->first]=canonical(skin->second);}
     });
     std::set<std::string> wanted;for(const auto& [team,kits]:profile.teams)for(const auto& [i,k]:kits)wanted.insert(k.objectTemplate);
     for(const auto& [team,name]:soldierNames)wanted.insert(name);

@@ -34,7 +34,10 @@ std::optional<int> originalAnimationConsoleConstant(const std::string& name){
         {"c_sstopenparachute",16},{"c_sstfallinghigh",17},{"c_sstparachuteland",18},{"c_sstkilled",21},{"c_sstclimbladder",23},
         {"c_asmislying",64},{"c_asmiscrouching",32},{"c_asmhideweapon",2},{"c_asmisswimming",8},
         {"c_asmisclimbing",16},{"c_asmlockfreelook",4},{"c_asmfacestate",0},{"c_asmweaponstate",1},
-        {"c_asmplaylooping",1},{"c_asmlooping",1},{"c_asmplayonce",0}};
+        {"c_asmplaylooping",1},{"c_asmlooping",1},{"c_asmplayonce",0},
+        // Battlefield Vietnam's transition flags; their values in its executable aren't recovered. Known and not acted
+        // on: setting 0 changes no flag, so every BF1942 flag test reads the same.
+        {"c_asmtocrouching",0},{"c_asmtolying",0}};
     const auto found=values.find(canonical(name));
     if(found==values.end())return {};return found->second;
 }
@@ -150,6 +153,9 @@ void AnimationScriptBuilder::execute(const std::vector<std::string>& w,const std
         demand((axes.count(property)&&w.size()==4)||(scalars.count(property)&&w.size()==3),"Unsupported camera shake property");
         std::vector<float> values;for(size_t n=2;n<w.size();++n)values.push_back(animationCameraShakeValue(w[n]));
         s.cameraShake[stage][property]=std::move(values);++out.visualCommands;
+    }else if(key=="animationstatemachine.syncotherstate"){
+        // Battlefield Vietnam: keeps the other (weapon) state's clip in step with this one. Read, not yet acted on.
+        demand(w.size()==2,"Unsupported animation command arguments");
     }else throw std::runtime_error("Unsupported animation command: "+w[0]);
 }
 
@@ -204,7 +210,7 @@ AnimationScriptProfile loadAnimationScript(
                     demand(token.size()==6&&token[5]>='1'&&token[5]<='8',"Unsupported animation argument");
                     size_t n=size_t(token[5]-'1');token=n<args.size()?args[n]:std::string{};
                 }
-                if(key=="run"||key=="include"){
+                if(key=="run"||key=="include"||key=="softinclude"||key=="softrun"){ // BFV: soft*, a file that may be absent (mod hooks)
                     demand(w.size()>=2&&w.size()<=10&&!w[1].empty(),"Invalid animation include");
                     auto child=std::filesystem::path(path).parent_path()/w[1];if(!child.has_extension())child+=".con";
                     visit(canonical(child.lexically_normal().generic_string()),{w.begin()+2,w.end()});continue;

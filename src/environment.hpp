@@ -23,6 +23,9 @@ simd::float4 standardMeshEnvironmentColor(simd::float4 previous,simd::float3 env
 struct StandardMeshLighting {
     simd::float3 sunDirection={0,.707f,.707f};
     simd::float3 globalAmbient={1,1,1},ambient={0,0,0},diffuse={1,1,1},specular={1,1,1};
+    // Battlefield Vietnam: renderer.SecondaryDiffuseColor, a back light from the sun's opposite bearing at its height, and
+    // renderer.LMambientColor, the ambient a lightmapped object adds (RefractorForge, EngineLight.cs).
+    simd::float3 secondaryDiffuse={0,0,0},lightmapAmbient={0,0,0};
     static StandardMeshLighting load(Vfs&,const std::string& levelPrefix);
     simd::float3 vertexColor(const MeshPart&,simd::float3 normalEye,simd::float3 eye,
                             simd::float3 lightEye) const;
@@ -81,7 +84,7 @@ struct LevelRenderSettings {
     OriginalConsoleBoolArgument fogEnableArgument,treeSwayArgument;
     bool treeSwayEnabled=true; // Setup::loadWorld writes this before running scripts.
     bool assignedFogEnable=false,assignedFogColor=false,assignedFogStart=false,assignedFogEnd=false,assignedViewDistance=false;
-    std::array<bool,4> assignedLighting{};
+    std::array<bool,6> assignedLighting{}; // one per entry of environment.cpp's mapLighting
     // Remote clients have no AI settings owner. A command requiring its
     // notification remains explicit when the loaded script enables AI.
     AiStartupCommandResult command(const AiStartupCommand&,bool aiLevel=false);

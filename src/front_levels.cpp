@@ -12,7 +12,7 @@
 
 namespace bf {
 std::vector<std::string> originalMenuLevelOrder(Vfs& files,const MenuLexicon& locale){
-    const auto directories=files.findOriginalDirectories("Bf1942/Levels/");
+    const auto directories=files.findOriginalDirectories(archiveFolder()+"/Levels/"); // Bf1942/Levels/, or BfVietnam/Levels/
     std::vector<std::pair<std::u32string,std::string>> localized;
     for(const auto& directory:directories)localized.emplace_back(locale.at(directory),directory);
     // initLevels first sorts localized wide strings, then scans the original
@@ -56,7 +56,7 @@ std::vector<FrontLevel> readLevels(const std::vector<std::filesystem::path>& arc
         for(auto* picture:{&level.thumbnail,&level.briefingPicture}){
             const auto stem=picture==&level.thumbnail?"thumbnail":"briefing";
             for(auto ext:{".dds",".tga"})if(files.contains(prefix+"Menu/"+stem+ext)){
-                *picture="../../Bf1942/Levels/"+originalDirectory+"/Menu/"+stem+ext;
+                *picture="../../"+archiveFolder()+"/Levels/"+originalDirectory+"/Menu/"+stem+ext;
                 break;
             }
         }
@@ -86,12 +86,14 @@ std::vector<FrontLevel> readLevels(const std::vector<std::filesystem::path>& arc
         if(files.contains(init)){
             console.run({init,{}});
             if(level.loadPicture.empty()&&files.contains(prefix+"menu/load.tga"))
-                level.loadPicture="../../Bf1942/Levels/"+archive.stem().string()+"/Menu/Load.tga";
+                level.loadPicture="../../"+archiveFolder()+"/Levels/"+archive.stem().string()+"/Menu/Load.tga";
         }
         if(!level.loadPicture.empty()){
             const auto texture=originalArchivePath("Menu/Texture/"+level.loadPicture);
             const auto resolved=LevelTexturePaths{}.resolve(files,texture);
             if(files.contains(resolved))level.levelLoadPictureAsset=resolved;
+            // Battlefield Vietnam keeps its loading pictures in the shared menu archive (menu/Texture/Load/<Level>.dds).
+            else if(sharedFiles){const auto shared=LevelTexturePaths{}.resolve(*sharedFiles,texture);if(sharedFiles->contains(shared))level.levelLoadPictureAsset=shared;}
         }
         levels.push_back(std::move(level));
     }

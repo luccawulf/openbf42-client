@@ -30,9 +30,11 @@ CameraShakeDefinition selectedState(const std::function<std::string(const std::s
                 for(auto& token:w)if(token.rfind("v_arg",0)==0){auto n=token.substr(5);demand(n.size()==1&&n[0]>='1'&&n[0]<='9',"Unsupported animation argument");size_t i=size_t(n[0]-'1');if(i<args.size())token=args[i];}
                 auto count=[&](size_t n){demand(w.size()==n,"Unsupported camera shake command arguments");};
                 if(animationScriptArgumentCountError(key,w.size()))continue;
-                if(key=="run"||key=="include"){
+                if(key=="run"||key=="include"||key=="softinclude"||key=="softrun"){
                     demand(w.size()>=2,"Missing animation script path");auto child=std::filesystem::path(path).parent_path()/w[1];if(!child.has_extension())child+=".con";
-                    visit(canonical(child.lexically_normal().generic_string()),{w.begin()+2,w.end()});continue;
+                    const auto childPath=canonical(child.lexically_normal().generic_string());
+                    if(key=="softinclude"||key=="softrun")try{(void)read(childPath);}catch(const std::exception&){continue;} // BFV: an optional mod hook
+                    visit(childPath,{w.begin()+2,w.end()});continue;
                 }
                 if(key=="animationstatemachine.init"){count(1);demand(!initialized&&!created,"Repeated animation initialization");initialized=true;priorCreation=false;active.clear();continue;}
                 if(key=="animationstatemachine.createstate"||key=="animationstatemachine.setactivestate"){

@@ -34,6 +34,8 @@ std::map<std::string,Properties> parse(const std::string& text,std::vector<Origi
     auto expect=[&](const std::string& wanted){const auto& token=take();demand(token.text==wanted,
         ("Shader script line "+std::to_string(token.line)+": expected "+wanted+", got "+token.text).c_str());};
     while(at<tokens.size()){
+        // A stray closing brace between subshaders (Battlefield Vietnam's ve_btr60_rwheel_m1.rs ends with two) is ignored.
+        if(tokens[at].text=="}"){++at;continue;}
         expect("subshader");const auto name=canonical(take().text),type=canonical(take().text);expect("{");
         const bool patch=type=="patchterrain/mask"||type=="patchterrain/single"||type=="patchterrain/water";
         demand(type=="standardmesh/default"||(patch&&declarations),("Unsupported mesh subshader builder: "+type).c_str());Properties properties;
@@ -95,7 +97,11 @@ void applyStandardMeshMaterialScript(Mesh& mesh,Vfs& assets,const LevelTexturePa
         part.lightingSpecular=flag("lightingspecular",false);
         auto materialVector=[&](const char* key,simd::float3 fallback=simd::float3{1,1,1}){const auto value=p.find(key);return value!=p.end()&&value->second.kind==Property::Vector?value->second.vector:fallback;};
         part.materialDiffuse=materialVector("materialdiffuse");part.materialSpecular=materialVector("materialspecular");
+#ifdef OPENBF42_BFV
+        part.materialAmbient=materialVector("materialambient",simd::float3{1,1,1}); // BFV's default material (RefractorForge)
+#else
         part.materialAmbient=materialVector("materialambient",simd::float3{0,0,0});
+#endif
         part.selfIllum=materialVector("selfillum",simd::float3{0,0,0});
         const auto opacity=p.find("opacity");
         part.opacity=opacity!=p.end()&&opacity->second.kind==Property::Number&&std::isfinite(opacity->second.number)?std::clamp(opacity->second.number,0.f,1.f):1.f;

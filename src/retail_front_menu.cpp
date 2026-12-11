@@ -59,7 +59,7 @@ struct Page {
         if(type=="PointerXData")return view.mouseX;
         if(type=="PointerYData")return view.mouseY;
         if(type.empty())return 0;
-        if(type!="NotData"&&type!="AndData"&&type!="OrData"&&type!="EqualData"&&type!="NotEqualData"&&type!="LessData"&&type!="LessEqualData"&&type!="AddData"&&type!="SubData"&&type!="MultData"&&type!="DivData")
+        if(type!="NotData"&&type!="AndData"&&type!="OrData"&&type!="EqualData"&&type!="NotEqualData"&&type!="LessData"&&type!="LessEqualData"&&type!="AddData"&&type!="SubData"&&type!="MultData"&&type!="MulData"&&type!="DivData")
             throw std::runtime_error("Unsupported front-end numeric expression "+type+" binding "+key+" at "+std::to_string(p));
         const auto a=number(m,p+8);
         if(type=="NotData")return a==0;
@@ -72,7 +72,7 @@ struct Page {
         if(type=="LessEqualData")return a<=b;
         if(type=="AddData")return a+b;
         if(type=="SubData")return a-b;
-        if(type=="MultData")return a*b;
+        if(type=="MultData"||type=="MulData")return a*b; // the class is MulData (RefractorForge, Meme_Format.md)
         if(type=="DivData")return b!=0?a/b:0;
         throw std::runtime_error("Unsupported front-end numeric value "+type+" at "+std::to_string(p));
     }

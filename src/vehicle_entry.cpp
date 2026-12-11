@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include <iostream>
 #include "vehicle_entry.hpp"
 #include "soldier_preview.hpp"
 #include <deque>
@@ -99,6 +100,13 @@ std::vector<VehiclePosition> vehiclePositions(VehicleCollisionGraph& graph,bool 
             // returns null. Camera-less destructible map PCOs remain in the
             // graph/ID map, but have no enterable position to present.
             if(!vehicleEntryPoint(graph,owner))continue;
+#ifdef OPENBF42_BFV
+            // Some of Battlefield Vietnam's seats (the transport Huey's passengers) find no camera this way yet:
+            // skipped, noted once, rather than leave the whole vehicle out.
+            {static std::set<std::string> noted;if(noted.insert(graph.model.name+"/"+n.name).second)
+                std::clog<<"Vehicle seat without a camera, not enterable yet: "<<graph.model.name<<"/"<<n.name<<'\n';}
+            continue;
+#endif
             throw std::runtime_error("Vehicle position lacks its original camera: "+graph.model.name+"/"+n.name);
         }
         position.camera=position.cameras.front();position.seat=seat.value_or(owner);position.seatless=!seat;out.push_back(position);

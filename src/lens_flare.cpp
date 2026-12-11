@@ -55,8 +55,8 @@ AiStartupCommandResult applyLensFlareProperty(LensFlareDefinition& active,const 
     demand(at<active.parts.size(),"LensFlare part setter precedes initLensFlares");auto& part=active.parts[at];
     if(field=="texture"){
         const auto authored=canonical(a[0]);if(canonical(part.authoredTexture)!=authored){demand(bool(loadTexture),"LensFlare texture loader missing");part.texture=loadTexture("texture/"+authored);part.authoredTexture=a[0];}
-    }else if(field=="size"||field=="size2"){auto v=components<2>(a[0]);(field=="size"?part.size:part.size2)={v[0],v[1]};}
-    else if(field=="color"||field=="color2"){auto v=components<4>(a[0]);(field=="color"?part.color:part.color2)={v[0],v[1],v[2],v[3]};}
+    }else if(field=="size"||field=="size2"){auto v=components<2>(a[0]);auto& size=field=="size"?part.size:part.size2;size={v[0],v[1]};}
+    else if(field=="color"||field=="color2"){auto v=components<4>(a[0]);auto& color=field=="color"?part.color:part.color2;color={v[0],v[1],v[2],v[3]};}
     else if(field=="rot")part.rotation=number(a[0]);
     else if(field=="fadeanglefactor")part.fadeAngleFactor=number(a[0]);
     else return {AiStartupCommandStatus::Unsupported,"Unrecovered LensFlare property: "+command.name};

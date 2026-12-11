@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include <iostream>
 #include "animation_profile.hpp"
 #include "animation_script_syntax.hpp"
 #include "binary.hpp"
@@ -53,10 +54,13 @@ AnimationProjection loadAnimationProjection(const std::function<std::string(cons
                 }
                 auto count=[&](size_t n){demand(w.size()==n,"Unsupported animation command arguments");};
                 if(animationScriptArgumentCountError(key,w.size()))continue;
-                if(key=="run"||key=="include") {
+                if(key=="run"||key=="include"||key=="softinclude"||key=="softrun") {
                     demand(w.size()>=2,"Missing animation script path");
                     auto child=std::filesystem::path(path).parent_path()/w[1];if(!child.has_extension())child+=".con";
-                    visit(canonical(child.lexically_normal().generic_string()),{w.begin()+2,w.end()});continue;
+                    const auto childPath=canonical(child.lexically_normal().generic_string());
+                    // BFV's softinclude names a mod's optional hook (multiShotWeaponsMod.inc): absent in the retail game.
+                    if(key=="softinclude"||key=="softrun")try{(void)read(childPath);}catch(const std::exception&){continue;}
+                    visit(childPath,{w.begin()+2,w.end()});continue;
                 }
                 if(key=="animationstatemachine.init") {
                     count(1);demand(!initialized&&created.empty(),"Animation reset after selected definitions");initialized=true;active.clear();continue;
@@ -94,11 +98,12 @@ AnimationProjection loadAnimationProjection(const std::function<std::string(cons
                 if(key=="animationstatemachine.addanimation") {
                     count(4);demand(s.clips.size()<2,"Too many animation clips");
                     demand(!s.clips.empty()||w[1].find("1p")==std::string::npos,"Unresolved first-person-only clip slot");
-                    float loop=w[3]=="c_AsmLooping"?1:w[3]=="c_AsmPlayOnce"?0:number(w[3]);
+                    const auto mode=canonical(w[3]);float loop=mode=="c_asmlooping"||mode=="c_asmplaylooping"?1:mode=="c_asmplayonce"?0:number(w[3]); // BFV also writes c_AsmPlayonce
                     demand(loop==0||loop==1,"Invalid loop flag");s.clips.push_back({w[1],number(w[2]),loop!=0});
                 } else if(key=="animationstatemachine.setsoundtrigger") {count(2);s.sound=soundId(w[1]);}
                 else if(key=="animationstatemachine.setflag") {
-                    count(2);static const std::map<std::string,uint32_t> flags={{"c_AsmIsCrouching",0x20},{"c_AsmIsLying",0x40},{"c_AsmHideWeapon",2},{"c_AsmIsSwimming",8},{"c_AsmIsClimbing",0x10},{"c_AsmLockFreeLook",4}};
+                    count(2);static const std::map<std::string,uint32_t> flags={{"c_AsmIsCrouching",0x20},{"c_AsmIsLying",0x40},{"c_AsmHideWeapon",2},{"c_AsmIsSwimming",8},{"c_AsmIsClimbing",0x10},{"c_AsmLockFreeLook",4},
+                        {"c_AsmToCrouching",0},{"c_AsmToLying",0}}; // BFV's transition flags: known, not acted on (animation_script.cpp)
                     demand(flags.count(w[1]),"Unresolved animation state flag");s.flags|=flags.at(w[1]);
                 }
                 else if(key=="animationstatemachine.setotherstate") {count(3);demand(w[1]=="c_AsmFaceState","Unsupported other animation state");s.faceState=w[2];}
@@ -120,7 +125,15 @@ AnimationProjection loadAnimationProjection(const std::function<std::string(cons
         }
         demand(!block,"Unclosed animation comment");stack.erase(path);
     };
-    visit(canonical(root),{});demand(created==wanted,"Missing selected animation states");
+    visit(canonical(root),{});
+    if(created!=wanted){std::string missing;for(const auto& n:wanted)if(!created.count(n))missing+=(missing.empty()?"":", ")+n;
+#ifdef OPENBF42_BFV
+        // Battlefield Vietnam lacks a few of BF1942's states (Ub_Stand); the projection goes on without them.
+        std::clog<<"Animations: Battlefield Vietnam has no state "<<missing<<'\n';
+#else
+        throw std::runtime_error("Missing selected animation states: "+missing);
+#endif
+    }
     auto resolve=[&](const std::string& name){if(name=="_POSE_")return 65535;int id=out.definitions.find(name);demand(id>=0,"Animation transition leaves supported projection");return id;};
     for(auto& s:out.definitions.states) {
         const auto& p=pending[s.name];if(!p.returns.empty())s.returnState=resolve(p.returns);if(!p.done.empty())s.doneState=resolve(p.done);

@@ -824,7 +824,13 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
     [defaults setInteger:quality==3?4:quality forKey:@"OpenBF42Samples"];[defaults setInteger:2<<quality forKey:@"OpenBF42Anisotropy"];
     loadLightChoices();
 #ifdef OPENBF42_BFV
-    [self chooseLevel];return; // BFV port, phase 1: walk around a level
+    // BFV port, phases 2 and 3: the game's own main menu and rounds; walking around a level stays as a test.
+    UIAlertController* how=[UIAlertController alertControllerWithTitle:@"Battlefield Vietnam" message:nil preferredStyle:UIAlertControllerStyleAlert];
+    [how addAction:[UIAlertAction actionWithTitle:@"Play (main menu)" style:UIAlertActionStyleDefault handler:^(UIAlertAction*){
+        self->setupView.status=@"Starting…";self->setupView.busy=YES;dispatch_async(dispatch_get_main_queue(),^{[self startGame];});}]];
+    [how addAction:[UIAlertAction actionWithTitle:@"Walk around a level (test)" style:UIAlertActionStyleDefault handler:^(UIAlertAction*){[self chooseLevel];}]];
+    [how addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:how animated:YES completion:nil];return;
 #endif
     setupView.status=@"Starting…";setupView.busy=YES;
     dispatch_async(dispatch_get_main_queue(),^{[self startGame];});
@@ -906,7 +912,7 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
         clientSystemClock.resetExactTime();
         const auto level=[self startupLevel];bf::demand(!level.empty(),"Wake.rfa is missing");
         bf::initializeRetailValuesForLevel(level);
-        const auto game=bf::GameModCatalog::discover(gameDataPath()).activate("BF1942");
+        const auto game=bf::GameModCatalog::discover(gameDataPath()).activate(bf::currentGame.modFolder); // BF1942, or bfvietnam
         auto assets=std::make_shared<bf::Vfs>();game.mountShared(*assets);
         Renderer* home=[[Renderer alloc] initForMenu:*assets level:level game:game];
         home->levelAssetsOwner=assets;home->focused=true;

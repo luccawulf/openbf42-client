@@ -57,7 +57,10 @@ void SoldierSoundProfile::setMaterial(uint32_t id,const std::string& name){
     materials[id]=patch;
 }
 SoldierSoundProfile SoldierSoundProfile::load(Vfs& v) {
-    SoldierSoundProfile p;const std::string base="objects/soldiers/common/sounds/";
+    // Battlefield Vietnam keeps one set per army (objects/soldiers/common/UsSounds/, NvaSounds/), each army's data
+    // including its own; the US set stands for both until the armies get their own. Same 26 sounds, same order.
+    SoldierSoundProfile p;std::string base="objects/soldiers/common/sounds/";
+    if(!v.contains(base+"soldiersound.inc")&&v.contains("objects/soldiers/common/ussounds/soldiersound.inc"))base="objects/soldiers/common/ussounds/";
     std::istringstream lines(v.text(base+"soldiersound.inc"));std::string line;unsigned count=0;
     while(std::getline(lines,line)) {
         std::istringstream in(line);std::string key,arg;in>>key>>arg;key=canonical(key);
@@ -65,7 +68,8 @@ SoldierSoundProfile SoldierSoundProfile::load(Vfs& v) {
         else p.setTiming(key,arg);
     }
     demand(count==26,"Unresolved original soldier sound order");
-    std::istringstream mappings(v.text(base+"materialtosound.con"));
+    const std::string materialMap=v.contains(base+"materialtosound.con")?base+"materialtosound.con":"objects/soldiers/common/materialtosound.con";
+    std::istringstream mappings(v.text(materialMap));
     while(std::getline(mappings,line)) {
         std::istringstream in(line);std::string key,name;uint32_t material;in>>key;
         if(canonical(key)!="soldiersound.addmaterialtosound")continue;
@@ -130,7 +134,10 @@ bool GameplaySoundBank::bindRecording(Vfs& v,SoundLayer& layer) {
     auto sample=samples.find(layer.path);
     if(sample==samples.end()){
         if(!v.contains(layer.path)){issues.push_back("Missing original recording: "+layer.path);return false;}
-        sample=samples.emplace(layer.path,std::make_shared<SoundSample>(SoundSample::decode(v.read(layer.path)))).first;
+        std::shared_ptr<SoundSample> decoded;
+        try{decoded=std::make_shared<SoundSample>(SoundSample::decode(v.read(layer.path)));}
+        catch(const std::exception& e){throw std::runtime_error(layer.path+": "+e.what());} // which sound, in the log
+        sample=samples.emplace(layer.path,std::move(decoded)).first;
     }
     layer.sample=sample->second;return true;
 }
@@ -193,7 +200,9 @@ void GameplaySoundBank::parse(Vfs& v,const std::string& path,const std::string& 
             }
             if(*command==SoundCommand::NewPatch){out.patches.emplace_back();patch=&out.patches.back();layer=nullptr;effect.reset();continue;}
             if(!patch)throw std::runtime_error(file+":"+std::to_string(lineNumber)+": "+key+" before original patch");
-            if(*command==SoundCommand::Load) {
+            // Battlefield Vietnam's "stream <file>" starts a recording played from disk (ambience, thunder), as load
+            // does; BF1942's bare "stream" stays a setting of the current recording (ignored below).
+            if(*command==SoundCommand::Load||(*command==SoundCommand::Stream&&!arg.empty())) {
                 // SoundPatchTemplate::load creates fresh per-recording data.
                 // An effect without its recognized EndEffect was never added.
                 effect.reset();

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include <iostream>
 #include "spawn_menu.hpp"
 #include "meme_records.hpp"
 #include "binary.hpp"
@@ -101,6 +102,9 @@ struct Menu: MemeRecords {
         } else if(t=="WstringData") {
             Reader v{b,p+8,p+r.size};const auto count=v.count(4096);for(uint32_t i=0;i<count;++i){const auto c=v.u16();if(!c)continue;if(c<128)out.fallback+=char(c);else if(c<2048){out.fallback+=char(0xc0|(c>>6));out.fallback+=char(0x80|(c&63));}else{out.fallback+=char(0xe0|(c>>12));out.fallback+=char(0x80|((c>>6)&63));out.fallback+=char(0x80|(c&63));}}
         } else if(t=="IntData"||t=="FloatData") {out.numeric=true;out.number=number(p);}
+        // A record without a class is a null slot or a by-name reference to a variable defined elsewhere (Meme 2.0,
+        // RefractorForge's Meme_Format.md section 3): the binding, if any, carries it; the text starts empty.
+        else if(t.empty()){}
         else throw std::runtime_error("Unsupported spawn-menu text: "+t);
         return out;
     }
@@ -356,9 +360,15 @@ struct Menu: MemeRecords {
             }
             else if(t=="TextNode"||t=="BfTextNode") {
                 item.draw.kind=SpawnMenuDraw::Kind::Text;item.text=text(q);auto st=record(q+record(q).size);auto style=type(st);item.draw.style=style;size_t z=st.at+8;item.draw.font=shortString(z);
-                if(style=="CenterAlignedStyle")item.draw.alignment=SpawnMenuDraw::Alignment::Center;
+                if(style=="CenterAlignedStyle"||style=="BfCenterStyle")item.draw.alignment=SpawnMenuDraw::Alignment::Center; // BfCenterStyle: BFV
                 else if(style=="RightAlignedStyle")item.draw.alignment=SpawnMenuDraw::Alignment::Right;
-                else demand(style=="Style"||style=="BfStyle"||style=="BfStyle2"||style=="BfOutlineStyle"||style=="BfLeftOutlineStyle","Unsupported spawn-menu font style");
+                else if(!(style=="Style"||style=="BfStyle"||style=="BfStyle2"||style=="BfOutlineStyle"||style=="BfLeftOutlineStyle"||style=="BfCenterStyle")){
+#ifdef OPENBF42_BFV
+                    static std::set<std::string> noted;if(noted.insert(style).second)std::clog<<"Menu: text style "<<style<<" drawn left-aligned\n";
+#else
+                    throw std::runtime_error("Unsupported spawn-menu font style");
+#endif
+                }
                 if(t=="BfTextNode"){item.bfText=true;item.outlineType=number(st.at+st.size);}
             } else if(t=="BfSelectButtonNode") {
                 // onStream0x5ed4a4 is independent of BfButtonNode's payload.
@@ -379,7 +389,16 @@ struct Menu: MemeRecords {
         // TimeoutActionNode inherits Node::onPaint (0x51b688: blr),
         // then Node::iteratePaint visits its next node. Its timed actions
         // belong to onUpdate, independently of the ticket-strip paint path.
-        } else demand(t=="BfAddSubNextEffectNode"||t=="ActionNode"||t=="TimeoutActionNode"||t=="CullEventActionNode"||t=="CullVariableAndEventActionNode"||t=="CullVariableActionNode"||t=="BfVariableTimeoutActionNode"||t=="BfVariableTimeoutActionNode2",("Unsupported spawn-menu paint node: "+t).c_str());
+        } else {
+            const bool known=t=="BfAddSubNextEffectNode"||t=="ActionNode"||t=="TimeoutActionNode"||t=="CullEventActionNode"||t=="CullVariableAndEventActionNode"||t=="CullVariableActionNode"||t=="BfVariableTimeoutActionNode"||t=="BfVariableTimeoutActionNode2";
+#ifdef OPENBF42_BFV
+            // Battlefield Vietnam's menus add node types (DisableNode and others). Skip one this reader doesn't know,
+            // noted once, rather than lose the whole HUD; if it paints, that part isn't drawn yet.
+            if(!known){static std::set<std::string> noted;if(noted.insert(t).second)std::clog<<"Menu: skipped node type "<<t<<'\n';}
+#else
+            demand(known,("Unsupported spawn-menu paint node: "+t).c_str());
+#endif
+        }
         visit(next);
     }
 };
@@ -399,6 +418,7 @@ SpawnMenuProfile SpawnMenuProfile::fromMenu(const Bytes& bytes) {
     for(size_t p=menu.payload;p+8<=bytes.size();++p) {
         Reader r{bytes,p};const auto size=r.u32();const auto name=r.u16(),type=r.u16();
         if(size<8||size>bytes.size()-p||name>=menu.names.size()||type>=menu.names.size())continue;
+        if(!menu.shaped(p))continue;
         if(menu.names[type].rfind("dice::meme::",0)==0)records.push_back({p,size,name,type});
         if(size<16||menu.names[type]!="dice::meme::CullNode")continue;
         auto n=menu.record(p);const auto q=menu.afterNext(n);if(q+8>p+size)continue;
@@ -419,6 +439,9 @@ SpawnMenuProfile SpawnMenuProfile::fromMenu(const Bytes& bytes) {
     // next node is a sibling and must not inherit the transform.
     for(const auto* wanted:{"SpawnText","TimerText","RESPAWN_SPAWN_POINT_LOST"}) {
         size_t target=0;for(const auto& r:records)if(menu.type(r)=="TextNode") {const auto q=menu.afterNext(r);const auto value=menu.record(q);if(menu.binding(value)==wanted||(std::string(wanted)=="RESPAWN_SPAWN_POINT_LOST"&&menu.type(value)=="BfLocaleStringData"&&menu.text(q).fallback==wanted)){target=r.at;break;}}
+#ifdef OPENBF42_BFV
+        if(target==0){std::clog<<"Menu: Battlefield Vietnam's in-game menu has no "<<wanted<<" text\n";continue;}
+#endif
         demand(target!=0,"Original spawn-status text missing");Menu::Record subtree{0,bytes.size(),0,0};
         for(const auto& r:records)if(menu.type(r)=="CullNode"&&r.at<target&&target<r.at+r.size&&r.size<subtree.size)subtree=r;
         demand(subtree.at!=0,"Original spawn-status condition missing");std::array<float,4> rect{0,0,800,600};
@@ -473,7 +496,7 @@ SpawnMenuProfile SpawnMenuProfile::debriefingHeadingFromMenu(const Bytes& bytes)
     for(size_t p=m.payload;p+8<=bytes.size();++p) {
         Reader r{bytes,p};auto size=r.u32();auto name=r.u16(),type=r.u16();
         if(size>=8&&size<=bytes.size()-p&&name<m.names.size()&&type<m.names.size()&&
-            m.names[type].rfind("dice::meme::",0)==0)records.push_back({p,size,name,type});
+            m.names[type].rfind("dice::meme::",0)==0&&m.shaped(p))records.push_back({p,size,name,type});
     }
     auto impl=std::make_shared<Impl>();
     for(const auto& target:records)if(m.type(target)=="TextNode"&&m.binding(m.record(m.afterNext(target)))=="Debriefing/DebriefingHeading") {
@@ -504,7 +527,7 @@ SpawnMenuProfile SpawnMenuProfile::debriefingFromMenu(const Bytes& bytes) {
     std::function<bool(const Number&)> hasDebriefing=[&](const Number& n){return n.binding=="ShowDebriefing"||(n.a&&hasDebriefing(*n.a))||(n.b&&hasDebriefing(*n.b));};
     for(size_t p=m.payload;p+8<=bytes.size();++p) {
         Reader r{bytes,p};auto size=r.u32();auto name=r.u16(),type=r.u16();
-        if(size<8||size>bytes.size()-p||name>=m.names.size()||type>=m.names.size()||m.names[type]!="dice::meme::CullNode")continue;
+        if(size<8||size>bytes.size()-p||name>=m.names.size()||type>=m.names.size()||m.names[type]!="dice::meme::CullNode"||!m.shaped(p))continue;
         Menu::Record n{p,size,name,type};auto condition=m.number(m.afterNext(n));
         if(condition.op=="OrData"&&hasDebriefing(condition)&&n.size>root.size)root=n;
     }
@@ -523,7 +546,7 @@ SpawnMenuProfile SpawnMenuProfile::serverMessageFromMenu(const Bytes& bytes){
 SpawnMenuProfile SpawnMenuProfile::messagesFromMenu(const Bytes& bytes) {
     Menu m(bytes);std::vector<Menu::Record> records;Menu::Record target{};
     for(size_t p=m.payload;p+8<=bytes.size();++p){Reader r{bytes,p};auto size=r.u32();auto name=r.u16(),type=r.u16();
-        if(size<8||size>bytes.size()-p||name>=m.names.size()||type>=m.names.size()||m.names[type].rfind("dice::meme::",0)!=0)continue;
+        if(size<8||size>bytes.size()-p||name>=m.names.size()||type>=m.names.size()||m.names[type].rfind("dice::meme::",0)!=0||!m.shaped(p))continue;
         Menu::Record n{p,size,name,type};records.push_back(n);
         if(m.type(n)=="BfNewListBoxNode"&&m.binding(m.record(m.afterNext(n)))=="Chat/ChatMessages")target=n;
     }
@@ -654,7 +677,7 @@ SpawnMenuProfile SpawnMenuProfile::boundHudFromMenu(const Bytes& bytes,bool scop
     for(size_t p=m.payload;p+8<=bytes.size();++p) {
         Reader r{bytes,p};auto size=r.u32();auto name=r.u16(),type=r.u16();
         if(size>=8&&size<=bytes.size()-p&&name<m.names.size()&&type<m.names.size()&&
-            m.names[type].rfind("dice::meme::",0)==0)records.push_back({p,size,name,type});
+            m.names[type].rfind("dice::meme::",0)==0&&m.shaped(p))records.push_back({p,size,name,type});
     }
     auto impl=std::make_shared<Impl>();Menu::Record subtree{};
     if(binding=="CrossHair/HitIndicationTime"){
@@ -716,7 +739,7 @@ SpawnMenuProfile SpawnMenuProfile::hudFromMenu(const Bytes& bytes,bool weaponSel
     Menu m(bytes);std::vector<Menu::Record> records;
     for(size_t p=m.payload;p+8<=bytes.size();++p) {
         Reader r{bytes,p};auto size=r.u32();auto name=r.u16(),type=r.u16();
-        if(size>=8&&size<=bytes.size()-p&&name<m.names.size()&&type<m.names.size()&&m.names[type].rfind("dice::meme::",0)==0)records.push_back({p,size,name,type});
+        if(size>=8&&size<=bytes.size()-p&&name<m.names.size()&&type<m.names.size()&&m.names[type].rfind("dice::meme::",0)==0&&m.shaped(p))records.push_back({p,size,name,type});
     }
     auto impl=std::make_shared<Impl>();std::array<Number,4> color;for(auto& c:color)c.fallback=1;
     std::vector<Menu::Record> selected;
@@ -729,6 +752,9 @@ SpawnMenuProfile SpawnMenuProfile::hudFromMenu(const Bytes& bytes,bool weaponSel
         if(std::any_of(selected.begin(),selected.end(),[&](const auto& r){return r.at<target&&target<r.at+r.size;}))continue;
         for(const auto& r:records)if(((ammo||soldierAmmo||selector)?m.type(r)=="CullNode":vehicleIcon?m.type(r)=="BfVariablePictureNode":
             (m.type(r)=="BfVariablePictureFillNode"||m.type(r)=="BfVariablePictureFillNode2"))&&r.at<target&&target<r.at+r.size&&r.size<fill.size)fill=r;
+#ifdef OPENBF42_BFV
+        if(fill.at==0)continue; // Battlefield Vietnam's HUD arranges this readout differently; not drawn yet
+#endif
         demand(fill.at!=0,"Original health fill missing");
         // Soldier's nearest visibility subtree includes the stance silhouette.
         // Vehicle's corresponding subtree also contains ammo/seat machinery;
@@ -763,7 +789,7 @@ SpawnMenuProfile SpawnMenuProfile::combatAreaFromMenu(const Bytes& bytes) {
     Menu m(bytes);std::vector<Menu::Record> records;size_t target=0;
     for(size_t p=m.payload;p+8<=bytes.size();++p) {
         Reader r{bytes,p};auto size=r.u32();auto name=r.u16(),type=r.u16();
-        if(size<8||size>bytes.size()-p||name>=m.names.size()||type>=m.names.size()||m.names[type].rfind("dice::meme::",0)!=0)continue;
+        if(size<8||size>bytes.size()-p||name>=m.names.size()||type>=m.names.size()||m.names[type].rfind("dice::meme::",0)!=0||!m.shaped(p))continue;
         records.push_back({p,size,name,type});
         if(m.names[name]=="Outside/OutsideText")target=p;
     }
@@ -784,7 +810,7 @@ SpawnMenuProfile SpawnMenuProfile::radioFromMenu(const Bytes& bytes) {
     for(size_t p=menu.payload;p+8<=bytes.size();++p){
         Reader r{bytes,p};auto size=r.u32();auto name=r.u16(),type=r.u16();
         if(size<8||size>bytes.size()-p||name>=menu.names.size()||type>=menu.names.size())continue;
-        if(menu.names[type]=="dice::meme::TransformNode"&&size>root.size)root={p,size,name,type};
+        if(menu.names[type]=="dice::meme::TransformNode"&&size>root.size&&menu.shaped(p))root={p,size,name,type};
     }
     demand(root.at!=0,"Original radio menu root missing");
     auto impl=std::make_shared<Impl>();std::array<Number,4> color;for(auto& c:color)c.fallback=1;

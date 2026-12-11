@@ -117,11 +117,13 @@ simd::float4 standardMeshEnvironmentColor(simd::float4 previous,simd::float3 env
 namespace {
 using ColorField=simd::float3 StandardMeshLighting::*;
 struct LightingProperty {std::string_view name;ColorField field;};
-constexpr std::array<LightingProperty,4> mapLighting{{
+constexpr std::array<LightingProperty,6> mapLighting{{
     {"globalambientcolor",&StandardMeshLighting::globalAmbient},
     {"ambientcolor",&StandardMeshLighting::ambient},
     {"diffusecolor",&StandardMeshLighting::diffuse},
-    {"specularcolor",&StandardMeshLighting::specular}
+    {"specularcolor",&StandardMeshLighting::specular},
+    {"secondarydiffusecolor",&StandardMeshLighting::secondaryDiffuse},
+    {"lmambientcolor",&StandardMeshLighting::lightmapAmbient}
 }};
 simd::float3 mapColorArgument(const std::string& argument){
     const auto rgb=originalConsoleReusedFloatComponents<3>(argument,"Renderer color");

@@ -169,6 +169,11 @@ SoldierVisualDefinition SoldierVisualDefinition::load(Vfs& assets,const std::str
     };
     aiChildren(out.name,SIZE_MAX,out.source,SIZE_MAX,0,0);
     if(auto radio=root.properties.find("setradiolanguage");radio!=root.properties.end())out.radioLanguage=radio->second;
+#ifdef OPENBF42_BFV
+    // Battlefield Vietnam names each army's voice files instead (setRadioSounds and the rest); until those are used,
+    // its soldiers take BF1942's default language so their radio patch resolves.
+    if(out.radioLanguage.empty())out.radioLanguage="UsEnglish";
+#endif
     out.portalPassing=PortalPassingDefinition::fromProperties(root.properties);
     out.center1pHands=vector(root.properties.at("center1phands"));out.characterHeight=number(root.properties.at("setcharacterheight"));
     out.firstPersonFov=number(root.properties.at("set1pfov"));

@@ -28,11 +28,13 @@ AiStartupCommandResult ObjectGameContext::dispatch(const AiStartupCommand& comma
     if(name=="game.setteamskin"||name=="game.setkit"){
         try{
             const bool kit=name=="game.setkit";
-            demand(command.args.size()==(kit?3u:2u),"Game team skin/kit setter has an invalid argument count");
+            // Battlefield Vietnam's team skin has a number before the name (team_skin.hpp).
+            demand(command.args.size()==(kit?3u:2u)||(!kit&&command.args.size()==3u),"Game team skin/kit setter has an invalid argument count");
             auto integer=[&](size_t i){int32_t value=0;std::istringstream in(command.args[i]);demand(bool(in>>value),"Game team skin/kit needs defined signed integer arguments");return value;};
             const auto team=integer(0);
             if(kit){const uint32_t raw=uint32_t(team)*256u+uint32_t(integer(1));int32_t id;std::memcpy(&id,&raw,4);kitTemplates_.emplace(id,command.args[2]);}
-            else teamSkins_.emplace(team,command.args[1]);
+            else if(command.args.size()==2u)teamSkins_.emplace(team,command.args[1]);
+            else if(integer(1)==1)teamSkins_.emplace(team,command.args[2]);
             return {AiStartupCommandStatus::Applied,{}};
         }catch(const std::exception& error){return {AiStartupCommandStatus::Rejected,error.what()};}
     }
