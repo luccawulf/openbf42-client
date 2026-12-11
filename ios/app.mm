@@ -828,7 +828,7 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
     UIAlertController* how=[UIAlertController alertControllerWithTitle:@"Battlefield Vietnam" message:nil preferredStyle:UIAlertControllerStyleAlert];
     [how addAction:[UIAlertAction actionWithTitle:@"Play (main menu)" style:UIAlertActionStyleDefault handler:^(UIAlertAction*){
         self->setupView.status=@"Starting…";self->setupView.busy=YES;dispatch_async(dispatch_get_main_queue(),^{[self startGame];});}]];
-    [how addAction:[UIAlertAction actionWithTitle:@"Walk around a level (test)" style:UIAlertActionStyleDefault handler:^(UIAlertAction*){[self chooseLevel];}]];
+    [how addAction:[UIAlertAction actionWithTitle:@"Walk around a level (test: no soldiers or vehicles)" style:UIAlertActionStyleDefault handler:^(UIAlertAction*){[self chooseLevel];}]];
     [how addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:how animated:YES completion:nil];return;
 #endif

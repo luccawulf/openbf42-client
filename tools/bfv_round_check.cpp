@@ -17,6 +17,9 @@
 #include "front_skirmish.hpp"
 #include "front_levels.hpp"
 #include "crosshair.hpp"
+#include "front_key_bindings.hpp"
+#include "front_profiles.hpp"
+#include "retail_ai_curves.hpp"
 #include "game_profile.hpp"
 #include "gameplay_audio.hpp"
 #include "gameplay_map.hpp"
@@ -219,7 +222,10 @@ int main(int argc,char** argv){
         const auto root=path.parent_path().parent_path().parent_path().parent_path().parent_path().parent_path();
         const auto mod=bf::GameModCatalog::discover(root).activate(path.parent_path().parent_path().parent_path().parent_path().filename().string());
         bf::Vfs shared;mod.mountShared(shared);
-        auto graph=bf::RetailFrontMenu::load(shared);(void)bf::MenuLexicon::load(shared);
+        auto graph=bf::RetailFrontMenu::load(shared);const auto lexicon=bf::MenuLexicon::load(shared);
+        // what initForMenu needs before the first page: the mouse pointer picture and the default player name
+        const auto pointer=bf::decodeMenuTGA(shared.read(bf::SpawnMenuProfile::textureAsset(shared,"mouse_s2.tga")));
+        std::cout<<"      mouse pointer "<<pointer.width<<"x"<<pointer.height<<", default name \""<<bf::menuUTF8(lexicon.at("DEFAULT_PLAYER_NAME"))<<"\"\n";
         const char* names[]={"Home","SinglePlayer","InstantBattle","Profile","Options","GeneralOptions","Controls","CustomGame","Multiplayer",
             "Internet","Local","CreateGame","Loading","Intro","Sound","Video","Credits"};
         std::vector<std::string> bad;size_t items=0;
@@ -227,6 +233,11 @@ int main(int argc,char** argv){
             catch(const std::exception& e){bad.push_back(std::string(names[page])+": "+e.what());}
         std::cout<<"      "<<items<<" things drawn across the pages\n";show("page failed",bad,17);
         if(!bad.empty())throw std::runtime_error(std::to_string(bad.size())+" menu pages failed");
+    });
+    stage("original AI curves and recoil tables (from the game's exe)",[&]{
+        bf::initializeRetailValuesForLevel(path);
+        const auto& t=bf::retailGameplayTables();
+        std::cout<<"      steering[50] "<<t.steering[50]<<", recoil return[1] "<<t.recoilReturn[1]<<"\n";
     });
     stage("round settings: crosshair, name tags, chat controls (loadMapRenderer)",[&]{
         const auto root=path.parent_path().parent_path().parent_path().parent_path().parent_path().parent_path();
@@ -237,6 +248,20 @@ int main(int argc,char** argv){
         std::cout<<"      general options "<<general.size()<<" bytes, server settings "<<server.size()<<" bytes\n";
         (void)bf::CrosshairProfile::load(assets,general,server,true);(void)bf::originalNameTagSettings(server);
         (void)bf::ChatControls::load(mod,"Custom");
+    });
+    stage("main menu settings: match, create game, profiles, controls, keys",[&]{
+        const auto root=path.parent_path().parent_path().parent_path().parent_path().parent_path().parent_path();
+        const auto mod=bf::GameModCatalog::discover(root).activate(path.parent_path().parent_path().parent_path().parent_path().filename().string());
+        (void)bf::FrontSkirmishSettings::load(mod);(void)bf::FrontCreateSettings::load(mod);
+        const auto profiles=bf::FrontProfiles::installed(mod.mod().directory);
+        (void)bf::FrontAirSettings::load(mod,"Default");(void)bf::FrontKeyBindings::load(mod,"Default");
+        std::cout<<"      "<<profiles.rows.size()<<" profile(s)\n";
+    });
+    stage("main menu intro movie",[&]{
+        const auto root=path.parent_path().parent_path().parent_path().parent_path().parent_path().parent_path();
+        const auto mod=bf::GameModCatalog::discover(root).activate(path.parent_path().parent_path().parent_path().parent_path().filename().string());
+        const auto file=mod.resolveFile(mod.mod().introMovie);
+        std::cout<<"      "<<mod.mod().introMovie<<(file.empty()?" not installed: the menu skips it":" found")<<"\n";
     });
     stage("level list and loading pictures (main menu)",[&]{
         const auto root=path.parent_path().parent_path().parent_path().parent_path().parent_path().parent_path();

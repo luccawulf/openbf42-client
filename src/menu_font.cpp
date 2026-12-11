@@ -3,6 +3,7 @@
 #include "game_profile.hpp"
 #include "game_mods.hpp"
 #include "binary.hpp"
+#include "dds.hpp"
 #include <sstream>
 #include <cmath>
 
@@ -15,6 +16,8 @@ float metric(std::istream& in){float f;demand(bool(in>>f)&&std::isfinite(f),"Inv
 uint32_t number(std::istream& in,uint32_t max){uint32_t n;demand(bool(in>>n)&&n<=max,"Invalid DIF integer");return n;}
 }
 Image decodeMenuTGA(const Bytes& b) {
+    // Battlefield Vietnam ships some menu pictures named .tga in BF1942 as DDS (menu/Texture/Mouse_s2.dds).
+    if(b.size()>=4&&b[0]=='D'&&b[1]=='D'&&b[2]=='S'&&b[3]==' ')return decodeDDS(b);
     Reader r{b};r.need(18);unsigned id=r.u8(),map=r.u8(),type=r.u8();
     auto first=r.u16(),count=r.u16();auto paletteBits=r.u8();r.skip(4);
     unsigned width=r.u16(),height=r.u16(),bits=r.u8(),descriptor=r.u8();

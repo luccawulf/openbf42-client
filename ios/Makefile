@@ -25,8 +25,8 @@ IPA_NAME := $(if $(filter xros,$(PLATFORM)),OpenBFVVision,OpenBFV)
 APP_ICONS = ios/bfv/icons
 VISION_ICON = ios/bfv/vision_icon/compiled
 BFV_APP_NAME = OpenBFV
-BFV_VERSION = 0.3.0
-BFV_BUILD = 13
+BFV_VERSION = 0.3.1
+BFV_BUILD = 14
 else
 APP_ICONS = ios/icons
 VISION_ICON = ios/vision_icon/compiled

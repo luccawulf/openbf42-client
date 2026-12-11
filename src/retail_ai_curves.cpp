@@ -99,7 +99,10 @@ bool readTables(const fs::path& path,Words& values){
         {true,0x269bff,0x26958f,0x268f3f,0x3377e8,0x33783c},
         {true,0x269adf,0x26946f,0x268e1f,0x3377e8,0x33783c},
         {false,0x6170b8,0x614698,0x6141f8,0x694920,0x694980},
-        {false,0x610048,0x60d628,0x60d188,0x6e5e20,0x6e5e80}
+        {false,0x610048,0x60d628,0x60d188,0x6e5e20,0x6e5e80},
+        // Battlefield Vietnam keeps BF1942's curves and recoil tables (same values, same hash) at its own offsets.
+        {true,0x5d622f,0x5d5bbf,0x5d556f,0x8d5708,0x8d575c},   // ECHO BFVietnam.exe
+        {true,0x5d592f,0x5d52bf,0x5d4c6f,0x8d5508,0x8d555c}    // retail BfVietnam.exe 1.2x
     };
     for(const auto& l:layouts){
         if(windows!=l.windows)continue;
@@ -124,9 +127,19 @@ RetailGameplayTables load(const fs::path& data){
         if(root.empty())root=fs::current_path().parent_path()/"Data";
         root=fs::absolute(root).lexically_normal();
         for(const auto& directory:{root.parent_path(),root}){
+#ifdef OPENBF42_BFV
+            // BfVietnam.exe in any capitalisation (iOS file names are case-sensitive), also ECHO's renamed copy.
+            std::error_code error;
+            for(const auto& entry:fs::directory_iterator(directory,error)){
+                std::string name=entry.path().filename().string();
+                std::transform(name.begin(),name.end(),name.begin(),[](unsigned char c){return char(std::tolower(c));});
+                if(name=="bfvietnam.exe"||name=="echo bfvietnam.exe")paths.push_back(entry.path());
+            }
+#else
             paths.push_back(directory/macBinary);
             for(const auto* name:{"BF1942.exe","bf1942.exe","BF1942_w32ded.exe","bf1942_lnxded.static","bf1942_lnxded.dynamic"})
                 paths.push_back(directory/name);
+#endif
         }
     }
     Words raw{};
@@ -143,7 +156,11 @@ RetailGameplayTables load(const fs::path& data){
     }
     if(override&&*override)
         throw std::runtime_error("Cannot read verified AI and recoil data from OPENBF42_RETAIL_EXECUTABLE. Select a supported original game executable.");
+#ifdef OPENBF42_BFV
+    throw std::runtime_error("To load original AI and recoil data, put your BfVietnam.exe (the retail 1.2 or ECHO version) in the Data folder, then reopen OpenBFV.");
+#else
     throw std::runtime_error("To load original AI and recoil data, put your original Battlefield 1942.app or BF1942.exe beside the Data folder, then reopen OpenBF42. See the installation guide for supported versions.");
+#endif
 }
 
 const RetailGameplayTables& tablesFor(const fs::path& data){
