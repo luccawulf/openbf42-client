@@ -39,7 +39,6 @@ struct BfvForestDraw {
         if(!blended)throw std::runtime_error(error.localizedDescription.UTF8String);
     }
 
-    template<class Texture>
     // Battlefield Vietnam draws its overgrowth fixed-function: texture times the lights' vertex diffuse, no specular
     // highlight (RefractorForge, docs/Realistic_Lighting.md). The far trees' material asks for one (0.9, power 12.5),
     // which lit the sun side of distant palms far too bright (OpenBFV 0.2.9).
@@ -48,6 +47,7 @@ struct BfvForestDraw {
 #else
     static constexpr bool forestSpecular=true;
 #endif
+    template<class Texture>
     void load(id<MTLDevice> device,const bf::Scene& scene,const bf::Terrain& terrain,Texture&& texture){
         if(!scene.bfvForest)return;
         const float width=scene.bfvForest->patchSize;
