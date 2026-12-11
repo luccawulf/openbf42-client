@@ -306,6 +306,47 @@ struct Page {
                 if(!pic.empty())draw(p,state,std::move(pic));
             }
             if(!activate.empty())out.buttons.push_back(std::move(button));
+        }else if(type=="BfLocalePictureButtonNode"||type=="BfPictureButtonNode"){
+            // Battlefield Vietnam's menu buttons (RefractorForge, Meme_Format.md): next node, picture and mouse-over
+            // picture (empty in every file), action, start X, total movement, width, height, then Data: is selected,
+            // current X and, for the locale button, the picture's name and folder. The picture is
+            // menu/Texture/<folder><language>/<name>: the button's words drawn in the player's language.
+            size_t z=q;(void)m.shortString(z);(void)m.shortString(z);
+            const auto actionRecord=z;const auto activate=action(m,z);z=after(z);
+            Reader rd{m.b,z,end};(void)rd.f32();(void)rd.f32();const float width=rd.f32(),height=rd.f32();z=rd.p;
+            const bool selected=number(m,z)!=0;z=after(z);
+            const float currentX=number(m,z);z=after(z);
+            std::string picture;
+            if(type=="BfLocalePictureButtonNode"){
+                bool local=false;const auto name=string(m,z,local);z=after(z);auto folder=string(m,z,local);
+                if(!folder.empty()&&folder.back()!='/')folder+='/';
+                if(!name.empty())picture=folder+"English/"+name;
+            }
+            Paint at=state;at.rect[0]+=currentX;at.rect[2]=width;at.rect[3]=height;
+            SpawnMenuButton button{activate,at.rect,-1,-1,{}};
+            selectedValue(m,actionRecord,button);
+            soundEvents(m,actionRecord,at.rect,AudioEvent::Kind::Press);
+            // Lit when chosen or under the pointer, a little dimmer otherwise.
+            if(!selected&&!button.contains(view.mouseX,view.mouseY))for(size_t i=0;i<3;++i)at.color[i]*=.78f;
+            if(!picture.empty())draw(p,at,std::move(picture));
+            if(!activate.empty())out.buttons.push_back(std::move(button));
+        }else if(type=="BfTriangleButtonsNode"){
+            // Battlefield Vietnam's team chooser (RefractorForge, Meme_Format.md): next node, the picture for a chosen top
+            // half and for a chosen bottom half, action, width, height, and the team Data (Campaign/Team). One square cut
+            // along its diagonal: the top half is the US flag (team 2 in every level), the bottom half the NVA's (team 1).
+            // Here each half is a button.
+            size_t z=q;const auto top=m.shortString(z),bottom=m.shortString(z);
+            const auto actionRecord=z;z=after(z);
+            Reader rd{m.b,z,end};const float width=rd.f32(),height=rd.f32();z=rd.p;
+            const auto binding=m.binding(m.record(z));const int team=int(std::lround(number(m,z)));
+            Paint at=state;at.rect[2]=width;at.rect[3]=height;
+            const auto& chosen=team==2?top:bottom;if(!chosen.empty())draw(p,at,chosen);
+            if(!binding.empty())for(int side=1;side<=2;++side){
+                Rect half=at.rect;half[3]=height*.5f;if(side==2)half[1]+=height*.5f;
+                const int picks=side==1?2:1;
+                SpawnMenuButton b{binding,half,-1,picks,{}};selectedValue(m,actionRecord,b);b.numericWrites[binding]=float(picks);
+                soundEvents(m,actionRecord,half,AudioEvent::Kind::Press);out.buttons.push_back(std::move(b));
+            }
         }else if(type=="BfNewListBoxNode"){
             auto data=m.record(q);size_t z=q+data.size;const auto font=m.shortString(z);auto activate=action(m,z);z=after(z);auto change=action(m,z);z=after(z);
             for(int i=0;i<3;++i)(void)m.shortString(z);Reader rd{m.b,z,end};

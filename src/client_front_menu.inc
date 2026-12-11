@@ -685,7 +685,7 @@
     if(frontPage==Page::Loading&&frontServerConnecting)
         state.strings["Briefing/EscapeToCancel"]=bf::menuUTF8(frontLexicon->at("LOADING_PRESS_ESCAPE_TO_CANCEL"));
     static const std::set<std::string> supported={
-        "MainNavigationIntro","IntroNavigation","PlayIntro","MainNavigationCredits",
+        "MainNavigationIntro","IntroNavigation","PlayIntro","MainNavigationCredits","CreditsMenu", // CreditsMenu: Battlefield Vietnam's Credits button
 #if TARGET_OS_IPHONE
         "SoundNavigation","VideoNavigation","Options/Sound/SaveSoundOptions","Options/Video/SaveVideoOptions","SoundOptionsPage1","SoundOptionsPage2",
 #endif
@@ -988,7 +988,7 @@
     else if(action=="MainNavigationOptions"||action=="OptionsNavigation")[self goFront:Page::Options];
     else if(action=="GeneralOptionsMenu"||action=="GeneralOptionsNavigation")[self goFront:Page::GeneralOptions];
     else if(action=="ControlsMenu"||action=="ControlsNavigation")[self goFront:Page::Controls];
-    else if(action=="MainNavigationCredits")[self goFront:Page::Credits];
+    else if(action=="MainNavigationCredits"||action=="CreditsMenu")[self goFront:Page::Credits];
 #if TARGET_OS_IPHONE
     else if(action=="SoundNavigation"){frontSoundPage="SoundOptionsPage1";[self goFront:Page::Sound];} // the original opens on page 1
     else if(action=="SoundOptionsPage1"||action=="SoundOptionsPage2"){frontSoundPage=action;[self refreshFront];}

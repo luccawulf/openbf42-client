@@ -50,6 +50,7 @@
 #include "ambient_audio.hpp"
 #include "vfs.hpp"
 #include <functional>
+#include <algorithm>
 #include <fstream>
 #include <iostream>
 #include <map>
@@ -233,6 +234,17 @@ int main(int argc,char** argv){
             catch(const std::exception& e){bad.push_back(std::string(names[page])+": "+e.what());}
         std::cout<<"      "<<items<<" things drawn across the pages\n";show("page failed",bad,17);
         if(!bad.empty())throw std::runtime_error(std::to_string(bad.size())+" menu pages failed");
+        // the way into a round: Home's navigation, Single Player's Instant Battle, and its start button
+        auto has=[&](bf::RetailFrontPage page,const char* action){const auto f=graph.frame(page);
+            return std::any_of(f.buttons.begin(),f.buttons.end(),[&](const auto& b){return b.action==action;});};
+        std::vector<std::string> missing;
+        for(const auto& [page,action]:std::vector<std::pair<bf::RetailFrontPage,const char*>>{
+            {bf::RetailFrontPage::Home,"MainNavigationSingleplayer"},{bf::RetailFrontPage::Home,"MainNavigationMultiplayer"},
+            {bf::RetailFrontPage::Home,"MainNavigationOptions"},{bf::RetailFrontPage::SinglePlayer,"SkirmishNavigation"},
+            {bf::RetailFrontPage::InstantBattle,"Skirmish/StartSkirmish"}})
+            if(!has(page,action))missing.push_back(std::string(names[int(page)])+": "+action);
+        show("button missing",missing,10);
+        if(!missing.empty())throw std::runtime_error(std::to_string(missing.size())+" menu buttons missing");
     });
     stage("original AI curves and recoil tables (from the game's exe)",[&]{
         bf::initializeRetailValuesForLevel(path);
