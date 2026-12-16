@@ -138,6 +138,9 @@ public:
     uint16_t field12()const{return field12_;}
     uint32_t interpolationTime()const{return interpolation_;}
     uint32_t extrapolationTime()const{return extrapolation_;}
+    void setPredictionTimes(uint32_t interpolation,uint32_t extrapolation){
+        interpolation_=interpolation;extrapolation_=extrapolation;
+    }
     uint32_t predictionMode()const{return prediction_;}
     bool dumpStats()const{return dumpStats_;}
     uint8_t& movingObjectFlag(){return movingObjectFlag_;}

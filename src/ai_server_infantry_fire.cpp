@@ -117,7 +117,15 @@ void bindFirePlan(AiInfantryFireDecisionServices& row,AiChangeObjects targets,Ai
     selection.cameraPosition=[camera]{return camera().columns[3].xyz;};
     selection.shotsFired=[&owner](const AiHandWeapon& w){return owner.shotsFired(w.item().firearms().definition());};
     selection.mountedShotsFired=[&owner](const VehicleWeaponDefinition& w){return owner.shotsFired(w);};
-    selection.weaponPosition=[armament,handle](const AiFireWeapon& weapon){
+    selection.weaponPosition=[station,armament,handle](const AiFireWeapon& weapon){
+        if(station){
+            const auto h=handle();
+            for(int i=0;i<8;++i){
+                const auto mounted=station->fireWeapon(h,i);
+                if(mounted && &mounted->firearm()==&weapon.firearm())return station->fireWeaponPosition(h,i);
+            }
+            throw std::runtime_error("Indirect fire lost its mounted firearm");
+        }
         demand(armament,"Indirect infantry fire requires its actual soldier Armament");
         const auto h=handle();
         for(size_t slot=0;slot<armament->weapons(h).size();++slot)
@@ -219,12 +227,11 @@ void bindFirePlan(AiInfantryFireDecisionServices& row,AiChangeObjects targets,Ai
             // createPlanInternal calls Armament::setActiveWeapon with this
             // selection before constructing any shared aiming/trigger plans.
             const auto selected=station->fireWeapon(own->handle,slot);
-            if(!selected||!station->supportsOrdinaryMountedFire(*own->object))return "Mounted Fire needs a special firing mode";
+            if(!selected||!station->supportsOrdinaryMountedFire(*selected))return "Mounted Fire needs a special firing mode";
         }else{
             const auto& firearm=armament->weapon(own->handle,slot)->item().firearms().definition();
             const bool alternateThrow=d->fireInput==23&&d->isThrown&&firearm.velocityDependentOnHeat;
             if(d->fireInput!=8&&!alternateThrow)return "Infantry Fire needs its authored trigger plan";
-            if(d->useAimerOnly)return "Infantry Fire needs its aim-only weapon plan";
             if(!d->isThrown&&d->indirect)return "Infantry Fire needs its indirect weapon plan";
             // The shared Fire plan reads the selected IWeapon's heat and
             // supplies BAPConWeaponHeat with the original upper/lower limits.

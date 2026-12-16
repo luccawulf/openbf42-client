@@ -1,12 +1,40 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "scene_animation.hpp"
 #include "collision_transform.hpp"
+#include "binary.hpp"
 namespace bf {
-SceneAnimation::SceneAnimation(Scene& s):scene(s),changed(s.objects.size()) {
+EagleTrainRoute EagleTrainRoute::read(const Bytes& data,const std::string& prefix) {
+    Reader r{data};
+    demand(r.u32()==0x4e525443&&r.u32()==1,"Unsupported CE train route");
+    EagleTrainRoute out;
+    out.train=r.string();out.platform=r.string();
+    out.startPlatform={r.f32(),r.f32(),r.f32()};out.destination={r.f32(),r.f32(),r.f32()};
+    out.scale=r.f32();out.maxSpeed=r.f32();out.acceleration=r.f32();out.braking=r.f32();out.brakingRange=r.f32();
+    for(auto& coach:out.coachNames)coach=r.string();
+    for(auto& sound:out.sounds)sound=prefix+"/"+r.string();
+    demand(r.p==data.size()&&out.scale>0&&out.maxSpeed>0&&out.acceleration>0&&out.braking<0&&out.brakingRange>0,
+           "Invalid CE train route");
+    return out;
+}
+
+SceneAnimation::SceneAnimation(Scene& s,std::optional<EagleTrainRoute> route):scene(s),changed(s.objects.size()),train(std::move(route)) {
     std::vector<bool> moving(scene.objects.size());
     for(size_t i=0;i<scene.objects.size();++i) {
         const auto& object=scene.objects[i];
         demand(object.parent<0||size_t(object.parent)<i,"Scenery hierarchy must precede its children");
+        if(train&&object.parent<0){
+            if(object.name==train->train){
+                demand(trainIndex==SIZE_MAX,"Ambiguous CE train object");
+                trainIndex=i;moving[i]=true;
+            }
+            if(object.name==train->platform&&simd_distance(object.world.columns[3].xyz,train->startPlatform)<.001f){
+                demand(!platformId,"Ambiguous CE train platform");
+                platformId=object.objectId;
+            }
+        }
+        if(train&&object.parent>=0&&trainIndex!=SIZE_MAX&&object.rootId==s.objects[trainIndex].objectId&&
+           std::find(train->coachNames.begin(),train->coachNames.end(),object.name)!=train->coachNames.end())
+            coaches.insert(object.objectId);
         if(object.type=="rotationalbundle"&&object.parent>=0) {
             VehicleNode definition;definition.name=object.name;definition.type=object.type;
             definition.source=object.source;definition.parent=object.parent;
@@ -30,12 +58,15 @@ SceneAnimation::SceneAnimation(Scene& s):scene(s),changed(s.objects.size()) {
         const auto instance=scene.colliders[i].sceneInstance;
         if(instance!=SIZE_MAX&&scene.instances.at(instance).moving)movingColliders.push_back(i);
     }
+    demand(!train||(trainIndex!=SIZE_MAX&&platformId&&!coaches.empty()),"CE train or platform missing from scene");
     initialRotations=rotations;
     for(auto i:movingObjects)initialObjectPoses.push_back({scene.objects[i].relative,scene.objects[i].world});
     for(auto i:movingInstances)initialInstancePoses.push_back(scene.instances[i].matrix);
     for(auto i:movingColliders)initialColliders.push_back(scene.colliders[i]);
 }
 void SceneAnimation::reset() {
+    journey=Journey::Parked;trainTicks=0;speed=0;acceleration=0;
+    rider=0;contactRefresh=18;steamTicks=73;runningTicks=0;
     rotations=initialRotations;std::fill(changed.begin(),changed.end(),false);
     for(size_t n=0;n<movingObjects.size();++n){auto& object=scene.objects.at(movingObjects[n]);object.relative=initialObjectPoses[n].relative;object.world=initialObjectPoses[n].world;}
     ++scene.poseSerial; // Renderer invalidation serial, not a simulation clock.
@@ -43,11 +74,56 @@ void SceneAnimation::reset() {
     for(size_t n=0;n<movingColliders.size();++n)scene.colliders.at(movingColliders[n])=initialColliders[n];
     for(auto& supply:scene.supplies)supply.world=scene.objectWorld(supply.objectId);
 }
+void SceneAnimation::playerTouched(uint64_t objectId,uintptr_t actor) {
+    if(!train)return;
+    if(objectId==platformId&&journey==Journey::Parked){
+        acceleration=train->acceleration;
+        journey=Journey::Running;
+        if(trainSound)trainSound(train->sounds[1],scene.objects[trainIndex].world.columns[3].xyz,false);
+    }
+    if(actor&&coaches.count(objectId))rider=actor;
+}
+bool SceneAnimation::updateTrain(float seconds) {
+    if(!train)return false;
+    auto& origin=scene.objects[trainIndex].relative.columns[3];
+    const float previousX=origin.x;
+    auto play=[&](unsigned index,bool stop=false){if(trainSound)trainSound(train->sounds[index],origin.xyz,stop);};
+    trainTicks+=seconds*36.4;
+    while(trainTicks>=1){
+        --trainTicks;
+        if(journey==Journey::Running){
+            // Script Go integrates speed before checking the station or moving.
+            speed=std::min(train->maxSpeed,speed+acceleration);
+            if(speed<0){
+                journey=Journey::Arrived;
+                play(2,true);play(0);steamTicks=73;
+            }else{
+                if(simd_distance(origin.xyz,train->destination)<train->brakingRange*train->scale)
+                    acceleration=train->braking;
+                const float distance=speed*train->scale;
+                origin.x+=distance;
+                // 41f840 applies 99% of the tender parent's velocity to each
+                // registered actor's body points. The coach list clears every 18 ticks.
+                if(rider&&carryTrainRider)carryTrainRider(rider,V3{.99f*distance,0,0});
+                ++runningTicks;
+                if(runningTicks==37)play(2);
+                if(runningTicks%801==0)play(3);
+            }
+        }else if(--steamTicks==0){
+            play(0);steamTicks=73;
+        }
+        if(--contactRefresh==0){rider=0;contactRefresh=18;}
+    }
+    if(previousX!=origin.x&&moveTrainSounds)moveTrainSounds(origin.xyz);
+    return previousX!=origin.x;
+}
 void SceneAnimation::updateNormal(float seconds) {
     demand(std::isfinite(seconds)&&seconds>=0,"Invalid scenery update interval");
-    if(rotations.empty())return;
+    if(rotations.empty()&&!train)return;
     for(auto index:movingObjects)changed[index]=false;
-    bool any=false;
+    const bool trainMoved=updateTrain(seconds);
+    if(trainMoved)changed[trainIndex]=true;
+    bool any=trainMoved;
     // ObjectManager's normal update map is keyed by object ID (0x1a22d8,
     // 0x1a2374). Scene's admitted objects retain parent-first creation order.
     for(auto& rotation:rotations) {

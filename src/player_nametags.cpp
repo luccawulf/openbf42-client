@@ -6,11 +6,28 @@
 #include <algorithm>
 #pragma STDC FP_CONTRACT OFF
 namespace bf {
+// Nametags::draw 0x5c00c4..0x5c03c8 uses the observer's class and
+// the target's current station, with a root fallback for shared armor.
+int originalTagCondition(int kit,bool friendly,bool soldier,float hp,float maximum,float critical){
+    if(!friendly||kit!=(soldier?3:4))return -1;
+    const float base=soldier?0:critical;
+    if(!(maximum>base)||!std::isfinite(hp)||!std::isfinite(maximum)||!std::isfinite(base))return -1;
+    return int(100.*double(std::clamp((hp-base)/(maximum-base),0.f,1.f)));
+}
+void PlayerNameTags::request(int player,unsigned message,int observerKit,bool friendly){
+    if(!friendly||player<0)return;
+    // Radio::outputLocalMessage 0x43c854,0x43c92c. Each request has its
+    // own start time and survives exactly 25 seconds (0x556b3c..0x556ba0).
+    if(message==40&&observerKit==3)players[player].medic=25;
+    if(message==54&&observerKit==4)players[player].engineer=25;
+}
 float PlayerNameTags::update(float dt,int local) {
     demand(std::isfinite(dt)&&dt>=0,"Invalid name-tag update interval");
     elapsed_+=dt;if(!drawn_)return 0;
     const float elapsed=elapsed_;elapsed_=0;drawn_=false;
     for(auto& [id,state]:players)if(id!=local){
+        if(state.medic>=0)state.medic-=elapsed;
+        if(state.engineer>=0)state.engineer-=elapsed;
         state.hold=std::max(0.f,std::fma(-2.f,elapsed,state.hold));
         state.exposure=std::max(0.f,state.exposure-elapsed/10.f);
     }

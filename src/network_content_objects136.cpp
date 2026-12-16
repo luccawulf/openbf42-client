@@ -83,7 +83,7 @@ ObjectPrecacheInstance136 NetworkContentObjectResources136::create(std::shared_p
         auto owner=std::make_unique<ObjectParticleOwner140>(definition,std::move(particle));auto* retained=owner.get();
         meshParticles_.push_back(std::move(owner));retained->construct();return retained->precacheInstance();
     }
-    if(definition->objective||definition->controlPoint||definition->flagBase||definition->area||definition->obstacleDamage||definition->lensFlare||definition->spawnPoint||definition->sonar||definition->supplyDepot||definition->landingGear||definition->firearms||definition->kit||definition->kitPart||definition->soldierSkeleton||definition->templateClass==0x947d||definition->templateClass==0x947e||definition->templateClass==0x9477||definition->templateClass==0xc4c6||definition->templateClass==0x94a7||definition->templateClass==0x9471||definition->templateClass==0x9474||definition->templateClass==0x949c||definition->templateClass==0x9472||definition->templateClass==0x9475||definition->templateClass==0x9495||definition->templateClass==0x94a1||definition->templateClass==0xc4c2||definition->templateClass==0x9476||definition->templateClass==0x9478||definition->templateClass==0x9483||definition->spring||definition->templateClass==0x949a||definition->templateClass==0x9492){
+    if(definition->objective||definition->controlPoint||definition->flagBase||definition->flag||definition->area||definition->obstacleDamage||definition->lensFlare||definition->spawnPoint||definition->sonar||definition->supplyDepot||definition->landingGear||definition->firearms||definition->kit||definition->kitPart||definition->soldierSkeleton||definition->templateClass==0x947d||definition->templateClass==0x947e||definition->templateClass==0x9477||definition->templateClass==0xc4c6||definition->templateClass==0x94a7||definition->templateClass==0x9471||definition->templateClass==0x9474||definition->templateClass==0x949c||definition->templateClass==0x9472||definition->templateClass==0x9475||definition->templateClass==0x9495||definition->templateClass==0x94a1||definition->templateClass==0xc4c2||definition->templateClass==0x9476||definition->templateClass==0x9478||definition->templateClass==0x9483||definition->spring){
         auto common=services_.common;common.physics=services_.physics;
         common.simulationFps=services_.simulationFps;
         common.soldierSoundProfile=&runtime_.soldierSounds();
@@ -119,6 +119,7 @@ ObjectPrecacheInstance136 NetworkContentObjectResources136::create(std::shared_p
         common.itemIndex=[this](ObjectNode& object)->std::optional<int>{
             auto* owner=simpleOwner(object);demand(owner,"Kit child has no concrete owner");
             if(const auto* item=owner->kitItem())return item->index;
+            if(const auto* item=owner->flagItem())return item->index;
             if(object.templateClass==0x9497){auto* firearm=owner->firearm();demand(firearm,"HandFireArms item requires its concrete owner");return firearm->source.hand.itemIndex;}
             demand(object.templateClass!=0x9492&&object.templateClass!=0x949a,
                 "Kit child needs its concrete item interface");

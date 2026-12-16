@@ -4,6 +4,8 @@
 import argparse
 from collections import defaultdict
 import hashlib
+import io
+from import_inventory import SCRIPTS
 import json
 from pathlib import Path, PurePosixPath
 import re
@@ -109,11 +111,14 @@ RESOURCES = {
 }
 FFMPEG = "Resources/FFmpeg/ffmpeg-7.1.5.tar.xz"
 FFMPEG_SHA = "de668509caf9e35e3cd162473441fdb29538c6d96ed080292b3cf9e6fc5d558f"
-SIGNED = {"MacOS/bfview", "MacOS/OpenBF42Setup", "Frameworks/libOpenBF42Movie.dylib", "_CodeSignature/CodeResources"}
+RESOURCES.update({"Resources/Import/"+name:"tools/"+name for name in SCRIPTS})
+PYTHON_LICENSE = "Resources/Python/LICENSE.txt"
+PYTHON_LIB = "Resources/Python/stdlib.zip"
+SIGNED = {"MacOS/OpenBF42Import","MacOS/OpenBF42Archive","MacOS/bfview", "MacOS/OpenBF42Setup", "Frameworks/libOpenBF42Movie.dylib", "_CodeSignature/CodeResources"}
 
 def bundle(archive):
     prefix = "OpenBF42 Client.app/Contents/"
-    expected = {prefix + p for p in set(RESOURCES) | SIGNED | {FFMPEG}}
+    expected = {prefix + p for p in set(RESOURCES) | SIGNED | {FFMPEG, PYTHON_LICENSE, PYTHON_LIB}}
     directories = {str(d) + "/" for p in expected for d in PurePosixPath(p).parents if str(d) != "."}
     with zipfile.ZipFile(archive) as files:
         seen = set()
@@ -133,6 +138,18 @@ def bundle(archive):
                 raise ValueError("Resource differs from source: " + path)
             if name == FFMPEG and hashlib.sha256(data).hexdigest() != FFMPEG_SHA:
                 raise ValueError("FFmpeg source digest differs")
+            if name == PYTHON_LICENSE and hashlib.sha256(data).hexdigest() != "5bb6b58469c3cf7e8e39b9db1e3bff1ce18998d37395fd15ce68008991c83656":
+                raise ValueError("Python notices do not match the pinned runtime")
+            if name == PYTHON_LIB:
+                # Different build hosts may use different DEFLATE implementations.
+                # Pin the ordered names and uncompressed bytes of the standard library modules.
+                with zipfile.ZipFile(io.BytesIO(data)) as lib:
+                    if lib.comment or any(i.extra or i.comment for i in lib.infolist()):
+                        raise ValueError("Unexpected Python library metadata")
+                    digest = hashlib.sha256(b"".join(i.filename.encode()+b"\0"+hashlib.sha256(lib.read(i)).digest()
+                                                   for i in lib.infolist())).hexdigest()
+                    if digest != "282a67508d41a8696715e3a3b278a296c5ed926df8dc144c0df35c8b7c68806d":
+                        raise ValueError("Unreviewed Python library content")
             if name in SIGNED:
                 for label in ("formatted product key", "unformatted numeric product-key length", "provider token", "private key material", "local home path"):
                     if PATTERNS[label].search(data):

@@ -109,7 +109,10 @@ int main(int argc, char** argv) {
             bf::Vfs v;v.mountLevel(argv[2]);auto t=bf::Terrain::load(v,std::filesystem::path(argv[2]).stem().string());
             auto models=bf::VehicleModels::load(v,t.prefix);auto original=std::find_if(models.vehicles.begin(),models.vehicles.end(),[](const auto& m){return m.name=="willy";});
             bf::demand(original!=models.vehicles.end(),"No Willy for exit fixture");auto willy=*original;models.vehicles.assign(3,willy);
-            for(size_t i=0;i<3;++i)models.vehicles[i].world=bf::placementTransform(bf::V3{1024+20.f*float(i),122,1024},bf::V3{0,0,0});
+            for(size_t i=0;i<3;++i){
+                models.vehicles[i].spawnPlacement.reset(); // The fixture places each chassis directly.
+                models.vehicles[i].world=bf::placementTransform(bf::V3{1024+20.f*float(i),122,1024},bf::V3{0,0,0});
+            }
             // Controlled placements and flat terrain isolate exit obstruction;
             // the models, collision meshes, exit offsets and controller are retail.
             std::fill(t.heights.begin(),t.heights.end(),120);
@@ -118,7 +121,14 @@ int main(int argc, char** argv) {
             auto materials=bf::loadContactMaterials(v,"bf1942/game/materialmanagerdefine.con");bf::Scene scene;
             auto common=v.text("objects/soldiers/common/commonsoldierdata.inc");auto settings=bf::SoldierPreviewSettings::load(common);
             auto cameras=bf::SoldierPoseCameras::load(common);auto animations=bf::loadMovementAnimations(v);auto limits=bf::SoldierLookLimits::load(common);
-            for(unsigned scenario=0;scenario<3;++scenario) {
+            for(unsigned scenario=0;scenario<6;++scenario) {
+                const unsigned blockedSides=scenario%3;
+                const bool authoredAlternate=scenario>=3;
+                if(authoredAlternate){
+                    // Exercise a modded PCO on the installed Willy. The rear
+                    // exit is deliberately distinct from both side probes.
+                    models.vehicles[0].nodes[0].properties["altsoldierexitposition"]="0/2/-5";
+                }
                 bf::JeepLiveWorld world(models,t,scene,materials.materials);
                 bf::SoldierPreview soldier(t,scene,materials.materials,settings.mass,settings.drag,bf::V3{1022.8f,121,1023},&animations.definitions,&cameras,0,&limits,true);
                 for(unsigned i=0;i<300;++i)world.step(soldier,{});
@@ -129,17 +139,20 @@ int main(int argc, char** argv) {
                     auto& body=world.jeeps[index]->physics;auto& root=body.graph.nodes[0]->object;
                     root.world=owner;auto p=bf::originalTransformPoint(owner,offset);root.setPhysicsPosition(p);body.body.linear.position=p;
                 };
-                if(scenario>=1)move(1,bf::V3{-2,0,0});if(scenario==2)move(2,bf::V3{2,0,0});
+                if(blockedSides>=1)move(1,bf::V3{-2,0,0});
+                if(blockedSides==2)move(2,bf::V3{2,0,0});
                 // No intervening world/grid update: exit must use current poses.
                 world.step(soldier,use);
-                if(scenario==2) {
+                if(blockedSides==2) {
                     bf::demand(world.driving()&&soldier.seated()&&world.status()=="Exit blocked","Two blocked exits did not retain driver");
                     move(1,bf::V3{-20,0,0});world.step(soldier,use);
                     bf::demand(!world.driving()&&!soldier.seated(),"Cleared blocker left stale exit collision or use cooldown");
                 }else bf::demand(!world.driving()&&!soldier.seated(),"Clear or alternate exit rejected");
                 auto local=bf::originalTransformPoint(bf::originalRigidInverse(owner),soldier.state().object.worldPosition());
-                bf::demand(scenario==1?local.x>0:local.x<0,"Wrong exit side selected");
-                std::cout<<"scenario="<<scenario<<" exited=1 side="<<(local.x>0?"alternate":"authored")<<" blocked_retry="<<(scenario==2)<<" current_pose=1\n";
+                if(authoredAlternate&&blockedSides==1){
+                    bf::demand(simd::length(local-bf::V3{0,2,-5})<.1f,"Clear mirrored probe did not select the authored alternate exit transform");
+                }else bf::demand(blockedSides==1?local.x>0:local.x<0,"Wrong exit side selected");
+                std::cout<<"scenario="<<scenario<<" exited=1 side="<<(blockedSides==1?(authoredAlternate?"custom":"mirrored"):"primary")<<" blocked_retry="<<(blockedSides==2)<<" current_pose=1\n";
             }
             return 0;
         }
@@ -500,13 +513,20 @@ int main(int argc, char** argv) {
         }
         if(command=="water-sky-audit") {
             bf::Vfs v;v.mountLevel(argv[2]);auto t=bf::Terrain::load(v,std::filesystem::path(argv[2]).stem().string());
-            auto sky=bf::SkyAppearance::load(v,t.prefix);auto water=bf::WaterAppearance::load(v.text(t.prefix+"/init.con"));
+            auto sky=bf::SkyAppearance::load(v,t.prefix);auto water=bf::WaterAppearance::load(v,t.prefix);
             std::cout<<"sky="<<sky.meshPath<<" rotation="<<sky.rotationDegrees<<" height="<<sky.heightOffset<<" faces="<<sky.mesh.parts.size()<<'\n';
             bf::demand(sky.mesh.parts.size()==6,"Expected six original sky mesh parts");
             auto image=[&](const auto& path){auto levels=bf::decodeDDSMipmaps(v.read(path));const auto& texture=levels.front();unsigned lo=255,hi=0;
                 for(size_t i=3;i<texture.rgba.size();i+=4){lo=std::min(lo,unsigned(texture.rgba[i]));hi=std::max(hi,unsigned(texture.rgba[i]));}
                 std::cout<<path<<" dimensions="<<texture.width<<'x'<<texture.height<<" mips="<<levels.size()<<" alpha="<<lo<<".."<<hi<<" source="<<v.source(path)<<'\n';};
             for(const auto& part:sky.mesh.parts)image(part.texture);
+            if(water.bfv){
+                const auto& m=*water.bfv;
+                for(const auto& frame:m.frames)image(frame);
+                for(const auto& face:m.cubeFaces)image(face);
+                std::cout<<"BFV water sequence frames="<<m.frames.size()<<" cycle="<<m.cycle<<" opacity="<<m.opacity<<" reflectivity="<<m.reflectivity<<'\n';
+                return 0;
+            }
             image(water.layer1);image(water.layer2);image(water.normalMap);
             for(float depth:{-.01f,0.0f,.01f,1.5f,3.0f,6.0f,10.0f}){auto color=water.vertexColor(0,-depth);std::cout<<"depth="<<depth<<" rgba="<<color.x<<'/'<<color.y<<'/'<<color.z<<'/'<<color.w<<'\n';}
             auto cube=water.halfVectorCube();uint64_t checksum=14695981039346656037ull;

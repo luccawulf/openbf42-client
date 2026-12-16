@@ -98,6 +98,7 @@ struct ArmorUpdateInputs {
     bool upsideDown=false,waterCollision=false,deepWater=false;
     bool soldier=false; // Armor update excludes BFSoldier from critical/upside decay.
     bool collisionSinceUpdate=false;
+    bool retainWreck=false;
 };
 bool armorUpsideDown(const simd::float4x4& ownerWorld,float ownerBoundingRadius,
     float terrainHeight,simd::float3 terrainNormal,float lastCollisionHeight,
@@ -133,6 +134,9 @@ public:
     void collisionDamage(const CollisionDamage&);
     // GameServer::_giveDamage's occupied-PCO continuation precedes Armor.
     std::function<void(float)> beforeDamage;
+    // Optional damage conversion for an imported player controller, after the
+    // input observer and before the native health/lifetime notification.
+    std::function<float(float)> filterDamage;
     // Owning BFSoldier::handleDamage continuation, after Armor stores HP.
     std::function<void(float)> afterDamage;
     // Armor::playEffect phase, after periodic damage and before contact expiry.

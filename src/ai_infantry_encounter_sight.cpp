@@ -198,6 +198,18 @@ struct AiInfantryEncounterSight::Impl {
         }
         return &out;
     }
+    ObjectNode* observedObject(uint32_t h){
+        auto& actors=*infantry;
+        if(auto* real=actors.live.lookup(h))return real->object;
+        auto* known=actors.knowledge.world().lookup(h);return known?&known->object():nullptr;
+    }
+    AiVisionInformation sightInformation(uint32_t h,ObjectNode& node){
+        auto& actors=*infantry;
+        return {h,[&actors,h](double t){
+            if(auto* own=actors.live.lookup(h))actors.live.updateInformationTime(*own->object,float(t));
+            else actors.knowledge.world().setTime(h,t);
+        },[&node]{return node.worldTransform();}};
+    }
     // Native counterparts of observer/target Information handles used by the
     // sight event. Storage lives through the complete synchronous notification.
     AiVisionRevisitServices notifications(std::function<int()> side,const void* observer,AiBotVisionMemory& observerMemory,
@@ -205,18 +217,12 @@ struct AiInfantryEncounterSight::Impl {
         auto& actors=*infantry;
         using Views=std::map<uint32_t,AiVisionInformation>;
         auto views=std::make_shared<Views>();
-        auto object=[&actors](uint32_t h)->ObjectNode*{
-            if(auto* info=actors.live.lookup(h))return info->object;
-            auto* known=actors.knowledge.world().lookup(h);return known?&known->object():nullptr;
-        };
-        auto view=[&actors,views,object](uint32_t h)->const AiVisionInformation*{
+        auto object=[this](uint32_t h){return observedObject(h);};
+        auto view=[this,views,object](uint32_t h)->const AiVisionInformation*{
             auto* node=object(h);if(!node)return nullptr;
-            auto it=views->try_emplace(h);
-            if(it.second)it.first->second={h,[&actors,h](double t){
-                if(auto* own=actors.live.lookup(h))actors.live.updateInformationTime(*own->object,float(t));
-                else actors.knowledge.world().setTime(h,t);
-            },[node]{return node->worldTransform();}};
-            return &it.first->second;
+            auto [entry,inserted]=views->try_emplace(h);
+            if(inserted)entry->second=sightInformation(h,*node);
+            return &entry->second;
         };
         auto child=[this,object,view](const AiVisionInformation& i,uint32_t& cursor,int side,bool first)->const AiVisionInformation*{
             auto* root=object(i.handle);demand(root,"Sight event lost Information");
@@ -492,6 +498,21 @@ void AiInfantryEncounterSight::scan(AiBotSenseState& state,double budget,AiBotVi
     originalAiSense(state,budget,memory,sort,services);
 }
 
+void AiInfantryEncounterSight::reportBlockedGunTarget(AiBotVisionMemory& memory,int side,uint32_t handle){
+    // BBPFire2d mode 3 asks BotMain for this record, including the regular
+    // Spotted event's child observation timestamps when it did not exist.
+    auto* record=memory.find(handle);
+    if(!record){
+        auto* node=impl_->observedObject(handle);demand(node,"Mounted target lost its Information");
+        const auto info=impl_->sightInformation(handle,*node);
+        auto events=impl_->notifications([side]{return side;},nullptr,memory);
+        memory.spotted(info,V3{},UINT32_MAX,{events.aiTime,events.botSide,
+            [&](uint32_t& cursor,int team){return events.firstChild(info,cursor,team);},
+            [&](uint32_t& cursor,int team){return events.nextChild(info,cursor,team);}});
+        record=memory.find(handle);
+    }
+    record->field30=-100;record->field28=true;
+}
 void AiInfantryEncounterSight::bindObserverMemory(AiBotRuntimeEntry& bot,AiBotVisionMemory& memory){
     auto& bindings=impl_->infantry->recipientMemories;
     auto found=bindings.emplace(&bot,&memory);

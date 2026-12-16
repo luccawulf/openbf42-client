@@ -23,18 +23,28 @@ simd::float4 standardMeshEnvironmentColor(simd::float4 previous,simd::float3 env
 struct StandardMeshLighting {
     simd::float3 sunDirection={0,.707f,.707f};
     simd::float3 globalAmbient={1,1,1},ambient={0,0,0},diffuse={1,1,1},specular={1,1,1};
+    simd::float3 secondaryDirection={0,.707f,-.707f},secondaryDiffuse={0,0,0};
     static StandardMeshLighting load(Vfs&,const std::string& levelPrefix);
     simd::float3 vertexColor(const MeshPart&,simd::float3 normalEye,simd::float3 eye,
                             simd::float3 lightEye) const;
 };
 // Literal map settings, with no procedural replacement textures.
+struct BfvWaterMaterial {
+    std::vector<std::string> frames;
+    std::array<std::string,6> cubeFaces;
+    simd::float3 uvSpeed{},diffuse={1,1,1};
+    float cycle=2,opacity=.3f,reflectivity=.5f,scale=10,fade=300;
+    size_t frameAt(double seconds) const;
+};
 struct WaterAppearance {
     std::string layer1,layer2,normalMap;
     simd::float3 shallow,deep,specular,light;
     simd::float2 direction1,direction2,normalDirection;
     float tile1,tile2,normalTile,scroll1,scroll2,normalScroll,alphaDepth,colorDepth,shallowAlpha,streak;
     bool specularEnabled;
+    std::optional<BfvWaterMaterial> bfv,bfvBelow;
     static WaterAppearance load(const std::string&);
+    static WaterAppearance load(Vfs&,const std::string& levelPrefix);
     // All three original water setters use TextureManager::load, including
     // its missing-file fallback and the level's alternative texture paths.
     void resolveTextures(Vfs&,const std::string& levelPrefix);
@@ -78,7 +88,7 @@ struct LevelRenderSettings {
     OriginalConsoleBoolArgument fogEnableArgument,treeSwayArgument;
     bool treeSwayEnabled=true; // Setup::loadWorld writes this before running scripts.
     bool assignedFogEnable=false,assignedFogColor=false,assignedFogStart=false,assignedFogEnd=false,assignedViewDistance=false;
-    std::array<bool,4> assignedLighting{};
+    std::array<bool,5> assignedLighting{};
     // Remote clients have no AI settings owner. A command requiring its
     // notification remains explicit when the loaded script enables AI.
     AiStartupCommandResult command(const AiStartupCommand&,bool aiLevel=false);
@@ -107,7 +117,7 @@ class WaterSurface {
 public:
     std::vector<WaterSurfaceCell> cells;
     static bool hasVisibleCells(const Terrain&);
-    static WaterSurface load(const Terrain&,const WaterAppearance&,bool shorelineDetail=false);
+    static WaterSurface load(const Terrain&,const WaterAppearance&,bool shorelineDetail=false,bool belowTerrain=false);
     unsigned side() const{return side_;}
     static float visibleRadius(float fieldOfView,float aspect,float farPlane);
     // Conservative original camera range; renderer clipping may remove extra

@@ -95,6 +95,7 @@ struct VehicleSpring {
 struct VehicleRotation {
     V3 velocity={0,0,0},acceleration={0,0,0};
     V3 centerOfMassOffset={0,0,0};
+    bool rotatesPose()const;
     void addAcceleration(PositionalPhysics&,V3 rootRelativeArm,V3 contribution);
     void applyDrag(simd::float3x3,const GeometryBounds&,float immersion,float drag,float mass);
     // Geometry-derived and constant-inertia branches; clears

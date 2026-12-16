@@ -47,13 +47,28 @@ if(std::getenv("OPENBF42_AUDIT_UNDERWATER")){
         return file;
     };
     active->hidePrecipitationForAudit=true; // Each pair must sample the same world.
+    // Compare identical consecutive views. Visiting the seabed in between
+    // can select other LODs on actors and emitters in the background.
+    auto profile=active->underwater;
+    picture(1.3f,heading,@"-air-warm.png");
     auto air=picture(1.3f,heading,@"-air.png");
+    active->underwater.reset();
+    auto airControl=picture(1.3f,heading,@"-air-control.png");
+    active->underwater=profile;
     auto submerged=picture(-2,heading+bf::V3{0,-.17f,0},@"-submerged.png");
     auto up=picture(-2,heading+bf::V3{0,.66f,0},@"-surface.png");
-    auto profile=active->underwater;active->underwater.reset();
+    if(active->bubbleStrength>0){
+        const float strength=active->bubbleStrength;
+        active->bubbleStrength=0;
+        auto plain=picture(-2,heading+bf::V3{0,-.17f,0},@"-no-bubbles.png");
+        const auto bubbles=presentationPixelDifference(submerged,plain,2);
+        bf::demand(bubbles>4&&bubbles<12000,"Bubbles were absent or covered too much of the underwater view");
+        active->bubbleStrength=strength;
+        std::cout<<"PASS underwater bubbles changed "<<bubbles<<" pixels at 960x640"<<std::endl;
+    }
+    active->underwater.reset();
     auto control=picture(-2,heading+bf::V3{0,-.17f,0},@"-untreated.png");
     auto upControl=picture(-2,heading+bf::V3{0,.66f,0},@"-surface-control.png");
-    auto airControl=picture(1.3f,heading,@"-air-control.png");
     const auto changed=presentationPixelDifference(submerged,control,5);
     const auto surfaceChanged=presentationPixelDifference(up,upControl,5);
     bf::demand(changed>100000&&surfaceChanged>100000,"Underwater floor or surface did not visibly change");

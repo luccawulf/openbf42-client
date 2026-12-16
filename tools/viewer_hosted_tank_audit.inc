@@ -1,3 +1,4 @@
+#include "vehicle_registered_weapons.hpp"
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "ai_bot_construction.hpp"
 template<class Step> static void auditHostedTank(Renderer* r,const Step& step){
@@ -154,7 +155,20 @@ template<class Step> static void auditHostedShipCrew(Renderer* r,size_t botIndex
     const auto entry=bf::vehicleEntryPoint(graph,seat->owner);
     bf::demand(bool(entry),"Hatsuzuki rear cannon has no authored door");
     auto& pco=graph.nodes[seat->owner]->object;
-    if(gunner.soldier()->seated())bf::demand(roster.auditBotVehicleExit(botIndex),"Could not leave ship-launched craft");
+    if(gunner.soldier()->seated()){
+        for(size_t i=0;i<world.modelCount();++i){
+            const auto& prior=world.dynamics(i).graph;
+            if(&prior.nodes.front()->object==&gunner.controlledObject()->root()){
+                std::cout<<"Ship crew starts in "<<prior.model.name<<" at tick "<<roster.ticks()<<std::endl;
+                break;
+            }
+        }
+    }
+    for(unsigned i=0;i<1800&&gunner.player.alive&&gunner.soldier()->seated();++i){
+        if(roster.auditBotVehicleExit(botIndex))break;
+        step();
+    }
+    bf::demand(gunner.player.alive&&gunner.soldier()&&!gunner.soldier()->seated(),"Could not leave ship-launched craft");
     for(unsigned i=0;i<31;++i)step(); // Original toggle cooldown after this staging exit.
     // validateBFEntryPoint checks the requested AI object's origin. On this
     // destroyer the physical hatch is aft while the controlling PCO is at
@@ -163,9 +177,58 @@ template<class Step> static void auditHostedShipCrew(Renderer* r,size_t botIndex
     bf::demand(roster.auditBotVehicleEntry(botIndex,model,seat->owner),"Rear cannon seat was rejected");
     bf::demand(gunner.controlledObject()==&pco&&gunner.soldier()->seated(),"Rear cannon transfer failed");
     bool observing=false;
-    for(unsigned i=0;i<120&&gunner.controlledObject()==&pco;++i){
-        step();
-        observing|=roster.botObservation(botIndex).planBehavior>=0;
+    bf::ObjectNode* defender=nullptr;
+    if(std::getenv("OPENBF42_AUDIT_NAVAL_TARGET")){
+        const auto pose=graph.nodes[seat->camera]->object.worldTransform();
+        auto front=pose.columns[2].xyz;front.y=0;front=simd_normalize(front);
+        for(size_t craft=0;craft<world.modelCount()&&!defender;++craft){
+            const auto& name=world.modelDefinition(craft).name;
+            if(name!="daihatsu"&&name!="lcvp")continue;
+            auto& body=world.dynamics(craft);auto& target=body.graph;
+            const auto door=bf::vehicleEntryPoint(target,0);if(!door)continue;
+            r->physicsPreview->state().object.setPhysicsPosition(target.nodes[*door]->object.worldPosition());
+            bf::JeepLiveInput enter;enter.use=true;step(enter);
+            if(world.drivenModel()!=craft)continue;
+            bf::JeepLiveInput forward;forward.landSea.throttle=1;forward.soldier.forward=1;
+            for(unsigned n=0;n<35;++n)step(forward);
+            auto location=pose.columns[3].xyz+front*115.f;
+            location.y=r->terrain.waterLevel+.4f;
+            defender=&target.nodes.front()->object;
+            defender->setPhysicsPosition(location);body.body.linear.position=location;
+        }
+        bf::demand(defender,"Opposing human did not enter a landing craft");
+    }
+    bool ranked=false;
+    std::set<std::string> cannons;
+    std::set<uint64_t> shots;
+    auto& projectiles=world.weaponProjectiles();
+    const auto registeredFiring=projectiles.aiFired;
+    if(defender){
+        bf::forEachMountedWeapon(graph,seat->owner,[&](size_t node,const std::string&){
+            if(auto* gun=world.mountedFirearm(graph,node))cannons.insert(bf::canonical(gun->definition().name));
+        });
+        bf::demand(!cannons.empty(),"The rear station has no mounted cannon to observe");
+        projectiles.aiFired=[&](const auto& shot){
+            if(registeredFiring)registeredFiring(shot);
+            if(shot.firingPlayer==gunner.player.id&&shot.firingWeapon&&cannons.count(bf::canonical(shot.firingWeapon->name)))
+                shots.insert(shot.identity);
+        };
+    }
+    try{
+        for(unsigned i=0;i<(defender?1200u:120u)&&gunner.controlledObject()==&pco;++i){
+            step();
+            observing|=roster.botObservation(botIndex).planBehavior>=0;
+            const auto& controller=roster.auditBotController(botIndex);
+            if(defender&&controller.fireCorrection.targetObject==defender)ranked=true;
+            if(ranked&&!shots.empty())break;
+        }
+    }catch(...){if(defender)projectiles.aiFired=registeredFiring;throw;}
+    if(defender){
+        projectiles.aiFired=registeredFiring;
+        bf::demand(ranked,"The fixed gun never selected the occupied opposing landing craft");
+        bf::demand(!shots.empty(),"The mounted bot failed to launch a projectile from its own cannon");
+        std::cout<<"PASS hosted Hatsuzuki rear gunner selected the occupied enemy craft and launched "
+            <<shots.size()<<" attributed projectiles at tick "<<roster.ticks()<<std::endl;
     }
     bf::demand(observing&&gunner.player.alive,"Rear cannon had no active gunner plan");
     std::cout<<"PASS hosted Hatsuzuki rear cannon entry, registered view and nested gunner updates"<<std::endl;

@@ -164,13 +164,14 @@ void VehicleDynamics::updateArmorNode(size_t i,float seconds) {
     input.upsideDown=armorUpsideDown(node.worldTransform(),node.boundingRadius(graph.context),surface.height,surface.normal,
         contact.lastHeight,contact.collision,body.sleeping());
     input.waterCollision=contact.water||deep;input.deepWater=deep;
+    input.retainWreck=i==0&&a.destroyed&&retainingAirborneWreck();
     const bool wasRemoved=a.removed;
     a.update(seconds,input);
     if(!wasRemoved&&a.removed&&armorExpired)armorExpired(i);
     if(!contact.collision)contact.lastHeight=std::max(contact.lastHeight,p.y);
     contact.collision=false;if(!body.sleeping())contact.water=false;
 }
-bool VehicleDynamics::collision(size_t index,const ObjectContact& contact,uint64_t other,const ArmorParameters* attacker,CollisionDamageSource source) {
+bool VehicleDynamics::collision(size_t index,const ObjectContact& contact,uint64_t other,const ArmorParameters* attacker,CollisionDamageSource source,bool) {
     ++collisionNotifications;
     if(auto spring=springEffectContacts.find(index);spring!=springEffectContacts.end())
         spring->second.collision(int(contact.secondMaterial));
@@ -202,7 +203,7 @@ void VehicleDynamics::gatherNode(size_t index,int sleepiness,const Terrain& terr
         // the root falls asleep later in the same physics-manager walk.
         if(sleepiness<=0||removed())return;
         auto* fixed=sharedScenery?sharedScenery:localScenery;
-        if(fixed)fixed->gather(graph,index,body,responses.at(index),responses.at(0),materials,1.f/30,
+        if(fixed&&!(handlesOwnTerrainContacts&&terrain.landscape))fixed->gather(graph,index,body,responses.at(index),responses.at(0),materials,1.f/30,
             [&](const ObjectContact& c,uint64_t other){return collision(index,c,other);},index==0?collisionGroups:0);
         if(soldierContacts)soldierContacts(index,1.f/30);
         auto& responseNode=*graph.nodes[index];

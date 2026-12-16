@@ -5,6 +5,7 @@
 #include "object_simple_owner136.hpp"
 #include "skeletal_animation.hpp"
 #include "vehicle_weapon_presentation.hpp"
+#include <algorithm>
 #include <cmath>
 namespace bf {
 ProjectileNetworkable143::ProjectileNetworkable143(FreeCameraNetworkMemory& memory)
@@ -50,8 +51,10 @@ std::unique_ptr<ProjectileNetworkable143> ProjectileNetworkable143::attach(Objec
     result->state_.priority=result->state_.info->priority();return result;
 }
 namespace {
+constexpr float positionStep=.01f; // BitStream::readCompressedVector at 0x74120.
 struct ProjectileUpdate {
     unsigned mask=0;
+    bool compressedPosition=false;
     std::array<float,3> position{},target{};
     std::array<float,4> orientation{};
     bool ended=false,detonated=false;
@@ -61,11 +64,15 @@ ProjectileUpdate readProjectileUpdate(net::NetworkBitReader& source,const std::a
     auto bits=source;ProjectileUpdate update;
     update.mask=bits.readUnsigned(8);
     const auto position=[&]{
-        const auto xyz=net::readNetworkCompressedVector(bits,origin,.01f);
+        const auto xyz=net::readNetworkCompressedVector(bits,origin,positionStep);
         for(float value:xyz)demand(std::isfinite(value),"Invalid projectile network position");
         return xyz;
     };
-    if(update.mask&2)update.position=position();
+    if(update.mask&2){
+        auto format=bits;
+        update.compressedPosition=format.readUnsigned(2)!=0;
+        update.position=position();
+    }
     if(update.mask&1)update.orientation=net::readNetworkUnitQuaternion(bits,12);
     if(update.mask&4)update.ended=bits.readBool();
     if(update.mask&8)update.detonated=bits.readBool();
@@ -158,6 +165,7 @@ void ProjectileNetworkable143::advanceMessages(float seconds){
 }
 void ProjectileNetworkable143::reset(){
     auto& life=*owner_->projectile();remainingUntilReset_.reset();scoutExpiry_.reset();
+    displayAnchor_.reset();lastPositionCompressed_=drawingAhead_=false;
     if(!life.active)return;
     object_->updateFlags(1,0x1800);life.ended=true;
     if(owner_->definition()->projectile->damageType==3&&owner_->projectileServices().scoutMarker)
@@ -187,8 +195,28 @@ void ProjectileNetworkable143::receive(net::NetworkBitReader& source,const std::
     if(u.mask&64)b.put(index,0x40,u.player);
     if(u.mask&128)b.put(index,0x44,u.team,1);
     auto& life=*owner_->projectile();
-    if(initial){place(position(index),orientation(index));setMotion({0,0,0});}
+    drawingAhead_=false;
+    if(initial){displayAnchor_.reset();lastPositionCompressed_=false;place(position(index),orientation(index));setMotion({0,0,0});}
     if(!initial&&b.read(index,0x3c,1)!=b.read(previous,0x3c,1))reset();
+    if(u.mask&2){
+        const auto current=position(index),prior=position(previous);
+        // A changing compression origin can move the decoded position of a
+        // stationary object. Each compressed endpoint loses less than one
+        // step per axis. Do not magnify this uncertainty by the packet age.
+        if(count&&lastPositionCompressed_&&u.compressedPosition&&!object_->parent&&
+           time>b.readFloat(previous,0)&&simd_all(simd_abs(current-prior)<=2.f*positionStep)){
+            auto anchor=displayAnchor_.value_or(prior);
+            // Linux writeCompressedVector 083db6aa..083db712 truncates
+            // toward zero. Retain the closest point in the new signed cell.
+            for(unsigned i=0;i<3;++i){
+                const float low=current[i]-(current[i]<=origin[i]?positionStep:0.f);
+                const float high=current[i]+(current[i]>=origin[i]?positionStep:0.f);
+                anchor[i]=std::clamp(float(anchor[i]),low,high);
+            }
+            displayAnchor_=anchor;
+        }else displayAnchor_.reset();
+        lastPositionCompressed_=u.compressedPosition;
+    }
     if(!b.read(index,0x20,1)){
         if(!life.active){
             life.active=true;life.ended=false;life.detonated=0;life.firingPlayer=-1;
@@ -218,6 +246,7 @@ void ProjectileNetworkable143::receive(net::NetworkBitReader& source,const std::
         owner_->projectileServices().scoutMarker(*object_,networkId(),true);
 }
 void ProjectileNetworkable143::predict(float time,uint32_t interpolation,uint32_t extrapolation){
+    drawingAhead_=false;
     if(!owner_||state_.field1d)return;
     if(owner_->projectile()->ended)return;
     const int mode=state_.info->predictionMode();const auto newest=state_.baselineIndex;
@@ -225,6 +254,7 @@ void ProjectileNetworkable143::predict(float time,uint32_t interpolation,uint32_
     if(mode!=1)return;
     auto& b=*baseline_;const auto stamp=[&](size_t i){return b.readFloat(i,0);};
     const float latest=stamp(newest);const double target=time-float(interpolation);
+    drawingAhead_=target>latest&&target-latest<=extrapolation;
     float span=0;simd::float3 velocity={0,0,0};
     if(owner_->dynamicPhysics()||owner_->pointPhysics()){
         if(state_.field24>=2){

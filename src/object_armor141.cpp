@@ -16,7 +16,7 @@ void ObjectArmorConstruction141::stopParticles(const ArmorParticleOutput& output
     for(const auto& active:playingParticles)output.stop(active.first);
     playingParticles.clear();playingStage=nullptr;
 }
-void ObjectArmorConstruction141::updateParticles(const ArmorParticleOutput& output,simd::float3 velocity){
+void ObjectArmorConstruction141::updateParticles(const ArmorParticleOutput& output,const ArmorParticleMotion& motion){
     if(!effects||effects->empty()||!output.start)return;
     const auto pose=owner->worldTransform();
     const float damage=state.maxHitpoints>0?1.f-state.hitpoints/state.maxHitpoints:0.f;
@@ -31,13 +31,13 @@ void ObjectArmorConstruction141::updateParticles(const ArmorParticleOutput& outp
         if(stage!=playingStage){
             stopParticles(output);playingStage=stage;
             if(stage)for(const auto& binding:*stage)if(auto effect=binding.effect.lock()){
-                const auto handle=output.start(effect->name,attached(binding.offset),velocity,damage);
+                const auto handle=output.start(effect->name,attached(binding.offset),motion.velocity,damage);
                 playingParticles.emplace_back(handle,binding.offset);
             }
         }
         finalStage=state.hitpoints<=.001f;
     }
-    for(const auto& active:playingParticles)output.move(active.first,attached(active.second),velocity,damage);
+    for(const auto& active:playingParticles)output.move(active.first,attached(active.second),motion,damage);
 }
 std::unique_ptr<ObjectArmorConstruction141> originalConstructArmor141(ObjectNode& owner,
     const ObjectArmorTemplate141& definition,const ObjectArmorConstructionServices141& services){

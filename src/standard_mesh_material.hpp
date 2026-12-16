@@ -21,6 +21,8 @@ struct OriginalStandardMeshShaderDeclaration {
 // File-cache projection also registers PatchTerrain Mask/Single/Water names.
 // Those builders perform no named texture requests at endShader.
 std::vector<OriginalStandardMeshShaderDeclaration> originalStandardMeshShaderDeclarations(const std::string&);
+// A level may provide an explicit material override for a shared mesh.
+std::string standardMeshMaterialPath(const Vfs&,const std::string& levelPrefix,const std::string& scriptPath);
 // Shared bounded StandardMesh/Default projection. Retains authored texture and
 // established render flags; lighting/environment-map execution stays separate.
 void applyStandardMeshMaterialScript(Mesh&,Vfs&,const LevelTexturePaths&,const std::string&);

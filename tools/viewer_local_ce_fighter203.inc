@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "viewer_ce_hull_impacts.inc"
+#include "viewer_ce_damage_effects231.inc"
 if(std::getenv("OPENBF42_AUDIT_CE_FIGHTER203")||std::getenv("OPENBF42_AUDIT_CE_BOMBER204")){
     const bool bomber=std::getenv("OPENBF42_AUDIT_CE_BOMBER204")!=nullptr;
     auto& world=*active->jeepWorld;
@@ -30,6 +32,20 @@ if(std::getenv("OPENBF42_AUDIT_CE_FIGHTER203")||std::getenv("OPENBF42_AUDIT_CE_B
     const auto& names=rig.parts;
     const auto prop=def.find(names[0]),rudder=def.find(names[1]),aileron=def.find(names[2]);
     auto relative=[&](size_t n){return body.graph.nodes[n]->object.relative;};
+    if(std::getenv("OPENBF42_AUDIT_CE_CARRIER231")){
+        std::vector<std::pair<size_t,bf::M4>> parked;
+        for(size_t i=0;i<world.modelCount();++i)
+            if(active->vehicleModels.importedFighterParts.count(bf::canonical(world.modelDefinition(i).name))&&!world.dynamics(i).removed())
+                parked.emplace_back(i,world.modelWorld(i,0));
+        bf::demand(parked.size()==8,"Carrier War did not place all eight aircraft");
+        for(unsigned t=0;t<110;++t)advance({});
+        for(const auto& [index,original]:parked){
+            const auto current=world.modelWorld(index,0);
+            bf::demand(original.columns[1].y>.9f&&simd_equal(current,original),
+                       "Unentered carrier aircraft lost its authored deck placement");
+        }
+        std::cout<<"PASS all eight fighters stayed upright on both decks for 110 hosted updates"<<std::endl;
+    }
     soldier.relocateLiving(world.modelWorld(model,entry));
     bf::JeepLiveInput use;use.use=true;advance(use);
     bf::demand(soldier.seated()&&world.drivenModel()==model,"E failed to enter the source fighter");
@@ -51,6 +67,9 @@ if(std::getenv("OPENBF42_AUDIT_CE_FIGHTER203")||std::getenv("OPENBF42_AUDIT_CE_B
     bf::demand(ceRecordingPitch(model,bomber?"vaireng2.wav":"vaireng.wav")>1,"Aircraft engine recording did not gain pitch under throttle");
     const auto atSpeed=world.modelWorld(model,0);
     const float rollDistance=simd_distance(start.xz,atSpeed.columns[3].xz);
+    if(std::getenv("OPENBF42_AUDIT_CE_CARRIER231"))
+        bf::demand(atSpeed.columns[3].y>=start.y-2.f&&atSpeed.columns[1].y>.5f,
+                   "Piloted fighter fell through the carrier during its ground run");
     const auto sound=body.importedAircraftSound();
     bf::demand(sound&&sound->occupied&&sound->drive>.8f&&sound->tick>=260&&sound->fuel<1,
                "Fighter pilot did not advance the original engine and audio state");

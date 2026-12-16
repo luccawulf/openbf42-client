@@ -2,10 +2,13 @@
 // Included inside namespace bf by the hosted vehicle provider.
 struct PassiveVehiclePhysics::ImportedFighter {
     ce::DriveAxes controls;
+    ce::DriveAxes campaignStick;
     ce::FighterPhysics physics;
     ce::FighterPhysics::Input input{};
     std::array<size_t,7> parts;
     std::optional<size_t> secondPropeller;
+    std::optional<ce::CampaignRoute> route;
+    size_t segment=0;
     double fraction=0;
     uint64_t ticks=0;
     ImportedFighter(M4 pose,const std::array<std::vector<V3>,2>& vertices,const std::array<float,2>& radii,
@@ -13,7 +16,7 @@ struct PassiveVehiclePhysics::ImportedFighter {
         physics(pose,vertices,radii,delay,twin.has_value()),parts(nodes),secondPropeller(twin){}
 };
 
-void PassiveVehiclePhysics::configureImportedFighter(const VehicleModels::ImportedFighterRig& rig){
+void PassiveVehiclePhysics::configureImportedFighter(const VehicleModels::ImportedFighterRig& rig,const ce::CampaignRoute* route){
     demand(!importedFighter&&!importedTruck&&!stationary()&&engineLessPlayerObject(),"Aircraft rig requires a mobile player root");
     std::array<size_t,7> parts;
     for(size_t i=0;i<parts.size();++i){
@@ -38,6 +41,14 @@ void PassiveVehiclePhysics::configureImportedFighter(const VehicleModels::Import
             radii[i]=std::max(radii[i],simd_length(v.position*scale));
     }
     importedFighter=std::make_shared<ImportedFighter>(graph.nodes.front()->object.worldTransform(),vertices,radii,parts,rig.ignitionTicks,twin);
+    if(route){
+        importedFighter->route=*route;
+        if(route->segmentSeconds>0){
+            importedFighter->physics.startCampaignFlight();
+            body.linear.velocity=importedFighter->physics.velocity();
+        }
+    }
+    importedSolidDamage=true;
     configureEagleMobileExit();
     handlesOwnTerrainContacts=true;
 }
@@ -45,7 +56,7 @@ void PassiveVehiclePhysics::configureImportedFighter(const VehicleModels::Import
 std::optional<ce::VehicleSoundSample> PassiveVehiclePhysics::importedAircraftSound() const {
     if(!importedFighter)return {};
     const auto& f=*importedFighter;
-    return ce::VehicleSoundSample{f.input.occupied,f.ticks,f.physics.engineDrive(),f.physics.soundSpeedContribution(),
+    return ce::VehicleSoundSample{f.input.occupied||(f.route&&f.input.damageFraction<1),f.ticks,f.physics.engineDrive(),f.physics.soundSpeedContribution(),
                                   f.physics.fuel(),f.input.damageFraction};
 }
 
@@ -64,13 +75,26 @@ void PassiveVehiclePhysics::stepImportedFighter(float seconds){
     auto* armor=armorFor(0);
     f.input.damageFraction=armor&&armor->maxHitpoints>0?std::clamp(1.f-armor->hitpoints/armor->maxHitpoints,0.f,1.f):0;
     const auto ground=ceHostedGround(terrain);
-    const auto ray=ceHostedRay(terrain);
+    const auto ray=ceHostedRay(terrain,sharedScenery,root.worldPosition(),root.boundingRadius(graph.context)+simd_length(body.linear.velocity)*seconds);
     f.fraction+=double(seconds)*ce::FighterPhysics::frequency;
     while(f.fraction>=1){
-        f.controls.sample(f.input.occupied,f.input.throttle,f.input.yaw,.05f);
+        checkImportedWater(f.physics.rootPose().columns[3].xyz,f.input.occupied);
         auto input=f.input;
+        if(f.route&&!input.occupied&&input.damageFraction<1){
+            auto command=f.physics.campaignInput(*f.route,f.segment,ground);
+            command.damageFraction=input.damageFraction;
+            // 47ac44 filters AI pitch and roll; the final two axes are
+            // submitted to their own input filters at 47acb2.
+            f.campaignStick.sample(true,command.pitch,command.roll,.05f);
+            command.pitch=f.campaignStick.throttle;command.roll=f.campaignStick.yaw;
+            input=command;
+        }
+        f.controls.sample(input.occupied,input.throttle,input.yaw,.05f);
         input.throttle=f.controls.throttle;input.yaw=f.controls.yaw;
         f.physics.step(input,ground,ray);
+        auto& hit=f.physics.hullContact;
+        importedTerrainImpact(hit.speedSquared,hit.point,hit.velocity,hit.angular);
+        hit.speedSquared=0;
         ++f.ticks;
         f.fraction-=1;
     }

@@ -56,7 +56,9 @@ void loadBfvForest(Scene& scene,Vfs& assets,const Terrain& terrain,const LevelTe
                     auto mesh=decodeStandardMesh(assets.read(path),false,NonfiniteMeshUv::PreserveOriginal);
                     auto bind=[&](const std::string& script) {
                         applyStandardMeshMaterialScript(mesh,assets,textures,script);
-                        for(auto& part:mesh.parts)if(!part.texture.empty())part.texture=local(part.texture);
+                        for(auto& part:mesh.parts)
+                            for(auto* map:{&part.texture,&part.normalMap,&part.glossMap})
+                                if(!map->empty())*map=local(*map);
                     };
                     bind(assets.text(path.substr(0,path.size()-3)+".rs"));
                     if(far) {

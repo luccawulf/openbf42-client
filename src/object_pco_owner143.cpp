@@ -162,17 +162,21 @@ AiStartupCommandResult applyOriginalPcoTemplate143(ObjectTemplateDeclaration& d,
         }
         d.propertySources[attribute]=c.source;return {AiStartupCommandStatus::Applied,{}};
     }
+    if(attribute=="altsoldierexitposition"){
+        count(0,1);
+        if(!c.args.empty()){
+            const auto offset=originalConsoleReusedFloatComponents<3>(c.args.front(),"altSoldierExitPosition");
+            d.pco->alternateExitPosition={offset[0],offset[1],offset[2]};
+            d.propertySources[attribute]=c.source;
+        }
+        return {AiStartupCommandStatus::Applied,{}};
+    }
     if(name.rfind("set",0)==0)name.erase(0,3);
-    if(name!="pcoid"&&name!="pcoflags"&&name!="altsoldierexitposition")return {AiStartupCommandStatus::Unsupported,{}};
+    if(name!="pcoid"&&name!="pcoflags")return {AiStartupCommandStatus::Unsupported,{}};
     try{
         demand(c.args.size()==1,"PCO property requires its authored argument");
-        if(name=="altsoldierexitposition"){
-            auto source=c.args[0];for(char& ch:source)if(ch=='/')ch=' ';std::istringstream input(source);simd::float3 value;
-            for(unsigned i=0;i<3;++i){float part;demand(readOriginalConsoleFloat(input,part)&&std::isfinite(part),"PCO position requires three defined finite floats");value[i]=part;}d.pco->alternateExitPosition=value;
-        }else{
-            std::istringstream input(c.args[0]);int32_t value;demand(bool(input>>value),"PCO property requires a defined signed integer");
-            if(name=="pcoid")d.pco->id=value;else d.pco->flags|=uint32_t(value); // Original setter accumulates flags.
-        }
+        std::istringstream input(c.args[0]);int32_t value;demand(bool(input>>value),"PCO property requires a defined signed integer");
+        if(name=="pcoid")d.pco->id=value;else d.pco->flags|=uint32_t(value); // Original setter accumulates flags.
         d.propertySources[name]=c.source;return {AiStartupCommandStatus::Applied,{}};
     }catch(const std::exception& e){return {AiStartupCommandStatus::Rejected,e.what()};}
 }

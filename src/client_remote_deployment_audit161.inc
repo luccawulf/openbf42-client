@@ -446,6 +446,13 @@
     [renderer menuClick:marker button:1];
     bf::demand(renderer->spawnMenu.chosenGroup==group->id,"Deployment map click selected the wrong spawn group");
     const auto menu=[renderer menuFrame];
+    if(menu.buttons.empty()){
+        const auto reason=deploymentBridge->error(deploymentGeneration);
+        throw std::runtime_error("No deployment controls after selecting the spawn point. "+
+            (reason.empty()?std::string("menu visible=")+std::to_string(renderer->spawnMenu.visible)+
+                " panel ready="+std::to_string(renderer->spawnMap.panelReady())+
+                " world ready="+std::to_string(renderer->remoteLevel->menuStateReady()):reason));
+    }
     const char* kitTemplate=std::getenv("OPENBF42_AUDIT_KIT161");
     auto chooseClass=[&](const bf::SpawnMenuFrame& page,int slot){
         auto kit=std::find_if(page.buttons.begin(),page.buttons.end(),[&](const auto& button){return button.selectedKit==slot;});
@@ -544,10 +551,12 @@
                 "Launching one pooled grenade activated another slot");
     }
     const auto teamScore=[renderer remoteScoreFrame];
-    for(const std::string number:{"214","217"})
+    const bool captureScores=renderer->remoteLevel->runtime().content().level.gamePlayMode==1;
+    const std::array<std::string,2> expectedTotals=captureScores?std::array<std::string,2>{"1","3"}:std::array<std::string,2>{"214","217"};
+    for(const auto& number:expectedTotals)
         bf::demand(std::any_of(teamScore.draws.begin(),teamScore.draws.end(),[&](const auto& d){
             return d.kind==bf::SpawnMenuDraw::Kind::Text&&d.text==number;}),
-            "Remote scoreboard ghost did not reach the on-screen ticket counters");
+            "Remote scoreboard ghost did not reach the on-screen team totals");
     const auto& announced=world->network().objects();
     const auto assigned=announced.find(62038);
     bool installedSoldier=false;

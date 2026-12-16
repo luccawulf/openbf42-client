@@ -56,11 +56,11 @@ void SpawnMenuMap::setCameraCenter(V3 camera){
 }
 V2 SpawnMenuMap::position() const {
     float rest=1.f-expansion;
-    return V2{400.f+std::fma(-120.f,expansion,220.f*rest)+horizontalOffset(),
-              300.f+std::fma(-270.f,expansion,-270.f*rest)};
+    return V2{400.f+std::fma(-120.f,expansion,(compactPosition.x-400.f)*rest)+horizontalOffset(),
+              300.f+std::fma(-270.f,expansion,(compactPosition.y-300.f)*rest)};
 }
 V2 SpawnMenuMap::size() const {
-    float s=std::fma(512.f,expansion,175.f*(1.f-expansion));
+    float s=std::fma(512.f,expansion,compactSide*(1.f-expansion));
     return V2{s,s};
 }
 V2 SpawnMenuMap::worldToMap(V3 point) const {
@@ -156,12 +156,15 @@ std::optional<int> SpawnMenuState::enter(bool alive){
 }
 void SpawnMenuState::update(float dt,const SpawnMenuPlayerView& player,const std::vector<SpawnMenuGroup>& groups){
     if(player.alive){
-        if(!wasAlive){autoOpenPending=false;showSpawnText=false;teamChanges=0;}
+        if(!wasAlive){
+            autoOpenPending=false;showSpawnText=false;teamChanges=0;
+            lostSpawnPoint=false;lostPointElapsed=0;
+        }
         manuallyClosed=false;wasAlive=true;return;
     }
     if(wasAlive){autoOpenPending=true;autoOpenDelay=5.f;wasAlive=false;}
     showSpawnText=!lostSpawnPoint;
-    for(const auto& group:groups)if(group.id==chosenGroup){
+    for(const auto& group:groups)if(chosenGroup!=0&&group.id==chosenGroup){
         if(group.team!=player.team&&!lostSpawnPoint&&!manuallyClosed){
             activate(true);lostSpawnPoint=true;submittedGroup=0;
         }

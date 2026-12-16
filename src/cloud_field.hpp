@@ -124,12 +124,31 @@ struct CloudField {
         if(!(ceiling>50))ceiling=Look::defaultCeiling;
         f.bottomHeight=Look::ceilingBase*ceiling;f.topHeight=Look::ceilingTop*ceiling;
         const float k=f.thickness()/Look::thickness;f.scale=k;
-        f.tile=Look::tileScale*12*Look::referenceHeight/std::max(layer.tiling,1.f)*k;f.hillsPeriod=f.tile*Look::layoutPictures;
+        f.tile=Look::tileScale*12*Look::referenceHeight/std::max(layer.tiling,1.f)*k;
         f.driftX=layer.speed[0]*Look::driftPerSpeed*k;f.driftZ=layer.speed[1]*Look::driftPerSpeed*k;
+        f.shape(alpha,pictureSize,amount,noiseSize,forEach);return f;
+    }
+    // A layer whose base and top are given in metres (Desert Combat Neo's, from OpenBF42 248): the picture is
+    // laid as the mod's flat layer has it at the middle of the two, and drifts with it.
+    static CloudField between(const std::vector<float>& alpha,int pictureSize,float tiling,std::array<float,2> speed,float bottom,float top,
+                              const CloudAmount& amount={},int noiseSize=VolumetricCloudLook::noiseSize,
+                              const std::function<void(int,const std::function<void(int)>&)>& forEach={}){
+        CloudField f;
+        if(!std::isfinite(bottom)||!std::isfinite(top)||top<=bottom||!(tiling>0))return f;
+        f.bottomHeight=bottom;f.topHeight=top;f.scale=f.thickness()/VolumetricCloudLook::thickness;
+        f.tile=12*(bottom+top)*.5f/tiling;
+        f.driftX=-speed[0]*f.tile;f.driftZ=-speed[1]*f.tile; // the layer's picture adds wind x time, the volume's takes it away
+        f.shape(alpha,pictureSize,amount,noiseSize,forEach);return f;
+    }
+    // The rest from the layer's height, tile and scale: the sizes of the puffs, the hills and the noise.
+    void shape(const std::vector<float>& alpha,int pictureSize,const CloudAmount& amount,int noiseSize,
+               const std::function<void(int,const std::function<void(int)>&)>& forEach){
+        using Look=VolumetricCloudLook;CloudField& f=*this;const float k=f.scale;
+        f.hillsPeriod=f.tile*Look::layoutPictures;
         f.shapePeriod=Look::shapePeriod*k;f.detailPeriod=Look::detailPeriod*k;f.clearPeriod=Look::clearPeriod*k;f.fillPeriod=Look::fillPeriod*k;
         f.extinction=Look::extinction/k;f.fadeStart=Look::fadeStart*k;f.fadeEnd=Look::fadeEnd*k;
         f.clearShare=amount.clearShare;f.fill=amount.fill;
-        if(pictureSize<=0||alpha.size()!=size_t(pictureSize)*size_t(pictureSize)||noiseSize<=0)return f;
+        if(pictureSize<=0||alpha.size()!=size_t(pictureSize)*size_t(pictureSize)||noiseSize<=0)return;
         const int size=std::min(pictureSize,256);const float pixels=size/256.f;
         f.pictureSize=size; // grown by the amount, blurred by 8 + half of it (13 at the approved 10)
         f.hills=cloudLayout(cloudHills(cloudPictureAt256(alpha,pictureSize),size,(8+amount.grow*.5f)*pixels,int(amount.grow*pixels+.5f)),size,forEach);
@@ -138,7 +157,6 @@ struct CloudField {
         const std::function<void(int)> slice=[&](int z){fillCloudNoiseSlice(f.noise,noiseSize,z);};
         if(forEach)forEach(noiseSize,slice);else for(int z=0;z<noiseSize;++z)slice(z);
         cloudStretch(f.noise);
-        return f;
     }
     // Sampled as Metal samples a linear, repeating texture: texel centres at (i + 0.5) / size.
     float hillAt(float u,float v) const{

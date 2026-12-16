@@ -614,6 +614,7 @@ AiHostedLifetime openAiHostedRound(Setup& setup,Vfs& assets,const std::filesyste
             return *availableBehaviors.at(slot);
         },[&,slot]{return main.strategicSide(registered.at(slot)->bot().side);},hostLevel.strategicAreas());
     }
+    seatTail.suspendHand=[&](SoldierPlayerOwner& owner){actorWorld.inventoryWorld().suspendIndependentHand(owner);};
     seatTail.changedVehicle=[&](PlayerConstruction& player,ObjectNode* previous){
         const auto slot=pool.playerBotIds().at(player.identity().id());
         living.at(slot)->changedVehicle(previous,main.actionState().strategicEnabled!=0);

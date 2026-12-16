@@ -66,13 +66,13 @@ std::optional<float> FiniteWaterSurface::height(float x,float z) const {
     }
     return result;
 }
-std::optional<float> FiniteWaterSurface::entryFraction(simd::float3 from,simd::float3 to) const {
+std::optional<FiniteWaterSurface::Contact> FiniteWaterSurface::intersect(simd::float3 from,simd::float3 to) const {
     const auto lo=simd_min(from,to),hi=simd_max(from,to);
     if(hi.x<0||hi.z<0||lo.x>=cellSize*side||lo.z>=cellSize*side)return {};
     auto bin=[&](float v){return int(std::clamp(v/cellSize,0.f,float(side-1)));};
     const int current=tick.load(std::memory_order_relaxed);
     const auto direction=to-from;
-    std::optional<float> first;
+    std::optional<Contact> first;
     for(int z=bin(lo.z);z<=bin(hi.z);++z)for(int x=bin(lo.x);x<=bin(hi.x);++x){
         for(auto face:cells[z*side+x]){
             auto v=parts[face.part].corners.data()+face.first;
@@ -83,15 +83,23 @@ std::optional<float> FiniteWaterSurface::entryFraction(simd::float3 from,simd::f
             float denominator=simd_dot(direction,normal);
             if(normal.y==0||denominator>=0)continue;
             float fraction=simd_dot(a-from,normal)/denominator;
-            if(fraction<0||fraction>1||(first&&fraction>=*first))continue;
+            if(fraction<0||fraction>1||(first&&fraction>=first->fraction))continue;
             const auto p=(from-a)+direction*fraction;
             double det=double(u.x)*w.z-double(u.z)*w.x;
             double s=(double(p.x)*w.z-double(p.z)*w.x)/det,t=(double(u.x)*p.z-double(u.z)*p.x)/det;
-            if(s>=-1.e-7&&t>=-1.e-7&&s+t<=1.0000001)first=fraction;
+            if(s>=-1.e-7&&t>=-1.e-7&&s+t<=1.0000001)first=Contact{fraction,simd_normalize(normal)};
         }
     }
     return first;
 }
+std::optional<float> FiniteWaterSurface::entryFraction(simd::float3 from,simd::float3 to) const {
+    const auto hit=intersect(from,to);
+    return hit?std::optional<float>(hit->fraction):std::nullopt;
+}
 float Terrain::waterLevelAt(float x,float z) const {
     return finiteWater?finiteWater->height(x,z).value_or(-1.f):waterLevel;
+}
+float Terrain::waterLevelAt(simd::float3 p) const {
+    if(std::isfinite(waterBelowLevel)&&p.y<facetedCollisionSurfaceAt(p.x,p.z).height)return waterBelowLevel;
+    return waterLevelAt(p.x,p.z);
 }

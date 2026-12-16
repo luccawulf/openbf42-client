@@ -2,6 +2,8 @@
 #include "sound_panning.hpp"
 #include "rfa.hpp"
 #include "terrain.hpp"
+#include "terrain_heightmap.hpp"
+#include "proving_ground.hpp"
 #include "bfv_growth_config.hpp"
 #include "mesh_landscape.hpp"
 #include "finite_water_surface.hpp"
@@ -297,6 +299,7 @@ struct JumpFrameFixture {
 #include "passive_vehicle_integration.hpp"
 #include "object_spawner_hold.hpp"
 #include "boat_ladders.hpp"
+#include "bfv_vehicle_winch.hpp"
 #include "explosion.hpp"
 int main() {
     auto path=std::filesystem::temp_directory_path()/("bf1942-tests-"+std::to_string(getpid())+".rfa");
@@ -311,6 +314,7 @@ int main() {
         vehicleTests(test);
         objectSpawnerHoldTests(test);
         boatLadderTests(test);
+        bfvVehicleWinchTests(test);
         vehicleTurretTests(test);
         turretAudioTests(test);
         landSeaControlTests(test);
@@ -465,6 +469,39 @@ int main() {
             p.updateInput(.1,read);check(samples==3&&edges==1&&mouse==1&&p.pose()==2&&p.look().yaw<0);
             p.updateInput(.2,read);check(edges==1&&mouse==1&&p.pose()==2);
         });
+        test("BFV soldier leaves a zero-speed standing state and runs at the executable speed cap",[&] {
+            auto terrain=previewTerrain();bf::Scene scene;bf::ContactMaterials materials;
+            auto states=previewAnimationFixture();states.vietnamSoldierPhysics=true;
+            states.states[0].movement={0,0,0};
+            const auto run=int(states.states.size());
+            states.states[0].transitions.push_back({{{3,.5f,1}},run});
+            bf::AnimationState running;running.name="Lb_RunForward";running.movement={3,.3f,3.5f};
+            running.clips={{"run",1.6f,true}};states.states.push_back(running);
+            bf::SoldierPreview soldier(terrain,scene,materials,100,1,bf::V3{100,11,100},&states);
+            for(unsigned i=0;i<60;++i)soldier.step(1,0,false,0);
+            const auto position=soldier.state().object.worldPosition();
+            check(soldier.lowerAnimation()->name()=="Lb_RunForward"&&position.z>110&&position.z<114);
+            check(std::abs(position.y-terrain.heightAt(position.x,position.z)-1)<.05f);
+        });
+        test("BFV ramps, reverses and stops both signed axes and caps walk, crawl, swim and climb",[&] {
+            bf::SoldierMotion motion;
+            auto velocity=[&](unsigned pose,bool walk,unsigned flags){
+                return motion.vietnamWorldVelocity({0,0,1},{1,0,0},pose,walk,flags,1,.5f);
+            };
+            motion.advance(1,-1,true);check(motion.forwardState==23&&motion.strafeState==-23);
+            check(std::abs(velocity(0,false,0).z-6*std::pow(23.f/127,2))<.000001f);
+            for(int i=0;i<5;++i)motion.advance(1,-1,true);
+            check(motion.forwardState==127&&motion.strafeState==-127);
+            check(std::abs(simd_length(velocity(0,false,0))-6)<.000001f);
+            motion.advance(-1,0,true);check(motion.forwardState==-23&&motion.strafeState==-104);
+            for(int i=0;i<5;++i)motion.advance(-1,0,true);
+            check(velocity(0,false,0).z==-4&&velocity(0,true,0).z==-2&&velocity(2,false,0).z==-1);
+            check(velocity(0,false,8).z==-4&&velocity(0,false,16).z==-2);
+            check(velocity(0,false,0x80).z==-4&&velocity(0,false,0x80).z==-3&&velocity(0,false,0x80).z==-2);
+            check(velocity(1,false,0x100).z==-2&&velocity(1,false,0x100).z==-1.5f&&velocity(1,false,0x100).z==-1);
+            for(int i=0;i<6;++i)motion.advance(0,0,true);
+            check(motion.forwardState==0&&motion.strafeState==0);
+        });
         test("animation movement axes use strict signed-byte thresholds and preserve mapping",[&] {
             bf::SoldierMotion m;bf::AnimationInput input;input.set(3,.7f);input.set(0,-.7f);input.set(29,1);
             for(int n:{-127,-51,-50,0,50,51,127}) {
@@ -576,6 +613,31 @@ int main() {
         test("animation projection honors comments and omits unrelated references",[&] {
             auto p=bf::loadAnimationProjection([](const auto&){return "beginRem\nAnimationStateMachine.createState selected\nendRem\nAnimationStateMachine.createState selected\nAnimationStateMachine.setCameraShakeYaw 0 1 2\nAnimationStateMachine.createState omitted\nAnimationStateMachine.returnToState selected\n";},"root.con",{"selected"});
             check(p.definitions.states.size()==1&&p.visualCommands==1&&p.definitions.states[0].returnState==-1);
+        });
+        test("both animation loaders preserve fast mouse turns and literal secondary ranges",[&] {
+            const std::string script=
+                "AnimationStateMachine.init\n"
+                "AnimationStateMachine.createState Stand\n"
+                "AnimationStateMachine.setSpeed 0 0 0\n"
+                "AnimationStateMachine.addTransitionOne c_PIMouseLookX -1 -.01 Left\n"
+                "AnimationStateMachine.addToLatestTransition c_PIThrottle -1 1\n"
+                "AnimationStateMachine.addTransitionOne c_PIMouseLookX .01 1 Right\n"
+                "AnimationStateMachine.createState Left\nAnimationStateMachine.setSpeed 0 .8 0\n"
+                "AnimationStateMachine.createState Right\nAnimationStateMachine.setSpeed 0 .8 0\n";
+            auto read=[&](const auto&){return script;};
+            auto projected=bf::loadAnimationProjection(read,"root.con",{"Stand","Left","Right"});
+            auto full=bf::loadAnimationScript(read,[](const auto&){return true;},"root.con");
+            for(const auto* definitions:{&projected.definitions,&full.definitions}){
+                auto turn=[&](float mouse,float throttle){
+                    bf::AnimationInstance actor(*definitions,0);bf::AnimationInput input;
+                    input.set(4,mouse);input.set(3,throttle);actor.checkTransitions(input,{});
+                    return actor.name();
+                };
+                check(turn(-2.43f,1)=="Left"&&turn(2.43f,0)=="Right");
+                check(turn(-999999,0)=="Left"&&turn(999999,0)=="Right");
+                check(turn(1000000,0)=="Stand"&&turn(-.005f,0)=="Stand");
+                check(turn(-2.43f,1.01f)=="Stand");
+            }
         });
         test("animation projection rejects incomplete modified and recursive definitions",[&] {
             for(auto script:{"AnimationStateMachine.createState selected\nAnimationStateMachine.addTransitionWhenDone missing",
@@ -1037,6 +1099,33 @@ int main() {
             bf::Terrain t;t.side=4;t.worldSize=10;t.yScale=256;
             for(int i=0;i<16;++i)t.heightSamples.push_back(uint16_t(10+10*(i%4)));
             check(std::abs(t.facetedCollisionSurfaceAt(2.1f,0).height-20.5f)<1e-5f);
+        });
+        test("extended local height grids leave original network dimensions unchanged",[&] {
+            const auto standard=bf::originalHeightmapFormat(2048ull*2048*2);
+            check(standard&&standard->side==2048&&standard->bits==16);
+            check(!bf::originalHeightmapFormat(4096ull*4096*2));
+            check(!bf::originalHeightmapFormat(8192ull*8192*2));
+        });
+        test("local range visits, name priority, numeric lookup and section wrap",[&] {
+            bf::Terrain t{};t.worldSize=8192;
+            auto guide=bf::ProvingGround::read("Aircraft Scout_2 30 10 40\nKit Scout 2 10 4\nKit Pilot 2 10 7\nShips Ferry 0 1 99\n",t);
+            guide.query="sCoUt";check(guide.match()==1);
+            guide.query="3";check(guide.match()==2);
+            guide.query="Ferr";check(guide.match()==3);
+            guide.query.assign(22, '9');check(!guide.match());
+            check(guide.nearest({2,10,4})==1);
+            check(guide.step(false,true).name=="Ferry");
+            check(guide.step(false,true).name=="Scout");
+            check(guide.step(true,true).name=="Ferry");
+            check(guide.step(true,false).name=="Scout_2");
+        });
+        test("range rejects empty and off-map directories before enabling travel",[&] {
+            bf::Terrain t{};t.worldSize=8192;
+            for(const char* text:{"","Kit X nan 1 2","Ships X 1 2 8192","Kit X -1 3 4","Kit X 1 2 3 extra"}){
+                bool bad=false;
+                try{(void)bf::ProvingGround::read(text,t);}catch(const std::runtime_error&){bad=true;}
+                check(bad);
+            }
         });
         test("unsupported collision heightmap and nonfinite position reject",[&] {
             bf::Terrain t;t.side=3;t.worldSize=3;t.yScale=1;t.heightSamples.assign(9,1);bool bad=false;
@@ -2571,12 +2660,34 @@ int main() {
             n.flags|=1;f.physics.velocity={1,2,3};phases.clear();bf::advanceRootSoldierFrame(f,p,c);
             check(phases=="01"&&f.physics.velocity.x==1);
         });
-        test("unsupported soldier torque and missing providers fail before integration",[&] {
+        test("soldier root rotation follows position and missing world providers still reject the step",[&] {
             bf::ObjectNode n;n.flags=bf::collisionCandidateFlags|0x04000000;bf::RootSoldierFrame f(n,1,100);
+            n.refreshGrid=[](auto&){};
             bf::SoldierNodeParameters p{30,-14.73f,1,1,100,{0,0,0},100};bf::SoldierFrameCalls c;
             bool rejected=false;try{bf::advanceRootSoldierFrame(f,p,c);}catch(const std::exception&){rejected=true;}check(rejected);
             c.worldCollision=[](float){return 1;};c.objectContacts=c.terrainContacts=[](float){};f.angularVelocity={0,1,0};
-            rejected=false;try{bf::advanceRootSoldierFrame(f,p,c);}catch(const std::exception&){rejected=true;}check(rejected&&f.physics.position.y==0);
+            bf::advanceRootSoldierFrame(f,p,c);
+            check(f.physics.position.y==0&&std::abs(n.world.columns[2].x)>0.03f&&f.angularVelocity.y==1.f);
+        });
+        test("soldier angular inertia follows current geometry and sleep clears both force accumulators",[&] {
+            bf::ObjectNode n;n.flags=bf::collisionCandidateFlags;
+            n.refreshGrid=[](auto&){};
+            bf::RootSoldierFrame f(n,1,100);
+            bf::SoldierNodeParameters p{30,-14.73f,1,1,100,{0,0,0},100};
+            f.physics.velocity={3,0,0};f.angularAcceleration={0,1,0};
+            bf::integrateRootSoldierFrame(f,p);
+            check(f.physics.velocity.x==3&&std::abs(f.angularVelocity.y-(1.f/30)/.03140000253915787f)<1e-6f);
+            p.drag=0;p.dragBounds=bf::GeometryBounds{{-1,-2,-1},{1,2,1}};p.inertiaModifier={1,2,1};
+            f.angularVelocity={};f.angularAcceleration={0,1,0};n.world=matrix_identity_float4x4;
+            bf::integrateRootSoldierFrame(f,p);
+            check(std::abs(f.angularVelocity.y-1.f/160.f)<1e-6f);
+            check(simd_all(f.angularAcceleration==bf::V3{}));
+            f.sleepiness=0;f.angularAcceleration={3,0,0};f.physics.rotationalFriction={2,0,0};
+            bf::integrateRootSoldierFrame(f,p);
+            check(simd_all(f.angularVelocity==bf::V3{})&&simd_all(f.angularAcceleration==bf::V3{})&&simd_all(f.physics.rotationalFriction==bf::V3{}));
+            f.centerOfMass={0,2,0};
+            bf::applyRootSoldierLandRequest(f,{4,0,0});bf::applyRootSoldierSwimRequest(f,{0,0,1});
+            check(simd_all(f.physics.acceleration==bf::V3{3,0,5})&&simd_all(f.angularAcceleration==bf::V3{-10,0,6}));
         });
         test("preview jump force precedes transition and lands with original contacts",[&] {
             auto t=previewTerrain();bf::Scene scene;bf::ContactMaterials m;auto d=previewAnimationFixture();

@@ -82,7 +82,8 @@ inline void applyLocalAircraftControlExtension(ModExtensionRuntime* runtime,cons
     bf::ModExtensionEvent sample;
     sample.strings["phase"]="control";
     sample.strings["root"]=vehicle.graph.model.nodes.front().name;
-    sample.numbers={{"pilot",1},{"seconds",seconds},{"pitch",input.pitch},{"roll",input.roll},{"yaw",input.yaw},
+    const auto* aircraft=dynamic_cast<const PassiveVehiclePhysics*>(&vehicle);
+    sample.numbers={{"hover",aircraft&&aircraft->hoverMode?1.:0.},{"pilot",1},{"seconds",seconds},{"pitch",input.pitch},{"roll",input.roll},{"yaw",input.yaw},
         {"throttle",input.throttle},{"spinRight",simd_dot(spin,axes[0].xyz)},{"spinUp",simd_dot(spin,axes[1].xyz)},
         {"spinForward",simd_dot(spin,axes[2].xyz)},{"upY",axes[1].y},{"verticalSpeed",body.linear.velocity.y},
         {"verticalAcceleration",body.linear.acceleration.y},{"gravity",vehicle.parameters.gravity},
@@ -101,7 +102,27 @@ inline void applyLocalAircraftControlExtension(ModExtensionRuntime* runtime,cons
 
 inline PassiveVehiclePhysics::PropellerFactory localPropellerFactory(ModExtensionRuntime* runtime){
     if(!runtime||!runtime->handles("vehicleForces"))return {};
-    return [runtime](const VehicleModel& model,VehicleEngineVisuals& visuals)->PassiveVehiclePhysics::PropellerStep{
+    return [runtime](PassiveVehiclePhysics& aircraft)->PassiveVehiclePhysics::PropellerStep{
+        const auto& model=aircraft.graph.model;
+        auto& visuals=aircraft.engineVisuals;
+        ModExtensionEvent equipment;
+        equipment.strings={{"phase","equipment"},{"root",model.nodes.front().name}};
+        for(const auto& cmd:runtime->dispatch("vehicleForces",equipment)){
+            auto op=cmd.strings.find("op");
+            if(op==cmd.strings.end()||op->second!="pilotSystems")continue;
+            auto& systems=aircraft.pilotSystems;
+            systems.ejectionSeat=cmd.numbers.count("ejectionSeat")&&cmd.numbers.at("ejectionSeat")==1;
+            if(auto h=cmd.numbers.find("warningHeight");h!=cmd.numbers.end()&&h->second>0&&h->second<=500)
+                systems.warningHeight=float(h->second);
+            auto descent=cmd.numbers.find("wreckDescent"),rate=cmd.numbers.find("wreckTurnRate");
+            if(descent!=cmd.numbers.end()&&rate!=cmd.numbers.end()&&descent->second>0&&descent->second<90&&rate->second>0&&rate->second<=90){
+                systems.wreckDescent=float(descent->second);systems.wreckTurnRate=float(rate->second);
+            }
+            if(auto e=cmd.strings.find("exhaustEffect");e!=cmd.strings.end())systems.exhaustEffect=canonical(e->second);
+            if(auto e=cmd.strings.find("cruiseEngine");e!=cmd.strings.end())
+                for(size_t i=0;i<model.nodes.size();++i)
+                    if(model.nodes[i].type=="engine"&&model.nodes[i].name==canonical(e->second))systems.cruiseEngine=i;
+        }
         ModExtensionEvent request;
         request.strings={{"phase","selectPropellers"},{"root",model.nodes.front().name}};
         request.numbers["canBindPropellerVisual"]=1;
@@ -123,11 +144,15 @@ inline PassiveVehiclePhysics::PropellerFactory localPropellerFactory(ModExtensio
             if(bindings.size()==start)return {};
         }
         for(const auto& binding:bindings)binding.visual->modDriven=true;
-        return [runtime,bindings=std::move(bindings),state=ModExtensionEvent{}](const PassiveVehiclePhysics& flight,const VehicleTurretInput& pilot,
+        return [runtime,bindings=std::move(bindings),state=ModExtensionEvent{},generation=uint64_t(0)](const PassiveVehiclePhysics& flight,const VehicleTurretInput& pilot,
                 bool running,float water,float seconds) mutable -> std::optional<std::vector<PassiveVehicleForce>> {
             const auto& pose=flight.graph.nodes.front()->object.worldTransform();
             const V3 origin=pose.columns[3].xyz;
-            ModExtensionEvent event=state;
+            const bool switching=generation!=flight.hoverGeneration;
+            generation=flight.hoverGeneration;
+            ModExtensionEvent event=switching?ModExtensionEvent{}:state;
+            if(switching&&flight.pilotSystems.cruiseEngine)
+                event.numbers["initialPower"]=std::clamp(double(flight.engineState(*flight.pilotSystems.cruiseEngine).rpm),0.,1.);
             event.strings={{"phase","propellers"},{"root",flight.graph.model.nodes.front().name}};
             auto& n=event.numbers;
             n["seconds"]=seconds;n["running"]=running;n["water"]=water;n["height"]=origin.y;

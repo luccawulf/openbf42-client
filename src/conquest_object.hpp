@@ -14,6 +14,7 @@ class ConquestFlagObject {
     int team_=INT32_MIN;
 public:
     ConquestFlagObject(const VehicleModels&,const ConquestControlPointDefinition&,int team);
+    ConquestFlagObject(const VehicleModels&,const std::string& name,M4 pose,int team);
     void selectTeam(int);
     VehicleCollisionGraph& graph(){return *graph_;}
     const VehicleModel& model() const{return model_;}

@@ -21,7 +21,7 @@
 }
 - (void)updateCursorPresentation {
     if(!self.renderer)return;
-    const bool menu=frontMenu||self.renderer->spawnMenu.visible;
+    const bool menu=!replayReturn&&(frontMenu||self.renderer->spawnMenu.visible);
     const bool loading=frontMenu&&frontPage==bf::RetailFrontPage::Loading&&![self frontBriefingReady];
     const bool active=[self menuCursorSurfaceActive];
     const NSPoint point=[self convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil];
@@ -42,7 +42,7 @@
 }
 - (void)resetCursorRects {
     [super resetCursorRects];
-    if([self menuCursorSurfaceActive]&&(frontMenu||self.renderer->spawnMenu.visible))
+    if(!replayReturn&&[self menuCursorSurfaceActive]&&(frontMenu||self.renderer->spawnMenu.visible))
         [self addCursorRect:self.bounds cursor:[self blankMenuCursor]];
 }
 - (void)updateTrackingAreas {

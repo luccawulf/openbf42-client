@@ -31,6 +31,7 @@ static void landSeaControlTests(const std::function<void(const char*,const std::
   VehicleNode pco;pco.type="playercontrolobject";
   check(vehicleControlMap(pco)==VehicleControlMap::LandSea);
   for(auto value:{"VCLand","Land","VCSea","Sea"}){pco.properties["setvehiclecategory"]=value;check(vehicleControlMap(pco)==VehicleControlMap::LandSea);}
+  for(auto value:{"VCPassenger","Passenger"}){pco.properties["setvehiclecategory"]=value;check(!vehicleControlMap(pco));}
   for(auto value:{"VCAir","Air"}){pco.properties["setvehiclecategory"]=value;check(vehicleControlMap(pco)==VehicleControlMap::Air);}
   for(auto value:{"VCSpace","2","vcair"}){pco.properties["setvehiclecategory"]=value;
    bool rejected=false;try{vehicleControlMap(pco);}catch(const std::runtime_error&){rejected=true;}check(rejected);}

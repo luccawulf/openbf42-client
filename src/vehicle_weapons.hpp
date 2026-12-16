@@ -9,13 +9,20 @@
 #include <functional>
 #include <deque>
 namespace bf {
-enum class EagleMountKind { CarGun, StationaryAA, ScoutGun, ScoutBomb, BomberGun, BomberBomb, RearGun, HeliRocket };
+enum class EagleMountKind { CarGun, StationaryAA, ScoutGun, ScoutBomb, BomberGun, BomberBomb, RearGun, HeliRocket, FieldGun, TankGun, ShipGun, Flame, AirshipGun, AirshipBomb, BunkerGun };
 struct EagleWeaponMount {
     EagleMountKind kind;
     float speed;
     int interval,damage;
+    float muzzleOffset=0,barrelRecoil=0;
+    bool bomb()const{return kind==EagleMountKind::ScoutBomb||kind==EagleMountKind::BomberBomb||kind==EagleMountKind::AirshipBomb;}
+    bool explosive()const{return bomb()||kind==EagleMountKind::HeliRocket||kind==EagleMountKind::FieldGun||kind==EagleMountKind::TankGun||kind==EagleMountKind::ShipGun;}
 };
 struct VehicleProjectileDefinition {
+    enum class EagleHandRound { Ordinary,Flame,Gas,Grenade,Charge };
+    EagleHandRound eagleHand=EagleHandRound::Ordinary;
+    int eagleBlastDamage=0;
+    std::optional<int> eagleBulletDamage;
     std::string name,source,startEffect,endEffect,networkableInfo;
     VehicleModel model;
     // Direct root-attached visual children; their physics remains in model.
@@ -80,9 +87,11 @@ struct VehicleWeaponDefinition {
     int weaponLink=-1; // FireArmsTemplate +0x3e8, an item-container index.
     int guiIndex=0; // Original FireArmsTemplate+0x30c, retained GUI metadata.
     bool handheld=false;
+    bool noFireCloseToVehicle=false;
     bool guidedControlTarget=false; // Resolved target is a PlayerControlObject.
     float velocity=200,roundsPerSecond=10,heatPerFire=0,coolingPerSecond=0,overheatDelay=0;
     float reloadTime=1,ejectClipTime=0,recoilSpeed=0,recoilSize=1,firingAcceleration=0;
+    float singleBulletReloadTime=0;
     float fireDelay=0,hideDuringFireTime=0;
     float delayToUse=0; // Retail template field2bc; retained console/serialization metadata.
     bool destroyVehicleWhenNoAmmo=false;
@@ -93,6 +102,7 @@ struct VehicleWeaponDefinition {
     bool velocityDependentOnHeat=false;
     bool autoReload=false,startUnloaded=false,reloadOnlyWhenEmpty=false;
     bool discardPartialMagazine=true; // FireArmsTemplate constructor +0x3da.
+    bool topUpPartialMagazine=false; // BFV dropClipOnReload=0 refills the leading magazine.
     bool disableWhenFired=false; // Template+0x3f2 disables dummy children at fire completion.
     bool hasMag=true; // Template+0x34c, ammunition HUD metadata, not magazine allocation.
     // Restricted to the recovered ordinary mounted human-input branch.
@@ -139,9 +149,10 @@ struct VehicleWeaponFireContext {
     bool localHumanPlayer=false;
     // Original Reload ends zoom after starting the reload/sound state.
     std::function<void()> reloadStarted;
-    // Fire's magazine-type2 branch calls placeScoutCamera with a live local
-    // player. It does not invoke fireBarrel or start an ordinary fire timer.
-    std::function<void()> placeScoutCamera;
+    // Magazine type 2 takes Fire's IPlayer, including a bot on the host.
+    // A delayed shot retains that player and samples the current weapon pose.
+    std::optional<int> scoutPlayer;
+    std::function<void(int)> placeScoutCamera;
     // Fire0xe8a10..e8b6c routes reload message9 through a soldier owner.
     // Callback performs the message before any reload timer/animation starts.
     std::function<void()> forwardReloadMessage;
@@ -194,6 +205,9 @@ class VehicleWeaponState {
     uint32_t tracerCountdown_=0;
     unsigned activeBarrel_=0;
     std::deque<int> magazines_;
+    unsigned sharedShotCost_=1;
+    int* sharedLooseAmmo_=nullptr; // Owned by the local soldier inventory.
+    int& currentRounds(){return sharedLooseAmmo_?*sharedLooseAmmo_:magazines_.front();}
     std::vector<bool> dummyVisible_;
     std::vector<bool> dummyDisabled_; // Object flag1, independent of render flag2.
     int32_t reserveReloadRounds_=0; // FireArms+0x298, constructor0xe4cb0.
@@ -205,6 +219,7 @@ class VehicleWeaponState {
     uint32_t reloadSerial_=0,fireSerial_=0;
     bool firedPending_=false,localHumanMessage_=false,clipCanEject_=true;
     bool delayedFire_=false,receivedFire_=false,deferredLocalHuman_=false;
+    std::optional<int> deferredScoutPlayer_;
     bool fakeFire_=false; // FireArms+0x29d; constructor0xe4cb8.
     // FireArms ctor0xe4c58 initializes all three clocks to zero, latches false.
     float inputTime_=0,lastFireTime_=0,lastAltTime_=0;
@@ -241,7 +256,8 @@ public:
     const VehicleWeaponDefinition& definition() const{return definition_;}
     const std::vector<bool>& dummyVisibility() const{return dummyVisible_;}
     const std::vector<bool>& dummyDisabled() const{return dummyDisabled_;}
-    int ammo() const{return magazines_.front();}
+    int ammo() const{return sharedLooseAmmo_?*sharedLooseAmmo_:magazines_.front();}
+    void bindLooseAmmo(int& amount,unsigned cost=1);
     int totalAmmo() const;
     // Loose-ammunition pickups top up the live pool without inserting a magazine.
     bool spendLooseRound();

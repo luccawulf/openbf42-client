@@ -123,7 +123,7 @@
     c.add({"admin.restartMap","",[weakSelf,ok,bad](const Args&)->Result{
         TerrainView* view=weakSelf;auto* r=view?view.renderer:nil;if(!r)return bad("No game running");
         if(!r->jeepWorld)return bad("Online, only the server restarts the map");
-        r->pendingRoundAction=bf::ConquestRoundAction::Replay;bf::theGameConsole().open=false;return ok("Restarting the map");
+        r->pendingRoundAction=bf::ConquestRoundAction::Replay;r->restartsSameMap=true;bf::theGameConsole().open=false;return ok("Restarting the map");
     }});
     c.add({"admin.changeMap","<map> [gameMode] [mod]",[weakSelf,bad](const Args& a)->Result{
         TerrainView* view=weakSelf;if(!view)return bad("No game running");

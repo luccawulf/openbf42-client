@@ -21,7 +21,7 @@ static void vehicleTests(const std::function<void(const char*,const std::functio
         std::vector<ParticleSprite> sprites;
         blast.append(sprites,matrix_identity_float4x4,108);
         if(sprites.size()!=3||sprites[0].texture!="ceblast_flash"||
-           !close(sprites[1].uv[0].y,.1875f)||!close(sprites[2].center.y,1))
+           !close(sprites[1].uv[0].y,.625f)||!close(sprites[2].uv[0].y,.8125f)||!close(sprites[2].center.y,1))
             throw std::runtime_error("Wrong blast flash, atlas frame or delayed puff");
         sprites.clear();
         blast.append(sprites,matrix_identity_float4x4,145);

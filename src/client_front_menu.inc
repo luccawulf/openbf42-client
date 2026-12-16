@@ -4,6 +4,7 @@
 // world's borrowed VFS. Its art/font cache keys retain their mod provenance.
 #include "client_remote_join.inc"
 #include "client_server_menu.inc"
+#include "client_eagle_front.inc"
 - (void)loadFrontCatalog {
     if(frontMods)return;
     const auto mod=self.renderer->levelArchive.parent_path().parent_path().parent_path().parent_path();
@@ -11,6 +12,7 @@
     frontMod=frontMods->activate(mod.filename().string());
     for(size_t i=0;i<frontMods->mods().size();++i)if(bf::canonical(frontMods->mods()[i].id)==bf::canonical(frontMod->mod().id))frontModSelection=i;
     frontResources=std::make_shared<bf::Vfs>();frontMod->mountShared(*frontResources);
+    frontEagle=frontResources->contains("menu/ce/front/m_main.dds");
     frontLexicon=bf::MenuLexicon::load(*frontResources);
 }
 - (void)loadFrontSettings {
@@ -22,6 +24,7 @@
     if(frontSettings&&frontCreate)return;
     frontSettings=bf::FrontSkirmishSettings::load(*frontMod);
     frontCreate=bf::FrontCreateSettings::load(*frontMod);
+    if(frontEagle)frontCreate->numbers["Host/Create/GameType"]=1;
     NSString* key=[NSString stringWithFormat:@"OpenBF42MatchSettings.%s",frontMod->mod().id.c_str()];
     NSDictionary* saved=[clientPreferences dictionaryForKey:key];
     for(NSString* k in saved){id v=saved[k];const std::string binding=k.UTF8String;
@@ -59,6 +62,13 @@
        key=="Filter/FavoritesOnlyFilter"||key=="Filter/PureOnlyFilter"||key=="Filter/OfficialOnlyFilter"||key=="Filter/PunkbusterOnlyFilter"){
         frontNumbers[key]=value;return YES;
     }
+    if(key=="Host/Create/Coop/IsCoopGame"){
+        const int mode=value?4:2;
+        if(frontCreate->numbers.at("Host/Create/GameType")!=mode){
+            frontCreate->numbers["Host/Create/GameType"]=mode;[self filterFrontLevels];
+        }
+        return YES;
+    }
     if(frontAir&&frontAir->set(key,value))return YES;
     if(key=="Options/Controls/Tab"||key=="Options/Controls/WaitForKey"||key=="Options/Controls/Alternate"||
        key=="Options/Controls/Key/ActiveKey"||key=="Options/Controls/Key/DefineKeyX"||key=="Options/Controls/Key/DefineKeyY"||
@@ -90,7 +100,8 @@
     frontLevels.clear();frontSelection=0;frontFirstRow=0;frontRotation.clear();frontAvailable.clear();frontRotationSelection=frontRotationFirst=0;
     if(frontCatalog.empty())frontCatalog=bf::FrontLevel::catalog(*frontMod);
     const bool instant=frontPage==bf::RetailFrontPage::InstantBattle;
-    const std::string mode=frontCreate->numbers.at("Host/Create/GameType")==4?"coop":"conquest";
+    const int type=int(frontCreate->numbers.at("Host/Create/GameType"));
+    const std::string mode=type==1?"ctf":type==4&&!frontEagle?"coop":"conquest";
     if(instant)frontLevels=bf::FrontLevel::skirmishRows(frontCatalog,*frontResources,*frontLexicon);
     else for(const auto& level:frontCatalog){
         const bool available=std::any_of(level.modes.begin(),level.modes.end(),[&](const auto& name){return bf::canonical(name)==mode;});
@@ -112,6 +123,7 @@
         auto resources=std::make_shared<bf::Vfs>();selected.mountShared(*resources);
         auto graph=bf::RetailFrontMenu::load(*resources);auto lexicon=bf::MenuLexicon::load(*resources);
         frontMod=std::move(selected);frontResources=std::move(resources);frontGraph=std::move(graph);frontLexicon=std::move(lexicon);
+        frontEagle=frontResources->contains("menu/ce/front/m_main.dds");
         frontListPictures={};
         frontCatalog.clear();frontLevels.clear();frontSettings.reset();frontCreate.reset();frontAir.reset();[self loadFrontSettings];
         frontNumbers.clear();frontMusic.reset();[self playFrontMusic:bf::FrontMusicTrack::Menu];
@@ -207,7 +219,9 @@
     [self musicPlayer].setMenuMuted(frontMenuMusicMuted);
 }
 - (void)playFrontMusic:(bf::FrontMusicTrack)track {
-    if(![self musicPlayer].play(track))std::cerr<<"Menu music: "<<frontMusic->lastError()<<'\n';
+    auto& music=[self musicPlayer];
+    if(frontEagle&&(track==bf::FrontMusicTrack::Menu||track==bf::FrontMusicTrack::Loading)){music.stop();return;}
+    if(!music.play(track))std::cerr<<"Menu music: "<<frontMusic->lastError()<<'\n';
 }
 - (void)stopFrontIntro {
     auto* r=self.renderer;
@@ -313,11 +327,12 @@
     [self.window invalidateCursorRectsForView:self];
     self.renderer->frontFrame.reset();self.renderer->frontBackdrop=nil;self.renderer->frontCaret.reset();self.renderer->frontFocusedEditor.reset();self.renderer->frontEditors.clear();self.renderer->frontMovie.close();self.renderer->frontMovieName.clear();self.window.subtitle=@"";
     self.clearColor=MTLClearColorMake(0.55,0.70,0.78,1);
-    if(frontMusic&&!self.renderer->levelMusic.empty()&&!frontMusic->playLevel(self.renderer->levelMusic))
+    if(frontMusic&&!frontEagle&&!self.renderer->levelMusic.empty()&&!frontMusic->playLevel(self.renderer->levelMusic))
         std::cerr<<"Level music: "<<frontMusic->lastError()<<'\n';
     [self.window makeFirstResponder:self];[self requestMouseCapture];
 }
 - (void)cancelOperation:(id)sender {
+    if(replayReturn){[self closeMatchReplay:nil];return;}
     if(frontMenu)[self leaveFrontPage];else [self showFrontMenu:sender];
 }
 - (void)loadFrontProfiles {
@@ -442,6 +457,18 @@
     // refreshFront. Only activating a game replaces the menu and its history.
     else if(page!=Page::Multiplayer&&page!=Page::CustomGame&&page!=Page::Loading&&frontListPictures.unsupportedVisit.empty())
         frontListPictures.unsupportedVisit="a visit outside the startup multiplayer menu";
+    // Another process can finish a game import while the client is open.
+    // Only replace the catalogue. The live game and its resource history stay intact.
+    if(page==Page::CustomGame && frontPage!=page && frontMods && frontMod) {
+        const auto previous=frontModSelection<frontMods->mods().size()
+            ?frontMods->mods()[frontModSelection].id:frontMod->mod().id;
+        auto updated=bf::GameModCatalog::discover(frontMod->dataDirectory());
+        const auto& mods=updated.mods();
+        auto row=std::find_if(mods.begin(),mods.end(),[&](const auto& m){return m.id==previous;});
+        frontModSelection=row==mods.end()?0:size_t(row-mods.begin());
+        frontModFirst=std::min(frontModFirst,frontModSelection);
+        frontMods=std::move(updated);
+    }
     if(frontPage==bf::RetailFrontPage::Internet&&page!=frontPage){
         [self cancelFrontDiscovery];
         if(frontServerConnecting&&![self ownsFrontRemoteSession]&&page!=Page::Loading)
@@ -511,6 +538,9 @@
     [self updateCursorPresentation];
     if(!frontMenu||!frontGraph)return;
     using Page=bf::RetailFrontPage;auto* r=self.renderer;
+    if(frontEagle&&[self prepareEagleFront]){
+        [self prepareFrontResources];r->frontCaret.reset();r->frontFocusedEditor.reset();r->frontEditors.clear();[r setFrontFrame:frontLayout];return;
+    }
     bf::SpawnMenuView state;state.numbers=frontNumbers;state.mouseX=r->menuMouse.x;state.mouseY=r->menuMouse.y;
     state.numbers["PlayBink"]=1;
     const bool liveHosted=r->jeepWorld||r->infantryEncounter;
@@ -534,7 +564,11 @@
         }
         if(frontProfiles->selected>=frontProfileFirst)list.selectedRow=frontProfiles->selected-frontProfileFirst;
     }
-    if(frontCreate)frontCreate->bind(state);
+    if(frontCreate){
+        frontCreate->bind(state);
+        state.numbers["Host/Create/Coop/IsCoopGame"]=frontCreate->numbers.at("Host/Create/GameType")==4;
+        state.numbers["Host/Create/SelectedGameMode"]=2;
+    }
     if(frontPage==Page::GeneralOptions)frontSettings->bind(state);
     if(frontPage==Page::Credits)
         state.numbers["OpenBF42/CreditsScroll"]=45*std::chrono::duration<float>(std::chrono::steady_clock::now()-frontCreditsStart).count();
@@ -584,9 +618,10 @@
         for(size_t i=frontRotationFirst;i<frontRotation.size();++i){bf::SpawnMenuListCell cell;cell.text=frontLevels.at(frontRotation[i]).name;selected.rows.push_back({cell});}
         selected.selectedRow=frontRotationSelection>=frontRotationFirst?frontRotationSelection-frontRotationFirst:SIZE_MAX;
         auto& modes=state.lists["Host/Create/GameTypeList"];modes.columns={0};
-        for(const auto* key:{"CONQUEST","COOP"}){bf::SpawnMenuListCell cell;auto text=frontLexicon->find(key);
+        for(const auto& [value,key]:bf::FrontCreateSettings::modes){
+            if(value==frontCreate->numbers.at("Host/Create/GameType"))modes.selectedRow=modes.rows.size();
+            bf::SpawnMenuListCell cell;auto text=frontLexicon->find(key);
             cell.text=text?bf::menuUTF8(*text):key;std::replace(cell.text.begin(),cell.text.end(),'\n',' ');modes.rows.push_back({cell});}
-        modes.selectedRow=frontCreate->numbers.at("Host/Create/GameType")==4?1:0;
     }
     if(frontPage==Page::Local){
         const bool running=!frontHostedName.empty()&&r->jeepWorld&&r->jeepWorld->conquestState();
@@ -595,7 +630,7 @@
             const auto people=1+(r->wakeRoster?r->wakeRoster->botCount():0);
             bf::SpawnMenuListCell icon,name,players,ping,mode,map;
             name.text=frontHostedName;players.text=std::to_string(people)+"/"+std::to_string(r->conquestCatalog.settings.maxPlayers);
-            ping.text="0";mode.text=r->rosterMode?"Coop":"Conquest";map.text=r->terrain.name;
+            ping.text="0";mode.text=r->frontMatchSettings&&r->frontMatchSettings->captureTheFlag?"CTF":r->rosterMode?"Coop":"Conquest";map.text=r->terrain.name;
             servers.rows.push_back({icon,name,players,ping,mode,map});servers.selectedRow=0;
             state.numbers["Join/NumPlayers"]=people;
         }else state.numbers["Join/NumPlayers"]=0;
@@ -650,15 +685,19 @@
             state.strings["Briefing/BriefingText"]=label(level.briefing.at(briefingTeam));
             state.strings["Briefing/ObjectivesText"]=label(level.objectives.at(briefingTeam));
             state.strings["InfoMenu/InfoMenuHeading"]=level.name;
-            const bool coop=frontCreateLoading&&frontCreate->numbers.at("Host/Create/GameType")==4;
-            // An online CTF game says so (0.20.0); every other game is named as before.
-            const bool remoteCtf=frontRemoteContent&&frontRemoteContent->level.gamePlayMode==1;
-            state.strings["InfoMenu/InfoMenuGameType"]=bf::menuUTF8(frontLexicon->at(remoteCtf?bf::gameModeLexiconKey(1):coop?"COOP":"CONQUEST"));
-            if(!level.conquestType.empty()&&!remoteCtf)state.strings["InfoMenu/InfoMenuGameType"]+=" "+label(level.conquestType);
-            state.strings["InfoMenu/InfoMenuObjectives"]=label(level.conquestObjectives);
+            const int gameType=frontRemoteContent?frontRemoteContent->level.gamePlayMode:frontCreateLoading?int(frontCreate->numbers.at("Host/Create/GameType")):2;
+            auto gameLabel=[&](const char* key){
+                if(auto t=frontLexicon->find(key))return bf::menuUTF8(*t);
+                return std::string(key);
+            };
+            state.strings["InfoMenu/InfoMenuGameType"]=gameLabel(gameType==1?"CTF":gameType==4?"COOP":"CONQUEST");
+            if(gameType!=1&&!level.conquestType.empty())state.strings["InfoMenu/InfoMenuGameType"]+=" "+label(level.conquestType);
+            state.strings["InfoMenu/InfoMenuObjectives"]=gameType==1?gameLabel("MULTIPLAYER_BRIEFING_CAPTURE_THE_FLAG"):label(level.conquestObjectives);
             const std::optional<float> hostedRatio=frontCreateLoading?std::optional<float>(frontNext?
                 frontNext->conquestCatalog.settings.ticketRatio:frontCreate->match(frontTeam).ticketRatio):std::nullopt;
-            frontSettings->bindWelcome(state,*frontLexicon,frontNext?&frontNext->spawnMapProfile:nullptr,100,hostedRatio);
+            const int friendlyFire=frontCreateLoading?int(frontCreate->numbers.at("Host/Create/FriendlyFire")):100;
+            frontSettings->bindWelcome(state,*frontLexicon,frontNext?&frontNext->spawnMapProfile:nullptr,friendlyFire,hostedRatio);
+            if(gameType==1&&frontCreateLoading)state.strings["InfoMenu/InfoMenuGeneralInfo3"]=std::to_string(int(frontCreate->numbers.at("Host/Create/ScoreLimit")));
             if(frontRemoteContent){
                 // Local menu choices never stand in for remote server rules.
                 for(unsigned i=1;i<=3;++i)state.strings["InfoMenu/InfoMenuGeneralInfo"+std::to_string(i)].clear();
@@ -666,9 +705,17 @@
                     const auto percent=[](float value){return std::isfinite(value)&&value>=-21474800.f&&value<=21474800.f?std::to_string(int(value*100.f))+"%":std::string{};};
                     state.strings["InfoMenu/InfoMenuGeneralInfo1"]=percent(rules->soldierFriendlyFireRatio);
                     state.strings["InfoMenu/InfoMenuGeneralInfo2"]=bf::menuUTF8(frontLexicon->at(rules->allowNoseCam?"INFO_MENU_ON":"INFO_MENU_OFF"));
-                    if(frontRemoteContent->level.gamePlayMode==2||frontRemoteContent->level.gamePlayMode==4)
+                    if(gameType==2||gameType==4)
                         state.strings["InfoMenu/InfoMenuGeneralInfo3"]=percent(rules->ticketRatioOrRounds);
+                    else if((gameType==1||gameType==3)&&rules->ticketRatioOrRounds>=0&&rules->ticketRatioOrRounds<2147483648.f)
+                        state.strings["InfoMenu/InfoMenuGeneralInfo3"]=std::to_string(int(rules->ticketRatioOrRounds));
                 }
+            }
+            // The BFV graph includes an example award caption in its empty
+            // team slot. A hosted local round has no campaign award to display.
+            for(unsigned team=1;team<=2;++team){
+                state.strings["InfoMenu/InsigniaNameTeam"+std::to_string(team)]="";
+                state.strings["InfoMenu/InsigniaPictureTeam"+std::to_string(team)]="";
             }
             for(unsigned i=1;i<=5;++i)state.strings["InfoMenu/InfoMenuComments"+std::to_string(i)]="";
         }
@@ -705,6 +752,7 @@
         "MainNavigationMultiplayer","MultiplayerNavigation","LocalNavigation","LocalMenu","CreateGameNavigation","CreateGameMenu",
         "InternetNavigation","InternetMenu","Join/Internet/SelectInternetServer","Join/Internet/ScrollUpInternetServerList","Join/Internet/ScrollDownInternetServerList",
         "Join/AddServer/ShowAddServer","Join/AddServer/IP1","Join/AddServer/Port",
+        "Host/Create/SelectGameType/2","Host/Create/CoopCheckboxChanged",
         "CreateGameMenuPage1","CreateGameMenuPage2","Host/Create/SelectLevel","Host/Create/SelectSelectedLevel","Host/Create/SelectGameType",
         "Host/Create/ScrollUpLevelsList","Host/Create/ScrollDownLevelsList",
         "Host/Create/ScrollUpSelectedLevelsList","Host/Create/ScrollDownSelectedLevelsList","Join/Lan/ClearLanServers","Join/Lan/SelectLanServer"
@@ -851,11 +899,13 @@
         [self goFront:bf::RetailFrontPage::Loading];[self playFrontMusic:bf::FrontMusicTrack::Loading];
         [self draw];
         progress();frontMod->mountLevel(*assets,level.archive);
-        const auto selectedSettings=frontCreateLoading?frontCreate->match(frontTeam):frontSettings->match(*level.playerLimit[frontTeam],frontTeam);
+        auto selectedSettings=frontCreateLoading?frontCreate->match(frontTeam):frontSettings->match(*level.playerLimit[frontTeam],frontTeam);
+        selectedSettings.eagleCaptureTheFlag=frontEagle&&frontCreateLoading&&frontCreate->numbers.at("Host/Create/GameType")==1;
+        if(frontEagle)selectedSettings.captureTheFlag=false;
         const std::string identity=frontMod->mod().directory.string()+"\n"+level.archive.string()+"\n"+
             std::to_string(std::filesystem::file_size(level.archive))+"\n"+
             std::to_string(std::chrono::duration_cast<std::chrono::seconds>(std::filesystem::last_write_time(level.archive).time_since_epoch()).count())+"\n"+
-            frontMod->mod().version+"\n"+std::to_string(selectedSettings.cooperative)+"/"+std::to_string(count)+"/"+std::to_string(frontTeam)+"\nnative-decoded-v1";
+            frontMod->mod().version+"\n"+selectedSettings.levelScript()+"/"+std::to_string(count)+"/"+std::to_string(frontTeam)+"\nnative-decoded-v1";
         uint64_t cacheKey=14695981039346656037ull;
         for(unsigned char c:identity){cacheKey^=c;cacheKey*=1099511628211ull;}
         const auto cacheRoot=std::getenv("OPENBF42_AUDIT_LOAD_CACHE");
@@ -881,6 +931,7 @@
         bf::writeNativeLoadCounter(cachePath,identity,frontLoadStat.loadedBytes);
         std::clog<<"Loading bytes: completed="<<frontLoadStat.loadedBytes<<" monotonic="<<frontLoadMonotonic<<'\n';
         frontLevelReady=YES;old->frontBackdrop=frontNext;
+        if(frontNext->spawnCatalog.teamDeployment){[self finishFrontLoad];return;}
         [self setGameFocused:old->focused];[self refreshFront];
         std::clog<<"Map ready: "<<level.name<<" in "<<std::chrono::duration<double>(std::chrono::steady_clock::now()-loadStarted).count()<<"s\n";
     }catch(const std::exception& e){
@@ -905,6 +956,7 @@
 - (void)finishFrontLoad {
     if(![self frontBriefingReady])return;
     auto old=self.renderer;auto next=frontNext;
+    old->prepareRemoteBriefing={};
     if(frontCreateLoading)frontHostedName=frontCreate->strings.at("Host/Create/ServerName");
     else frontHostedName.clear();
     next->focused=old->focused;old->menuVisibilityChanged={};old->roundFinished={};old->frontFrame.reset();old->frontBackdrop=nil;[old unloadLocalRound];
@@ -913,9 +965,48 @@
     self.window.title=[NSString stringWithFormat:@"OpenBF42 Client — %s",frontLevels[frontSelection].name.c_str()];
     [self closeFrontMenu:nil];
 }
+- (BOOL)advanceHostedRotation:(const std::shared_ptr<FrontHostedRotation>&)rotation {
+    auto* old=self.renderer;
+    if(!old->jeepWorld||frontLoadActive||frontMenu)return YES;
+    // GameServer::gameStatusEndGame restarts the current world while there
+    // are rounds left. Only a map change goes through the full loader.
+    const int rounds=int(rotation->settings.numbers.at("Host/Create/NrOfRounds"));
+    if(rounds==-1||int(rotation->round)<rounds){
+        ++rotation->round;
+        old->frontMatchSettings->startDelay=rotation->settings.roundDelay;
+        return NO; // processRoundAction owns the in-place restart
+    }
+    const int team=old->jeepWorld->playerState().team;
+    const bool sameMod=old->gameMod&&old->gameMod->mod().directory==frontMod->mod().directory;
+    [self returnToFrontAfterRound];
+    if(!sameMod)return YES;
+    rotation->current=(rotation->current+1)%rotation->maps.size();rotation->round=1;
+    frontTeam=team;frontCreate=rotation->settings;frontCreateLoading=true;
+    frontLevels=rotation->maps;frontSelection=frontPreviewSelection=rotation->current;
+    const auto settings=frontCreate->match(team);
+    [self beginFrontLoadWithBots:settings.versusAI?settings.players-1:0];
+    if(frontNext&&frontLevelReady)frontNext->advanceHostedRound=std::move(old->advanceHostedRound);
+    return YES;
+}
 - (void)frontAction:(const std::string&)action {
     if(frontLoadActive){if(action=="CancelLoading")frontLoadCancelled=true;return;}
     using Page=bf::RetailFrontPage;
+    if(frontEagle){
+        if(action=="Eagle/CTF"||action=="Eagle/Explore"||action=="CreateGameNavigation"||action=="CreateGameMenu"){
+            frontCreate->numbers["Host/Create/GameType"]=action=="Eagle/Explore"?2:1;
+            [self goFront:Page::CreateGame];return;
+        }
+        if(action=="Eagle/Home"){[self goFront:Page::Home];return;}
+        if(action=="Eagle/Multiplayer"){[self goFront:Page::Multiplayer];return;}
+        if(action=="Eagle/Red"||action=="Eagle/Blue"||action=="Eagle/Auto"){
+            frontEagleTeam=action=="Eagle/Red"?1:action=="Eagle/Blue"?2:0;
+            [self refreshFront];return;
+        }
+        if(action=="Eagle/Start"&&frontSelection<frontLevels.size()){
+            frontTeam=frontEagleTeam?frontEagleTeam:2;
+            frontRotation={frontSelection};[self frontAction:"Host/Lan/HostLanGame"];return;
+        }
+    }
     if(frontPage==Page::Profile&&!frontProfilePopup&&action.rfind("MainNavigation",0)==0){
         // Top navigation starts the highlighted existing profile. Only Use
         // creates/edits a profile from the adjacent text fields.
@@ -982,6 +1073,13 @@
     else if(action=="Host/Lan/HostLanGame"&&!frontRotation.empty()){
         [self finishFrontEdit];[self saveFrontSettings];frontSelection=frontRotation.front();frontCreateLoading=true;
         const auto settings=frontCreate->match(frontTeam);[self beginFrontLoadWithBots:settings.versusAI?settings.players-1:0];
+        if(!frontEagle&&frontNext&&frontLevelReady){
+            auto rotation=std::make_shared<FrontHostedRotation>();
+            rotation->settings=*frontCreate;
+            for(auto index:frontRotation)rotation->maps.push_back(frontLevels.at(index));
+            __weak TerrainView* weakView=self;
+            frontNext->advanceHostedRound=[weakView,rotation]{return bool([weakView advanceHostedRotation:rotation]);};
+        }
     }else if(action=="Join/Lan/JoinLanGame"&&!frontHostedName.empty()){
         [self closeFrontMenu:nil];
     }else if(action=="Join/Lan/ClearLanServers")[self refreshFront];
@@ -1080,6 +1178,9 @@
 }
 - (BOOL)frontQuickClick { return NSApp.currentEvent.type==NSEventTypeLeftMouseDown&&NSApp.currentEvent.clickCount>=2; }
 - (void)clickFront:(bf::V2)point {
+    [self clickFront:point clickCount:1];
+}
+- (void)clickFront:(bf::V2)point clickCount:(NSInteger)clickCount {
     if(frontIntroEnd){[self finishFrontIntro];return;}
     if(frontLoadActive){
         for(const auto& button:frontLayout.buttons)if(button.action=="CancelLoading"&&button.contains(point.x,point.y))frontLoadCancelled=true;
@@ -1116,7 +1217,7 @@
                 return;
             }
             if(w.binding=="Host/Create/GameTypeList"){
-                if(row<2){frontCreate->numbers["Host/Create/GameType"]=row==1?4:2;[self filterFrontLevels];}
+                if(row<std::size(bf::FrontCreateSettings::modes)){frontCreate->numbers["Host/Create/GameType"]=bf::FrontCreateSettings::modes[row].value;[self filterFrontLevels];}
                 [self refreshFront];return;
             }
             if(w.binding=="Host/Create/SelectedLevelsList"){
@@ -1354,8 +1455,19 @@
         bf::demand(found!=frontLayout.widgets.end()&&row<found->visibleRows,("Missing visible setup list row "+binding).c_str());
         [self clickFront:bf::V2{found->rectangle[0]+22,found->firstRowY+found->rowHeight*(float(row)+.5f)}];
     };
+    auto hasButton=[&](const std::string& action){
+        return std::any_of(frontLayout.buttons.begin(),frontLayout.buttons.end(),[&](const auto& b){return b.action==action;});
+    };
+    auto selectHostMode=[&](bool coop){
+        if(hasButton("Host/Create/CoopCheckboxChanged")){
+            if((frontCreate->numbers.at("Host/Create/GameType")==4)!=coop)click("Host/Create/CoopCheckboxChanged");
+        }else listRow("Host/Create/GameTypeList",coop?1:0);
+        bf::demand(frontCreate->numbers.at("Host/Create/GameType")==float(coop?4:2),"Create Game did not apply the selected mode");
+    };
     auto selectMod=[&](const std::string& id){
-        [self goFront:Page::Home];click("MainNavigationCustomGame");
+        [self goFront:Page::Home];
+        if(hasButton("MainNavigationCustomGame"))click("MainNavigationCustomGame");
+        else{click("MainNavigationOptions");click("CustomGameMenu");}
         auto found=std::find_if(frontMods->mods().begin(),frontMods->mods().end(),[&](const auto& m){return bf::canonical(m.id)==bf::canonical(id);});
         bf::demand(found!=frontMods->mods().end(),"Installed test game missing");
         const size_t row=size_t(found-frontMods->mods().begin());frontModFirst=row;[self refreshFront];listRow("CustomGame/CustomGameList",0);
@@ -1427,6 +1539,7 @@
         std::clog<<"PASS actual Create Game available/queue scrollbars, page and drag, all available maps queued, selected removal, identity partition\n";
         return;
     }
+#include "../tools/viewer_ctf235_audit.inc"
     if(const char* map=std::getenv("OPENBF42_AUDIT_FRONT_COOP_MAP")){
         if(const char* mod=std::getenv("OPENBF42_AUDIT_FRONT_MOD"))selectMod(mod);
         const bool instant=std::getenv("OPENBF42_AUDIT_FRONT_INSTANT")!=nullptr;
@@ -1435,8 +1548,12 @@
             chooseLevel("Skirmish/SkirmishLevelsList",bf::canonical(map));click("Skirmish/StartSkirmish");
         }else{
             click("MainNavigationMultiplayer");click("CreateGameNavigation");
-            listRow("Host/Create/GameTypeList",1);chooseLevel("Host/Create/LevelsList",bf::canonical(map));
-            edit("Host/Create/MaxPlayers",@"8");click("Host/Create/AddLevel");click("Host/Lan/HostLanGame");
+            selectHostMode(true);chooseLevel("Host/Create/LevelsList",bf::canonical(map));
+            const char* players=std::getenv("OPENBF42_AUDIT_HOST_PLAYERS");
+            edit("Host/Create/MaxPlayers",players?[NSString stringWithUTF8String:players]:@"8");
+            if(const char* tickets=std::getenv("OPENBF42_AUDIT_HOST_TICKET_PERCENT"))
+                edit("Host/Create/Tickets",[NSString stringWithUTF8String:tickets]);
+            click("Host/Create/AddLevel");click("Host/Lan/HostLanGame");
         }
         bf::demand(frontNext&&frontLevelReady,("Selected Coop map failed: "+frontError).c_str());
         click("InfoMenu/DeActivateInfoMenu");auto active=self.renderer;
@@ -1496,6 +1613,40 @@
             bf::demand(active->wakeRoster->ticks()==before+updates+361&&world.drivenModel()==model&&world.playerState().alive,
                 "Co-op stopped updating or lost its occupied driver");
             std::cout<<"PASS human occupied "<<name<<" for 360 further Co-op updates; tick "<<active->wakeRoster->ticks()<<'\n';
+            if(std::getenv("OPENBF42_AUDIT_HANGAR")){
+                auto& vehicle=world.dynamics(model);
+                auto* armor=vehicle.armorFor(0);bf::demand(armor,"Aircraft lacks root armor");
+                bf::JeepLiveInput launch;launch.aircraft.throttle=1;
+                for(int i=0;i<120&&world.modelHeldBySpawner(model);++i)step(launch);
+                bf::demand(!world.modelHeldBySpawner(model),"Aircraft still attached to its spawner");
+                size_t checked=0,eligible=0;
+                for(const auto& bay:active->scene.supplies){
+                    const auto& d=bay.definition;
+                    if(d.radius<=6||!d.workOnVehicles||d.repairs.empty())continue;
+                    const bool admitted=(!d.team||d.team==world.playerState().team)&&
+                        std::any_of(d.repairs.begin(),d.repairs.end(),[&](const auto& rule){return rule.vehicle==name;});
+                    ++checked;eligible+=admitted;
+                    const auto pos=bay.world.columns[3].xyz+bf::V3{0,6,0};
+                    armor->setHitpoints(armor->maxHitpoints*.6f);
+                    const float damaged=armor->hitpoints;bool icon=false;
+                    for(unsigned frame=0;frame<42;++frame){
+                        graph.nodes.front()->object.setPhysicsPosition(pos);
+                        vehicle.body.linear.position=pos;vehicle.body.linear.velocity={};vehicle.body.linear.acceleration={};
+                        step({});icon|=world.supplyHud().repair;
+                    }
+                    auto hud=[active healthHudWithForward:bf::V3{0,0,1}];
+                    hud.spawnMenu=false;
+                    auto drawn=active->hudProfile.paint(hud,active->kitProfile,false);
+                    bool visible=std::any_of(drawn.draws.begin(),drawn.draws.end(),[](const auto& draw){
+                        return bf::canonical(draw.texture)=="icon_repair.tga";
+                    });
+                    std::cout<<"Hangar "<<bay.name<<" aircraft="<<name<<" start="<<damaged<<" end="<<armor->hitpoints
+                        <<" eligible="<<admitted<<" repair icon="<<icon<<" painted="<<visible<<std::endl;
+                    bf::demand(icon==admitted&&visible==admitted&&(armor->hitpoints>damaged)==admitted&&world.drivenModel()==model,
+                        "Occupied aircraft failed co-op hangar repair");
+                }
+                bf::demand(checked&&eligible,"Map lacks a compatible aircraft repair point");
+            }
             if(std::getenv("OPENBF42_AUDIT_OUTSIDE_WRECK")){
                 auto& vehicle=world.dynamics(model);
                 auto& root=graph.nodes.front()->object;
@@ -1515,6 +1666,7 @@
         }
         if(const char* aircraft=std::getenv("OPENBF42_AUDIT_LANDING_GEAR186"))auditLandingGear186(active,output,aircraft);
 #include "../tools/viewer_night_spotting214.inc"
+#include "../tools/viewer_berlin_visuals216.inc"
 #include "../tools/viewer_coop_projectile189.inc"
 #include "../tools/viewer_coop_equipment190.inc"
 #include "../tools/viewer_radio_wheel191.inc"
@@ -1527,67 +1679,188 @@
     }
     if(const char* requested=std::getenv("OPENBF42_AUDIT_FRONT_MOD")){
         selectMod(requested);capture(@"custom-active");
+        if(bf::canonical(requested)=="bfvietnam"){
+            auto* r=self.renderer;
+            const bool originalNavigation=std::any_of(frontLayout.draws.begin(),frontLayout.draws.end(),[](const auto& d){
+                return bf::canonical(d.texture).find("main/buttons/english/multiplay.tga")!=std::string::npos;
+            });
+            bf::demand(originalNavigation&&!frontLayout.movies.empty()&&r->frontMovie.duration()>0&&
+                r->menuTextures.count(r->frontMovieName),"BFV activation did not load its navigation art and background movie");
+        }
         click("MainNavigationMultiplayer");click("CreateGameNavigation");
-        bf::demand(!frontLevels.empty(),"Activated custom game has no Conquest maps in Create Game");
+        bf::demand(!frontLevels.empty(),"Selected game mode has no maps in Create Game");
         capture(@"custom-maps");const auto count=frontLevels.size();
         if(const char* map=std::getenv("OPENBF42_AUDIT_FRONT_MAP")){
-            listRow("Host/Create/GameTypeList",0);chooseLevel("Host/Create/LevelsList",bf::canonical(map));
-            click("Host/Create/AddLevel");click("Host/Lan/HostLanGame");
+            if(frontEagle){
+                if(std::getenv("OPENBF42_AUDIT_CE_CTF"))click("Eagle/CTF");
+                else{[self goFront:Page::SinglePlayer];click("Eagle/Explore");}
+                if(auto* choice=std::getenv("OPENBF42_AUDIT_FRONT_TEAM"))click(std::string(choice)=="1"?"Eagle/Red":"Eagle/Blue");
+                chooseLevel("Host/Create/LevelsList",bf::canonical(map));capture(@"eagle-host");click("Eagle/Start");
+            }else{
+                selectHostMode(false);chooseLevel("Host/Create/LevelsList",bf::canonical(map));
+                click("Host/Create/AddLevel");click("Host/Lan/HostLanGame");
+            }
             if(const auto* expected=std::getenv("OPENBF42_AUDIT_LOADING_ERROR")){
                 bf::demand(!frontLoadActive&&!frontLevelReady&&!frontNext&&frontPage==Page::CreateGame&&
                     frontError.find(expected)!=std::string::npos,"Failed load did not restore Create Game with the affected asset");
                 [self goFront:Page::Home];capture(@"returned-home");
                 std::cout<<"PASS failed map load returned to an interactive menu\n";return;
             }
-            bf::demand(frontNext&&frontLevelReady,(std::string("Custom map load failed: ")+frontError).c_str());
-            capture(@"custom-loading");click("InfoMenu/DeActivateInfoMenu");
+            const bool teamOnly=!frontMenu&&self.renderer->spawnCatalog.teamDeployment;
+            if(!teamOnly){
+                bf::demand(frontNext&&frontLevelReady,(std::string("Custom map load failed: ")+frontError).c_str());
+                capture(@"custom-loading");click("InfoMenu/DeActivateInfoMenu");
+            }
             auto active=self.renderer;
-            bf::demand(!frontMenu&&active->spawnMenu.visible&&!active->wakeRoster&&active->gameMod&&
+            bf::demand(!frontMenu&&active->spawnMenu.visible!=teamOnly&&!active->wakeRoster&&active->gameMod&&
                 bf::canonical(active->gameMod->mod().id)==bf::canonical(requested)&&
                 bf::canonical(active->levelArchive.stem().string())==bf::canonical(map),"Custom map lost its activation or mode");
-            if(std::getenv("OPENBF42_AUDIT_FLIGHT_HUD188")){
-                for(unsigned i=0;i<45;++i){
-                    active->jeepWorld->step(*active->physicsPreview,{});
-                    [active updateSpawnMenu:1.f/30];
-                    [active finishMenuFrame];active->jeepWorld->finishCameraFrame(1.f/30);
-                    active->physicsPreview->finishAnimationFrame();active->jeepWorld->finishSoldierWeaponFrame(1.f/30);
-                }
-                bf::demand(active->spawnMap.panelReady(),"Hosted spawn panel did not finish opening");
-            }
-            if(const char* value=std::getenv("OPENBF42_AUDIT_FRONT_TEAM")){
-                const int team=std::stoi(value);
-                if(active->jeepWorld->playerState().team!=team){
-                    // Select the requested side through the same request and
-                    // player transition used by the spawn-menu team button.
-                    if(std::getenv("OPENBF42_AUDIT_FLIGHT_HUD188")){
-                        const auto frame=[active menuFrame];
-                        const auto button=std::find_if(frame.buttons.begin(),frame.buttons.end(),[&](const auto& b){return b.selectedTeam==team;});
-                        bf::demand(button!=frame.buttons.end(),"Missing hosted team button");
-                        const auto r=button->rectangle;
-                        [active menuClick:bf::V2{r[0]+r[2]*.5f,r[1]+r[3]*.5f} button:1];
-                        bf::demand(active->jeepWorld->playerState().team==team,"Hosted team button did not change faction");
-                    }else{
-                        bf::demand(active->spawnMenu.requestTeam(team,active->jeepWorld->playerState().team)&&
-                            active->jeepWorld->changeTeam(*active->physicsPreview,team),"Requested custom game team is unavailable");
-                        [active updateSpawnMenu:0];
+            int selectedGroup=0;
+            const char* appearanceTest=std::getenv("OPENBF42_AUDIT_BFV_APPEARANCE");
+            const bool passengerTest=std::getenv("OPENBF42_AUDIT_BFV_PASSENGER")!=nullptr;
+            const bool checkDeployedAudio=std::getenv("OPENBF42_AUDIT_FRONT_AUDIO")!=nullptr;
+            if(teamOnly){
+                auto& world=*active->jeepWorld;auto& soldier=*active->physicsPreview;
+                auto advance=[&]{
+                    world.step(soldier,{});[active updateSpawnMenu:1.f/30];[active finishMenuFrame];
+                    world.finishCameraFrame(1.f/30);soldier.finishAnimationFrame();world.finishSoldierWeaponFrame(1.f/30);
+                };
+                const auto* requestedTeam=std::getenv("OPENBF42_AUDIT_FRONT_TEAM");
+                const int team=requestedTeam?std::stoi(requestedTeam):world.playerState().team;
+                bf::demand(!active->spawnMenu.visible&&world.deploymentTeamChosen()&&world.playerState().team==team,
+                    "Host menu team was not applied before deployment");
+                const auto& points=active->spawnCatalog.groups.at(team).points;
+                bf::demand(!points.empty(),"Selected team has no authored spawn points");
+                const auto spawned=world.soldierSpawned;
+                unsigned spawnsObserved=0;uint64_t spawnTick=0;
+                world.soldierSpawned=[&](bf::SoldierPreview& actor){
+                    spawnTick=uint64_t(world.frames())*91/75;
+                    const auto index=points[spawnTick%points.size()];
+                    const auto expected=world.spawnWorld(active->spawnCatalog.points.at(index)).columns[3].xyz;
+                    bf::demand(simd_distance(actor.state().object.worldPosition(),expected)<.001f,
+                        "Team selection did not use the original point for this simulation tick");
+                    ++spawnsObserved;if(spawned)spawned(actor);
+                };
+                for(int i=0;i<4&&!world.playerState().alive;++i)advance();
+                bf::demand(world.playerState().alive&&spawnsObserved==1,"CE automatic deployment failed");
+                if(std::getenv("OPENBF42_AUDIT_CE_CAMERA")){
+                    for(int i=0;i<18;++i)advance();
+                    for(auto mode:{1u,2u,0u}){
+                        active->eagleFootCamera=mode;soldier.setFirstPersonAnimation(!mode);
+                        for(int i=0;i<10;++i){
+                            world.step(soldier,{});soldier.visualUpdate(1.f/30);[active updateSoldierModels];
+                            world.finishCameraFrame(1.f/30);soldier.finishAnimationFrame();
+                            [active finishSoldierModelFrame];world.finishSoldierWeaponFrame(1.f/30);
+                        }
+                        capture(mode==1?@"chase":mode==2?@"front":@"hands");
                     }
                 }
-            }
-            auto groups=active->jeepWorld->spawnMenuGroups();
-            auto spawn=std::find_if(groups.begin(),groups.end(),[&](const auto& g){return g.active&&g.team==active->jeepWorld->playerState().team;});
-            if(std::getenv("OPENBF42_AUDIT_FLIGHT_HUD188")){
-                bf::demand(spawn!=groups.end(),"No available spawn for aircraft audit");
-                capture(@"deployment");
-                for(const auto& group:groups){
-                    if(!group.active||group.team!=active->jeepWorld->playerState().team)continue;
-                    auto marker=active->spawnMap.mapToScreen(active->spawnMap.worldToMap(group.position));
-                    [active menuClick:marker button:1];
-                    if(active->spawnMenu.chosenGroup)break;
+                if(std::getenv("OPENBF42_AUDIT_CE_JUMP")){
+                    for(int i=0;i<120&&!soldier.state().support.hasContact();++i){
+                        bf::JeepLiveInput in;in.soldier.forward=1;world.step(soldier,in);
+                        world.finishCameraFrame(1.f/30);soldier.finishAnimationFrame();world.finishSoldierWeaponFrame(1.f/30);
+                    }
+                    const auto at=soldier.state().object.worldPosition();
+                    const auto before=soldier.jumps();float peak=0;
+                    std::cout<<"CE launch contact="<<soldier.state().support.hasContact()<<" height="<<at.y<<" pose="<<soldier.lowerAnimation()->name()<<" air="<<soldier.state().support.airborneTime<<" speed="<<soldier.state().physics.velocity.y<<" asleep="<<soldier.state().sleeping()<<" ground="<<active->terrain.heightAt(at.x,at.z)<<" stopped="<<soldier.stoppedReason()<<std::endl;
+                    for(int i=0;i<90;++i){
+                        bf::JeepLiveInput input;input.soldier.jump=i<6&&soldier.jumps()==before;
+                        world.step(soldier,input);world.finishCameraFrame(1.f/30);soldier.finishAnimationFrame();world.finishSoldierWeaponFrame(1.f/30);
+                        peak=std::max(peak,float(soldier.state().object.worldPosition().y-at.y));
+                    }
+                    std::cout<<"CE jump count="<<soldier.jumps()-before<<" rise="<<peak<<"m"<<std::endl;
+                    bf::demand(soldier.jumps()==before+1&&peak>.1f&&peak<2.f,"CE jump missed the recovered impulse");
                 }
-                bf::demand(active->spawnMenu.chosenGroup,"Hosted map clicks did not select a spawn marker");
-                [active menuEnter];
-                bf::demand(!active->spawnMenu.visible&&active->spawnMenu.submittedGroup,"Return did not submit the selected hosted spawn");
-            }else bf::demand(spawn!=groups.end()&&active->jeepWorld->chooseSpawnGroup(spawn->id),"Custom map has no human spawn");
+#include "../tools/viewer_ce_ctf_check.inc"
+                if(std::getenv("OPENBF42_AUDIT_CE_RESPAWN")){
+                    const auto beforeRespawn=spawnsObserved;
+                    auto pose=soldier.state().object.worldTransform();
+                    pose.columns[3].x+=8;soldier.relocateLiving(pose);
+                    const uint64_t deathTick=uint64_t(world.frames())*91/75;
+                    bf::demand(world.suicide(soldier),"Could not start the automatic respawn check");
+                    for(unsigned i=0;i<75&&!world.playerState().alive;++i){
+                        advance();bf::demand(!active->spawnMenu.visible,"Death reopened a spawn selector");
+                    }
+                    bf::demand(spawnsObserved==beforeRespawn+1&&world.playerState().alive&&spawnTick>=deathTick+73&&spawnTick<=deathTick+74,
+                        "Solo team respawn missed the original 73-tick deadline");
+                }
+                world.soldierSpawned=spawned;
+                std::cout<<"PASS "<<map<<" team "<<team<<", direct selection and "<<spawnsObserved<<" authored spawns"<<std::endl;
+            }else{
+                if(active->provingGround||appearanceTest||passengerTest||checkDeployedAudio||std::getenv("OPENBF42_AUDIT_FLIGHT_HUD188")||std::getenv("OPENBF42_AUDIT_NORMAL_MAPS")){
+                    for(unsigned i=0;i<45;++i){
+                        active->jeepWorld->step(*active->physicsPreview,{});
+                        [active updateSpawnMenu:1.f/30];
+                        [active finishMenuFrame];active->jeepWorld->finishCameraFrame(1.f/30);
+                        active->physicsPreview->finishAnimationFrame();active->jeepWorld->finishSoldierWeaponFrame(1.f/30);
+                    }
+                    bf::demand(active->spawnMap.panelReady(),"Hosted spawn panel did not finish opening");
+                }
+                if(const char* value=std::getenv("OPENBF42_AUDIT_FRONT_TEAM")){
+                    const int team=std::stoi(value);
+                    if(active->jeepWorld->playerState().team!=team){
+                        // Select the requested side through the same request and
+                        // player transition used by the spawn-menu team button.
+                        if(std::getenv("OPENBF42_AUDIT_FLIGHT_HUD188")){
+                            const auto frame=[active menuFrame];
+                            const auto button=std::find_if(frame.buttons.begin(),frame.buttons.end(),[&](const auto& b){return b.selectedTeam==team;});
+                            bf::demand(button!=frame.buttons.end(),"Missing hosted team button");
+                            const auto r=button->rectangle;
+                            [active menuClick:bf::V2{r[0]+r[2]*.5f,r[1]+r[3]*.5f} button:1];
+                            bf::demand(active->jeepWorld->playerState().team==team,"Hosted team button did not change faction");
+                        }else{
+                            bf::demand(active->spawnMenu.requestTeam(team,active->jeepWorld->playerState().team)&&
+                                active->jeepWorld->changeTeam(*active->physicsPreview,team),"Requested custom game team is unavailable");
+                            [active updateSpawnMenu:0];
+                        }
+                    }
+                }
+                if(appearanceTest){
+                    const int slot=std::stoi(appearanceTest);
+                    auto select=[&](const std::string& key,int value){
+                        auto frame=[active menuFrame];
+                        auto button=std::find_if(frame.buttons.begin(),frame.buttons.end(),[&](const auto& b){
+                            const auto setting=b.numericWrites.find(key);
+                            return setting!=b.numericWrites.end()&&setting->second==value;
+                        });
+                        bf::demand(button!=frame.buttons.end(),"BFV appearance button missing");
+                        const auto box=button->rectangle;
+                        [active menuClick:bf::V2{box[0]+box[2]/2,box[1]+box[3]/2} button:1];
+                    };
+                    select("Kit/SelectedSkin",(slot-1)/2+1);select("Kit/SelectedHead",(slot-1)%2+1);
+                    const int team=active->jeepWorld->playerState().team;
+                    bf::demand(active->selectedAppearances[team].slot()==slot,"BFV appearance buttons did not apply");
+                    const auto frame=[active menuFrame];
+                    for(const std::string part:{"body","head"}){
+                        const auto image="bfv/deploy_"+std::to_string(team)+"_"+part+(slot==1?"":std::to_string(slot))+".dds";
+                        bf::demand(std::any_of(frame.draws.begin(),frame.draws.end(),[&](const auto& draw){
+                            return draw.texture==image;
+                        }),"BFV appearance preview did not update");
+                    }
+                    capture(@"appearance-selected");
+                }
+                auto groups=active->jeepWorld->spawnMenuGroups();
+                auto spawn=std::find_if(groups.begin(),groups.end(),[&](const auto& g){return g.active&&g.team==active->jeepWorld->playerState().team;});
+                if(const char* groupId=std::getenv("OPENBF42_AUDIT_WALKER")){
+                    spawn=std::find_if(groups.begin(),groups.end(),[&](const auto& g){
+                        return g.active&&g.team==active->jeepWorld->playerState().team&&int(g.id)==std::atoi(groupId);
+                    });
+                }
+                if(spawn!=groups.end())selectedGroup=spawn->id;
+                if(active->provingGround||appearanceTest||passengerTest||checkDeployedAudio||std::getenv("OPENBF42_AUDIT_FLIGHT_HUD188")||std::getenv("OPENBF42_AUDIT_NORMAL_MAPS")){
+                    bf::demand(spawn!=groups.end(),"No available spawn for aircraft audit");
+                    capture(@"deployment");
+                    for(const auto& group:groups){
+                        if(!group.active||group.team!=active->jeepWorld->playerState().team)continue;
+                        auto marker=active->spawnMap.mapToScreen(active->spawnMap.worldToMap(group.position));
+                        [active menuClick:marker button:1];
+                        if(active->spawnMenu.chosenGroup)break;
+                    }
+                    bf::demand(active->spawnMenu.chosenGroup,"Hosted map clicks did not select a spawn marker");
+                    [active menuEnter];
+                    bf::demand(!active->spawnMenu.visible&&active->spawnMenu.submittedGroup,"Return did not submit the selected hosted spawn");
+                }else bf::demand(spawn!=groups.end()&&active->jeepWorld->chooseSpawnGroup(spawn->id),"Custom map has no human spawn");
+            }
             if(std::getenv("OPENBF42_AUDIT_SPAWN_DAMAGE")){
                 // Exercise the normal world update with no vehicle occupied and no shots fired.
                 auto& world=*active->jeepWorld;auto& soldier=*active->physicsPreview;
@@ -1627,7 +1900,7 @@
             if(!active->jeepWorld->playerState().alive){
                 const auto& world=*active->jeepWorld;const auto& player=world.playerState();
                 std::ostringstream failure;
-                failure<<map<<" deployment: team="<<player.team<<" selected group="<<spawn->id<<" requested group="<<player.requestedGroup
+                failure<<map<<" deployment: team="<<player.team<<" selected group="<<selectedGroup<<" requested group="<<player.requestedGroup
                        <<" successful spawns="<<world.respawns()
                        <<" remaining="<<player.remaining<<" game status="<<world.serverGameStatus()<<" available groups=";
                 for(const auto& group:world.spawnMenuGroups())if(group.active&&group.team==player.team)failure<<group.id<<' ';
@@ -1635,11 +1908,16 @@
             }
             for(unsigned tick=0;tick<90;++tick){
                 auto& world=*active->jeepWorld;auto& soldier=*active->physicsPreview;
-                world.step(soldier,{});world.finishCameraFrame(1.f/30);soldier.finishAnimationFrame();world.finishSoldierWeaponFrame(1.f/30);
+                world.step(soldier,{});
+                if(active->provingGround||appearanceTest||passengerTest){[active updateSpawnMenu:1.f/30];[active finishMenuFrame];}
+                world.finishCameraFrame(1.f/30);soldier.finishAnimationFrame();world.finishSoldierWeaponFrame(1.f/30);
             }
 #include "../tools/viewer_local_pickups202.inc"
 #include "../tools/viewer_local_ce_truck202.inc"
+#include "../tools/viewer_ce_water231.inc"
 #include "../tools/viewer_local_ce_fighter203.inc"
+#include "../tools/viewer_ce_airship228.inc"
+#include "../tools/viewer_ce_soldier231.inc"
 #include "../tools/viewer_local_ce_helicopter204.inc"
 #include "../tools/viewer_local_ce210.inc"
 #include "../tools/viewer_underwater211.inc"
@@ -1652,6 +1930,28 @@
 #include "../tools/viewer_surface193.inc"
 #include "../tools/viewer_neo_playtest188.inc"
             if(std::getenv("OPENBF42_AUDIT_VISUAL_COMPONENTS"))auditVisualComponents120(active,output);
+            if(appearanceTest){
+                auto& world=*active->jeepWorld;auto& soldier=*active->physicsPreview;
+                const int team=world.playerState().team,slot=std::stoi(appearanceTest);
+                const auto expected=bf::canonical(active->spawnCatalog.appearances.at({team,slot}));
+                auto checkModels=[&]{
+                    [active prepareSoldierBody];
+                    bf::demand(bf::canonical(active->soldierModels.at(team).model->definition.name)==expected&&
+                        bf::canonical(active->soldierBody.model->definition.name)==expected,"BFV appearance did not reach both soldier models");
+                };
+                checkModels();
+                const auto life=world.respawns();
+                bf::demand(world.suicide(soldier)&&world.chooseSpawnGroup(selectedGroup),"Could not request BFV appearance respawn");
+                for(unsigned i=0;i<127u*30&&!world.playerState().alive;++i){
+                    world.step(soldier,{});[active updateSpawnMenu:1.f/30];[active finishMenuFrame];
+                    world.finishCameraFrame(1.f/30);soldier.finishAnimationFrame();world.finishSoldierWeaponFrame(1.f/30);
+                }
+                bf::demand(world.playerState().alive&&world.respawns()==life+1,"Missing second BFV appearance spawn");
+                checkModels();
+                std::cout<<"PASS BFV appearance "<<slot<<" deployed and respawned "<<expected<<" first and third person\n";
+            }
+            if(passengerTest)auditBfvPassenger(active);
+            if(std::getenv("OPENBF42_AUDIT_BFV_TURN"))auditBfvTurning(active,output);
             if(std::getenv("OPENBF42_AUDIT_HANDHELD121"))auditHandheld121(active,output);
             if(std::getenv("OPENBF42_AUDIT_VEHICLE_COMPONENTS"))auditVehicleComponents121(active,output);
             if(const char* aircraft=std::getenv("OPENBF42_AUDIT_LANDING_GEAR186"))auditLandingGear186(active,output,aircraft);
@@ -1659,31 +1959,324 @@
             if(std::getenv("OPENBF42_AUDIT_AERIAL_CAPTURE"))auditAerialCaptureLabel(active,output);
             if(std::getenv("OPENBF42_AUDIT_SCENERY_MATERIALS"))auditSceneryMaterials120(active,output);
             if(std::getenv("OPENBF42_AUDIT_FRONT_GUIDED"))auditLocalGuided(active,output);
-            if(std::getenv("OPENBF42_AUDIT_FRONT_FIRE")){
+            if(std::getenv("OPENBF42_AUDIT_FRONT_FIRE")||checkDeployedAudio){
                 auto& world=*active->jeepWorld;auto& soldier=*active->physicsPreview;
                 const auto* inventory=world.soldierInventory();
                 const auto* item=inventory?inventory->selectedItem():nullptr;
                 bf::demand(item&&item->firearms().ammo()>0,"Custom map has no loaded equipped weapon");
                 const auto name=inventory->itemName();const int ammo=item->firearms().ammo();
+                const auto weaponSounds=item->firearms().definition().soundScripts;
+                std::set<std::string> gunRecordings,environmentRecordings;
                 const auto shots=world.weaponShots();
                 for(unsigned tick=0;tick<60;++tick){
                     bf::JeepLiveInput input;input.fire=true;
                     world.step(soldier,input);world.finishCameraFrame(1.f/30);soldier.finishAnimationFrame();world.finishSoldierWeaponFrame(1.f/30);
+                    if(checkDeployedAudio){
+                        if(!active->vehicleAudio||!active->audioProblem.empty())
+                            throw std::runtime_error("Deployed audio: "+active->audioProblem);
+                        const auto listener=world.playerCamera(soldier);
+                        active->vehicleAudio->updateAmbientFrame(listener.columns[3].xyz);
+                        active->vehicleAudio->update(1.f/30,world,listener);
+                        for(const auto& source:active->vehicleAudio->audibleGameplaySources()){
+                            if(source.recording.empty()||std::filesystem::path(source.recording).filename()=="silence.wav")continue;
+                            if(std::find(weaponSounds.begin(),weaponSounds.end(),source.performance)!=weaponSounds.end())
+                                gunRecordings.insert(source.recording);
+                            if(source.performance==active->modelAssets->levelPrefix()+"/sounds/environment.ssc")
+                                environmentRecordings.insert(source.recording);
+                        }
+                    }
                 }
                 const auto* afterInventory=world.soldierInventory();
                 const auto* afterItem=afterInventory?afterInventory->selectedItem():nullptr;
                 bf::demand(world.playerState().alive&&afterItem&&afterInventory->itemName()==name&&world.weaponShots()>shots&&afterItem->firearms().ammo()<ammo,
                     "Custom map equipped weapon did not fire through the live world");
                 std::cout<<"PASS custom map live weapon "<<name<<" shots="<<world.weaponShots()-shots<<" ammo="<<ammo<<"->"<<afterItem->firearms().ammo()<<'\n';
+                if(checkDeployedAudio){
+                    bf::demand(!gunRecordings.empty(),"Deployed weapon emitted no audible recording");
+                    bf::demand(!environmentRecordings.empty(),"Deployed environment emitted no audible recording");
+                    bf::demand(active->vehicleAudio->outputGain()>0,"Gameplay output remained muted after deployment");
+                    std::cout<<"PASS deployed audio weapon="<<*gunRecordings.begin()
+                        <<" environment="<<*environmentRecordings.begin()<<'\n';
+                    const auto grenade=active->weaponCatalog.projectiles.find("grenadealliesprojectile");
+                    bf::demand(grenade!=active->weaponCatalog.projectiles.end(),"Missing BFV grenade for effect audio");
+                    bf::VehicleWeaponEvent blast;
+                    blast.kind=bf::VehicleWeaponEvent::Kind::EndEffect;
+                    blast.effect=grenade->second.endEffect;
+                    blast.world=world.playerCamera(soldier);
+                    [active presentWeaponEvent:blast encounter:NO];
+                    const auto& sounds=active->effectSounds.effect(blast.effect);
+                    bool heardBlast=false;
+                    for(unsigned tick=0;tick<15&&!heardBlast;++tick){
+                        active->vehicleAudio->update(1.f/30,world,blast.world);
+                        for(const auto& source:active->vehicleAudio->audibleGameplaySources())
+                            if(std::any_of(sounds.begin(),sounds.end(),[&](const auto& s){return s.performance==source.performance;})){
+                                std::cout<<"PASS deployed blast recording="<<source.recording<<'\n';
+                                heardBlast=true;break;
+                            }
+                    }
+                    bf::demand(heardBlast,"Deployed grenade effect produced no audible recording");
+                    auto step=[&](const bf::JeepLiveInput& input){
+                        world.step(soldier,input);[active updateSpawnMenu:1.f/30];[active finishMenuFrame];
+                        world.finishCameraFrame(1.f/30);soldier.finishAnimationFrame();world.finishSoldierWeaponFrame(1.f/30);
+                    };
+                    for(unsigned tick=0;tick<45;++tick)step({});
+                    for(size_t i=0;i<world.modelCount()&&!world.driving();++i){
+                        auto& body=world.dynamics(i);
+                        const auto& nodes=body.graph.model.nodes;
+                        if(std::none_of(nodes.begin(),nodes.end(),[](const auto& n){return n.properties.count("songid");}))continue;
+                        const auto entry=bf::vehicleEntryPoint(body.graph,0);
+                        if(!entry||body.removed())continue;
+                        soldier.state().object.setPhysicsPosition(body.graph.nodes[*entry]->object.worldPosition());
+                        bf::JeepLiveInput use;use.use=true;step(use);step({});
+                    }
+                    bf::demand(world.driving(),"Could not enter a vehicle equipped with BFV's MusicPlayer");
+                    const auto model=world.drivenModel();
+                    auto image=[&](NSString* label){capture(label);};
+#include "../tools/viewer_vehicle_radio_check.inc"
+                }
+            }
+            if(active->provingGround){
+                auto& world=*active->jeepWorld;auto& soldier=*active->physicsPreview;
+                [active updateSpawnMenu:1.f/30];[active finishMenuFrame];
+                bf::demand(world.playerState().alive&&!active->spawnMenu.visible,"Range HUD blocked after deployment");
+                auto& directory=*active->provingGround;
+                directory.selected=directory.nearest(soldier.state().object.worldPosition());
+                std::cout<<"Range entries="<<directory.entries.size()<<" starting at "<<directory.entries.at(directory.selected).name<<std::endl;
+                std::set<std::string> represented;
+                std::set<uint64_t> roots;
+                for(const auto& instance:active->scene.instances)roots.insert(instance.rootId);
+                for(const auto& node:active->scene.objects)if(node.parent<0&&roots.count(node.rootId))represented.insert(bf::canonical(node.name));
+                for(size_t i=0;i<world.modelCount();++i)represented.insert(bf::canonical(world.modelDefinition(i).name));
+                size_t missing=0;
+                for(const auto& item:directory.entries)if(!represented.count(bf::canonical(item.name))){
+                    std::cout<<"Range unresolved "<<item.section<<" "<<item.name<<"\n";++missing;
+                }
+                std::cout<<"Range missing="<<missing<<std::endl;
+                const auto saved=directory.selected;
+                directory.query=std::to_string(saved+1);bf::demand(directory.match()==saved,"Numeric lookup failed");
+                directory.query=directory.entries[saved].name;bf::demand(directory.match()==saved,"Template lookup failed");
+                directory.query.clear();directory.step(true,true);
+                bf::demand(directory.entries[directory.selected].section!=directory.entries[saved].section,"Directory section did not advance");
+                directory.selected=saved;
+                if(std::getenv("OPENBF42_AUDIT_RANGE_RESPAWN")){
+                    const auto count=world.modelCount();
+                    std::set<std::string> waiting={"willy","stationary_browning","britain_factory"};
+                    auto targets=waiting;
+                    for(size_t i=0;i<count;++i){
+                        const auto name=bf::canonical(world.modelDefinition(i).name);
+                        if(!targets.count(name)||world.dynamics(i).destroyed())continue;
+                        auto& armor=world.dynamics(i).armor.at(0);armor.damage(armor.hitpoints+100000,true);
+                        if(world.dynamics(i).destroyed())targets.erase(name);
+                    }
+                    for(auto& name:targets)std::cout<<"Range target missing "<<name<<std::endl;
+                    bf::demand(targets.empty(),"No live vehicle, emplacement or building");
+                    unsigned ticks=0;
+                    while(!waiting.empty()&&ticks<90){
+                        world.step(soldier,{});world.finishCameraFrame(1.f/30);soldier.finishAnimationFrame();world.finishSoldierWeaponFrame(1.f/30);++ticks;
+                        for(size_t i=count;i<world.modelCount();++i)
+                            if(!world.dynamics(i).destroyed())waiting.erase(bf::canonical(world.modelDefinition(i).name));
+                    }
+                    bf::demand(waiting.empty(),"Range did not replace destroyed objects in three seconds");
+                    std::cout<<"Range jeep, emplacement and factory replaced after "<<ticks<<" ticks"<<std::endl;
+                }
+                if(std::getenv("OPENBF42_AUDIT_RANGE_PICKUP")){
+                    directory.query="Canadian_Engineer";directory.selected=directory.match().value();
+                    [active visitRangeSelection];
+                    for(unsigned i=0;i<55;++i){
+                        bf::JeepLiveInput input;input.pickup=i==35;
+                        world.step(soldier,input);world.finishCameraFrame(1.f/30);soldier.finishAnimationFrame();world.finishSoldierWeaponFrame(1.f/30);
+                    }
+                    const auto* inventory=world.soldierInventory();
+                    bf::demand(inventory&&inventory->kit(),"Lost inventory during range pickup");
+                    std::cout<<"Range pickup "<<inventory->kit()->name<<std::endl;
+                    bf::demand(bf::canonical(inventory->kit()->name)=="canadian_engineer","Did not collect the selected range kit");
+                }
+            }
+            if(const char* point=std::getenv("OPENBF42_AUDIT_TERRAIN_POINT")){
+                float x=0,z=0;
+                bf::demand(std::sscanf(point,"%f,%f",&x,&z)==2&&x>=0&&z>=0&&x<active->terrain.worldSize&&z<active->terrain.worldSize,
+                           "Invalid terrain inspection point");
+                const bf::V3 target{x,active->terrain.heightAt(x,z),z};
+                const auto saved=active->snapshotCamera;
+                active->snapshotCamera=bf::originalRigidInverse(bf::viewMatrix(target+bf::V3{0,10,-10},target));
+                capture(@"ground");
+                active->snapshotCamera=saved;
+            }
+            if(std::getenv("OPENBF42_AUDIT_WALKER")){
+                bf::demand(active->walker!=nullptr,"Missing local walker");
+                auto& w=*active->walker;
+                auto& rider=*active->physicsPreview;
+                const auto start=w.root;
+                auto report=[&](const char* what){
+                    auto p=rider.state().object.worldPosition();
+                    std::cout<<what<<" body "<<w.root.x<<"/"<<w.root.y<<"/"<<w.root.z<<" facing "<<w.yaw
+                        <<" rider "<<p.x<<"/"<<p.y<<"/"<<p.z<<" steps "<<w.steps<<" air "<<w.air<<" occupied "<<w.occupied
+                        <<" menu "<<active->spawnMenu.visible<<" audio "<<active->audioProblem<<std::endl;
+                };
+                [active updateSpawnMenu:1.f/30];[active finishMenuFrame];
+                active->spawnMenu.close();
+                report("Deploy");
+                auto view=[&](NSString *name,bf::V3 p,bf::V3 target){
+                    active->snapshotCamera=bf::originalRigidInverse(bf::viewMatrix(p,target));
+                    [active snapshot:[output.stringByDeletingPathExtension stringByAppendingFormat:@"-%@.png",name]
+                                width:1920 height:1080 worldOnly:YES];
+                    active->snapshotCamera.reset();
+                };
+                view(@"lift",start+bf::V3{-61,26,12},start+bf::V3{0,22,0});
+                view(@"helmet",start+bf::V3{-13,41,-7},start+bf::V3{0,38,0});
+                if(const char* survey=std::getenv("OPENBF42_AUDIT_DISTRICT")){
+                    float x=0,z=0;
+                    bf::demand(std::sscanf(survey,"%f,%f",&x,&z)==2,"Expected X,Z district coordinates");
+                    bf::V3 p{x,active->terrain.heightAt(x,z),z};
+                    view(@"district",p+bf::V3{50,246,-215},p);
+                    view(@"street",p+bf::V3{4,3,-78},p+bf::V3{0,15,0});
+                    view(@"shutters",p+bf::V3{-36,29,3},p+bf::V3{-94,8,-54});
+                    view(@"avenue",p+bf::V3{132,5,-82},p+bf::V3{20,13,-70});
+                    view(@"cradle",p+bf::V3{40,15,234},p+bf::V3{0,25,292});
+                    view(@"circuit",p+bf::V3{-166,173,74},p+bf::V3{-508,221,-53});
+                }
+                bf::demand(w.nearby(rider),"Selected deployment outside boarding area");
+                active->focused=true;active->mouseCaptured=true;
+                auto tick=[&](int n){
+                    for(int i=0;i<n;i++){
+                        active->previous=std::chrono::steady_clock::now()-std::chrono::milliseconds(34);
+                        [active updateMovement];
+                        bf::demand(active->previewProblem.empty(),active->previewProblem.c_str());
+                    }
+                };
+                auto held=[&](unsigned short code,bool down){[self boundInput:bf::frontMacKey(code) down:down];};
+                auto key=[&](int code,int n){held(code,true);tick(n);held(code,false);tick(1);};
+                key(14,3);report("Enter");bf::demand(w.occupied,"Boarding failed");
+                const bool modern=w.sprintKey;
+                if(modern){
+                    bf::demand(w.inside&&w.startup>0,"Missing first-person startup");
+                    tick(28);capture(@"link");tick(57);
+                    bf::demand(!w.startup&&w.camera(active->terrain).columns[3].y-w.root.y>w.height*.85f,"Eye height");
+                    [active updateVehicleMusicOwner];
+                    bf::demand(active->vehicleMusic.available(),"Music owner not bound");
+                    active->vehicleMusic.toggle();capture(@"deck");active->vehicleMusic.close();
+                    if(std::getenv("OPENBF42_AUDIT_ALBUM")){
+                        const auto& tracks=active->modExtensions->vehiclePlaylist();
+                        active->vehicleMusic.setGain(0);
+                        bf::demand(tracks.size()==1&&active->vehicleMusic.play(0,tracks),"Local audio test failed");
+                        active->vehicleMusic.toggle();capture(@"playing");active->vehicleMusic.stop();
+                    }
+                    view(@"ridge",start+bf::V3{-270,64,11},start+bf::V3{375,115,42});
+                }
+                capture(@"pilot");
+                if(!modern)held(56,true);key(13,35);held(56,false);report("Walk");
+                float walked=simd_length(w.root-start);
+                bf::demand(walked>6&&walked<16,"Walking speed or clearance");
+                w.inside=false;
+                if(modern){
+                    bf::demand(walked<18&&walked>10,"Default speed should be a walk");
+                    held(56,true);
+                }
+                key(13,52);held(56,false);report("Run");
+                capture(@"stride");
+                view(@"running",w.root+bf::V3{-57,6,-9},w.root+bf::V3{-5,18,0});
+                bf::demand(simd_length(w.root-start)>walked+(modern?65:20)&&w.steps>0,"Running speed or clearance");
+                w.inside=true;capture(@"eyes");w.inside=false;
+                key(59,12);bf::demand(w.crouch>.6f,"Crouch failed");
+                const auto heading=w.yaw;
+                active->pendingControls.mouseX=16;held(49,true);tick(11);held(49,false);report("Jump");
+                bf::demand(w.air>1&&heading!=w.yaw,"Jump or mouse look failed");
+                key(14,1);bf::demand(w.occupied,"Exit midair");
+                for(int i=0;i<22;i++)tick(1);
+                if(modern){
+                    report("Apex");capture(@"apex");
+                    bf::demand(w.air>.92f*w.jumpHeight,"Insufficient jump clearance");
+                }
+                tick(48);bf::demand(w.air==0,"Landing failed");
+                auto before=w.root;key(2,12);tick(9);
+                bf::demand(simd_length(w.root-before)>2,"Strafe failed");
+                key(14,2);report("Leave");bf::demand(!w.occupied&&w.nearby(rider),"Exit failed");
+                key(14,2);tick(90);report("Reenter");bf::demand(w.occupied&&!rider.dead(),"Reentry failed");
+                if(const char* trip=std::getenv("OPENBF42_AUDIT_DRIVE")){
+                    float distance=std::strtof(trip,nullptr);
+                    bf::demand(std::isfinite(distance)&&distance>=100&&distance<active->terrain.worldSize,"Invalid walking test distance");
+                    // Restore the starting heading and lane after the sidestep.
+                    active->pendingControls.mouseX=-16;tick(1);
+                    key(0,12);tick(10);
+                    auto lane=w.root;
+                    report("Start crossing");
+                    if(modern)held(56,true);
+                    held(13,true);
+                    for(int i=0;i<int(distance*30/w.fast)+30;i++){
+                        if(simd_length(w.root-lane)>=distance)break;
+                        tick(1);
+                        bf::demand(w.occupied&&active->jeepWorld->playerState().alive,"Lost pilot while travelling");
+                        if(w.blocked){report("Obstructed");break;}
+                    }
+                    held(13,false);held(56,false);tick(18);report("Crossing");
+                    capture(@"crossing");
+                    view(@"arrival",w.root+bf::V3{-55,6,-12},w.root+bf::V3{0,21,0});
+                    view(@"upper",w.root+bf::V3{-19,38,16},w.root+bf::V3{0,33,0});
+                    view(@"spine",w.root+bf::V3{21,35,14},w.root+bf::V3{0,31,0});
+                    bf::demand(simd_length(lane-w.root)>distance-5,"Could not cross the map");
+                    key(14,2);tick(40);report("Arrival");
+                    bf::demand(!w.occupied&&w.nearby(rider),"Could not disembark at destination");
+                    if(std::getenv("OPENBF42_AUDIT_WALL")){
+                        key(14,1);tick(90);if(modern)held(56,true);key(13,modern?44:72);tick(12);
+                        auto street=w.root;
+                        held(2,true);
+                        if(modern){
+                            tick(55);report("Shutter");
+                            bf::demand(!w.blocked&&simd_length(w.root-street)>66,"Flush crossing is obstructed");
+                            tick(34);
+                        }else tick(55);
+                        report("Wall");
+                        auto stop=w.root;
+                        bf::demand(w.blocked&&w.clearance(w.root,active->terrain)>=w.radius,"Failed to stop beside a facade");
+                        held(2,false);tick(4);key(0,modern?10:14);held(56,false);tick(12);
+                        report("Reverse");
+                        bf::demand(simd_length(w.root-stop)>5&&simd_length(w.root-street)<simd_length(stop-street),
+                            "Could not back away from wall");
+                    }
+                }
+                bf::demand(active->audioProblem.empty(),active->audioProblem.c_str());
+                std::cout<<"PASS local walking, running, steering, crouching, jumping, exiting and reentry"<<std::endl;
+            }
+            if(const char* target=std::getenv("OPENBF42_AUDIT_NORMAL_MAPS")){
+                auto& world=*active->jeepWorld;
+                size_t model=0;
+                while(model<world.modelCount()&&bf::canonical(world.modelDefinition(model).name)!=bf::canonical(target))++model;
+                bf::demand(model<world.modelCount(),"Normal-map comparison vehicle is missing");
+                const auto hull=world.modelWorld(model,0);
+                const auto aim=(hull*float4{0,1,-1,1}).xyz;
+                const auto eye=(hull*float4{-13,6,14,1}).xyz;
+                const auto saved=active->snapshotCamera;
+                active->snapshotCamera=bf::originalRigidInverse(bf::viewMatrix(eye,aim));
+                auto menu=[self gameMenu];auto item=[menu itemWithTitle:@"Normal Mapping"];
+                auto check=[&](BOOL enabled){
+                    bf::demand(item&&[self validateMenuItem:item]&&active->normalMapping==bool(enabled)
+                        &&(item.state==NSControlStateValueOn)==bool(enabled),"Normal Mapping menu state mismatch");
+                };
+                auto surface=[&](NSString* pose){
+                    auto file=[output.stringByDeletingPathExtension stringByAppendingFormat:@"-%@.png",pose];
+                    [active snapshot:file width:1280 height:900 worldOnly:YES];
+                };
+                check(YES);surface(@"normals-on");const size_t draws=active->mappedDrawCalls;
+                bf::demand(draws>0,"No mapped materials in the captured frame");
+                [menu performActionForItemAtIndex:[menu indexOfItem:item]];
+                check(NO);surface(@"normals-off");
+                bf::demand(active->mappedDrawCalls==0&&![clientPreferences boolForKey:@"OpenBF42NormalMapping"],"Normal Mapping off failed");
+                [menu performActionForItemAtIndex:[menu indexOfItem:item]];
+                check(YES);surface(@"normals-restored");
+                bf::demand(active->mappedDrawCalls==draws&&[clientPreferences boolForKey:@"OpenBF42NormalMapping"],"Normal Mapping restore failed");
+                active->snapshotCamera=saved;
+                std::cout<<"PASS live Metal normal mapping on/off/restored, mapped draws="<<draws<<'\n';
             }
             capture(@"custom-playing");
             if(std::getenv("OPENBF42_AUDIT_DISCONNECT")){[self auditDisconnectButton];return;}
+            const auto mode=frontEagle?(active->eagleCtf&&active->eagleCtf->playing?"Capture the Flag":"Explore"):"Conquest";
+            const auto ticks=active->jeepWorld->frames();
             [self showFrontMenu:nil];
-            std::cout<<"PASS "<<requested<<" "<<map<<" local Conquest loading, deployment and 90 updates\n";
+            std::cout<<"PASS "<<requested<<" "<<map<<" "<<mode<<" loaded and deployed; host tick "<<ticks<<'\n';
         }
         selectMod(base);capture(@"base-restored");
         std::cout<<"PASS original Custom Game activation for "<<requested<<", "<<count
-            <<" Conquest maps and return to "<<base<<"; gameplay not implied\n";
+            <<" maps in the host menu and return to "<<base<<'\n';
         return;
     }
     selectMod("XPack1");click("MainNavigationSingleplayer");click("SkirmishNavigation");
@@ -1737,6 +2330,24 @@
     [self clickFront:bf::V2{slider.rectangle[0]+slider.rectangle[2]-1,slider.rectangle[1]+2}];
     [self dragFront:bf::V2{slider.rectangle[0]+slider.rectangle[2]+50,slider.rectangle[1]+2}];frontSlider.reset();frontListDrag.reset();
     bf::demand(frontSettings->aiSkill==4,"Slider drag did not reach original maximum");
+    auto checkAiSlider=[&](const std::string& binding){
+        auto found=std::find_if(frontLayout.widgets.begin(),frontLayout.widgets.end(),[&](const auto& w){
+            return w.enabled&&w.kind==bf::RetailFrontWidget::Kind::Slider&&w.binding==binding;
+        });
+        bf::demand(found!=frontLayout.widgets.end(),("Missing AI slider "+binding).c_str());
+        const auto control=*found;
+        const auto box=control.rectangle;
+        [self clickFront:bf::V2{box[0]+1,box[1]+box[3]*.5f}];
+        bf::demand(frontSlider&&frontSlider->binding==binding,"AI slider did not take mouse focus");
+        for(const bool high:{true,false}){
+            [self dragFront:bf::V2{box[0]+(high?box[2]+10:-10),box[1]+box[3]*.5f}];
+            bf::SpawnMenuView state;frontSettings->bind(state);frontCreate->bind(state);
+            bf::demand(state.numbers.at(binding)==(high?control.maximum:control.minimum),
+                ("AI slider did not reach its declared endpoint "+binding).c_str());
+        }
+        frontSlider.reset();
+    };
+    checkAiSlider("Options/General/SkirmishPercentageOfCpu");
     edit("Options/General/SkirmishPercentageOfBots",@"50");edit("Options/General/SkirmishPercentageOfCpu",@"12");
     auto expected=frontSettings->match(*frontLevels[frontSelection].playerLimit[frontTeam],frontTeam);
     bf::demand(expected.botSkill==1&&expected.cpuPercent==12&&expected.ticketLossPerDeath==10,"Singleplayer selection conversion");
@@ -1759,9 +2370,21 @@
     listRow("Host/Create/GameTypeList",1);chooseLevel("Host/Create/LevelsList");
     edit("Host/Create/ServerName",@"Local co-op audit");edit("Host/Create/MaxPlayers",@"8");
     edit("Host/Create/Tickets",@"150");edit("Host/Create/GameTime",@"1");
+    edit("Host/Create/NrOfRounds",@"2");edit("Host/Create/GameStartDelay",@"2");edit("Host/Create/FriendlyFire",@"35");
     click("CreateGameMenuPage2");edit("Host/Create/AxisTeamRatio",@"2");edit("Host/Create/AlliedTeamRatio",@"1");
+    checkAiSlider("Host/Create/Coop/CoopAiSkill");checkAiSlider("Host/Create/Coop/CoopCpu");
     edit("Host/Create/Coop/CoopAiSkill",@"60");edit("Host/Create/Coop/CoopCpu",@"15");capture(@"create-coop-settings");
-    click("Host/Create/AddLevel");click("Host/Lan/HostLanGame");
+    [self saveFrontSettings];frontSettings.reset();frontCreate.reset();[self loadFrontSettings];
+    bf::demand(frontSettings->aiSkill==4&&frontSettings->cpuPercent==12&&
+        frontCreate->numbers.at("Host/Create/Coop/CoopAiSkill")==60&&frontCreate->numbers.at("Host/Create/Coop/CoopCpu")==15,
+        "AI control values did not survive reloading this game's settings");
+    std::cout<<"PASS Instant Battle and Co-op AI sliders, separate settings persisted"<<std::endl;
+    // The active game mode is a list selection, separate from saved AI settings.
+    [self refreshFront];listRow("Host/Create/GameTypeList",1);chooseLevel("Host/Create/LevelsList");
+    click("Host/Create/AddLevel");
+    const bool auditRotation=std::getenv("OPENBF42_AUDIT_FRONT_ROTATION");
+    if(auditRotation){chooseLevel("Host/Create/LevelsList","berlin");click("Host/Create/AddLevel");}
+    click("Host/Lan/HostLanGame");
     bf::demand(frontNext&&frontLevelReady,("Create Coop failed: "+frontError).c_str());
     bf::demand(frontNext->wakeRoster&&frontNext->wakeRoster->botCount()==7&&frontNext->conquestCatalog.settings.maxPlayers==8&&
         frontNext->conquestCatalog.settings.ticketRatio==1.5f&&frontNext->conquestCatalog.settings.timeLimitSeconds==60,
@@ -1772,6 +2395,9 @@
         coopObserved.scriptedTicketLossPerMinute==std::array<float,2>{15,10000},"Coop settings did not reach actual AI owners");
     bf::demand(std::any_of(frontLayout.draws.begin(),frontLayout.draws.end(),[](const auto& d){return d.text=="150%";}),
         "Create Coop welcome did not display its actual ticket percentage");
+    bf::demand(frontNext->frontMatchSettings->startDelay==2&&frontNext->jeepWorld->friendlyFire.direct==.35f&&
+        std::any_of(frontLayout.draws.begin(),frontLayout.draws.end(),[](const auto& d){return d.text=="35%";}),
+        "Create Coop lost game start delay or friendly-fire settings");
     auto coop=frontNext;click("InfoMenu/DeActivateInfoMenu");
     auto groups=coop->jeepWorld->spawnMenuGroups();
     auto spawn=std::find_if(groups.begin(),groups.end(),[&](const auto& g){return g.active&&g.team==coop->jeepWorld->playerState().team;});
@@ -1787,6 +2413,37 @@
     [self showFrontMenu:nil];click("MainNavigationMultiplayer");click("LocalNavigation");
     listRow("Join/Lan/LanServerList",0);capture(@"local-join");click("Join/Lan/JoinLanGame");
     bf::demand(!frontMenu&&self.renderer==coop,"Local Join replaced the existing in-process server");
+    if(auditRotation){
+        auto& soldier=*coop->physicsPreview;const auto* armor=soldier.obstacleArmor();
+        const float hp=armor->hitpoints;
+        const auto position=soldier.state().object.worldPosition();
+        bf::DamageAttribution who;who.player=coop->jeepWorld->playerState().id;
+        coop->jeepWorld->damageSoldier(soldier,4,position,who);
+        bf::demand(std::abs(armor->hitpoints-(hp-1.4f))<1e-4f,"Hosted friendly damage did not use the Create slider");
+        who.delivery=bf::DamageAttribution::Delivery::QueuedExplosion;
+        coop->jeepWorld->damageSoldier(soldier,2,position,who);
+        bf::demand(std::abs(armor->hitpoints-(hp-3.4f))<1e-4f,"Deferred damage was scaled a second time");
+        auto endRound=[&]{
+            auto& world=*coop->jeepWorld;auto& actor=*coop->physicsPreview;
+            auto* round=world.conquestState();
+            while(round->tickets()[1]>0)round->playerDied(1);
+            for(int n=0;n<700&&!world.hostedRotationDue();++n){
+                world.step(actor,{});coop->wakeRoster->updateDisplayFrame(1.f/30);coop->wakeRoster->finishDisplayFrame(1.f/30);
+                world.finishCameraFrame(1.f/30);actor.finishAnimationFrame();world.finishSoldierWeaponFrame(1.f/30);
+                if(n<300)bf::demand(!world.hostedRotationDue(),"Server skipped the results timer");
+            }
+            bf::demand(world.hostedRotationDue(),"Ended server never advanced");
+            [coop updateMovement];
+        };
+        endRound();
+        bf::demand(self.renderer==coop&&coop->jeepWorld&&coop->wakeRoster&&coop->jeepWorld->conquestState()->playing()&&
+            coop->frontMatchSettings->startDelay==frontCreate->roundDelay,"Second round did not restart on the initial map");
+        endRound();
+        bf::demand(frontNext&&frontLevelReady&&frontNext->wakeRoster&&bf::canonical(frontNext->terrain.name)=="berlin"&&
+            frontNext->frontMatchSettings->startDelay==2&&frontNext->advanceHostedRound,"Queued map did not load with the original server settings");
+        coop=frontNext;click("InfoMenu/DeActivateInfoMenu");
+        std::cout<<"PASS Create Coop friendly fire, two server rounds and Wake to Berlin rotation"<<std::endl;
+    }
     if(std::getenv("OPENBF42_AUDIT_FRONT_END_ROUND")){
         [self auditHostedDebriefing:coop];capture(@"coop-aborted");
     }
@@ -1799,6 +2456,152 @@
     std::cout<<"PASS original Custom Game XPack1/base activation, installed expansion list, authored difficulty preset/slider/numeric edits, Instant Battle runtime population, local Coop settings and 90 playing updates, existing local Join, botless Conquest"<<std::endl;
 }
 - (void)auditFrontMenu:(NSString*)output {
+    if(std::getenv("OPENBF42_AUDIT_CHANGELOG")){[self auditChangeLog:output];return;}
+    const char* networkRecording=std::getenv("OPENBF42_AUDIT_PLAY_NETWORK");
+    const char* hostedRecording=std::getenv("OPENBF42_AUDIT_PLAY_HOSTED");
+    if(networkRecording||hostedRecording){
+        const char* path=networkRecording?networkRecording:hostedRecording;
+        frontAuditMuted=YES;[self showFrontMenu:nil];[self musicPlayer].setVolume(0);[self playReplayFile:std::filesystem::path(path)];
+        auto r=self.renderer;bool sawDeployment=false,checkedLod=false;
+        const bool checkBody=networkRecording&&std::getenv("OPENBF42_AUDIT_REPLAY_BODY");
+        const bool checkFlags=networkRecording&&std::getenv("OPENBF42_AUDIT_REPLAY_CTF");
+        unsigned observedFlags=0;
+        const bool checkSettling=networkRecording&&std::getenv("OPENBF42_AUDIT_REPLAY_SETTLING");
+        struct SettlingSample {
+            double placed=0;
+            bf::V3 previous{},previousDraw{};
+            float maxPredicted=0,maxDraw=0;
+            size_t count=0,lastFrame=0;
+        };
+        size_t settlementFrame=0;
+        size_t mineFrames=0,mineWarningFrames=0;
+        std::set<uint16_t> observedPlacements;
+        std::map<uint16_t,SettlingSample> settling;
+        bool checkedBody=false;
+        const bool checkTurret=networkRecording&&std::getenv("OPENBF42_AUDIT_REPLAY_TURRET");
+        std::vector<float> turretSamples;
+        const bool checkLod=networkRecording&&std::getenv("OPENBF42_AUDIT_REPLAY_LOD");
+        const char* checkSound=networkRecording?std::getenv("OPENBF42_AUDIT_REPLAY_ARMOR_AUDIO"):nullptr;
+        std::set<uint64_t> audibleOwners;
+        std::array<unsigned,2> b17Samples{};
+        std::vector<double> captureTimes;
+        if(const char* times=std::getenv("OPENBF42_AUDIT_REPLAY_AT")){
+            std::istringstream stream(times);
+            for(double second;stream>>second;)captureTimes.push_back(second);
+        }
+        size_t captured=0;
+        while(!r->demoEnded){
+            [r advanceReplay:((checkSettling&&r->demoSeconds<65)?1./60.:.25)];
+            if(captured<captureTimes.size()&&r->demoSeconds>=captureTimes[captured]){
+                if(networkRecording&&r->remoteLevel){
+                    auto* world=r->remoteLevel->remoteWorld();
+                    auto* player=world?world->localPlayer():nullptr;
+                    if(player&&player->controlState().controlled){
+                        bf::M4 eye;
+                        bf::demand(world->cameraTransform(eye,0,true),"Missing replay control camera");
+                        std::cout<<"Replay sample "<<r->demoSeconds<<" alive="<<player->alive()
+                                 <<" class="<<player->controlState().controlled->templateClass
+                                 <<" view offset="<<simd_distance(r->demoOriginalCamera.columns[3].xyz,eye.columns[3].xyz)
+                                 <<" m"<<std::endl;
+                    }
+                }
+                auto path=[output.stringByDeletingPathExtension stringByAppendingFormat:@"-at%zu.png",captured];
+                [r snapshot:path width:1440 height:900];
+                ++captured;
+            }
+            if(networkRecording&&r->remoteLevel){
+                auto* world=r->remoteLevel->remoteWorld();auto* p=world?world->localPlayer():nullptr;
+                sawDeployment|=p&&p->alive()&&p->controlState().controlled;
+                if(checkSettling&&p&&r->demoSeconds<65){
+                    ++settlementFrame;
+                    const auto mapPlayer=world->localMapPlayer();
+                    mineFrames+=!mapPlayer.friendlyMines.empty();mineWarningFrames+=mapPlayer.nearFriendlyMine();
+                    for(const auto& [id,node]:world->network().objects()){
+                        if(!node||node->templateClass!=0x9495||node->parent||node->flags&1)continue;
+                        auto* owner=world->simpleOwner(*node);
+                        const auto* life=owner?owner->projectile():nullptr;
+                        if(!life||!life->active||life->ended||
+                           bf::canonical(owner->definition()->name)!="landmineprojectile")continue;
+                        // This recording omits the optional creator ID. Only track
+                        // placements first seen beside the controlled soldier.
+                        const bf::V3 pose=node->worldPosition();
+                        if(observedPlacements.insert(id).second){
+                            auto* local=p->controlState().controlled;
+                            if(p->alive()&&local&&simd_distance(local->worldPosition(),pose)<=2.f)
+                                settling[id].placed=r->demoSeconds;
+                        }
+                        auto found=settling.find(id);if(found==settling.end())continue;
+                        auto& sample=found->second;
+                        const bf::V3 drawn=world->displayTransform(*node).columns[3].xyz;
+                        if(sample.lastFrame+1==settlementFrame&&r->demoSeconds-sample.placed>=3){
+                            sample.maxPredicted=std::max(sample.maxPredicted,simd_distance(pose,sample.previous));
+                            sample.maxDraw=std::max(sample.maxDraw,simd_distance(drawn,sample.previousDraw));++sample.count;
+                        }
+                        sample.previous=pose;sample.previousDraw=drawn;sample.lastFrame=settlementFrame;
+                    }
+                }
+                if(checkFlags&&observedFlags!=3&&world&&sawDeployment)[self auditRecordedFlags:output observed:observedFlags];
+                if(checkTurret&&world)[self auditReplayTurret:output samples:turretSamples];
+                if(checkBody&&!checkedBody&&sawDeployment&&r->demoSeconds>35)
+                    checkedBody=[self auditReplayInfantry:output];
+                if(checkLod&&!checkedLod&&sawDeployment)
+                    checkedLod=[self auditRecordedVehicleDetail:output];
+                if(world&&std::getenv("OPENBF42_AUDIT_BOCAGE231"))[self auditReplayAircraft:output counts:b17Samples];
+                if(checkSound&&r->vehicleAudio&&!r->remoteArmorSounds.empty()){
+                    const auto voices=r->vehicleAudio->audibleGameplaySources();
+                    for(const auto& [key,effect]:r->remoteArmorSounds){
+                        if(bf::canonical(effect.name)!=bf::canonical(checkSound))continue;
+                        for(const auto& voice:voices)if((voice.left>0||voice.right>0)&&
+                            std::find(effect.sounds.begin(),effect.sounds.end(),voice.owner)!=effect.sounds.end())
+                            audibleOwners.insert(voice.owner);
+                    }
+                }
+            }else if(hostedRecording&&r->jeepWorld)
+                sawDeployment|=r->jeepWorld->playerState().alive;
+        }
+        bf::demand(r->demoError.empty(),r->demoError.c_str());
+        bf::demand(captured==captureTimes.size(),"Replay ended before the requested captures");
+        bf::demand(r->demoEnded&&r->demoHaveCamera,"Recording did not play to completion");
+        if(std::getenv("OPENBF42_AUDIT_BOCAGE231")){
+            bf::demand(b17Samples[0]>=100&&b17Samples[1]>=100,"Bocage needs sustained flight from both gun stations");
+            std::cout<<"B-17 stable cockpit and external meshes on "<<b17Samples[0]<<" lower and "<<b17Samples[1]<<" upper samples"<<std::endl;
+        }
+        if(checkTurret){
+            bf::demand(turretSamples.size()==2,"Recording lacked a turning occupied turret");
+            std::cout<<"PASS online turret HUD rotated from "<<turretSamples.front()<<" to "<<turretSamples.back()<<std::endl;
+        }
+        if(checkSettling){
+            if(std::getenv("OPENBF42_AUDIT_MINE_WARNINGS"))
+                bf::demand(mineFrames>0&&mineWarningFrames>0,"Recording lacked friendly mine markers or nearby warnings");
+            std::cout<<"Mine marker frames="<<mineFrames<<" warning frames="<<mineWarningFrames<<std::endl;
+            size_t moving=0;
+            for(const auto& [id,sample]:settling){
+                std::cout<<"Recorded placement at "<<sample.placed<<" s, samples="<<sample.count
+                    <<" peak predicted step="<<sample.maxPredicted<<" displayed="<<sample.maxDraw<<std::endl;
+                if(sample.count&&sample.maxPredicted>.05f)++moving;
+            }
+            bf::demand(moving>=2,"Recording must contain two noisy settled placements");
+            for(const auto& entry:settling)bf::demand(entry.second.maxDraw<=.02f,"Settled mesh still amplifies compressed position noise");
+        }
+        bf::demand(!checkFlags||observedFlags==3,"Recording must show the poles both before and during a flag carry");
+        bf::demand(!checkBody||checkedBody,"Recording contained no deployed first-person soldier");
+        bf::demand(!checkLod||checkedLod,"Recording contained no comparable vehicle detail levels");
+        if(checkSound){
+            bf::demand(!audibleOwners.empty(),"No audible voice matched the recorded damage effect");
+            std::cout<<"PASS recorded damage effect "<<checkSound<<" reached the mixer on "<<audibleOwners.size()<<" distinct sources"<<std::endl;
+        }
+        if(networkRecording){
+            auto* world=r->remoteLevel?r->remoteLevel->remoteWorld():nullptr;
+            bf::demand(world&&world->localPlayer()&&sawDeployment,
+                "Online recording did not reconstruct deployed infantry");
+        }else if(r->demoReader->header.bots){
+            bf::demand(r->wakeRoster&&r->wakeRoster->ticks()>0,"Co-op recording did not simulate its bot round");
+        }else bf::demand(r->jeepWorld&&sawDeployment,"Hosted recording did not reach deployment");
+        [r snapshot:output width:960 height:640];std::cout<<"PASS offline playback of "
+            <<(networkRecording?"online deployment":"hosted round")<<"; seconds="<<r->demoSeconds<<std::endl;
+        [self closeMatchReplay:nil];return;
+    }
+    if(std::getenv("OPENBF42_AUDIT_MATCH_REPLAY")){[self auditMatchReplay:output];return;}
     if(std::getenv("OPENBF42_AUDIT_CURSOR176")){[self auditLoadingCursor176:output];return;}
     if(std::getenv("OPENBF42_AUDIT_FRONT_JOIN131")){[self auditFrontRemoteJoin:output];return;}
     if(std::getenv("OPENBF42_AUDIT_FRONT_NETWORK130")||std::getenv("OPENBF42_AUDIT_FRONT_NETWORK127")){[self auditFrontNetwork:output];return;}

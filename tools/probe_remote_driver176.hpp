@@ -6,9 +6,11 @@
 #include "object_world_registry.hpp"
 #include "network_client_level143.hpp"
 #include "object_rotational149.hpp"
+#include "soldier_object.hpp"
 
 namespace bf::driverfixture {
-inline net::NetworkGhostPayload drivingSnapshot(RemoteGameWorld& world,RemoteActorWorld143& actors,uint16_t id,bool control){
+inline net::NetworkGhostPayload drivingSnapshot(RemoteGameWorld& world,RemoteActorWorld143& actors,uint16_t id,bool control,
+        unsigned rootMask=0x3ef){
     net::NetworkBitWriter bits(8192);
     const auto& descriptor=*world.network().descriptors().at(id);
     for(const auto& group:descriptor.properties()){
@@ -16,7 +18,7 @@ inline net::NetworkGhostPayload drivingSnapshot(RemoteGameWorld& world,RemoteAct
         auto* owner=node?actors.owner(*node):nullptr;
         if(ref.simpleObject()){
             const bool root=node==world.network().objects().at(id);
-            vehiclefixture176::writeBody(bits,root?0x3ef:0,node->worldTransform(),*owner->dynamicPhysics(),control);
+            vehiclefixture176::writeBody(bits,root?rootMask:0,node->worldTransform(),*owner->dynamicPhysics(),control);
         }else if(ref.position())continue;
         else if(dynamic_cast<EngineNetworkable150*>(part)){
             const auto& drive=owner->engine()->state();const auto& steering=*owner->definition()->rotational;
@@ -48,6 +50,54 @@ inline net::NetworkGhostPayload drivingSnapshot(RemoteGameWorld& world,RemoteAct
     }
     return {bits.bytes(),bits.bitSize()};
 }
+// A mobile attachment below a static pivot is registered for the ordinary
+// update, but the driver's recursive physics walk stops at the pivot.
+inline void fixedAttachment(RemoteGameWorld& world,RemoteActorWorld143& actors,uint16_t id){
+    auto& root=*world.network().objects().at(id);
+    auto& chassis=*actors.owner(root)->dynamicPhysics();
+    ObjectNode* selected=nullptr;
+    actors.visit([&](ObjectNode& node,const ObjectSimpleOwner136& part){
+        if(selected||!node.parent||&node.root()!=&root||!part.dynamicPhysics()||!part.dynamicResponse()||
+            part.spring()||part.engine()||part.wing()||part.floater()||part.soldier()||part.pco()||(node.flags&1))return;
+        for(auto* p=node.parent;p!=&root;p=p->parent)
+            if(!actors.owner(*p)->dynamicPhysics()){selected=&node;break;}
+    });
+    demand(selected,"Fixture requires a vehicle with a physical attachment below a static pivot");
+    auto& child=*actors.owner(*selected)->dynamicPhysics();
+    constexpr float dt=1.f/30;
+    uint32_t frame=500;
+    const auto receive=[&](bool asleep){
+        net::NetworkGhostBatch batch;batch.simulationFrame=frame++;
+        auto& rec=batch.records.emplace_back();rec.networkId=id;rec.action=net::NetworkGhostRecord::Action::Update;
+        rec.initial=batch.simulationFrame==500;
+        chassis.sleepiness=asleep?-1:1;
+        rec.state=drivingSnapshot(world,actors,id,false);
+        chassis.sleepiness=asleep?1:-1;
+        world.applyGhosts(batch);
+        // Only an initial update installs the body immediately. Later sleep
+        // bits reach the root when its buffered snapshot is predicted.
+        world.predict(float(batch.simulationFrame*1000./30.)+world.network().interpolationTime());
+        demand((chassis.sleepiness<=0)==asleep,"Vehicle sleep bit was not received");
+    };
+    receive(true);
+    child.linear.velocity={1,2,3};child.rotationalAcceleration={3,2,1};child.linear.frictionCount=4;
+    const auto rest=selected->relativeTransform().columns[3].xyz;
+    actors.updateVehicleSprings(dt);
+    demand(child.sleepiness==chassis.sleepiness&&simd_length(child.linear.velocity)==0&&
+        simd_length(child.rotationalAcceleration)==0&&child.linear.frictionCount==0&&
+        simd_distance(rest,selected->relativeTransform().columns[3].xyz)==0,
+        "Parked vehicle left an active or displaced attachment below a static pivot");
+    selected->updateFlags(1);receive(false);actors.updateVehicleSprings(dt);
+    demand(child.sleepiness<=0,"A disabled attachment ran ordinary physics");
+    selected->updateFlags(0,1);actors.updateVehicleSprings(dt);
+    demand(child.sleepiness==chassis.sleepiness&&child.sleepiness>0,"Observed attachment failed to wake");
+    receive(true);actors.updateVehicleSprings(dt);
+    world.applyEvent(net::ServerSetVehicleEvent{1,id,false});
+    demand(child.separateUpdate&&child.sleepiness<=0,"Vehicle entry lost the parked attachment state");
+    chassis.sleepiness=20;actors.updateVehicleSprings(dt);
+    demand(child.sleepiness<=0,"Ordinary physics updated a separately controlled attachment");
+    std::cout<<"PASS fixed attachment sleep, wake, disabled branch and driver takeover below a static pivot\n";
+}
 inline void drivingRtt(RemoteGameWorld& world,RemoteActorWorld143& actors,net::NetworkClientLevel143& level,ObjectNode& root,
                        uint16_t id,unsigned throttle,unsigned steer,float dt,const Terrain& terrain){
     auto& objects=level.worldObjects();
@@ -64,11 +114,19 @@ inline void drivingRtt(RemoteGameWorld& world,RemoteActorWorld143& actors,net::N
     if(std::getenv("OPENBF42_AUDIT_NEARBY_DRIVERS176")){
         const auto bounds=remoteVehiclePhysicsBounds175(root,traversal);
         demand(bounds.has_value(),"Nearby vehicle fixture requires the real hull bounds");
-        const float separation=bounds->maximum.x-bounds->minimum.x+.35f;
+        const auto* peerName=std::getenv("OPENBF42_AUDIT_GROUND_PEER233");
+        const auto definition=peerName?level.runtime().objects().find(peerName):actors.owner(root)->definition();
+        demand(bool(definition),"Unregistered peer vehicle requested in driver fixture");
+        net::ServerCreateObjectEvent create;create.templateId=definition->id();create.networkId=51031;
+        create.transform=net::ServerCreateObjectEvent::Transform{{start.x,start.y,start.z},{0,0,0}};
+        world.applyEvent(create);
+        auto* other=world.network().objects().at(create.networkId);
+        const auto peerBounds=remoteVehiclePhysicsBounds175(*other,traversal);
+        demand(peerBounds.has_value(),"Nearby peer has no physical hull bounds");
+        const float separation=bounds->maximum.x-peerBounds->minimum.x+.35f;
         const auto second=start+V3{separation,0,0};
-        net::ServerCreateObjectEvent create;create.templateId=actors.owner(root)->definition()->id();create.networkId=51031;
-        create.transform=net::ServerCreateObjectEvent::Transform{{second.x,second.y,second.z},{0,0,0}};
-        world.applyEvent(create);active(create.networkId);
+        auto adjacent=other->worldTransform();adjacent.columns[3].xyz=second;
+        other->setRootAbsoluteTransformation(adjacent);active(create.networkId);
         if(std::getenv("OPENBF42_AUDIT_OCCUPIED_PEER176")){
             auto* soldier=world.localPlayer()->identity().defaultVehicle();
 
@@ -101,6 +159,62 @@ inline void drivingRtt(RemoteGameWorld& world,RemoteActorWorld143& actors,net::N
         objects.drainGrid();
         std::cout<<"driving176 adjacent hull separation="<<separation<<" root radii="<<2*root.boundingRadius(traversal)<<std::endl;
     }
+    const auto verifySoldierImpact=[&]{
+        // Place the network-owned infantryman against a real vehicle face.
+        // Rewind the driver with a fresh contact history: replay is silent
+        // even if it has to query both meshes again.
+        auto& soldier=*world.network().objects().at(55000);
+        auto& chassis=*actors.owner(root);auto* armor=actors.owner(soldier)->directArmorState();
+        auto* faces=chassis.dynamicResponse()->cache.getFaces(objectFaceCollisionLod(root.boundingRadius(traversal),true),traversal);
+        auto pose=matrix_identity_float4x4;pose.columns[3].xyz=start+V3{0,5,0};
+        root.setRootAbsoluteTransformation(pose);
+        const auto radius=root.boundingRadius(traversal);
+        std::optional<CollisionMeshHit> face;
+        for(float y=-1;!face&&y<=1;y+=.1f){
+            auto hit=faces->query(pose,root.worldPosition()+V3{0,y,radius},V3{0,0,-2*radius},1);
+            if(hit&&hit->normal.z>.65f)face=hit;
+        }
+        demand(face&&armor,"Thud fixture needs a real front hull face and a soldier Armor");
+        const auto contactPoint=face->point;
+        soldier.setPhysicsPosition(contactPoint+V3{0,0,.05f});
+        objects.drainGrid();
+        unsigned count=0;
+        actors.vehicleSoldierImpact=[&](const ObjectContact& c){
+            demand(c.firstMaterial==41&&simd_length(c.velocity)>5&&simd_distance(c.worldPoint,contactPoint)<1,
+                "Thud lost its soldier material, speed or contact position");++count;
+        };
+        auto collide=[&](bool replay){
+            root.setRootAbsoluteTransformation(pose);
+            body->linear.velocity={0,0,12};body->rotationalSpeed={};body->sleepiness=20;
+            auto* response=chassis.dynamicResponse();response->contacts=SoldierResponse(response->permanentGrip());
+            demand(actors.solveControlledVehicleContacts(root,{&root},terrain,replay),"Soldier hull contact fixture could not simulate");
+        };
+        collide(true);
+        demand(!count&&!armor->collisions.contains(reinterpret_cast<uintptr_t>(&root)),"Replaying vehicle contact played or consumed a thud");
+        collide(false);collide(false);
+        demand(count==1&&armor->collisions.contains(reinterpret_cast<uintptr_t>(&root)),"Repeated ordinary hull contacts must produce one soldier thud");
+        // The local player can also hear someone else's vehicle strike the
+        // remote soldier. Observing the mesh must leave both peers authoritative.
+        auto& observed=*world.network().objects().at(51031);
+        auto* observedBody=actors.owner(observed)->dynamicPhysics();
+        observedBody->linear.velocity={0,0,12};observedBody->rotationalSpeed={};observedBody->sleepiness=20;
+        const auto soldierPose=soldier.worldTransform();
+        auto distant=pose;distant.columns[3].y+=10000;
+        actors.vehicleSoldierImpactRange=10; // Wake SSC distance envelope.
+        observed.setRootAbsoluteTransformation(distant);
+        soldier.setPhysicsPosition(soldierPose.columns[3].xyz+V3{0,10000,0});
+        actors.solveVehicleWheels(&terrain,&root);
+        demand(count==1&&!armor->collisions.contains(reinterpret_cast<uintptr_t>(&observed)),"An inaudible distant observed chassis was swept for sound");
+        actors.vehicleSoldierImpactRange=std::numeric_limits<float>::infinity();
+        observed.setRootAbsoluteTransformation(pose);soldier.setRootAbsoluteTransformation(soldierPose);
+        actors.solveVehicleWheels(&terrain,&root);
+        actors.solveVehicleWheels(&terrain,&root);
+        demand(count==2&&armor->collisions.contains(reinterpret_cast<uintptr_t>(&observed))&&
+            simd_equal(soldierPose,soldier.worldTransform())&&simd_equal(pose,observed.worldTransform())&&
+            simd_all(observedBody->linear.velocity==V3{0,0,12}),"Observer missed a thud, repeated it, or moved the network-owned actors");
+        actors.vehicleSoldierImpact={};
+        std::cout<<"PASS vehicle-soldier mesh contact: one driver thud, one observer thud, zero on correction replay"<<std::endl;
+    };
     const auto verifyMobileContact=[&]{
         auto* peer=world.network().objects().at(51031);auto* peerOwner=actors.owner(*peer);
         auto* peerBody=peerOwner->dynamicPhysics();const auto peerPose=peer->worldTransform();
@@ -161,6 +275,42 @@ inline void drivingRtt(RemoteGameWorld& world,RemoteActorWorld143& actors,net::N
                 world.applyLocalStationInput(originalServerActionInput(action.payload),dt);
                 world.updateControlledObjects(dt);world.updateVehicleSprings(dt);world.predictSimulationObjects();
             };
+            if(std::getenv("OPENBF42_AUDIT_MIXED_WAKE233")){
+                // The local motor can wake from natural rest (0). The same
+                // state on the wire is a server sleep instruction (-1).
+                queue.clear(impactSequence-1);
+                auto clearRoad=peerPose;clearRoad.columns[3].x+=100;
+                peer->setRootAbsoluteTransformation(clearRoad);peerBody->linear.velocity={};active(51031);
+                tickToContact();
+                root.setRootAbsoluteTransformation(approach);body->linear.velocity={};body->linear.acceleration={};
+                body->rotationalSpeed={};body->rotationalAcceleration={};body->sleepiness=0;
+                response->contacts=SoldierResponse(response->permanentGrip());
+                world.solveVehicleWheels();world.finishObjectUpdate();
+                demand(body->sleepiness==0,"Mixed correction fixture did not start from natural rest");
+                net::NetworkGhostBatch receipt;receipt.simulationFrame=801;
+                auto& ack=receipt.control.emplace();ack.networkId=id;ack.inputSequence=impactSequence-1;
+                ack.state=drivingSnapshot(world,actors,id,true);
+                tickToContact();
+                demand(body->sleepiness>0,"Running motor did not wake the naturally resting driver");
+                peer->setRootAbsoluteTransformation(peerPose);peerBody->linear.velocity={0,0,-2};peerBody->sleepiness=20;
+                world.solveVehicleWheels();world.finishObjectUpdate();
+                peer->setRootAbsoluteTransformation(clearRoad);peerBody->linear.velocity={};active(51031);
+                for(int i=0;i<3;++i){tickToContact();world.solveVehicleWheels();world.finishObjectUpdate();}
+                const auto predicted=root.worldPosition();
+                world.beginClientFrame(dt,1,0,[&]{world.applyGhosts(receipt);});
+                const auto confirmed=root.worldPosition();
+                demand(body->sleepiness==-1&&queue.size()==4,"Driver lost the explicit server sleep or pending inputs");
+                demand(simd_distance(world.displayTransform(root).columns[3].xyz,predicted)<.0005f,
+                    "An explicit sleep correction snapped the drawn chassis to the received pose");
+                world.beginClientFrame(dt*.5,0,.5,{});
+                demand(simd_distance(world.displayTransform(root).columns[3].xyz,(predicted+confirmed)*.5f)<.0005f,
+                    "The explicit sleep correction skipped the intermediate render frame");
+                world.applyGhosts(receipt);
+                demand(simd_distance(confirmed,root.worldPosition())<.0005f,"Duplicate sleep correction moved the jeep twice");
+                std::cout<<"PASS natural wake vs server sleep: "<<simd_distance(predicted,confirmed)
+                    <<" m of physical correction, interpolated for drawing; duplicate stable"<<std::endl;
+                return;
+            }
             tickToContact();
             root.setRootAbsoluteTransformation(approach);body->linear.velocity={};body->sleepiness=0;
             peer->setRootAbsoluteTransformation(peerPose);peerBody->linear.velocity={0,0,-2};peerBody->sleepiness=20;
@@ -168,6 +318,7 @@ inline void drivingRtt(RemoteGameWorld& world,RemoteActorWorld143& actors,net::N
             world.solveVehicleWheels();world.finishObjectUpdate();
             demand(simd_distance(root.worldPosition(),before)>.001f,"The game's ordinary contact phases lost the incoming impact");
             const auto impactPosition=root.worldPosition();
+            const bool impactReportedSleeping=body->sleepiness<=0;
             const auto impactState=drivingSnapshot(world,actors,id,true);
             auto clearRoad=peerPose;clearRoad.columns[3].x+=100;
             peer->setRootAbsoluteTransformation(clearRoad);peerBody->linear.velocity={};active(51031);
@@ -182,8 +333,101 @@ inline void drivingRtt(RemoteGameWorld& world,RemoteActorWorld143& actors,net::N
             world.applyGhosts(receipt);
             std::cout<<"driving207 travelled "<<simd_distance(impactPosition,predicted)<<" m after impact; ACK three inputs late: "<<error<<" m, duplicate displacement "
                 <<simd_distance(first.columns[3].xyz,root.worldPosition())<<" m"<<std::endl;
-            demand(simd_distance(impactPosition,predicted)>.001f&&error<.025f&&simd_distance(first.columns[3].xyz,root.worldPosition())<.0001f,
-                "Replaying a delayed or duplicate impact receipt changed subsequent driving");
+            if(impactReportedSleeping){
+                demand(body->sleepiness==-1&&simd_distance(impactPosition,root.worldPosition())<.001f,
+                    "Delayed impact receipt did not preserve the authoritative resting hull");
+            }else demand(simd_distance(impactPosition,predicted)>.001f&&error<.025f,
+                "Replaying a delayed awake impact receipt changed subsequent driving");
+            demand(simd_distance(first.columns[3].xyz,root.worldPosition())<.0001f,"Duplicate impact receipt moved the driver again");
+            // Start from a genuinely server-sleeping body (the wire decoder
+            // writes -1), with the peer clear. Confirm this tick AFTER the
+            // subsequent impact and after the peer has moved out of range.
+            constexpr uint32_t restingSequence=52510;
+            queue.clear(restingSequence);
+            root.setRootAbsoluteTransformation(approach);body->sleepiness=-1;
+            tickToContact();world.solveVehicleWheels();world.finishObjectUpdate();
+            const auto restingPose=root.worldTransform();
+            ack.inputSequence=restingSequence;ack.state=drivingSnapshot(world,actors,id,true);
+            auto serverMoved=restingPose;serverMoved.columns[3].x+=2;
+            root.setRootAbsoluteTransformation(serverMoved);
+            const auto movedState=drivingSnapshot(world,actors,id,true);
+            root.setRootAbsoluteTransformation(restingPose);
+            tickToContact();
+            peer->setRootAbsoluteTransformation(peerPose);peerBody->linear.velocity={0,0,-2};peerBody->sleepiness=20;
+            world.solveVehicleWheels();world.finishObjectUpdate();
+            const float ramDistance=simd_distance(restingPose.columns[3].xyz,root.worldPosition());
+            demand(ramDistance>.005f,"Approaching hull missed the server-sleeping vehicle");
+            peer->setRootAbsoluteTransformation(clearRoad);peerBody->linear.velocity={};active(51031);
+            for(int tick=0;tick<3;++tick){tickToContact();world.solveVehicleWheels();world.finishObjectUpdate();}
+            const auto rammed=root.worldPosition();
+            M4 driverEye;demand(world.cameraTransform(driverEye,0,false),"Missing driver camera after incoming contact");
+            const auto peerAfter=peer->worldTransform();const auto peerSpeed=peerBody->linear.velocity;
+            world.applyGhosts(receipt);
+            const float olderError=simd_distance(rammed,root.worldPosition());
+            world.applyGhosts(receipt);
+            std::cout<<"Pre-impact ACK with peer now clear: impact "<<ramDistance<<" m, driver correction "<<olderError
+                <<" m, duplicate "<<simd_distance(rammed,root.worldPosition())<<" m"<<std::endl;
+            demand(queue.size()==4&&olderError<.001f&&simd_distance(rammed,root.worldPosition())<.001f,
+                "Older server receipt erased a later incoming impact on the driver");
+            M4 correctedEye;
+            demand(world.cameraTransform(correctedEye,0,false)&&simd_distance(driverEye.columns[3].xyz,correctedEye.columns[3].xyz)<.001f,
+                "Pre-impact receipt displaced the driver camera");
+            ack.state=movedState;world.applyGhosts(receipt);
+            demand(simd_distance(root.worldPosition(),serverMoved.columns[3].xyz)<.001f,
+                "A server reposition picked up the old impact at a different location");
+            demand(simd_equal(peerAfter,peer->worldTransform())&&simd_all(peerSpeed==peerBody->linear.velocity),
+                "Replaying the driver's contact moved the network-owned peer");
+            // The same receipt must reproduce an awake driver's outgoing mesh
+            // contact after the second driver has already left the scene.
+            constexpr uint32_t movingSequence=52600;
+            queue.clear(movingSequence);
+            auto movingStart=approach;movingStart.columns[3].z-=.25f;
+            root.setRootAbsoluteTransformation(movingStart);
+            body->linear.velocity={0,0,5};body->linear.acceleration={};
+            body->rotationalSpeed={};body->rotationalAcceleration={};body->sleepiness=100;
+            tickToContact();world.solveVehicleWheels();world.finishObjectUpdate();
+            ack.inputSequence=movingSequence;ack.state=drivingSnapshot(world,actors,id,true);
+            const auto movingAuthority=root.worldTransform();
+            auto alternate=movingAuthority;alternate.columns[3].x+=12;
+            root.setRootAbsoluteTransformation(alternate);
+            const auto alternateState=drivingSnapshot(world,actors,id,true);
+            root.setRootAbsoluteTransformation(movingAuthority);
+            tickToContact();
+            const auto preContact=root.worldPosition();
+            peer->setRootAbsoluteTransformation(peerPose);peerBody->linear.velocity={0,0,-2};peerBody->sleepiness=20;
+            demand(body->sleepiness>0&&body->linear.velocity.z>1,"Local collision source was not driving forward");
+            world.solveVehicleWheels();world.finishObjectUpdate();
+            const float movingImpact=preContact.z-root.worldPosition().z;
+            demand(movingImpact>.001f,"Two awake, occupied vehicles did not make a blocking mesh contact");
+            peer->setRootAbsoluteTransformation(clearRoad);peerBody->linear.velocity={};active(51031);
+            for(int tick=0;tick<3;++tick){tickToContact();world.solveVehicleWheels();world.finishObjectUpdate();}
+            const auto livePose=root.worldTransform();const auto liveSpeed=body->linear.velocity;
+            M4 liveEye;demand(world.cameraTransform(liveEye,0,false),"Missing camera for driver of moving vehicle");
+            world.applyGhosts(receipt);
+            const float movingError=simd_distance(livePose.columns[3].xyz,root.worldPosition());
+            const float speedError=simd_distance(liveSpeed,body->linear.velocity);
+            std::cout<<"Moving-driver ACK with peer now clear: impact "<<movingImpact<<" m, correction "
+                <<movingError<<" m, speed difference "<<speedError<<" m/s"<<std::endl;
+            demand(queue.size()==4&&movingError<.003f&&speedError<.015f,
+                "Pre-impact receipt lost the later collision between moving drivers");
+            demand(world.cameraTransform(correctedEye,0,false)&&simd_distance(liveEye.columns[3].xyz,correctedEye.columns[3].xyz)<.003f,
+                "Moving driver's camera jumped during a pre-impact receipt");
+            const auto replayPose=root.worldTransform();const auto replaySpeed=body->linear.velocity;
+            // The peer re-enters the road after all four stored inputs. Neither
+            // the original hit nor the following clear ticks may hit it again.
+            peer->setRootAbsoluteTransformation(peerPose);peerBody->linear.velocity={0,0,-2};peerBody->sleepiness=20;
+            objects.drainGrid();
+            world.applyGhosts(receipt);
+            demand(simd_distance(replayPose.columns[3].xyz,root.worldPosition())<.0001f&&
+                simd_distance(replaySpeed,body->linear.velocity)<.0001f,"Duplicate receipt applied the moving vehicle collision twice");
+            demand(simd_equal(peerPose,peer->worldTransform())&&simd_all(peerBody->linear.velocity==V3{0,0,-2}),
+                "Duplicate receipt moved the returning peer");
+            peer->setRootAbsoluteTransformation(clearRoad);peerBody->linear.velocity={};active(51031);
+            ack.state=alternateState;world.applyGhosts(receipt);
+            demand(simd_distance(root.worldPosition()-V3{12,0,0},livePose.columns[3].xyz)>movingImpact*.5f,
+                "Moving driver inherited the old mesh contact after a server reposition");
+            demand(simd_equal(clearRoad,peer->worldTransform())&&simd_all(peerBody->linear.velocity==V3{}),
+                "Moving contact replay changed the other player's vehicle");
             peer->setRootAbsoluteTransformation(peerPose);
         }
         peerBody->linear.velocity={};root.setRootAbsoluteTransformation(ourPose);
@@ -226,7 +470,14 @@ inline void drivingRtt(RemoteGameWorld& world,RemoteActorWorld143& actors,net::N
         if(tick>=3&&tick%3==0&&tick!=18){
             net::NetworkGhostBatch correction;correction.simulationFrame=500+tick-3;
             auto& ack=correction.control.emplace();ack.networkId=id;ack.inputSequence=48000+tick-3;ack.state=samples[tick-3];
+            // A station samples its look/pivot once on the live input. The
+            // delayed chassis ACK must never replace that local camera pose.
+            auto* camera=world.localPlayer()->controlState().selectedCamera;
+            demand(camera&&camera->parent,"Missing local driver camera during correction");
+            const auto local=camera->relativeTransform();
             const auto pose=root.worldTransform();world.applyGhosts(correction);
+            demand(camera==world.localPlayer()->controlState().selectedCamera&&simd_equal(local,camera->relativeTransform()),
+                "Ground correction rewound the driver's current camera");
             if(tick==30){
                 const auto first=root.worldTransform();world.applyGhosts(correction);
                 demand(simd_distance(first.columns[3].xyz,root.worldPosition())<.0001f,"Duplicate ground ACK changed the replayed position");
@@ -243,12 +494,55 @@ inline void drivingRtt(RemoteGameWorld& world,RemoteActorWorld143& actors,net::N
     demand(moving>ticks-7&&simd_distance(start,root.worldPosition())>3,"Adjacent parked hull blocked independent driver motion between round-trip corrections");
     if(std::getenv("OPENBF42_AUDIT_NEARBY_DRIVERS176")){
         verifyMobileContact();
+        if(std::getenv("OPENBF42_AUDIT_SOLDIER_IMPACT"))verifySoldierImpact();
         if(std::getenv("OPENBF42_AUDIT_OCCUPIED_PEER176")){
             if(std::getenv("OPENBF42_AUDIT_FOOT_PEER176"))world.applyEvent(net::ServerDestroyObjectEvent{55000});
             world.applyEvent(net::ServerExitVehicleEvent{27,false});world.applyEvent(net::ServerDestroyPlayerEvent{27});
             world.applyEvent(net::ServerDestroyObjectEvent{53000});world.applyEvent(net::ServerDestroyObjectEvent{52000});
         }
         world.applyEvent(net::ServerDestroyObjectEvent{51031});world.finishObjectUpdate();objects.drainGrid();
+    }
+    if(std::getenv("OPENBF42_AUDIT_DRIVER_WAKE233")){
+        // The sender puts sleep in the change mask only when the boolean
+        // changes. A later receipt can acknowledge the very same input.
+        constexpr uint32_t sequence=52700;
+        queue.clear(sequence);
+        body->sleepiness=100;
+        step(0);
+        demand(body->sleepiness>0,"Driver was not locally awake at the acknowledged input");
+        net::NetworkGhostBatch receipt;receipt.simulationFrame=900;
+        auto& control=receipt.control.emplace();control.networkId=id;control.inputSequence=sequence;
+        const auto awakeState=drivingSnapshot(world,actors,id,true);
+        body->sleepiness=-1;body->linear.velocity={};body->linear.acceleration={};
+        body->rotationalSpeed={};body->rotationalAcceleration={};
+        control.state=drivingSnapshot(world,actors,id,true);
+        body->sleepiness=100;
+        world.applyGhosts(receipt);
+        demand(body->sleepiness==-1,"Explicit server sleep did not reach the driver");
+        control.state=drivingSnapshot(world,actors,id,true,0x3ef&~0x80);
+        ++receipt.simulationFrame;
+        world.applyGhosts(receipt);
+        demand(body->sleepiness==-1,"Sparse confirmation revived the already server-sleeping driver");
+        for(int i=0;i<4;++i)step(0);
+        const auto resting=root.worldPosition();
+        world.applyGhosts(receipt);
+        demand(queue.size()==4&&body->sleepiness==-1&&simd_distance(resting,root.worldPosition())<.0005f,
+            "Replaying pending inputs from the sparse confirmation lost server sleep");
+        control.state=awakeState;
+        ++receipt.simulationFrame;
+        M4 eyeBefore,eyeStart,eyeHalf,eyeEnd;
+        demand(world.cameraTransform(eyeBefore,0,false),"Missing resting driver camera");
+        world.beginClientFrame(dt,1,0,[&]{world.applyGhosts(receipt);});
+        demand(body->sleepiness>0&&world.cameraTransform(eyeStart,0,true)&&world.cameraTransform(eyeEnd,0,false),
+            "Explicit awake confirmation did not resume driving");
+        const auto startEye=eyeBefore.columns[3].xyz,endEye=eyeEnd.columns[3].xyz;
+        demand(simd_distance(startEye,endEye)>.01f&&simd_distance(startEye,eyeStart.columns[3].xyz)<.001f,
+            "Driver camera snapped on the frame a changed authority arrived");
+        world.beginClientFrame(dt*.5,0,.5,{});
+        demand(world.cameraTransform(eyeHalf,0,true)&&simd_distance(eyeHalf.columns[3].xyz,(startEye+endEye)*.5f)<.003f,
+            "Driver camera skipped the intermediate drawing pose after a changed authority");
+        std::cout<<"PASS full sleep, sparse repeat, four pending inputs and authoritative wake; driver camera interpolated "
+            <<simd_distance(startEye,endEye)<<" m"<<std::endl;
     }
     demand(maxCorrection<.025f&&maxBasis<.015f,"Delayed correction forced a visible change on a matching driving trajectory");
 }

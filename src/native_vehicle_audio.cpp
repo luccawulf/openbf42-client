@@ -6,6 +6,8 @@
 #include <set>
 #include <sstream>
 #include <iomanip>
+#include <iostream>
+#include <chrono>
 namespace bf {
 static std::atomic<float> outputLevel{1.f};
 void NativeVehicleAudio::setOutputLevel(float level){outputLevel=std::clamp(level,0.f,2.f);}
@@ -24,10 +26,14 @@ NativeVehicleAudio::NativeVehicleAudio(VehicleEngineSounds catalog,const Animati
             std::fill_n(static_cast<float*>(buffer->mAudioData),2048,0.f);buffer->mAudioDataByteSize=1024*8;
             demand(enqueueOutput(queue,buffer)==noErr,"Cannot queue vehicle audio");
         }
+        outputThread=std::thread(&NativeVehicleAudio::driveOutput,this);
     }catch(...){flushing=true;AudioQueueDispose(queue,true);queue=nullptr;throw;}
 }
 NativeVehicleAudio::~NativeVehicleAudio(){
-    flushing=true;{std::lock_guard<std::mutex> lock(sceneMutex);}
+    flushing=true;
+    {std::lock_guard<std::mutex> lock(outputMutex);stopOutputThread=true;}
+    outputChanged.notify_all();outputThread.join();
+    {std::lock_guard<std::mutex> lock(sceneMutex);}
     if(queue)AudioQueueDispose(queue,true);
 }
 void NativeVehicleAudio::refill(void* context,AudioQueueRef q,AudioQueueBufferRef buffer) {
@@ -46,16 +52,43 @@ void NativeVehicleAudio::refill(void* context,AudioQueueRef q,AudioQueueBufferRe
     self.imported.mix(static_cast<float*>(buffer->mAudioData),1024,44100);
     if(self.gameplay)self.gameplay->mix(static_cast<float*>(buffer->mAudioData),1024,44100);
     if(self.orderedObjects)self.orderedObjects->mix(static_cast<float*>(buffer->mAudioData),1024,44100);
+    self.underwaterMix.mix(static_cast<float*>(buffer->mAudioData),1024,self.immersion.load(std::memory_order_relaxed));
     if(const float level=outputLevel;level!=1.f)for(size_t i=0;i<2048;++i)static_cast<float*>(buffer->mAudioData)[i]*=level;
     self.rendered+=1024;
     auto error=enqueueOutput(q,buffer);
     if(error!=noErr)self.callbackError=error;
 }
+void NativeVehicleAudio::driveOutput(){
+    std::unique_lock lock(outputMutex);
+    bool reportedUnavailable=false;
+    for(;;){
+        outputChanged.wait(lock,[&]{return stopOutputThread||(outputError==noErr&&wantOutput!=playing);});
+        if(stopOutputThread)return;
+        const bool start=wantOutput;
+        changingOutput=true;
+        lock.unlock();
+        // A sleeping or switching output device can block AudioQueueStart for
+        // seconds. The simulation and the mixer's refill thread must keep running.
+        const auto result=start?AudioQueueStart(queue,nullptr):AudioQueuePause(queue);
+        lock.lock();
+        changingOutput=false;
+        if(result==noErr){
+            playing=start;
+            reportedUnavailable=false;
+        }else if(start&&result==kAudioQueueErr_CannotStart){
+            if(!reportedUnavailable)std::clog<<"Gameplay audio output unavailable; waiting for Core Audio\n";
+            reportedUnavailable=true;
+            outputChanged.notify_all();
+            outputChanged.wait_for(lock,std::chrono::seconds(1),[&]{return stopOutputThread||!wantOutput;});
+        }else outputError=result;
+        outputChanged.notify_all();
+    }
+}
 void NativeVehicleAudio::enable(bool enabled) {
-    if(enabled==playing)return;
-    auto error=enabled?AudioQueueStart(queue,nullptr):AudioQueuePause(queue);
-    if(error!=noErr)throw std::runtime_error("Cannot "+std::string(enabled?"start":"pause")+" vehicle audio ("+std::to_string(error)+")");
-    playing=enabled;
+    std::lock_guard lock(outputMutex);
+    if(outputError!=noErr)throw std::runtime_error("Cannot change gameplay audio playback ("+std::to_string(outputError)+")");
+    if(wantOutput==enabled)return;
+    wantOutput=enabled;outputChanged.notify_all();
 }
 void NativeVehicleAudio::setMenuMuted(bool muted) {
     // Continue mixing so one-shots expire and loops retain their live playheads.
@@ -69,13 +102,19 @@ float NativeVehicleAudio::outputGain() const {
     return value;
 }
 void NativeVehicleAudio::reset(){
-    enable(false);flushing=true;
+    enable(false);
+    {
+        std::unique_lock lock(outputMutex);
+        outputChanged.wait(lock,[&]{return (!changingOutput&&!playing)||outputError!=noErr;});
+        demand(outputError==noErr,"Cannot stop gameplay audio for reset");
+    }
+    flushing=true;
     // Let any callback already rendering/enqueueing finish before Reset. Do
     // not hold the mutex across the API call: Reset can call refill itself.
     {std::lock_guard<std::mutex> lock(sceneMutex);}
     auto error=AudioQueueReset(queue);
     demand(error==noErr,"Cannot reset vehicle audio");
-    {std::lock_guard<std::mutex> lock(sceneMutex);engines.bindings.resize(initialEngines);rotations.bindings.resize(initialRotations);scene.truncate(initialEngines);rotationScene.truncate(initialRotations);scene.reset();rotationScene.reset();projectileEngines.clear();imported.reset();if(flags&&gameplay)flags->stop(*gameplay);if(gameplay)gameplay->reset();if(ambient)ambient->reset();if(sourceLog.is_open()){sourceLog<<"reset\n";sourceLog.flush();loggedSources.clear();}}
+    {std::lock_guard<std::mutex> lock(sceneMutex);underwaterMix={};immersion=0;engines.bindings.resize(initialEngines);rotations.bindings.resize(initialRotations);scene.truncate(initialEngines);rotationScene.truncate(initialRotations);scene.reset();rotationScene.reset();projectileEngines.clear();imported.reset();if(flags&&gameplay)flags->stop(*gameplay);if(gameplay)gameplay->reset();if(ambient)ambient->reset();if(sourceLog.is_open()){sourceLog<<"reset\n";sourceLog.flush();loggedSources.clear();}}
     for(auto buffer:buffers){std::fill_n(static_cast<float*>(buffer->mAudioData),2048,0.f);buffer->mAudioDataByteSize=1024*8;
         demand(enqueueOutput(queue,buffer)==noErr,"Cannot reset queued vehicle audio");}
     flushing=false;
@@ -177,18 +216,25 @@ void NativeVehicleAudio::configureImported(Vfs& files,const VehicleModels& model
     imported.load(files);
     for(size_t i=0;i<models.vehicles.size();++i)imported.bind(i,models.vehicles[i].name,true);
 }
+void NativeVehicleAudio::eagleHullSound(size_t model,unsigned slot,V3 position){
+    std::lock_guard<std::mutex> lock(sceneMutex);
+    imported.hullSound(model,slot,position);
+}
 void NativeVehicleAudio::sampleEngines(const JeepLiveWorld& world){
     auto engineInputs=engines.inputs(world),rotationInputs=rotations.inputs(world);
     std::lock_guard<std::mutex> lock(sceneMutex);scene.sampleEngines(engineInputs);rotationScene.sampleEngines(rotationInputs);
     imported.sample([&](size_t index,V3& position,V3& velocity)->std::optional<ce::VehicleSoundSample>{
         if(index>=world.modelCount()||world.modelRemoved(index))return {};
-        const auto* body=dynamic_cast<const PassiveVehiclePhysics*>(&world.dynamics(index));
-        if(!body)return {};
-        position=body->graph.nodes.front()->object.worldPosition();velocity=body->body.linear.velocity;
+        const auto& live=world.dynamics(index);
+        position=live.graph.nodes.front()->object.worldPosition();velocity=live.body.linear.velocity;
+        const auto* body=dynamic_cast<const PassiveVehiclePhysics*>(&live);
+        if(!body)return ce::VehicleSoundSample{};
         if(auto wheeled=body->importedWheelSound())return wheeled;
         if(auto rotorcraft=body->importedHelicopterSound())return rotorcraft;
-        return body->importedAircraftSound();
-    });
+        if(auto aircraft=body->importedAircraftSound())return aircraft;
+        // Stationary CE hulls and airships can own collision/destruction bank sounds without a motor loop.
+        return ce::VehicleSoundSample{};
+    },uint64_t(world.frames())*91/75,soundRandom);
 }
 void NativeVehicleAudio::bindObjectSounds(std::shared_ptr<ObjectGameplaySound> sounds){
     std::lock_guard<std::mutex> lock(sceneMutex);orderedObjects=std::move(sounds);
@@ -238,6 +284,7 @@ void NativeVehicleAudio::logSourceChanges(const JeepLiveWorld& world){
 }
 void NativeVehicleAudio::sound(const GameplaySoundEvent& event){std::lock_guard<std::mutex> lock(sceneMutex);if(gameplay)gameplay->event(event);}
 void NativeVehicleAudio::soundModifiers(uint64_t owner,float engine,float external1){std::lock_guard<std::mutex> lock(sceneMutex);if(gameplay){gameplay->modifier0(owner,engine);gameplay->modifier1(owner,external1);}}
+void NativeVehicleAudio::stopGameplaySounds(uint64_t owner){std::lock_guard<std::mutex> lock(sceneMutex);if(gameplay)gameplay->remove(owner);}
 void NativeVehicleAudio::moveSounds(uint64_t owner,V3 position){std::lock_guard<std::mutex> lock(sceneMutex);if(gameplay)gameplay->move(owner,position);}
 void NativeVehicleAudio::moveSounds(uint64_t owner,M4 pose){std::lock_guard<std::mutex> lock(sceneMutex);if(gameplay)gameplay->move(owner,pose);}
 }

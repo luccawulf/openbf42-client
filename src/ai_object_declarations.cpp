@@ -27,6 +27,10 @@ std::vector<AiStartupDiagnostic> loadAiObjectDeclarations(Vfs& assets,AiTemplate
     runLevelObjectScripts(assets,assets.levelPrefix(),console);
     for(const auto& file:originalAiObjectConOrder("",files,true))
         demand(console.run({file}),("Cannot read AI declarations in "+file).c_str());
+    // A hosted mod can refine inherited AI templates after the mounted map
+    // and object declarations have supplied their owners.
+    const std::string overlay="openbf42/ai-overrides.con";
+    if(assets.contains(overlay))demand(console.run({overlay}),"Cannot read mod AI overrides");
     return std::move(console.diagnostics);
 }
 }

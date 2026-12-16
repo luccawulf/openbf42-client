@@ -43,6 +43,14 @@ struct ConquestCatalog {
     std::vector<ConquestControlPointDefinition> points;
     // Effect roots referenced by the mode's executed client-side declarations.
     std::set<std::string> spawnerEffectResources;
+    // Objects placed by the executed CTF host branch. Their concrete classes
+    // are resolved when the same level's ordered template catalogue is ready.
+    struct Placement {
+        std::string name;
+        simd::float3 position{},rotation{};
+    };
+    std::vector<Placement> modePlacements;
+    bool captureTheFlag=false;
     // Bounded original base/init/conquest declaration projection, with
     // source/line diagnostics. Not the completed general CON interpreter.
     static ConquestCatalog load(Vfs&,const std::string& levelPrefix);
@@ -111,6 +119,7 @@ class ConquestState {
     std::array<bool,3> bleeding_={false,false,false};
     float endRate_=1000;
     int winner_=-1,victory_=0;
+    bool externalObjective_=false;
 public:
     explicit ConquestState(ConquestCatalog);
     const ConquestCatalog& catalog() const{return catalog_;}
@@ -121,6 +130,10 @@ public:
     int winner() const{return winner_;} // -1 playing, 0 draw, 1/2 winner
     int victoryType() const{return victory_;} // 0 draw, 1/2/3 minor/major/total
     bool playing() const{return winner_==-1;}
+    void useExternalObjective(bool active){externalObjective_=active;}
+    void finishExternalObjective(int team);
+    void updateCaptureScore(const std::array<int,3>& captures,const std::array<int,3>& points,
+                            unsigned scoreLimit,double worldTime);
     // Initial owned points run control(0)/CPEnable during original init.
     std::vector<ConquestControlEvent> initialControlEvents() const;
     // ObjectManager frame phase AFTER rendering, separately from 30Hz logic.

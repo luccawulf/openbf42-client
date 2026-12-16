@@ -39,7 +39,7 @@ struct JeepLiveWorld::Weapons {
             std::array<unsigned,2> recoil{};
             int player=-1;unsigned shells=0;
             bool otherBarrel=false;
-            struct Flash {size_t node;V3 offset;uint64_t end;};
+            struct Flash {size_t node;V3 offset;uint64_t end;bool additive;};
             std::vector<Flash> flashes;
         } eagle;
         bool independentInput=false;
@@ -103,6 +103,15 @@ struct JeepLiveWorld::Weapons {
     size_t shots=0,impacts=0;
     std::vector<ce::BlastSprites> eagleBlasts;
     std::vector<ce::RocketSmoke> eagleSmoke;
+    struct EagleMuzzleFlare {size_t model,node;V3 offset;uint64_t expires;};
+    std::vector<EagleMuzzleFlare> eagleMuzzleFlares;
+    struct EagleBurn {
+        SoldierPreview* soldier;
+        std::optional<uint32_t> life;
+        uint64_t expires,next;
+        DamageAttribution source;
+    };
+    std::map<int,EagleBurn> eagleBurns;
 #include "jeep_live_mod_lock.inc"
     std::optional<float> modHullHit(const std::optional<VehicleProjectileWorld::ProjectileObject>& shot,VehicleDynamics* target){
         if(!shot||shot->modImpactProfile.empty()||!target||!projectiles.modDirectHitFraction)return {};
@@ -120,7 +129,7 @@ struct JeepLiveWorld::Weapons {
         if(distance>250.f)return;
         const uint64_t now=world.ticks*91ull/75;
         eagleBlasts.erase(std::remove_if(eagleBlasts.begin(),eagleBlasts.end(),[&](const auto& blast){
-            return now-blast.start>=ce::BlastSprites::lifetime;
+            return now-blast.start>=blast.duration();
         }),eagleBlasts.end());
         eagleBlasts.push_back({now,hit.point,hit.point+(distance>0?delta*(4.f/distance):V3{0,0,0})});
         if(world.weaponSound&&!shot.firingWeapon->soundScripts.empty()){
@@ -147,6 +156,26 @@ struct JeepLiveWorld::Weapons {
             if(camera.player==world.player.id&&world.scoutCameraPlaced)world.scoutCameraPlaced();
         };
         projectiles.scoutRemoved=[this](uint64_t id){world.removeScoutCamera(id);};
+        projectiles.eagleHandEmitter=[this](const auto& shot,uint64_t tick,V3 pos,V3 vector){
+            using Round=VehicleProjectileDefinition::EagleHandRound;
+            if(shot.definition->eagleHand==Round::Flame){
+                eagleSmoke.push_back({tick,tick,pos,vector,ce::RocketSmoke::Kind::HandFlame});
+                return;
+            }
+            // 44f350 emits from the moving gas canister after tick 36.
+            const auto& basis=shot.object->worldTransform();
+            const float nozzle=(5.f+float(random()&1))*.1f;
+            const V3 outlet=pos+basis.columns[1].xyz*.3f+vector*nozzle;
+            eagleSmoke.push_back({tick,tick,outlet,vector*3.f,ce::RocketSmoke::Kind::Gas});
+            if(tick&7)return;
+            const auto attribution=shot.damageSource(simulationTime());
+            for(const auto& owner:world.playerOwners_.records()){
+                auto* victim=owner->soldier();
+                if(!victim||victim->dead()||victim->removed()||victim->seated())continue;
+                const V3 position=victim->state().object.worldPosition();
+                if(simd_distance_squared(position,pos)<100.f)world.damageSoldier(*victim,8.f,position,attribution);
+            }
+        };
         if(c.eagleRocketSmoke)projectiles.importedRocketSmoke=[this](unsigned tick,V3 pos,V3 speed){
             auto* listener=world.localPlayerOwner().soldier();
             if(!listener||simd_distance_squared(world.playerCamera(*listener).columns[3].xyz,pos)>250.f*250.f)return;
@@ -159,6 +188,7 @@ struct JeepLiveWorld::Weapons {
             if(found==mountNodes.end()||found->second->owner!=owner||found->second->retired)return nullptr;
             return world.bodies[m];
         };
+        projectiles.firingTeam=[this](int id){const auto* shooter=world.damagePlayer(id);return shooter?shooter->player.team:0;};
         projectiles.controlledObjectForPlayer=[this](int id){return world.playerControlledObject(id);};
         projectiles.modRunningEngines=[this]{
             std::vector<ModRunningEngine> result;
@@ -170,7 +200,8 @@ struct JeepLiveWorld::Weapons {
                 auto* root=&body.graph.nodes.front()->object;
                 auto id=world.vehicleIdentities.find(root);
                 if(id!=world.vehicleIdentities.end())
-                    result.push_back({&part,engine.usesAirSetting,id->second.id,world.vehicleRootTeam(body)});
+                    result.push_back({&part,engine.usesAirSetting,id->second.id,world.vehicleRootTeam(body),
+                        mountedStation(body)==ModWeaponStation::Aircraft&&!world.isGuidedVehicle(engine.model)});
             }
             return result;
         };
@@ -178,6 +209,20 @@ struct JeepLiveWorld::Weapons {
         projectiles.event=[this](const VehicleWeaponEvent& e){emit(e);};
         projectiles.soundEvent=[this](const GameplaySoundEvent& e){if(world.weaponSound)world.weaponSound(e);};
         projectiles.detonation=[this](uint64_t owner,const VehicleProjectileDefinition& definition,ObjectNode& source){
+            using Round=VehicleProjectileDefinition::EagleHandRound;
+            if(definition.eagleBlastDamage&&(definition.eagleHand==Round::Grenade||definition.eagleHand==Round::Charge)){
+                const auto shot=projectiles.projectileForRoot(source);
+                if(shot){
+                    PointProjectileHit location;location.point=source.worldPosition();
+                    if(catalog.eagleBlastPresentation)presentEagleBlast(owner,*shot,location);
+                    EagleWeaponMount blast{};blast.kind=EagleMountKind::TankGun;blast.damage=definition.eagleBlastDamage;
+                    // 435c80 selects 180 native units for Grenade2 and Bomb.
+                    // The placed ExpPack2 uses the ordinary 120-unit radius.
+                    eagleImpact(blast,source,location,nullptr,nullptr,shot->damageSource(simulationTime()),
+                        definition.eagleHand==Round::Grenade?18.f:12.f);
+                }
+                return;
+            }
             // Unattached Projectile::startEndEffect: authored playEffect uses
             // an upward Y axis, then secondary-material blast at exact position.
             VehicleWeaponEvent e;e.kind=VehicleWeaponEvent::Kind::EndEffect;e.owner=owner;
@@ -206,11 +251,16 @@ struct JeepLiveWorld::Weapons {
             ArmorState* armor=target?target->armorFor(targetNode):nullptr;
             auto* soldier=world.findSoldier(hit.target);
             bool soldierHit=soldier&&!soldier->removed();
+            if(definition.eagleHand==VehicleProjectileDefinition::EagleHandRound::Flame){
+                auto shot=projectiles.projectileForRoot(source);
+                EagleWeaponMount profile{};profile.kind=EagleMountKind::Flame;
+                eagleImpact(profile,source,hit,soldier,target,shot?shot->damageSource(simulationTime()):DamageAttribution{});
+                return;
+            }
+            if(definition.eagleHand==VehicleProjectileDefinition::EagleHandRound::Gas)return;
             if(definition.eagleWeapon){
                 auto shot=projectiles.projectileForRoot(source);
-                const auto kind=definition.eagleWeapon->kind;
-                const bool explosive=kind==EagleMountKind::ScoutBomb||kind==EagleMountKind::BomberBomb||kind==EagleMountKind::HeliRocket;
-                if(explosive&&catalog.eagleBlastPresentation&&shot)presentEagleBlast(owner,*shot,hit);
+                if(definition.eagleWeapon->explosive()&&catalog.eagleBlastPresentation&&shot)presentEagleBlast(owner,*shot,hit);
                 eagleImpact(*definition.eagleWeapon,source,hit,soldier,target,shot?shot->damageSource(simulationTime()):DamageAttribution{});
                 return;
             }
@@ -228,6 +278,19 @@ struct JeepLiveWorld::Weapons {
                 e.angle=plan.absoluteCosine;e.speed=plan.speed;e.effectSelectionAngle=plan.effectSelectionAngle;emit(e);}
             const auto shot=projectiles.projectileForRoot(source);
             const auto attribution=shot?shot->damageSource(simulationTime()):DamageAttribution{};
+            if(objectHit&&!input.sameRoot&&definition.eagleBulletDamage){
+                if(soldierHit){
+                    plan.giveDirectDamage=true;
+                    plan.directDamage=*definition.eagleBulletDamage;
+                }else if(target&&target->armorFor(0)){
+                    auto hull=world.vehicleCatalog.importedHulls.find(canonical(target->graph.model.name));
+                    if(hull!=world.vehicleCatalog.importedHulls.end()){
+                        targetNode=0;armor=target->armorFor(0);
+                        plan.directDamage=hull->second.hit(0,*definition.eagleBulletDamage,armor->hitpoints);
+                        plan.giveDirectDamage=plan.directDamage>0;
+                    }
+                }
+            }
             // A local mod can route a direct part contact to the parent hull's
             // health pool. Keep the normal effects, attribution and nearby blast.
             if(objectHit&&!input.sameRoot&&!soldierHit)if(auto damage=modHullHit(shot,target)){
@@ -438,7 +501,7 @@ struct JeepLiveWorld::Weapons {
         };
         return originalKitDropPlacement(soldier.state().object.worldTransform(),queries);
     }
-    void dropKit(SoldierPlayerOwner& player,bool destroy) {
+    void dropKit(SoldierPlayerOwner& player,bool destroy,Weapons& presenter) {
         auto& held=player.hand;
         if(!held.inventory||!held.inventory->kit()){
             if(world.soldierKitChanged&&player.soldier())world.soldierKitChanged(player,false);
@@ -447,7 +510,7 @@ struct JeepLiveWorld::Weapons {
         demand(player.soldier()&&held.kitRoot,"Kit drop requires its soldier and persistent root");
         held.inventory->disable(simulationTime());
         if(player.bot){
-            stopIndependentHand(player);
+            presenter.stopIndependentHand(player);
             held.world.reset();held.presentedItem.clear();held.presentedSlot=-1;held.wasActive=false;held.recoil={};
         }else stopHandPresentation(false);
         retainKit(player,destroy);
@@ -466,7 +529,7 @@ struct JeepLiveWorld::Weapons {
         if(destroy)destroyDroppedKit(owner);
         else projectiles.scheduleObjectMessage(owner,lifetime,[this,owner]{destroyDroppedKit(owner);});
     }
-    bool pickupKit(SoldierPlayerOwner& player) {
+    bool pickupKit(SoldierPlayerOwner& player,Weapons& presenter) {
         auto* soldier=player.soldier();
         if(!soldier||soldier->seated()||soldier->dead())return false;
         auto& held=player.hand;
@@ -494,7 +557,7 @@ struct JeepLiveWorld::Weapons {
             const auto& definition=world.modelDefinition(*placed);
             const auto kit=inventoryCatalog->kits.find(canonical(definition.name));
             if(kit==inventoryCatalog->kits.end()||kit->second.itemType!=soldierItemContainerType)return false;
-            dropKit(player,false);
+            dropKit(player,false,presenter);
             createPlayerKit(player,definition.name,resetAnimations,simulationTime());
             auto& unclaimed=*world.bodies[*placed];
             unclaimed.inItemInventory=true;
@@ -507,7 +570,7 @@ struct JeepLiveWorld::Weapons {
             if(selected==droppedKits.end()||selected->second.inventory->kit()->itemType!=soldierItemContainerType)return false;
             const uint64_t owner=selected->first;
             // Kit::handlePickup cancels expiry before dropKit publishes the former kit.
-            projectiles.cancelObjectMessages(owner);dropKit(player,false);
+            projectiles.cancelObjectMessages(owner);dropKit(player,false,presenter);
             auto& retained=selected->second;
             held.inventory=std::move(retained.inventory);held.weaponOwners=std::move(retained.weaponOwners);
             held.kitRoot=retained.root;held.kitOwner=owner;held.sounds=std::move(retained.sounds);droppedKits.erase(selected);
@@ -524,7 +587,7 @@ struct JeepLiveWorld::Weapons {
             });
         }
         held.pickupClock.pickedUp(simulationTime());
-        if(player.bot)presentIndependentHandItem(player);else presentHandItem(lower());
+        if(player.bot)presenter.presentIndependentHandItem(player);else presentHandItem(lower());
         return true;
     }
     void presentHandItem(uint32_t lower) {
@@ -540,6 +603,18 @@ struct JeepLiveWorld::Weapons {
         const uint32_t lower=world.currentSoldier->lowerAnimation()?world.currentSoldier->lowerAnimation()->flags():0;
         inventory->selectBestLoaded(lower,simulationTime(),recoil.remaining);presentHandItem(lower);
     }
+    void bindScoutInput(VehicleWeaponFireContext& context,uint64_t poolOwner,const VehicleWeaponDefinition& gun,
+                        const SoldierPlayerOwner* holder,std::function<M4()> pose){
+        if(holder)context.scoutPlayer=holder->player.id;
+        context.placeScoutCamera=[this,poolOwner,&gun,holder,pose=std::move(pose)](int playerId){
+            auto& source=hostedKitWorld?*hostedKitWorld:*this;
+            const auto* player=holder&&holder->player.id==playerId?holder:source.world.damagePlayer(playerId);
+            if(!player)return;
+            auto* soldier=player->soldier();
+            source.projectiles.placeScoutCamera(poolOwner,gun,pose,soldier?&soldier->state().object:nullptr,
+                playerId,player->player.team,source.timer(),source.simulationTime());
+        };
+    }
     VehicleWeaponFireContext handContext() {
         VehicleWeaponFireContext context;context.inputIndex=world.ticks;context.localHumanPlayer=true;
         context.forwardReloadMessage=[this]{reloadHandMessage(true);};
@@ -550,19 +625,12 @@ struct JeepLiveWorld::Weapons {
             auto* definition=world.cameraShakes?world.cameraShakes->find(name):nullptr;
             demand(definition,"Missing hand weapon camera shake");world.currentSoldier->triggerCameraShake(*definition);
         };
-        context.placeScoutCamera=[this]{
-            if(!inventory||!world.currentSoldier)return;
-            auto* item=inventory->selectedItem();if(!item)return;
-            projectiles.placeScoutCamera(handWeaponOwners.at(inventory->selectedIndex()),
-                item->firearms().definition(),[&]{
-                    return item->firearms().definition().fireInCameraDof?
-                        world.currentSoldier->cameraObjectWorld():
-                        handWorld.value_or(world.currentSoldier->state().object.worldTransform());
-                },&world.currentSoldier->state().object,
-                world.player.id,world.player.team,timer(),simulationTime());
-        };
         if(inventory&&inventory->selectedItem()){
             auto* item=inventory->selectedItem();
+            if(item->firearms().definition().magazineType==2)
+                bindScoutInput(context,handWeaponOwners.at(inventory->selectedIndex()),item->firearms().definition(),
+                    &world.localPlayerOwner(),[this,item]{return item->firearms().definition().fireInCameraDof?
+                        world.currentSoldier->cameraObjectWorld():handWorld.value_or(world.currentSoldier->state().object.worldTransform());});
             context.realizeProjectiles=[this,item](const std::vector<VehicleWeaponShot>& fired){launchHandShots(*item,fired);};
             context.fireChildren=[this,item]{handChildren(hand,*item,*world.currentSoldier,VehicleWeaponEvent::Kind::Muzzle);};
             // This context belongs to the actual local human, satisfying the
@@ -579,6 +647,10 @@ struct JeepLiveWorld::Weapons {
         demand(hand.actionIndex||state.fakeFire()||state.deviation()<=.009999999776482582f,"Missing bot dispersion input");
         context.inputIndex=hand.actionIndex.value_or(0);
         context.cameraObjectWorld=actor.cameraObjectWorld();
+        if(state.definition().magazineType==2)
+            bindScoutInput(context,hand.weaponOwners.at(item->definition().itemIndex),state.definition(),&owner,
+                [item,&actor]{return item->firearms().definition().fireInCameraDof?
+                    actor.cameraObjectWorld():item->objectPose().worldTransform();});
         context.beforeProjectiles=[](const std::string&){}; // Camera shake belongs to the local human.
         context.forwardReloadMessage=[this,&owner]{world.reloadIndependentHand(owner);};
         context.realizeProjectiles=[this,&owner,item](const std::vector<VehicleWeaponShot>& fired){
@@ -590,7 +662,8 @@ struct JeepLiveWorld::Weapons {
                 const auto& projectile=catalog.projectiles.at(canonical(shot.projectile));
                 // The held kit keeps its original stable projectile pool owner.
                 auto& source=!projectile.networkableInfo.empty()&&hostedKitWorld?*hostedKitWorld:*this;
-                source.projectiles.spawn(source.catalog.projectiles.at(canonical(shot.projectile)),shot,
+                if(!source.scheduleEagleThrow(owner,item->definition().itemIndex,shot))
+                    source.projectiles.spawn(source.catalog.projectiles.at(canonical(shot.projectile)),shot,
                     &owner.soldier()->state().object,source.timer(),source.simulationTime(),
                     owner.hand.weaponOwners.at(item->definition().itemIndex),owner.player.id);
                 owner.recordWeaponShot(item->firearms().definition());++shots;
@@ -615,6 +688,36 @@ struct JeepLiveWorld::Weapons {
         if(released){const uint32_t lower=soldier.lowerAnimation()?soldier.lowerAnimation()->flags():0;
             soldier.setActiveItemAnimation(h.inventory->itemName(),(lower&0x40)?"Ub_LieFire":"Ub_Fire");}
     }
+    bool scheduleEagleThrow(SoldierPlayerOwner& owner,int slot,const VehicleWeaponShot& fired){
+        using Round=VehicleProjectileDefinition::EagleHandRound;
+        const auto role=catalog.projectiles.at(canonical(fired.projectile)).eagleHand;
+        if(role!=Round::Grenade&&role!=Round::Charge)return false;
+        const auto weapon=owner.hand.weaponOwners.at(slot);
+        const int player=owner.player.id;
+        const auto life=owner.soldier()->worldGridObjectId();
+        // The actor owns this scheduled action. Look and velocity at release
+        // can differ from the input that began the throw and paid its cost.
+        projectiles.scheduleObjectMessage(weapon,(role==Round::Grenade?32.f:14.f)/36.4f,
+          [this,player,life,slot,weapon,fired]{
+            auto* actor=world.playerOwners_.find(player);
+            if(!actor||!actor->soldier()||actor->soldier()->dead()||actor->soldier()->worldGridObjectId()!=life)return;
+            const auto key=actor->hand.weaponOwners.find(slot);
+            if(key==actor->hand.weaponOwners.end()||key->second!=weapon)return;
+            const auto& gun=catalog.weapons.at(canonical(fired.weapon));
+            auto thrown=fired;const auto eye=actor->soldier()->cameraObjectWorld();
+            V3 direction=simd_normalize(eye.columns[2].xyz+V3{0,.5f,0});
+            const auto right=simd_normalize(simd_cross(eye.columns[1].xyz,direction));
+            const auto up=simd_cross(direction,right);
+            thrown.world=eye;
+            thrown.world.columns[0].xyz=right;thrown.world.columns[1].xyz=up;thrown.world.columns[2].xyz=direction;
+            thrown.world.columns[3].xyz=actor->hand.world.value_or(eye).columns[3].xyz+.1f*direction;
+            thrown.barrelWorld=thrown.world;
+            thrown.velocity=direction*gun.velocity;
+            projectiles.spawn(catalog.projectiles.at(canonical(thrown.projectile)),thrown,&actor->soldier()->state().object,
+                timer(),simulationTime(),weapon,player);
+        });
+        return true;
+    }
     void launchHandShots(HandWeaponState& item,const std::vector<VehicleWeaponShot>& fired) {
         if(fired.empty())return;
         // Fire() marks returned batches after synchronous realization; ignore
@@ -624,7 +727,8 @@ struct JeepLiveWorld::Weapons {
         }
         auto& soldier=*world.currentSoldier;
         for(const auto& shot:fired){
-            if(!world.placeItemVehicle(shot,soldier,handWeaponOwners.at(item.definition().itemIndex)))
+            if(!world.placeItemVehicle(shot,soldier,handWeaponOwners.at(item.definition().itemIndex))&&
+               !scheduleEagleThrow(world.localPlayerOwner(),item.definition().itemIndex,shot))
                 projectiles.spawn(catalog.projectiles.at(shot.projectile),shot,&soldier.state().object,timer(),simulationTime(),
                     handWeaponOwners.at(item.definition().itemIndex),world.player.id);
             ++shots;
@@ -634,7 +738,8 @@ struct JeepLiveWorld::Weapons {
             VehicleWeaponEvent::Kind kind) {
         if(!owner.world||!world.weaponEvent)return;
         const auto& children=item.firearms().definition().childEffects;
-        const auto held=kind==VehicleWeaponEvent::Kind::MuzzlePose?item.objectPose().worldTransform():*owner.world;
+        const auto& pose=item.objectPose();
+        const auto held=pose.parent()==&actor.state().object?pose.worldTransform():*owner.world;
         for(size_t n=0;n<children.size();++n){
             VehicleWeaponEvent event;
             event.kind=kind;event.owner=owner.presentationOwner|uint64_t(n+1);event.effect=children[n].effect;
@@ -646,9 +751,10 @@ struct JeepLiveWorld::Weapons {
     }
     void stopIndependentHand(const SoldierPlayerOwner& owner){
         const auto& hand=owner.hand;
+        if(!hand.inventory||!hand.world)return;
         const auto found=hand.inventory->items().find(hand.presentedSlot);
-        if(found==hand.inventory->items().end()||!hand.world)return;
-        handChildren(hand,*found->second,*owner.soldier(),VehicleWeaponEvent::Kind::MuzzleStop);
+        if(found==hand.inventory->items().end())return;
+        if(auto* soldier=owner.soldier())handChildren(hand,*found->second,*soldier,VehicleWeaponEvent::Kind::MuzzleStop);
         if(auto s=hand.sounds.find(hand.presentedSlot);s!=hand.sounds.end())
             sounds(s->second->stop(hand.presentationOwner,*hand.world));
     }
@@ -670,7 +776,11 @@ struct JeepLiveWorld::Weapons {
         auto* item=held.inventory?held.inventory->selectedItem():nullptr;
         if(!item)return;
         const auto name=canonical(held.inventory->itemName());
-        if(item->ready()&&(name=="exppack"||name=="detonator")){
+        if(held.inventory->hasEagleDetonatorSelected()&&item->ready()){
+            projectiles.queueEagleDetonation(held.weaponOwners.at(held.inventory->selectedIndex()));
+            return;
+        }
+        if(!held.inventory->usesEagleEquipment()&&item->ready()&&(name=="exppack"||name=="detonator")){
             if(item->canChange(held.recoil.remaining)){
                 const int target=name=="exppack"?11:4;
                 held.inventory->select(target,lower,simulationTime(),held.recoil.remaining);
@@ -752,9 +862,9 @@ struct JeepLiveWorld::Weapons {
     }
     void handInput(const JeepLiveInput& in) {
         if(!world.currentSoldier)return;
-        if(!inventory){if(in.pickup)pickupKit(world.localPlayerOwner());return;}
+        if(!inventory){if(in.pickup)pickupKit(world.localPlayerOwner(),*this);return;}
         auto& soldier=*world.currentSoldier;auto* item=inventory->selectedItem();
-        const bool active=!world.driving()&&!soldier.dead();
+        const bool active=(!world.driving()||world.personalWeaponSeat())&&!soldier.dead();
         if(!active) {
             if(handWasActive&&item){item->disable(simulationTime());if(handWorld&&handSounds.count(inventory->selectedIndex()))sounds(handSounds.at(inventory->selectedIndex())->stop(handOwner,*handWorld));}
             handWasActive=false;return;
@@ -764,12 +874,16 @@ struct JeepLiveWorld::Weapons {
         handWasActive=true;presentHandItem(lower);
         // Pickup is a GameServer trigger, not a BFSoldier message: it keeps
         // its own fire/recoil gate even when the stance rejects messages.
-        if(lower&2){if(in.pickup)pickupKit(world.localPlayerOwner());return;}
+        if(lower&2){if(in.pickup)pickupKit(world.localPlayerOwner(),*this);return;}
         auto& recovery=soldier.recoveryState();
         // GameServer::checkPlayerTriggers0x3f63e0: primary6, alternate7,
         // pickup, reload9, then numbered item messages10..17. In particular,
         // primary targets the previously equipped item on a selection tick.
-        if(in.fire&&(!item||modShotAllowed(world.localPlayerOwner(),item,item->firearms().definition(),ModWeaponStation::Hand))) {
+        if(in.fire&&inventory->eaglePlunger()){
+            if(inventory->eagleChargeModeReady(simulationTime())&&item&&item->ready())
+                projectiles.queueEagleDetonation(handWeaponOwners.at(inventory->selectedIndex()));
+        }else if(in.fire&&inventory->eagleChargeModeReady(simulationTime())&&
+                 (!item||modShotAllowed(world.localPlayerOwner(),item,item->firearms().definition(),ModWeaponStation::Hand))) {
             recovery.beginMessage();
             item=inventory->selectedItem();
             if(item&&item->enabled()) {
@@ -796,6 +910,9 @@ struct JeepLiveWorld::Weapons {
                     const auto beforeSerial=state.fireSerial();
                     item->fire(state.definition().fireInCameraDof||handWorld.has_value(),!world.placementObstructed(state.definition(),soldier),
                         handWorld.value_or(soldier.cameraWorld()),soldier.state().physics.velocity,-14.729999542236328f,30,&context);
+                    if(inventory->hasEagleDetonatorSelected()&&state.fireSerial()!=beforeSerial&&
+                       (inventory->shells()<2||projectiles.liveOwnedProjectiles(handWeaponOwners.at(inventory->selectedIndex()))>=3))
+                        inventory->selectEaglePlunger(true,simulationTime());
                     if(handWorld&&handSounds.count(inventory->selectedIndex()))
                         sounds(handSounds.at(inventory->selectedIndex())->observeInput(state.reloadRemaining()<=0,beforeFire,beforeHeat,state.fireSerial()!=beforeSerial,handOwner,*handWorld));
                 }
@@ -805,9 +922,9 @@ struct JeepLiveWorld::Weapons {
             sounds(handSounds.at(inventory->selectedIndex())->observeInput(false,state.fireRemaining(),state.overheatRemaining(),false,handOwner,*handWorld));
         }
         if(in.altFire)alternateHand(world.localPlayerOwner());
-        if(in.pickup)pickupKit(world.localPlayerOwner());
+        if(in.pickup)pickupKit(world.localPlayerOwner(),*this);
         if(in.reload)reloadHandMessage();
-        if(in.seat>0&&in.seat<=8){
+        if(in.seat>0&&in.seat<=(inventory->usesEagleEquipment()?10:8)){
             recovery.beginMessage();inventory->selectNumbered(in.seat,lower,simulationTime(),recoil.remaining);
             presentHandItem(lower);
         }
@@ -831,11 +948,8 @@ struct JeepLiveWorld::Weapons {
         demand(!held||index||definition.projectile.empty()||m.state.fakeFire()||m.state.deviation()<=.009999999776482582f,
             "Dispersed mounted shot requires the player's actual input index");
         context.cameraObjectWorld=camera;
-        if(shooter&&definition.magazineType==2)context.placeScoutCamera=[&,shooter]{
-            demand(!definition.fireInCameraDof||camera.has_value(),"Mounted scout requires the player's actual camera object");
-            projectiles.placeScoutCamera(m.owner,definition,[&]{return definition.fireInCameraDof?*camera:pose;},
-                &shooter->soldier()->state().object,shooter->player.id,shooter->player.team,timer(),simulationTime());
-        };
+        if(definition.magazineType==2)
+            bindScoutInput(context,m.owner,definition,shooter,[&]{return definition.fireInCameraDof?camera.value_or(pose):pose;});
         if(shooter)context.beforeProjectiles=[this,shooter](const std::string& name){
             if(shooter->bot)return; // Fire checks the local human player before applying camera shake.
             auto* definition=world.cameraShakes?world.cameraShakes->find(name):nullptr;
@@ -1067,6 +1181,14 @@ void JeepLiveWorld::registerVehicleWeapons(size_t model){if(weapons)weapons->reg
 void JeepLiveWorld::removeVehicleWeapons(size_t model){if(weapons)weapons->removeVehicle(model);unregisterVehicleIdentities(model);}
 void JeepLiveWorld::configureWeapons(const VehicleWeaponCatalog& catalog,const AnimationRandom& random,const std::function<double()>& exactTime,ParticleRandom* effectsRandom,ObjectIdentityRegistry* identities){
     demand(!weapons,"Weapons already configured");bindVehicleIdentities(identities);
+    for(const auto& [name,gun]:catalog.weapons){
+        if(gun.magazineType!=3)continue;
+        const auto found=vehicleCatalog.weaponTargets.find(gun.projectile);
+        if(found==vehicleCatalog.weaponTargets.end()||found->second.nodes.empty())continue;
+        const auto& root=found->second.nodes.front();
+        itemPlacements[{name,gun.projectile}]=ModItemPlacement{gun.projectile,gun.projectilePosition,
+            gun.noFireCloseToVehicle?3.f:0.f,root.properties.count("canconverttoammo")&&root.scalar("canconverttoammo")!=0?2.f:0.f,0,{}};
+    }
     weapons.reset(new Weapons(*this,catalog,random,exactTime,effectsRandom,objectIdentities));
     if(!suppliesConfigured)configureSupplies(random);
 }
@@ -1075,6 +1197,9 @@ const ModWeaponLock& JeepLiveWorld::modWeaponLock() const{
     if(!weapons||!player.alive)return idle;
     const auto i=weapons->modLocks.find(player.id);
     return i==weapons->modLocks.end()?idle:i->second.state;
+}
+std::vector<V3> JeepLiveWorld::friendlyMinePositions() const {
+    return weapons?weapons->projectiles.friendlyMinePositions(player.team):std::vector<V3>{};
 }
 VehicleProjectileWorld& JeepLiveWorld::weaponProjectiles(){
     demand(bool(weapons),"Weapon projectile manager is not configured");
@@ -1100,14 +1225,17 @@ std::vector<SupplyWeapon> JeepLiveWorld::soldierSupplyWeapons(){
     }
     return out;
 }
-std::vector<SupplyTarget> JeepLiveWorld::vehicleSupplyTargets(){
-    std::vector<SupplyTarget> out;if(!weapons)return out;
+std::vector<SupplyTarget> JeepLiveWorld::vehicleSupplyTargets(ObjectNode& depot,float radius){
+    std::vector<SupplyTarget> out;
     const auto active=drivenModel(),controlled=occupiedControlNode();
     // ObjectManager::addPco keys the registry by original object ID. Model
     // roots retain creation order; nested PCOs are rejected by workOnVehicles.
     for(size_t model=0;model<bodies.size();++model){
         auto& body=*bodies[model];auto& graph=body.graph;auto& root=graph.nodes.front()->object;
         if(body.removed()||root.parent||graph.model.nodes.front().type!="playercontrolobject")continue;
+        // Use the exact original 3D check before building any per-mount
+        // callbacks. Most aircraft and vehicles are outside each depot.
+        if(!withinSupplyRadius(depot,root,radius))continue;
         SupplyTarget target;target.object=&root;target.soldier=false;target.playerControlTemplate=true;
         target.team=vehicleRootTeam(body);
         target.templateName=graph.model.name;
@@ -1117,7 +1245,7 @@ std::vector<SupplyTarget> JeepLiveWorld::vehicleSupplyTargets(){
             target.hitpoints=armor->hitpoints;target.maxHitpoints=armor->maxHitpoints;
             target.heal=[armor](float amount){armor->heal(amount);};
         }
-        for(auto* mount:weapons->supplyMounts[model])if(!mount->removed){
+        if(weapons)for(auto* mount:weapons->supplyMounts[model])if(!mount->removed){
             target.weapons.push_back({mount->state.definition().ammoType,[this,mount,active,controlled](unsigned amount){
                 // FireArms::checkIfToTriggerRefillSound uses its nearest PCO player.
                 const bool occupied=active==mount->model&&controlled==bodies[mount->model]->graph.modelIndex.controlOwner(mount->node);
@@ -1143,6 +1271,7 @@ void JeepLiveWorld::configureSoldierInventory(const SoldierInventoryCatalog& cat
     if(auto i=properties.find("objecttemplate.setitemcontainertype");i!=properties.end())weapons->soldierItemContainerType=std::stoi(i->second);
     weapons->inventory->observeSelection([this](int index){weapons->selection.selectItem(index);});
 }
+SoldierInventory* JeepLiveWorld::soldierInventory(){return weapons?weapons->inventory.get():nullptr;}
 const SoldierInventory* JeepLiveWorld::soldierInventory() const{return weapons?weapons->inventory.get():nullptr;}
 std::optional<ObjectSpawnerObject> JeepLiveWorld::lookupClaimedKit(size_t model) const{
     if(weapons)if(auto it=weapons->claimedMapKits.find(model);it!=weapons->claimedMapKits.end())
@@ -1154,9 +1283,13 @@ WeaponSelection* JeepLiveWorld::soldierWeaponSelection(){return weapons?&weapons
 void JeepLiveWorld::filterSoldierSelectionInput(JeepLiveInput& input) {
     if(!weapons)return;
     auto& selection=weapons->selection;
-    selection.enabled=weapons->inventory&&currentSoldier&&!currentSoldier->dead()&&!driving();
+    selection.enabled=weapons->inventory&&currentSoldier&&!currentSoldier->dead()&&(!driving()||personalWeaponSeat());
     // nextItem/previousItem have an infantry gate; Setup's existing-menu
     // confirmation branch is independent of that gate.
+    if(selection.enabled&&weapons->inventory->usesEagleEquipment()&&(input.nextItem||input.previousItem)){
+        input.seat=weapons->inventory->cycleEagleWeapon(input.nextItem);
+        return;
+    }
     auto routed=selection.process({input.seat,input.nextItem,input.previousItem,input.fire,input.altFire});
     input.seat=routed.number;input.fire=routed.fire;input.altFire=routed.alternate;
 }
@@ -1164,7 +1297,7 @@ void JeepLiveWorld::chooseSoldierKit(const std::string& name){
     demand(weapons&&weapons->inventoryCatalog,"Soldier inventory is not configured");
     // addKitByName drops an existing kit; new life never deletes an earlier
     // dropped kit's weapon pool merely because another kit is constructed.
-    weapons->dropKit(localPlayerOwner(),false);
+    weapons->dropKit(localPlayerOwner(),false,*weapons);
     weapons->stopHandPresentation();
     weapons->createPlayerKit(*playerOwners_.find(player.id),name);
 }
@@ -1194,6 +1327,7 @@ void JeepLiveWorld::unbindHostedKitWorld(const SoldierPlayerOwners& owners){
     auto& storage=*weapons->hostedKitWorld;
     for(auto& owner:owners.records())if(owner->hand.kitRoot){
         auto& h=owner->hand;
+        suspendIndependentHand(*owner);
         for(const auto& [slot,weapon]:h.weaponOwners){(void)slot;storage.world.releaseStowedItemVehicle(weapon);storage.projectiles.releaseWeaponPool(weapon);}
         storage.removeKitRoot(*h.kitRoot);
         h.resetHeldState();
@@ -1214,7 +1348,7 @@ void JeepLiveWorld::clearRoundKits(){
         weapons->destroyDroppedKit(owner);
     }
 }
-void JeepLiveWorld::dropSoldierKit(bool controlledObjectDiffers){if(weapons)weapons->dropKit(localPlayerOwner(),controlledObjectDiffers);}
+void JeepLiveWorld::dropSoldierKit(bool controlledObjectDiffers){if(weapons)weapons->dropKit(localPlayerOwner(),controlledObjectDiffers,*weapons);}
 size_t JeepLiveWorld::retainedSoldierKits() const{return weapons?weapons->droppedKits.size():0;}
 std::vector<SoldierDroppedKitVisual> JeepLiveWorld::droppedSoldierKits() const {
     std::vector<SoldierDroppedKitVisual> out;if(!weapons)return out;
@@ -1270,8 +1404,11 @@ VehicleWeaponHudSample JeepLiveWorld::soldierWeaponHudSample() const {
     VehicleWeaponHudSample sample;sample.available=false;return sample;
 }
 void JeepLiveWorld::finishSoldierWeaponFrame(float seconds){
-    if(weapons&&weapons->inventory)if(auto* item=weapons->inventory->selectedItem();item&&item->enabled())
-        item->zoom().frame(seconds);
+    if(weapons&&weapons->inventory)if(auto* item=weapons->inventory->selectedItem();item&&item->enabled()){
+        if(item->definition().zoom.eagleSniper&&(driving()||!player.alive))
+            item->zoom().set(false,true);
+        else item->zoom().frame(seconds);
+    }
 }
 bool JeepLiveWorld::soldierWeaponAnimationReady() const {
     auto* inventory=soldierInventory();auto* item=inventory?inventory->selectedItem():nullptr;return item&&item->animationReady();
@@ -1296,7 +1433,7 @@ std::vector<VehicleWeaponDummyVisual> JeepLiveWorld::weaponDummyVisuals() const{
                 if(ticks*91ull/75ull>=flash.end)continue;
                 auto basis=modelWorld(mount->model,flash.node);
                 basis.columns[3]=simd_mul(basis,simd::float4{flash.offset.x,flash.offset.y,flash.offset.z,1});
-                out.push_back({mount->owner,flash.node,&definition.visibleDummyModel,basis});
+                out.push_back({mount->owner,flash.node,&definition.visibleDummyModel,basis,flash.additive});
             }
             continue;
         }
@@ -1312,8 +1449,14 @@ std::vector<VehicleWeaponDummyVisual> JeepLiveWorld::weaponDummyVisuals() const{
     return out;
 }
 void JeepLiveWorld::appendImportedBlastSprites(std::vector<ParticleSprite>& sprites,const M4& camera) const {
-    if(!weapons||(weapons->eagleBlasts.empty()&&weapons->eagleSmoke.empty()))return;
+    if(!weapons||(weapons->eagleBlasts.empty()&&weapons->eagleSmoke.empty()&&weapons->eagleMuzzleFlares.empty()))return;
     const auto size=sprites.size();
+    for(const auto& flare:weapons->eagleMuzzleFlares){
+        const auto& body=*bodies[flare.model];
+        if(body.removed()||body.destroyed(flare.node))continue;
+        const auto center=simd_mul(modelWorld(flare.model,flare.node),simd::float4{flare.offset.x,flare.offset.y,flare.offset.z,1}).xyz;
+        ce::appendQuad(sprites,camera,"ceblast_flash",center,.225f,{1,197.f/255,19.f/255,127.f/255},0,0,1,1);
+    }
     for(const auto& blast:weapons->eagleBlasts)blast.append(sprites,camera,ticks*91ull/75);
     for(const auto& puff:weapons->eagleSmoke)puff.append(sprites,camera,ticks*91ull/75);
     if(size!=sprites.size())std::stable_sort(sprites.begin(),sprites.end(),
@@ -1409,7 +1552,14 @@ void JeepLiveWorld::weaponUpdateWorld(){
 void JeepLiveWorld::dropIndependentPlayerKit(SoldierPlayerOwner& owner){
     if(!weapons)return;
     auto& storage=weapons->hostedKitWorld?*weapons->hostedKitWorld:*weapons;
-    storage.dropKit(owner,owner.soldier()&&owner.controlledObject()!=&owner.soldier()->state().object);
+    // The shared world owns the dropped Kit. Its previous holder's world owns the active muzzle and audio handles.
+    storage.dropKit(owner,owner.soldier()&&owner.controlledObject()!=&owner.soldier()->state().object,*weapons);
+}
+void JeepLiveWorld::suspendIndependentHand(SoldierPlayerOwner& owner){
+    if(!weapons||!owner.hand.world)return;
+    weapons->stopIndependentHand(owner);
+    owner.hand.world.reset();
+    owner.hand.wasActive=false;
 }
 void JeepLiveWorld::prepareIndependentWeaponInput(SoldierPlayerOwner& owner,SoldierPreviewInput& input,double gameTime){
     auto& h=owner.hand;auto& soldier=*owner.soldier();
@@ -1470,7 +1620,7 @@ void JeepLiveWorld::fireIndependentHand(SoldierPlayerOwner& owner,bool pressed,s
 }
 void JeepLiveWorld::pickupIndependentItem(SoldierPlayerOwner& owner){
     auto& storage=weapons->hostedKitWorld?*weapons->hostedKitWorld:*weapons;
-    storage.pickupKit(owner);
+    storage.pickupKit(owner,*weapons);
 }
 void JeepLiveWorld::reloadIndependentHand(SoldierPlayerOwner& owner){
     auto* item=owner.hand.inventory->selectedItem();
@@ -1544,16 +1694,109 @@ void JeepLiveWorld::prepareSoldierWeaponInput(SoldierPreviewInput& input,bool fi
     });
 }
 
+void JeepLiveWorld::eagleHullDestroyed(size_t model){
+    const auto hull=vehicleCatalog.importedHulls.find(canonical(modelDefinition(model).name));
+    if(hull==vehicleCatalog.importedHulls.end())return;
+    auto& body=dynamics(model);
+    const auto position=body.graph.nodes.front()->object.worldPosition();
+    // The original water death bypasses the ordinary wreck noise and debris.
+    if(auto* mobile=dynamic_cast<PassiveVehiclePhysics*>(&body);mobile&&mobile->sankInEagleWater()){
+        if(eagleHullSound)eagleHullSound(model,16,position);
+        if(!weapons)return;
+        auto& particles=weapons->eagleSmoke;
+        const auto now=eagleWorldTick();
+        const float force=std::clamp(simd_length(body.body.linear.velocity)*(.05f/3.64f),.15f,.6f);
+        const int count=force<.3f?int(20*(force+.7f)):20;
+        // 46a050 returns the next unsigned 16-bit sample. Draw once per source parameter.
+        auto next=[&](){return uint16_t(weapons->effectRandom.uniform()*65535.f);};
+        for(int i=0;i<count;++i){
+            const unsigned life=unsigned(((next()&31)*.005+force+.75)*36.4);
+            const float dz=(int(next()%6)-3)*force*.8f;
+            const float dy=(6+int(next()%5))*force;
+            const float dx=(int(next()%6)-3)*force*.8f;
+            particles.push_back({now,now,position,V3{dx,dy,dz},ce::RocketSmoke::Kind::WaterSpray,
+                                 .5f,(force+.75f)*.75f,1.02f,life});
+        }
+        if(!vehicleCatalog.eagleWaterMarks)return;
+        for(int i=0;i<2;++i){
+            const float dx=(int(next()&7)-4)*.1f;
+            const float dz=(int(next()&7)-4)*.1f;
+            particles.push_back({now,now,position+V3{dx,.2f,dz},{},ce::RocketSmoke::Kind::WaterMark,1,
+                                 (10+i*force*3)*.1f,1.03f,72});
+        }
+        return;
+    }
+    if(eagleHullSound)eagleHullSound(model,9,position);
+    if(!hull->second.breakApart||!weapons)return;
+    auto* listener=localPlayerOwner().soldier();
+    if(!listener)return;
+    const auto delta=playerCamera(*listener).columns[3].xyz-position;
+    const float distance=simd_length(delta);
+    if(distance>250.f)return;
+    weapons->eagleBlasts.push_back({ticks*91ull/75,position,position+(distance>0?delta*(4.f/distance):V3{}),true});
+}
+
 void JeepLiveWorld::projectileIntegrate(){
     if(!weapons)return;
     weapons->projectiles.integrate();
     auto& smoke=weapons->eagleSmoke;
-    if(smoke.empty())return;
     const uint64_t now=(ticks+1ull)*91/75;
+    auto& blasts=weapons->eagleBlasts;
+    blasts.erase(std::remove_if(blasts.begin(),blasts.end(),[&](const auto& b){return now-b.start>=b.duration();}),blasts.end());
+    if(!eagleDamageEmitters.empty()){
+        auto* soldier=localPlayerOwner().soldier();
+        if(soldier){
+            const V3 listener=playerCamera(*soldier).columns[3].xyz;
+            const auto driven=drivenModel();
+            for(const auto& [model,profile]:eagleDamageEmitters){
+                const auto& body=dynamics(model);
+                const auto* hull=body.armorFor(0);
+                if(!hull||hull->destroyed||body.removed()||hull->maxHitpoints<=0)continue;
+                const float damage=1.f-hull->hitpoints/hull->maxHitpoints;
+                if(damage<=.2f)continue;
+                const auto pose=modelWorld(model,0);
+                if(simd_distance_squared(listener,pose.columns[3].xyz)>250.f*250.f)continue;
+                using Kind=ce::RocketSmoke::Kind;
+                const Kind kind=damage<.5f?Kind::HullHaze:damage<.8f?Kind::HullSmoke:Kind::HullFire;
+                const float alpha=damage<.5f?(damage-.2f)*(4.f/3.f):damage<.8f?damage+.1f:.15f+.75f*(damage-.8f);
+                for(uint64_t tick=eagleWorldTick()+1;tick<=now;++tick){
+                    for(const auto& outlet:profile->outlets){
+                        if(outlet.large?((tick&1)==0||tick%3!=0):((tick&2)==0))continue;
+                        if(!outlet.large&&driven==model&&vehicleCameraMode()==VehicleCameraMode::Cockpit)continue;
+                        const V3 p=simd_mul(pose,simd::float4{outlet.offset.x,outlet.offset.y,outlet.offset.z,1}).xyz;
+                        const V3 v=body.body.linear.velocity*(.75f/3.64f);
+                        smoke.push_back({tick,tick,p,v,kind,alpha,outlet.radius,outlet.growth,outlet.life});
+                    }
+                }
+            }
+        }
+    }
+    auto& flares=weapons->eagleMuzzleFlares;
+    flares.erase(std::remove_if(flares.begin(),flares.end(),[&](const auto& f){return now>=f.expires;}),flares.end());
+    for(auto it=weapons->eagleBurns.begin();it!=weapons->eagleBurns.end();){
+        const auto* owner=damagePlayer(it->first);
+        auto* person=owner?owner->soldier():nullptr;
+        auto& burn=it->second;
+        if(person!=burn.soldier||!person||person->worldGridObjectId()!=burn.life||person->dead()||
+           person->removed()||now>burn.expires){
+            it=weapons->eagleBurns.erase(it);
+            continue;
+        }
+        for(;burn.next<=now;++burn.next)if(!(burn.next&7)&&!person->dead())
+            damageSoldier(*person,1.f,person->state().object.worldPosition(),burn.source);
+        ++it;
+    }
+    if(smoke.empty())return;
+    std::vector<ce::RocketSmoke> after;
     smoke.erase(std::remove_if(smoke.begin(),smoke.end(),[&](auto& p){
-        if(now>=p.start&&now-p.start>=ce::RocketSmoke::lifetime)return true;
-        p.advance(now);return false;
+        p.advance(now);
+        if(now<p.start||now-p.start<p.duration())return false;
+        // Only the odd tick's visible Fire projectile schedules BSmoke.
+        if(p.flame()&&(p.start&1))
+            after.push_back({p.start+p.duration(),p.start+p.duration(),p.center,p.speed*.5f,ce::RocketSmoke::Kind::AfterSmoke});
+        return true;
     }),smoke.end());
+    smoke.insert(smoke.end(),after.begin(),after.end());
 }
 void JeepLiveWorld::projectileGatherPoints(){if(weapons)weapons->projectiles.gatherPoints();}
 std::vector<VehicleDynamics*> JeepLiveWorld::dynamicResponseBodies()const{

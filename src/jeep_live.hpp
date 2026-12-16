@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include "vehicle_winch.hpp"
 #include "willy_ground_physics.hpp"
 #include "passive_vehicle_physics.hpp"
 #include "vehicle_seat.hpp"
@@ -46,6 +47,10 @@ struct RepairResult;
 struct RepairUser;
 struct RepairTarget;
 struct VehicleRadarInput;
+struct ModVehiclePresentation {
+    std::string launchEffect,wreckEffect;
+    float launchAcceleration=0,burnSeconds=0,openBy=0;
+};
 struct ModItemPlacement {
     std::string vehicleTemplate;
     V3 rootOffset{};
@@ -74,6 +79,7 @@ struct JeepLiveInput {
     VehicleTurretInput landSea; // Sampled LandSea channels for ship providers.
     void sampleVehicleButtons(VehicleTurretInput&) const;
     bool nextItem=false,previousItem=false;
+    bool usePressed=false,cancelPilotUse=false;
     bool pickup=false; // c_PIPickUp (channel25); held input keeps the player cooldown.
 };
 struct SoldierDroppedKitVisual {
@@ -138,6 +144,7 @@ public:
     // lifetime uses the same ref2::Rand stream as ParticleScene, not sound rand.
     void configureWeapons(const VehicleWeaponCatalog&,const AnimationRandom&,const std::function<double()>& exactTime,ParticleRandom* sharedEffectsRandom=nullptr,ObjectIdentityRegistry* projectileIdentities=nullptr);
     VehicleProjectileWorld& weaponProjectiles();
+    std::vector<V3> friendlyMinePositions() const;
     const ModWeaponLock& modWeaponLock() const;
     std::function<void(const VehicleProjectileWorld::ProjectileObject&,ObjectNode*,const ProjectileImpactPlan&,bool)> aiProjectileImpact;
     // Original IWeapon template initialization uses this same world manager
@@ -147,6 +154,7 @@ public:
     // Bind before roster deployment. Kits and pooled items share the listen-server scene,
     // pickup query and lifetime queue; each bot retains its own hand and firing statistics.
     void bindHostedKitWorld(JeepLiveWorld&);
+    void suspendIndependentHand(SoldierPlayerOwner&);
     void unbindHostedKitWorld(const SoldierPlayerOwners&);
     void configureSoldierInventory(const SoldierInventoryCatalog&,const std::string& commonSoldierData);
     // Establish actual local ownership before constructing/equipping its Kit.
@@ -167,6 +175,7 @@ public:
     size_t retainedSoldierKits() const;
     std::vector<SoldierDroppedKitVisual> droppedSoldierKits() const;
     const std::vector<std::string>& soldierWeaponIcons() const;
+    SoldierInventory* soldierInventory();
     const SoldierInventory* soldierInventory() const;
     const WeaponSelection* soldierWeaponSelection() const;
     WeaponSelection* soldierWeaponSelection();
@@ -222,8 +231,11 @@ public:
         const M4& camera,std::optional<uint32_t> actionIndex);
     size_t projectileImpacts() const;
     std::function<void(const VehicleWeaponEvent&)> weaponEvent;
+    const ModItemPlacement* itemPlacement(const std::string& item,const std::string& projectile);
     std::function<std::optional<ModItemPlacement>(const std::string& item,const std::string& projectile)> itemDeploy;
     std::function<void(const GameplaySoundEvent&)> weaponSound;
+    std::function<void(size_t,unsigned,V3)> eagleHullSound;
+    void eagleHullDestroyed(size_t model);
     std::optional<M4> sonarSoundPose(uint64_t owner)const;
     // How much of the current 1/30 second simulation step has passed, for drawing.
     float stepPart() const {return float(std::clamp((elapsed-cadence.last())*30,0.,1.));}
@@ -245,13 +257,16 @@ public:
     std::function<AiPilotRouteHandler(const std::string&)> botPilotRouteFactory;
     void setPropellerFactory(PassiveVehiclePhysics::PropellerFactory);
     bool piloting() const{return pilot.has_value();}
+    ModVehiclePresentation modPresentation;
     void togglePilotLandingGear();
+    bool pilotLowAltitudeWarning();
     const char* pilotGearNotice()const{return ticks-gearNoticeStart<60?gearNotice:nullptr;}
     bool isGuidedVehicle(size_t model) const{return guidedVehicleModels.count(model)!=0;}
     std::optional<bool> environmentSoundEnabled() const;
     bool boating() const{return mounted&&mounts[*mounted]->physics.ship();}
     std::optional<size_t> drivenModel() const;
     std::optional<size_t> occupiedControlNode() const;
+    bool personalWeaponSeat() const;
     std::optional<VehicleControlMap> occupiedControlMap() const;
     std::optional<int> seatNumber() const;
     const SoldierPlayerOwner* mapVehicleOccupant(size_t model) const;
@@ -269,6 +284,8 @@ public:
     VehicleCameraMode vehicleCameraMode() const{return occupiedCamera().viewMode();}
     void toggleOutsideHud();
     bool usesOutsideHud() const;
+    const auto& winches() const{return winches_;}
+    const VehicleWinch* controlledWinch() const;
     M4 modelWorld(size_t model,size_t node) const;
     VehicleDynamics& dynamics(size_t model) const{return *bodies.at(model);}
     size_t modelCount() const{return bodies.size();}
@@ -313,6 +330,7 @@ public:
     void step(SoldierPreview&,const JeepLiveInput&);
     void update(double seconds,SoldierPreview&,const std::function<JeepLiveInput(bool driving)>&);
     uint32_t frames() const{return ticks;}
+    uint64_t eagleWorldTick() const{return uint64_t(ticks)*91/75;}
     size_t collisionAssemblies() const{return collisions.assemblies();}
     size_t conquestCollisionObjects() const{return conquestObjects.size();}
     size_t vehiclePairContacts() const{return collisions.vehiclePairContacts();}
@@ -326,6 +344,7 @@ public:
     // object-frame phase; tickets/deaths stay in the fixed server phase.
     void configureConquest(ConquestCatalog,bool networkMode=false,std::optional<float> startDelay={});
     int serverGameStatus() const;
+    bool hostedRotationDue()const{return endRoundRotationDue;}
     ConquestState* conquestState(){return conquest.get();}
     const ConquestState* conquestState() const{return conquest.get();}
     double roundWorldSeconds()const{return conquestWorldTime;}
@@ -345,10 +364,15 @@ public:
     std::function<void(int playerId,int team,unsigned event)> playerScored;
     std::function<void(int attacker,int victim,bool friendly,const std::string& weaponTemplate)> playerKilled;
     // The hosted server and client weapon worlds share the actual BFPlayer identities.
+    // CreateGameMenu gives both direct-hit ratios the same slider value.
+    // The server settings own the two separate splash ratios.
+    struct FriendlyFire {float direct=1,soldierSplash=1,vehicleSplash=1;} friendlyFire;
     std::vector<const SoldierPlayerOwner*> hostedDamagePlayers;
     std::function<double()> hostedCollisionTime;
     std::function<void(int shooter)> playerHitIndication;
     std::function<void(int victim,const DamageHudEvent&)> playerDamageFeedback;
+    std::function<bool(SoldierPreview&,float,V3,const DamageAttribution&,bool)> replayDamageFilter;
+    std::function<void()> replayTickFinished;
     // Bind an actual actor once its owner is registered, including hosted actors.
     // Notifications resolve its object identity at delivery, never a facade alias.
     void bindSoldierDamageFeedback(SoldierPreview&);
@@ -361,6 +385,8 @@ public:
     void beginInitialSpawn(SoldierPreview&);
     bool changeTeam(SoldierPreview&,int team);
     bool chooseSpawnGroup(int group);
+    bool selectDeploymentTeam(SoldierPreview&,int team);
+    bool deploymentTeamChosen() const{return automaticTeamChosen;}
     bool suicide(SoldierPreview&);
     std::vector<SpawnMenuGroup> spawnMenuGroups() const;
     int selectedSpawnGroup() const{return player.requestedGroup;}
@@ -401,6 +427,7 @@ public:
     size_t respawns() const{return respawnCount;}
     bool deathCameraActive() const{return deathCamera.active;}
     M4 playerCamera(SoldierPreview&);
+    V3 clipFootCamera(V3 pivot,V3 eye);
     std::function<void(SoldierPreview&)> soldierSpawned;
     // Retained callback runs after old object transfer and before new-life
     // soldierSpawned. Removed callback runs before its actual native disposal.
@@ -483,7 +510,7 @@ private:
     void fireIndependentHand(SoldierPlayerOwner&,bool pressed,std::optional<uint32_t> actionIndex);
     void dropIndependentPlayerKit(SoldierPlayerOwner&);
     void updateStaticSupplies(const std::function<void(size_t,size_t)>& updateWeapon={});
-    std::vector<SupplyTarget> vehicleSupplyTargets();
+    std::vector<SupplyTarget> vehicleSupplyTargets(ObjectNode&,float radius);
     int vehicleRootTeam(const VehicleDynamics&) const;
     DamageAttribution collisionAttacker(const CollisionDamage&,int victimTeam) const;
     double collisionWorldTime()const{return hostedCollisionTime?hostedCollisionTime():double(ticks)/30;}
@@ -506,13 +533,13 @@ private:
     std::weak_ptr<EmittedObjectWorld> emittedObjects;
     std::vector<VehicleDynamics*> dynamicResponseBodies() const;
     const VehicleModels& vehicleCatalog;
+    std::vector<std::pair<size_t,const VehicleModels::ImportedHull*>> eagleDamageEmitters;
     std::vector<std::unique_ptr<VehicleModel>> createdVehicleModels;
     std::function<void(size_t,VehicleDynamics&,float)> rootStepExtension;
     void bindRootStepExtension(size_t);
     size_t addVehicle(const VehicleModel&);
     size_t addSpawnedVehicle(std::unique_ptr<VehicleModel>);
     bool placeItemVehicle(const VehicleWeaponShot&,SoldierPreview&,uint64_t itemOwner);
-    const ModItemPlacement* itemPlacement(const std::string& item,const std::string& projectile);
     bool placementObstructed(const VehicleWeaponDefinition&,SoldierPreview&);
     bool pickUpItemVehicle(SoldierPlayerOwner&);
     void releaseStowedItemVehicle(uint64_t itemOwner);
@@ -569,6 +596,10 @@ private:
     bool beginIndependentPlayerNormal(SoldierPlayerOwner&,const AiPlayerInput&,double gameTime);
     AiServerPlacedSpawnWorld* hostedPlacements=nullptr;
     void clearOccupiedSeat();
+    size_t winchModelsScanned=0;
+    std::vector<VehicleWinch> winches_;
+    std::vector<WinchCargo> cargoHooks;
+    void updateWinches(const JeepLiveInput&);
     void updateLocalVehicleInputs(SoldierPreview&,const JeepLiveInput&);
     void sampleLocalVehicleCameras(VehicleDynamics&,size_t owner,const JeepLiveInput&,bool aircraftControl,bool togglesMouseLook);
     void stepPlayers(SoldierPreview&,const JeepLiveInput&);
@@ -587,6 +618,8 @@ private:
     std::optional<float> pregameRemaining;
     double conquestWorldTime=0;
     bool conquestNetworkMode=false,conquestWorldCleared=false;
+    float endRoundRemaining=10;
+    bool endRoundRotationDue=false;
     void clearConquestWorld(SoldierPreview&);
     std::vector<ConquestPlayer> conquestPlayers(SoldierPreview&);
     void applyConquestControl(const std::vector<ConquestControlEvent>&);
@@ -613,6 +646,8 @@ private:
     std::vector<AttachedSupply> attachedSupplies;
     bool suppliesConfigured=false;
     bool lifecycle=false;
+    bool automaticTeamChosen=false;
+    uint64_t nextTeamSpawnTick=0;
     size_t respawnCount=0;
     uint32_t spawnRandom=1;
     SpawnPointInputs spawnInputs(const SoldierSpawnPoint&) const;
@@ -632,6 +667,12 @@ private:
     SoldierVehicleContacts collisions;
     SimulationCadence cadence{30,0,0,0};
     double elapsed=0;
+    bool previousUse=false,waitUseRelease=false,lowAltitude=false;
+    std::optional<size_t> exitGestureModel;
+    uint64_t exitGestureStart=0;
+    float pilotClearance(PassiveVehiclePhysics&);
+    bool pilotAirborne(PassiveVehiclePhysics&,float clearance);
+    void handleVehicleUse(SoldierPreview&,const JeepLiveInput&,double time);
     float lastUse=-1;
     uint32_t ticks=0;
     std::optional<size_t> driver,pilot,mounted;
@@ -652,6 +693,7 @@ private:
     void blast(const ExplosionParameters&,uint32_t material,const ArmorState* excludedArmor,ObjectNode& excludedRoot,DamageAttribution={});
     void deliverBlastDamage();
     const SoldierPlayerOwner* damagePlayer(int id)const;
+    float applyFriendlyFire(float amount,int playerId,int targetTeam,float ratio)const;
     const SoldierPlayerOwner* resolveDamagePlayer(ArmorState&,DamageAttribution&)const;
     const SoldierPlayerOwner* damageVictim(const SoldierPreview&)const;
     void creditKill(SoldierPreview&,const RespawnPlayer&,const RespawnPlayer&,const DamageAttribution&);

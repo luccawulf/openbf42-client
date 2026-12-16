@@ -69,6 +69,11 @@ std::shared_ptr<AiDecisionBehavior> AiServerSpawnBehaviorCatalog::ordinaryChange
     if(passenger){
         auto& control=passenger->control(*player.controlledObject());
         plan.vehicleControls=[&control](uint32_t h)->const auto&{return control.property(h);};
+        const auto& definition=passenger->position(*player.controlledObject()).definition;
+        if(definition.plugins[2]&&definition.plugins[5]&&definition.plugins[5]->control3d){
+            plan.flight=originalAiServerPlaneMotion(bot,world,*passenger,*actorTerrain_,
+                [this]{return actorMain_->clock().timeIncrease();});
+        }
     }else{
         plan.control=&world.primary().control(own);
         plan.mobile=&world.primary().mobile(own);
@@ -183,15 +188,22 @@ std::shared_ptr<AiDecisionBehavior> AiServerSpawnBehaviorCatalog::ordinaryChange
         demand(actor,"Change lost its soldier");
         auto& soldier=actor->state().object;
         const auto h=world.knowledge().world().getInformation(soldier,bot.side);
-        if(h==UINT32_MAX)return false;
+        const auto* infantry=resolve(h);
+        if(!infantry)return false;
         const auto* own=world.information().lookup(bot.currentEquipment);
         demand(own&&own->object==player.controlledObject()&&navigation_,"Change lost the controlled equipment generation");
-        auto& mobile=world.primary().mobile(soldier);
-        const auto p=own->position();
-        if(navigation_->pathfinding.isValidPosition(mobile.objectProperty().vehicleNumber,{p[0],p[2]}))
-            mobile.setValidPosition({p[0],p[1],p[2]});
-        else if(!resolve(own->handle)->unitProperty().useNoPathfindingToGetToObject)return false;
-        auto radius=[&]{return resolve(own->handle)->radius();};
+        const auto* seat=resolve(own->handle);
+        const bool fixedPrimary=!(own->flags&4u)&&seat->isPrimary();
+        if((infantry->real?infantry->real->flags:infantry->known->flags())&4u){
+            auto& mobile=world.primary().mobile(soldier);
+            const auto p=own->position();
+            if(navigation_->pathfinding.isValidPosition(mobile.objectProperty().vehicleNumber,{p[0],p[2]}))
+                mobile.setValidPosition({p[0],p[1],p[2]});
+            else if(!seat->unitProperty().useNoPathfindingToGetToObject&&!fixedPrimary)return false;
+        }
+        // BBChange::isBailAllowed returns before the objects-below scan for fixed primaries.
+        if(fixedPrimary)return true;
+        auto radius=[&]{return seat->radius();};
         for(uint32_t object:originalAiObjectsBelow(bot,world,*own,radius)){
             const auto* under=resolve(object);
             if(under&&((under->real?under->real->types:under->known->types())&0x08000000u))return false;
@@ -215,11 +227,11 @@ std::shared_ptr<AiDecisionBehavior> AiServerSpawnBehaviorCatalog::ordinaryChange
     };
     if(passenger){
         auto switchSeat=seatSwitchAdmission(registered,world,vehicles,registry);
-        change.missingEntryProvider=[resolve,&bot,switchSeat](uint32_t h)->const char*{
+        change.missingEntryProvider=[resolve,&bot,switchSeat,hasFlight=plan.flight.has_value()](uint32_t h)->const char*{
             const auto* seat=resolve(bot.currentEquipment);const auto* target=resolve(h);
             if(!seat||!target)return "Selected passenger equipment has expired";
             if(seat->primaryInformation(bot.side)==target->primaryInformation(bot.side))return switchSeat(h);
-            if((seat->real->flags&4u)&&(seat->real->types&0x10u))return "Airborne Change requires its aircraft approach";
+            if((seat->real->flags&4u)&&(seat->real->types&0x10u)&&!hasFlight)return "Airborne Change requires an authored 3D control component";
             // A non-Mobile passenger uses the standard exit before approaching another hull.
             return nullptr;
         };

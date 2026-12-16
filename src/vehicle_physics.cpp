@@ -309,6 +309,7 @@ VehicleSpring::Result VehicleSpring::update(M4 parent,V3 root,V3 position,float 
     }
     previousError=error;return {error,arm,force};
 }
+bool VehicleRotation::rotatesPose()const{return dot(velocity,velocity)>1.0000001111620804e-6f;}
 void VehicleRotation::addAcceleration(PositionalPhysics& p,V3 arm,V3 force) {
     // PhysicsNode 0x37178..371f8 and 0x37294..37344 subtract the stored
     // components directly, including when the owning hull is rotated.
@@ -355,7 +356,7 @@ simd::float3x3 VehicleRotation::integrate(PositionalPhysics& p,simd::float3x3 ro
     if(!finite(delta))delta={0,0,0};
     velocity+=delta;
     squared=dot(velocity,velocity);
-    if(squared>1.0000001111620804e-6f) {
+    if(rotatesPose()) {
         float length=float(std::sqrt(double(squared))),reciprocal=1.0f/length;
         float angle=57.2957763671875f*(dt*length);
         rotation=originalRotateAboutAxis(rotation,velocity*reciprocal,angle);
@@ -399,7 +400,7 @@ void VehicleRootPhysics::update(simd::float3x3 basis,const Parameters& p,float d
     auto rotationBounds=bounds();
     if(simpleBody)rotationBounds.reset();
     auto rotated=angular.integrate(linear,basis,rotationBounds,p.inertiaModifier,dt);
-    if(dot(angular.velocity,angular.velocity)>1.0000001111620804e-6f)setRotation(rotated);
+    if(angular.rotatesPose())setRotation(rotated);
     linear.queueGravity(p.gravity,p.gravityModifier);
 }
 void VehicleResponse::accumulate(V3 point,V3 velocity,V3 normal,ContactMaterial a,ContactMaterial b,float penetration,const VehicleResponse* root) {

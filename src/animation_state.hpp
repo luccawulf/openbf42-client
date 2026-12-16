@@ -43,6 +43,7 @@ struct AnimationState {
 struct AnimationStates {
     std::vector<AnimationState> states;
     bool caseInsensitiveNames=false;
+    bool vietnamSoldierPhysics=false;
     int find(const std::string&) const;
     void validate() const;
 };
@@ -81,6 +82,7 @@ public:
     bool canSample(unsigned selector) const;
     const AnimationClip* activeClip() const;
     const AnimationClip* previousAnimationClip() const;
+    AnimationInstance thirdPersonPose() const;
     std::optional<std::array<float,3>> checkTransitions(const AnimationInput&,const AnimationRandom&);
     // AnimatedBundle visual clock: return/idle transitions only, with no
     // PlayerInput condition evaluation (original overload0x3a9b54).

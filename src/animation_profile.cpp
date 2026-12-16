@@ -53,6 +53,9 @@ AnimationProjection loadAnimationProjection(const std::function<std::string(cons
                 }
                 auto count=[&](size_t n){demand(w.size()==n,"Unsupported animation command arguments");};
                 if(animationScriptArgumentCountError(key,w.size()))continue;
+                if(animationUsesVietnamSoldierPhysics(key)){
+                    count(1);out.definitions.vietnamSoldierPhysics=true;continue;
+                }
                 if(key=="run"||key=="include") {
                     demand(w.size()>=2,"Missing animation script path");
                     auto child=std::filesystem::path(path).parent_path()/w[1];if(!child.has_extension())child+=".con";
@@ -98,14 +101,17 @@ AnimationProjection loadAnimationProjection(const std::function<std::string(cons
                     demand(loop==0||loop==1,"Invalid loop flag");s.clips.push_back({w[1],number(w[2]),loop!=0});
                 } else if(key=="animationstatemachine.setsoundtrigger") {count(2);s.sound=soundId(w[1]);}
                 else if(key=="animationstatemachine.setflag") {
-                    count(2);static const std::map<std::string,uint32_t> flags={{"c_AsmIsCrouching",0x20},{"c_AsmIsLying",0x40},{"c_AsmHideWeapon",2},{"c_AsmIsSwimming",8},{"c_AsmIsClimbing",0x10},{"c_AsmLockFreeLook",4}};
+                    count(2);static const std::map<std::string,uint32_t> flags={{"c_AsmIsCrouching",0x20},{"c_AsmIsLying",0x40},{"c_AsmHideWeapon",2},{"c_AsmIsSwimming",8},{"c_AsmIsClimbing",0x10},{"c_AsmLockFreeLook",4},{"c_AsmToCrouching",0x80},{"c_AsmToLying",0x100}};
                     demand(flags.count(w[1]),"Unresolved animation state flag");s.flags|=flags.at(w[1]);
                 }
                 else if(key=="animationstatemachine.setotherstate") {count(3);demand(w[1]=="c_AsmFaceState","Unsupported other animation state");s.faceState=w[2];}
                 else if(key=="animationstatemachine.setspeed") {count(4);s.movement={number(w[1]),number(w[2]),number(w[3])};}
                 else if(key=="animationstatemachine.setmorphfactor") {count(2);s.morph=number(w[1]);}
                 else if(key=="animationstatemachine.addtransitionone") {
-                    count(5);s.transitions.push_back({{{inputId(w[1]),number(w[2]),number(w[3])}},-2});p.transitions.push_back(w[4]);
+                    count(5);
+                    s.transitions.push_back({{{inputId(w[1]),animationPrimaryTransitionBound(number(w[2])),
+                        animationPrimaryTransitionBound(number(w[3]))}},-2});
+                    p.transitions.push_back(w[4]);
                 } else if(key=="animationstatemachine.addtolatesttransition") {
                     count(4);demand(!s.transitions.empty()&&s.transitions.back().conditions.size()==1,"Invalid second animation condition");
                     s.transitions.back().conditions.push_back({inputId(w[1]),number(w[2]),number(w[3])});

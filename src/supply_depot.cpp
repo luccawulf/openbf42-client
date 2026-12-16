@@ -18,10 +18,13 @@ uint32_t unsignedFloat(float value){
 }
 float needed(float amount,float hp,float maximum){float remainder=amount-(maximum-hp);return remainder<0?amount:amount-remainder;}
 bool within(ObjectNode& depot,const SupplyTarget& target,float radius){
-    auto d=target.object->worldPosition()-depot.worldPosition();
+    return withinSupplyRadius(depot,*target.object,radius);
+}
+}
+bool withinSupplyRadius(ObjectNode& depot,ObjectNode& candidate,float radius){
+    auto d=candidate.worldPosition()-depot.worldPosition();
     auto square=std::fma(d.z,d.z,std::fma(d.x,d.x,d.y*d.y));
     return float(std::sqrt(double(square)))<=radius;
-}
 }
 bool SupplyDepotDefinition::command(const std::string& property,const std::string& args){
     if(property=="radius")read(args,radius);

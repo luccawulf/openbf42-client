@@ -64,6 +64,40 @@ std::optional<NetworkConnectionProfile> originalConnectionProfile(int type){
     if(type<0||type>=int(profiles.size()))throw std::invalid_argument("Invalid Battlefield connection profile");
     return profiles[size_t(type)];
 }
+void PeerSnapshotClock::observe(uint32_t frame){
+    if(!latest_||frame>*latest_)latest_=frame;
+}
+float PeerSnapshotClock::advance(float worldMs,double fps,uint32_t lag,uint32_t lead){
+    if(!latest_)return worldMs;
+    const auto frame=*latest_;
+    // RotationalBundle holds the most recent angle past the end of its
+    // sample ring. A missing tick followed by two frames otherwise turns
+    // the passenger twice as far on the next tick. Advance at simulation
+    // rate inside the profile's interpolation window, never beyond delivery.
+    const double earliest=double(frame)-double(lag)*fps/1000.;
+    carrierFrame_=carrierFrame_?std::clamp(*carrierFrame_+1.,earliest,double(frame)):double(frame);
+    if(!cursor_)cursor_=frame;
+    else if(sampled_==latest_){
+        // No packet this tick. Keep the normal bounded extrapolation path.
+        if(*cursor_!=UINT32_MAX)++*cursor_;
+    }else if(*cursor_>frame){
+        // A late packet must not reverse the display clock. After a genuine
+        // interruption the old extrapolation has expired, so re-anchor.
+        if(double(*cursor_-frame)*1000.0>double(lead)*fps)cursor_=frame;
+    }else if(*cursor_<frame){
+        // Advance once per simulation step, not once per packet. Multiple
+        // arrivals in the same step provide one new endpoint.
+        cursor_=std::max(*cursor_+1,*sampled_);
+    }
+    sampled_=frame;
+    // Networkable::predict subtracts the profile's interpolation time. Keep
+    // its original target whenever it is already behind the delivery cursor.
+    return std::min(worldMs,float(1000.0*(double(*cursor_)/fps))+float(lag));
+}
+float PeerSnapshotClock::carrierTime(float peerMs,double fps,uint32_t interpolationMs)const{
+    if(!carrierFrame_)return peerMs;
+    return std::min(peerMs,float(1000.*(*carrierFrame_/fps))+float(interpolationMs));
+}
 NetworkSendCadence::NetworkSendCadence(int32_t commandRate):rate_(commandRate){setCommandRate(commandRate);}
 void NetworkSendCadence::setCommandRate(int32_t commandRate){
     if(commandRate<0)throw std::invalid_argument("Battlefield command rate must not be negative");

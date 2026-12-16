@@ -44,6 +44,7 @@ public:
     std::optional<ChatChannel> channel()const{return channel_;}
     float openingThrottle()const{return throttle_;}
     const std::string& text()const{return text_;}
+    size_t cursor()const{return active()?editors_[size_t(*channel_)].cursor:0;}
     void begin(ChatChannel,float sampledThrottle);
     void cancel();
     void insert(const std::u32string&); // Original onUnicodePress admits one byte (<=255).

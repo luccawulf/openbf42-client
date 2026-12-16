@@ -28,6 +28,7 @@ void PassiveVehiclePhysics::configureImportedHelicopter(const VehicleModels::Imp
             radii[i]=std::max(radii[i],simd_length(v.position*scale));
     }
     importedHelicopter=std::make_shared<ImportedHelicopter>(graph.nodes.front()->object.worldTransform(),points,radii,parts,rig.delay);
+    importedSolidDamage=true;
     configureEagleMobileExit();
     handlesOwnTerrainContacts=true;
 }
@@ -40,13 +41,17 @@ void PassiveVehiclePhysics::stepImportedHelicopter(float seconds){
     body.angular.acceleration={0,0,0};
     auto* armor=armorFor(0);
     h.input.damage=armor&&armor->maxHitpoints>0?std::clamp(1.f-armor->hitpoints/armor->maxHitpoints,0.f,1.f):0;
-    const auto ground=ceHostedGround(terrain);const auto ray=ceHostedRay(terrain);
+    const auto ground=ceHostedGround(terrain);const auto ray=ceHostedRay(terrain,sharedScenery,root.worldPosition(),root.boundingRadius(graph.context)+simd_length(body.linear.velocity)*seconds);
     h.fraction+=double(seconds)*ce::HelicopterPhysics::frequency;
     while(h.fraction>=1){
         h.controls.sample(h.input.occupied,h.input.throttle,h.input.yaw,.05f);
+        checkImportedWater(h.physics.rootPose().columns[3].xyz,h.input.occupied);
         auto input=h.input;
         input.throttle=h.controls.throttle;input.yaw=h.controls.yaw;
         h.physics.step(input,ground,ray);
+        auto& hit=h.physics.hullContact;
+        importedTerrainImpact(hit.speedSquared,hit.point,hit.velocity,hit.angular);
+        hit.speedSquared=0;
         h.fraction-=1;
     }
     const auto pose=h.physics.rootPose();

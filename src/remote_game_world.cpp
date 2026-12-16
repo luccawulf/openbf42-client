@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "remote_game_world.hpp"
 #include "network_baseline_layout.hpp"
+#include "network_clock.hpp"
+#include "remote_replay_infantry.hpp"
 #include "online_movement_log.hpp"
 #include "camera_vehicle_fov.hpp"
 #include "network_read_error.hpp"
@@ -15,6 +17,7 @@
 #include "hud_profile.hpp"
 #include "supply_depot.hpp"
 #include "object_firearm_life151.hpp"
+#include "object_kit151.hpp"
 #include "object_soldier151.hpp"
 #include "object_initialization.hpp"
 #include "remote_world_managers133.hpp"
@@ -24,6 +27,7 @@
 #include "active_kit_part.hpp"
 #include "remote_vehicle_prediction175.hpp"
 #include "soldier_look.hpp"
+#include "soldier_parachute.hpp"
 #include "soldier_swim.hpp"
 #include "skeletal_animation.hpp"
 #include <cmath>
@@ -43,6 +47,26 @@ struct RemoteGameWorld::Impl {
         return nullptr;
     }
     RemoteGameWorldSettings settings;
+    // The reliable holder notification drives messages only. Late joiners
+    // also receive the persistent state in BFPlayer::setNetUpdate, bit 2.
+    int carriedFlagTeam(const PlayerConstruction& player)const{
+        if(!settings.captureTheFlag||!player.alive()||!player.replicatedState().field14c)return 0;
+        return player.team()==1?2:player.team()==2?1:0;
+    }
+    // At InitializeNetworkManager the join script has placed its scenery,
+    // but StaticObjects.con and the remote database have not run yet. These
+    // are existing level objects, outside both normal render traversals.
+    std::vector<uint32_t> modeScenery;
+    template<class Visit> void visitModeScenery(bool visibleOnly,Visit&& visit)const{
+        for(const auto id:modeScenery){
+            auto* node=settings.levelObjectIdentities->registeredObject(id);
+            if(!node||node->destroyed||node->parent||(visibleOnly&&(node->flags&3)!=2))continue;
+            auto* owner=settings.placedObjectOwner(*node);
+            if(!owner||owner->released())continue;
+            if(auto* mesh=owner->geometryInstance())visit(*node,*mesh);
+        }
+    }
+    RemoteReplayInfantry replayBody;
     std::optional<net::ServerGameRulesEvent> cameraRules;
     struct ReceivedScout{ObjectNode* object;uint16_t networkId;float activated;};
     std::vector<ReceivedScout> scoutList;
@@ -62,6 +86,7 @@ struct RemoteGameWorld::Impl {
     HostedFreeCameraWorld cameraWorld;
     std::unique_ptr<RemoteActorWorld143> actors;
     RemoteVehiclePrediction175 vehicles;
+    std::vector<RemoteFlightPose175> exitPath;
     ObjectNode* separatelySimulatedVehicle=nullptr;
     bool vehicleFovSet=false;
     AiPlayerNameIndex names{[](const std::string& a,const std::string& b){return strcasecmp(a.c_str(),b.c_str())==0;}};
@@ -72,6 +97,25 @@ struct RemoteGameWorld::Impl {
     std::optional<int32_t> confirmedInput;
     std::optional<uint16_t> loggedControl;
     std::optional<uint32_t> firstInfantryLookInput;
+    // Only the local prediction copy needs this. The server receives the
+    // original axes and resolves its own item state. Corrections can span a
+    // zoom toggle or inventory change, so retain the scale per numbered input.
+    std::map<uint32_t,float> zoomedInputs;
+    float lookScale(uint32_t sequence)const{
+        const auto it=zoomedInputs.find(sequence);
+        return it==zoomedInputs.end()?1.f:it->second;
+    }
+    void rememberZoom(const ObjectSoldierLife151& life,uint32_t sequence){
+        // BFSoldier::handlePlayerInput 0xd7b74..0xd7b9c reads isZoomed
+        // (saved FOV >= 0) and the template FOV, before render interpolation.
+        auto* item=life.field3c8<life.inventory.size()?life.inventory[life.field3c8]:nullptr;
+        auto* held=item?actors->owner(*item):nullptr;
+        auto* gun=held?held->firearm():nullptr;
+        if(!gun||!gun->predicted)return;
+        const auto& zoom=gun->predicted->zoom();
+        if(zoom.savedFieldOfView()>=0&&!zoom.parameters().eagleSniper)
+            zoomedInputs.emplace(sequence,zoom.parameters().fieldOfView);
+    }
     struct GroundSample {
         simd::float4x4 pose;
         PositionalPhysics physics;
@@ -79,6 +123,7 @@ struct RemoteGameWorld::Impl {
         SoldierSupport support;
         int sleepiness;
         uint16_t motion;
+        SoldierStanceBlend stance;
         float pitch,yaw,underwater;
         bool terrainIntersection;
         std::shared_ptr<const RemoteLadderHistory178> ladder;
@@ -87,10 +132,35 @@ struct RemoteGameWorld::Impl {
     };
     std::deque<std::pair<uint32_t,GroundSample>> groundSamples;
     std::optional<uint32_t> lastGroundInput;
+    std::optional<uint32_t> pendingCanopy;
+    void predictCanopy(ObjectSimpleOwner136& actor,const AiPlayerInput& input,uint32_t sequence){
+        // GameServer 3f6cc0 sends message 18 before movement. The soldier
+        // must already be falling (da374), not first start falling this tick.
+        if(!input.test(22)||!firstInfantryLookInput||int32_t(sequence-*firstInfantryLookInput)<0)return;
+        auto& life=*actor.soldier();
+        if(life.parachute&&!(life.stateBits&0x10)&&life.stateMachines[0]&&
+            soldierDeploysParachute(true,life.dead,life.stateMachines[0]->name()=="Lb_ParachuteFall")){
+            actor.setSoldierParachuting(true);
+            pendingCanopy=sequence;
+        }
+    }
+    void reconcileCanopy(ObjectSimpleOwner136& actor,uint32_t confirmed){
+        if(!pendingCanopy||int32_t(confirmed-*pendingCanopy)<0)return;
+        pendingCanopy.reset();
+        auto& life=*actor.soldier();
+        auto* networked=actors->soldier(actor.object());
+        // A sparse acknowledgement can omit unchanged (closed) state.
+        // That baseline belongs to the server, not the predicted soldier.
+        if(networked&&!networked->confirmedCanopy()&&(life.stateBits&0x10)){
+            actor.setSoldierParachuting(false);
+            if(!life.dead)actor.selectSoldierParachutePose("ParachuteFall");
+        }
+    }
+    std::optional<SoldierNetworkable151::Landing> replayLanding;
     void recordGround(ObjectSimpleOwner136& actor,uint32_t sequence){
         auto* body=actor.dynamicPhysics();auto* response=actor.dynamicResponse();auto* life=actor.soldier();
         groundSamples.emplace_back(sequence,GroundSample{actor.object().worldTransform(),body->linear,response->contacts,
-            life->groundSupport,body->sleepiness,life->motionBytes,life->verticalLook,life->horizontalLook,body->underwater,response->intersectsTerrain,actors->captureLadder(actor),
+            life->groundSupport,body->sleepiness,life->motionBytes,life->stanceBlend,life->verticalLook,life->horizontalLook,body->underwater,response->intersectsTerrain,actors->captureLadder(actor),
             {life->stateMachines[0]?life->stateMachines[0]->current:-1,life->stateMachines[1]?life->stateMachines[1]->current:-1},{}});
         for(const auto& part:life->wornParts)if(auto* active=actors->owner(*part.object)->activeWornPart())
             groundSamples.back().second.wornParts.emplace_back(part.object,*active);
@@ -99,7 +169,7 @@ struct RemoteGameWorld::Impl {
     void restoreGround(ObjectSimpleOwner136& actor,const GroundSample& sample){
         auto* body=actor.dynamicPhysics();auto* response=actor.dynamicResponse();auto* life=actor.soldier();
         for(const auto& [object,saved]:sample.wornParts){
-            const auto worn=std::find_if(life->wornParts.begin(),life->wornParts.end(),[&](const auto& part){return part.object==object;});
+            const auto worn=std::find_if(life->wornParts.begin(),life->wornParts.end(),[target=object](const auto& part){return part.object==target;});
             if(worn!=life->wornParts.end())*actors->owner(*worn->object)->activeWornPart()=saved;
         }
         const auto& graph=actor.definition()->soldierSkeleton->animations;
@@ -107,8 +177,9 @@ struct RemoteGameWorld::Impl {
         const int recorded=sample.bodyStates[0];
         // These states choose a different force law. Restoring a dry input
         // while keeping a later swim pose applies swim thrust a tick early.
-        const auto usesSpecialMovement=[](const AnimationState& state){
-            return (state.flags&8)||state.name=="Lb_EndSwim"||state.name.rfind("Lb_Parachute",0)==0;
+        const auto usesSpecialMovement=[&](const AnimationState& state){
+            return (state.flags&8)||(graph->vietnamSoldierPhysics&&(state.flags&0x180))||
+                state.name=="Lb_EndSwim"||state.name.rfind("Lb_Parachute",0)==0;
         };
         const bool restoreMovementPose=lower&&lower->current>=0&&graph&&recorded>=0&&
             (usesSpecialMovement(graph->states.at(lower->current))||usesSpecialMovement(graph->states.at(recorded)));
@@ -121,7 +192,8 @@ struct RemoteGameWorld::Impl {
         response->intersectsTerrain=sample.terrainIntersection;life->groundSupport=sample.support;
         constexpr uint16_t movementFlags=0x605f;
         life->stateBits=(life->stateBits&~movementFlags)|(sample.support.flags&movementFlags);
-        life->motionBytes=sample.motion;life->verticalLook=sample.pitch;life->horizontalLook=sample.yaw;
+        life->motionBytes=sample.motion;life->stanceBlend=sample.stance;
+        life->verticalLook=sample.pitch;life->horizontalLook=sample.yaw;
     }
     struct InfantryStep {
         ObjectNode* object;
@@ -133,12 +205,23 @@ struct RemoteGameWorld::Impl {
     std::optional<InfantryStep> pendingInfantry;
     PredictedScales predictedScales; // each input's live movement scales, reused by correction replay (0.19.1)
     void resetGround(bool releaseLadder=true){
-        groundSamples.clear();lastGroundInput.reset();pendingInfantry.reset();predictedScales.clear();
-        if(releaseLadder&&actors)actors->clearLocalLadder();
+        groundSamples.clear();lastGroundInput.reset();pendingInfantry.reset();predictedScales.clear();replayLanding.reset();
+        if(releaseLadder){
+            exitPath.clear();
+            pendingCanopy.reset();
+            zoomedInputs.clear();
+            if(actors)actors->clearLocalLadder();
+        }
     }
     bool simulationActive=false;
     std::optional<uint8_t> gameStatus;
     std::optional<uint32_t> simulationTick;
+    const RemoteFlightPose175* exitPose(uint32_t frame)const{
+        if(exitPath.empty())return nullptr;
+        const auto index=frame-exitPath.front().frame;
+        return index<exitPath.size()&&exitPath[index].frame==frame?&exitPath[index]:nullptr;
+    }
+    std::optional<net::PeerSnapshotClock> peerClock;
     uint32_t roundTimeLimit=0;
     double worldSeconds()const{return double(simulationTick.value_or(0))*(1.0/double(settings.simulationFps));}
     struct ControlBaseline {
@@ -163,9 +246,19 @@ struct RemoteGameWorld::Impl {
         demand(bool(settings.memorySettings)==bool(settings.networkMemory),"Remote world requires matching actual memory settings and pools");
         cameraWorld.game.setIsAiLevel(settings.isAiLevel);
         cameraWorld.enableFreeCamera=settings.enableFreeCamera;
+        if(settings.levelObjectIdentities&&settings.placedObjectOwner){
+            for(const auto& [id,node]:settings.levelObjectIdentities->allRegisteredObjects()){
+                if(node->parent||(node->templateClass!=0x947e&&node->templateClass!=0x94a2))continue;
+                const auto* owner=settings.placedObjectOwner(*node);
+                if(!owner||owner->released())continue;
+                const auto* mesh=owner->geometryInstance();
+                if(mesh&&mesh->declaration().geometryClass==SceneryGeometryClass::StandardMesh)
+                    modeScenery.push_back(id);
+            }
+        }
     }
     PlayerNetworkGameBinding game(){return {[]{return true;},[]{return static_cast<PlayerNetworkServerClients*>(nullptr);}};}
-    simd::float4x4 cameraRelative(PlayerConstruction& player,ObjectNode& camera)const {
+    simd::float4x4 cameraRelative(PlayerConstruction& player,ObjectNode& camera,std::optional<uint32_t> beforeInput={})const {
         auto relative=camera.relativeTransform();
         auto* object=player.controlState().controlled;
         if(!object||camera.parent!=object||object->parent||!actors)return relative;
@@ -180,6 +273,7 @@ struct RemoteGameWorld::Impl {
             const float fps=settings.simulationFps,dt=1.f/fps;
             for(const auto& action:player.identity().actions().queuedActions()){
                 if(!action.index||int32_t(*action.index-*firstInfantryLookInput)<0||
+                    (beforeInput&&int32_t(*action.index-*beforeInput)>=0)||
                     (lastGroundInput&&int32_t(*action.index-*lastGroundInput)<=0)||
                     (confirmedInput&&int32_t(*action.index-uint32_t(*confirmedInput))<=0))continue;
                 const auto input=originalServerActionInput(action.payload);
@@ -189,13 +283,28 @@ struct RemoteGameWorld::Impl {
                 AnimationInput animation;
                 // The original correction replay (+5a9) bypasses ASM transitions
                 // and their movement scales at d8250. Keep replay visual-only.
-                const float turn=look.beforeTransitions(sanitizeSoldierLookAxis(input.get(4)),forward,strafe,fire,dt,fps,limits,animation);
-                body=look.afterTransitions(body,turn,sanitizeSoldierLookAxis(input.get(5)),forward,strafe,fire,dt,fps,limits);
+                const float scale=lookScale(*action.index);
+                const float turn=look.beforeTransitions(sanitizeSoldierLookAxis(input.get(4))*scale,forward,strafe,fire,dt,fps,limits,animation);
+                body=look.afterTransitions(body,turn,sanitizeSoldierLookAxis(input.get(5))*scale,forward,strafe,fire,dt,fps,limits);
             }
         }
         auto rotation=matrix_identity_float4x4;
         for(unsigned column=0;column<3;++column)rotation.columns[column].xyz=body.columns[column];
         return originalMatrixMultiply(look.cameraRelative(relative.columns[3].xyz),rotation);
+    }
+    std::optional<M4> infantryShotCamera(PlayerConstruction& player,std::optional<uint32_t> beforeInput={})const {
+        auto* node=player.controlState().controlled;
+        auto* camera=player.controlState().selectedCamera;
+        if(!camera)return {};
+        if(!node||camera->parent!=node||node->parent||!actors)return camera->worldTransform();
+        const auto* life=actors->soldierLife(*node);
+        if(!life)return camera->worldTransform();
+        // FireArms::Fire reads the camera object's axes before the new numbered
+        // action turns the soldier. The render camera additionally interpolates
+        // and shakes, neither of which changes the firing direction.
+        const auto relative=life->firstPerson?cameraRelative(player,*camera,beforeInput):
+            SoldierLook{life->verticalLook,life->horizontalLook}.cameraRelative(camera->relativeTransform().columns[3].xyz);
+        return originalMatrixMultiply(relative,node->worldTransform());
     }
     struct InfantryRenderBatch {
         ObjectNode* soldier;
@@ -223,9 +332,24 @@ struct RemoteGameWorld::Impl {
     }
     std::optional<M4> interpolatedPart(ObjectNode& object,const std::optional<M4>& parent)const{
         if(!object.parent){
+            if(object.templateClass==0x9495&&actors){
+                if(auto* projectile=actors->projectile(object))if(auto position=projectile->displayPosition()){
+                    auto pose=object.worldTransform();
+                    pose.columns[3].xyz=*position;
+                    return pose;
+                }
+            }
             const auto found=previousRoots.find(&object);
-            if(found==previousRoots.end()||simd_equal(found->second,object.worldTransform()))return {};
-            return interpolate(found->second,object.worldTransform());
+            if(vehicles.flight().retainedRoot()!=&object){
+                if(found==previousRoots.end()||simd_equal(found->second,object.worldTransform()))return {};
+                return interpolate(found->second,object.worldTransform());
+            }
+            const auto current=vehicles.displayRoot(object);
+            if(found==previousRoots.end()||simd_equal(found->second,current)){
+                if(!simd_equal(current,object.worldTransform()))return current;
+                return {};
+            }
+            return interpolate(found->second,current);
         }
         if(object.flags&ObjectNode::absoluteMode)return {};
         const auto found=previousRotations.find(&object);
@@ -267,7 +391,7 @@ struct RemoteGameWorld::Impl {
         auto* simple=services.simpleComponent?services.simpleComponent(object):nullptr;
         auto* projectile=services.projectileComponent?services.projectileComponent(object):nullptr;
         auto* soldier=services.soldierComponent?services.soldierComponent(object):nullptr;
-        auto* part=(object.templateClass==0x9496||object.templateClass==0x949a||object.templateClass==0x9492||object.templateClass==0x94a5||isObjectiveTemplate161(object.templateClass))&&services.vehiclePartComponent?services.vehiclePartComponent(object):nullptr;
+        auto* part=(object.templateClass==0x9496||object.templateClass==0x949a||object.templateClass==0x94a5||isObjectiveTemplate161(object.templateClass))&&services.vehiclePartComponent?services.vehiclePartComponent(object):nullptr;
         demand(!object.parent&&((simple&&simple->object()==&object&&simple->hasReceiveServices())||
             (soldier&&soldier->object()==&object)||(projectile&&projectile->object()==&object)||(part&&part->object()==&object)),"Remote actor lacks its initialized network receive owner");
         if(projectile)projectile->setCreateObjectFlag(0);else if(soldier)soldier->setCreateObjectFlag(0);else if(part)part->setCreateObjectFlag(0);else simple->setCreateObjectFlag(0);
@@ -292,7 +416,7 @@ struct RemoteGameWorld::Impl {
         if(!actors)return;
         for(const auto& [id,node]:network.objects()){
             if(!node||node->templateClass!=0x949a||node->destroyed)continue;
-            auto* holder=actors->owner(*node);auto* item=holder?holder->kitItem():nullptr;
+            auto* holder=actors->owner(*node);auto* item=holder?holder->flagItem():nullptr;
             if(item)visit(*node,*item);
         }
     }
@@ -308,16 +432,6 @@ struct RemoteGameWorld::Impl {
             pose.columns[3].xyz+=pose.columns[1].xyz*2.6f-pose.columns[2].xyz*.2f;
             flag.setRootAbsoluteTransformation(pose);
         });
-    }
-    // The team of the flag the local player carries: the Item's team, or the
-    // other team when it has not arrived (a player can only take the enemy's).
-    int carriedFlagTeam(const PlayerConstruction& local)const{
-        int team=0;
-        visitFlags([&](ObjectNode&,const ObjectKitItem151& item){
-            if(team||item.ownerId!=local.identity().id())return;
-            team=item.team==1||item.team==2?item.team:local.team()==1?2:1;
-        });
-        return team;
     }
     void create(const net::ServerCreateObjectEvent& event){
         demand(event.networkId!=0,"Remote object requires a server-assigned nonzero network ID");
@@ -346,6 +460,8 @@ struct RemoteGameWorld::Impl {
                         owner->handleMessage(id,&player);
                     };
                     actors->bindPlacedCollisionOwner(settings.placedObjectOwner);
+                    actors->vehicleSoldierImpact=settings.vehicleSoldierImpact;
+                    actors->vehicleSoldierImpactRange=settings.vehicleSoldierImpactRange;
                     actors->localSonarListener=[this]{
                         auto* player=players.localHumanPlayer();
                         return player?player->controlState().controlled:nullptr;
@@ -406,6 +522,7 @@ struct RemoteGameWorld::Impl {
     struct StationOccupant {
         ObjectNode* previous; // PCO +0x130 retains the previous control, including a personal camera or null.
         bool attached;
+        bool retainedBody=false;
     };
     std::map<ObjectNode*,StationOccupant> stationOccupants;
     PlayerControlServices controls(){
@@ -477,7 +594,10 @@ struct RemoteGameWorld::Impl {
                     if(attach)actors->mountStationObject(*node,*occupant);
                     stationOccupants[node]={occupant,attach};
                     pco->player=&player;
-                    if(!player.isRemote())actors->setStationOccupiedLod(*node,true);
+                    if(!player.isRemote()){
+                        exitPath.clear();pendingCanopy.reset();vehicles.flight().resetPresentation();
+                        actors->setStationOccupiedLod(*node,true);
+                    }
                     actors->setStationSonar(*node,true);
                     PlayerControlTransitions::setVehicle(player,node,pco->id,controls());
                     pco->field118=true;
@@ -519,7 +639,10 @@ struct RemoteGameWorld::Impl {
             // exitPlayer is a separate virtual. A dead soldier stays attached to
             // the vehicle while control returns to the player's personal camera.
             if(exitPlayer){
-                if(!player.isRemote())actors->setStationOccupiedLod(*controlled,false);
+                if(!player.isRemote()){
+                    vehicles.flight().resetPresentation();
+                    actors->setStationOccupiedLod(*controlled,false);
+                }
                 auto camera=player.controlState().defaultCamera;
                 demand(camera.has_value(),"Vehicle occupant lacks its initialized default camera field");
                 PlayerControlTransitions::setVehicle(player,*camera,-1,controls());
@@ -547,17 +670,24 @@ struct RemoteGameWorld::Impl {
                     if(soldier){
                         actors->soldierEntry(*previous,player);
                         if(!player.isRemote()){
-                            renderBatch.reset();resetGround();vehicles.clear();firstInfantryLookInput=player.identity().actions().nextIndex();
+                            renderBatch.reset();resetGround();
+                            if(simulationTick&&seated->second.attached)
+                                exitPath=vehicles.flight().exitPath(controlled->root(),*simulationTick);
+                            vehicles.clear();firstInfantryLookInput=player.identity().actions().nextIndex();
                             actors->separatePlayerPhysics(*previous,true);
                             actors->owner(*previous)->resetPhysics();
-                        }else if(auto* net=actors->soldier(*previous);net&&!net->state().field0c)previous->updateFlags(1,0);
+                        }else if(auto* net=actors->soldier(*previous)){
+                            if(seated->second.attached)net->beginRemoteDismount();
+                            if(!net->state().field0c)previous->updateFlags(1,0);
+                        }
                     }else if(!player.isRemote()&&freeCamera(*previous))freeCamera(*previous)->setUpdateFrequencyType(10);
                 }
             }
             if(auto* root=actors->owner(controlled->root());root&&root->pco())
                 root->pco()->clearTeam(root->definition()->pco->dontClearTeamOnExit);
             station.field118=false;station.player=nullptr;
-            if(!exitPlayer||!soldier)stationOccupants.erase(seated);
+            if(exitPlayer&&soldier)seated->second.retainedBody=true;
+            else stationOccupants.erase(seated);
             return;
         }
         if(!actors||!actors->soldier(*controlled))return;
@@ -600,6 +730,7 @@ struct RemoteGameWorld::Impl {
         }
     }
     void releaseObjectBindings(ObjectNode& object){
+        if(!exitPath.empty()&&exitPath.front().root==&object)exitPath.clear();
         if(auto* p=players.localHumanPlayer();p&&p->controlState().controlled&&&p->controlState().controlled->root()==&object.root())vehicles.clear();
         previousRoots.erase(&object);
         auto beingRemoved=[&](const ObjectNode* node){
@@ -612,17 +743,25 @@ struct RemoteGameWorld::Impl {
             if(beingRemoved(it->first))it=previousRotations.erase(it);else ++it;
         }
         if(renderBatch&&(beingRemoved(renderBatch->soldier)||beingRemoved(renderBatch->camera)))renderBatch.reset();
-        // GameClient::_destroyObject (40987c) exits the parent station when it
-        // holds this object. An independently announced passenger must also
-        // leave a disappearing station before its composite releases children.
+        // GameClient::_destroyObject (40987c) exits the parent station for a
+        // separately deleted passenger. A forced exit instead leaves the body
+        // in the composite. Removing that vehicle must visit the body's PCO
+        // too, before the next round derives its ID counter from survivors.
         for(auto it=stationOccupants.begin();it!=stationOccupants.end();){
-            auto* station=it->first;auto* occupant=it->second.previous;const bool attached=it->second.attached;++it;
+            auto* station=it->first;
+            const auto [occupant,attached,retainedBody]=it->second;
+            ++it;
             if(occupant!=&object&&!beingRemoved(station))continue;
             auto* control=actors->directPlayerControl(*station);
             auto* player=static_cast<PlayerConstruction*>(control->player);
             if(player&&player->controlState().controlled==station)exitVehicle(*player,false);
             else{
-                if(attached)actors->dismountStationObject(*station,*occupant);
+                if(attached&&retainedBody&&occupant!=&object){
+                    // Inventory belongs to a separately registered kit. Return
+                    // those children before the vehicle recursively releases it.
+                    actors->releaseDestroyedInventory(*occupant);
+                    previousRoots.erase(occupant);
+                }else if(attached)actors->dismountStationObject(*station,*occupant);
                 actors->setStationSonar(*station,false);
                 if(control->field118)if(auto* root=actors->owner(station->root());root&&root->pco())
                     root->pco()->clearTeam(root->definition()->pco->dontClearTeamOnExit);
@@ -666,8 +805,7 @@ struct RemoteGameWorld::Impl {
             const auto* nested=hand||station?nullptr:actors->positionComponent(*node);
             // simulateFrame uses the controlled object's own networkable +0xc.
             if(!(hand?hand->state().field0c:station?station->state().field0c:nested?nested->state().field0c:0))continue;
-            auto* camera=hand?player->controlState().selectedCamera:nullptr;
-            const auto pose=camera?std::optional<M4>{camera->worldTransform()}:std::nullopt;
+            const auto pose=hand?infantryShotCamera(*player):std::nullopt;
             if(ordinaryUpdate){
                 actors->advanceInfantryWeapon(*node,currentInputIndex,pose?&*pose:nullptr,seconds,false);
                 continue;
@@ -916,6 +1054,9 @@ void RemoteGameWorld::applyEvent(const net::StartupEvent& event){
             if(soldier&&s.actors->soldierLife(*soldier))s.actors->owner(*soldier)->triggerSoldierRefillSound();
         }
     }else if(const auto* reset=std::get_if<net::ServerResetMapEvent>(&event)){
+        s.exitPath.clear();
+        s.vehicles.flight().resetPresentation();
+        if(s.peerClock)s.peerClock.emplace();
         const auto highest=s.network.regressNetworkableIds();
         if(s.settings.objectives)s.settings.objectives->clientObjectives.clear();
         if(uint32_t(highest)!=reset->highestNetworkId)
@@ -924,9 +1065,16 @@ void RemoteGameWorld::applyEvent(const net::StartupEvent& event){
         auto* local=s.players.localHumanPlayer();
         demand(local,"Server simulation message arrived before local player creation");
         s.simulationActive=simulation->active;
+        s.exitPath.clear();s.pendingCanopy.reset();s.vehicles.flight().resetPresentation();
+        if(s.peerClock)s.peerClock.emplace();
         local->identity().actions().clear(0);s.confirmedInput.reset();
+        s.zoomedInputs.clear();
     }else if(const auto* status=std::get_if<net::ServerGameStatusEvent>(&event)){
         s.gameStatus=status->status;
+        if(s.gameStatus!=1){
+            s.vehicles.flight().resetPresentation();
+            s.exitPath.clear();s.pendingCanopy.reset();
+        }
     }else if(const auto* value=std::get_if<net::ServerCreateObjectEvent>(&event)){
         if(!s.network.descriptors().count(value->networkId))s.unresolvedObjects[value->networkId]=value->templateId;
         s.create(*value);
@@ -1002,7 +1150,7 @@ void RemoteGameWorld::applyEvent(const net::StartupEvent& event){
             originalDestroyRootComposite136(object,*s.settings.destruction);
         }else{
             demand(s.actors&&(s.actors->component(object)||s.actors->soldier(object)||s.actors->projectile(object)||
-                ((object.templateClass==0x9496||object.templateClass==0x949a||object.templateClass==0x9492||object.templateClass==0x94a5||isObjectiveTemplate161(object.templateClass))&&s.actors->vehiclePart(object))),"Remote destroy requires its constructed actor");
+                ((object.templateClass==0x9496||object.templateClass==0x949a||object.templateClass==0x94a5||isObjectiveTemplate161(object.templateClass))&&s.actors->vehiclePart(object))),"Remote destroy requires its constructed actor");
             s.network.removeClientObject(object,s.actors->registration());
             s.actors->requestDestroy(object);
         }
@@ -1204,6 +1352,7 @@ void RemoteGameWorld::applyGhosts(const net::NetworkGhostBatch& batch){
             observation.pending=uint32_t(actions.size()-older);
             if(observation.pending&&actions.queuedActions()[older].index==observation.ack)--observation.pending;
         }
+        s.replayLanding.reset();
         ObjectSimpleOwner136* groundActor=nullptr;
         std::map<uint32_t,RemoteLadderPose178> ladderPoses;
         if(actor&&actor->soldier()&&player->alive()&&s.settings.clientsidePrediction&&s.settings.infantryTerrain&&
@@ -1244,6 +1393,9 @@ void RemoteGameWorld::applyGhosts(const net::NetworkGhostBatch& batch){
                 *defaultCamera==object->second);
             s.applyDescriptor(control.networkId,control.state,control.compressionOrigin,time,initial,{},&control,
                 tracked?&observation.serverAckVelocity:nullptr);
+            // A second packet can confirm the same input while omitting fields
+            // already sent. Keep the first correction as its replay baseline.
+            if(restoredVehicle)s.vehicles.retainConfirmation(*s.actors,*object->second,uint32_t(control.inputSequence));
             if(tracked&&matchedHistory)
                 observation.authorityError=simd_distance(confirmedPosition,tracked->worldPosition());
             // predictPlayerTriggers(+4) re-applies pending numbered selections on top
@@ -1257,6 +1409,11 @@ void RemoteGameWorld::applyGhosts(const net::NetworkGhostBatch& batch){
         }
         // handleCorrection removes the older prefix before looking up the object.
         // A late correction after destruction leaves the surviving actions queued.
+        if(!s.zoomedInputs.empty()){
+            for(size_t i=0;i<older;++i)
+                if(auto index=actions.queuedActions()[i].index)s.zoomedInputs.erase(*index);
+            s.zoomedInputs.erase(uint32_t(control.inputSequence));
+        }
         actions.discardPrefix(older);
         // 40c730–40c7c0: the correction restores the shared map clock even
         // when the native movement solver for this particular mount is incomplete.
@@ -1269,6 +1426,8 @@ void RemoteGameWorld::applyGhosts(const net::NetworkGhostBatch& batch){
         }
         if(groundActor){
             const auto confirmed=uint32_t(control.inputSequence);
+            s.reconcileCanopy(*groundActor,confirmed);
+            if(!s.exitPath.empty()&&int32_t(batch.simulationFrame-s.exitPath.back().frame)>=0)s.exitPath.clear();
             s.recordGround(*groundActor,confirmed);s.lastGroundInput=confirmed;
             if(actions.size())s.simulationTick=batch.simulationFrame;
             // A repeated confirmation has already consumed its own action.
@@ -1281,10 +1440,12 @@ void RemoteGameWorld::applyGhosts(const net::NetworkGhostBatch& batch){
                 // the dismount before this client received its seat change.
                 if(!action.index||int32_t(*action.index-confirmed)<=0)continue;
                 auto input=originalServerActionInput(action.payload);
+                s.predictCanopy(*groundActor,input,*action.index);
                 const auto pose=ladderPoses.find(*action.index);
-                const auto before=s.actors->prepareLadderInput(groundActor->object(),s.settings.infantryTerrain,input,
+                auto before=s.actors->prepareLadderInput(groundActor->object(),s.settings.infantryTerrain,input,
                     pose==ladderPoses.end()?nullptr:&pose->second);
-                auto scales=s.actors->applyInfantryAnimationInput(groundActor->object(),input,1.f/s.settings.simulationFps,true);
+                before.lookScale=s.lookScale(*action.index);
+                auto scales=s.actors->applyInfantryAnimationInput(groundActor->object(),input,1.f/s.settings.simulationFps,true,before.lookScale);
                 // The replay skips the animation transitions, so it has no turn or movement scale of its own: it
                 // turns and moves as the live prediction of this input did (and as the server did), not at full
                 // speed, so a correction no longer throws the view forward while the stance slows turning (0.19.1).
@@ -1292,10 +1453,20 @@ void RemoteGameWorld::applyGhosts(const net::NetworkGhostBatch& batch){
                 if(!s.actors->advanceGroundInfantry(groundActor->object(),*s.settings.infantryTerrain,
                     input,before,scales,s.settings.placedObjectOwner,false,[&]{
                         s.actors->updateControlledObject(groundActor->object(),nullptr,1.f/s.settings.simulationFps,true);
-                    }))break;
+                    },false,s.exitPose(*s.simulationTick+1)))break;
                 ++observation.replayed;
                 s.recordGround(*groundActor,*action.index);s.lastGroundInput=*action.index;
                 advanceSimulationTick();
+            }
+            // A delayed moving-support update can still describe a descent
+            // even though the numbered inputs after it reached solid ground.
+            // Trust only a complete replay with a fresh terrain contact.
+            if(matchedHistory&&s.network.movingObjectFlag()&&actions.size()&&s.groundSamples.size()==actions.size()+1){
+                const auto& from=s.groundSamples.front().second;
+                const auto& end=s.groundSamples.back().second;
+                if(!from.support.hasContact()&&from.physics.velocity.y<0&&
+                   end.support.hasContact()&&end.support.terrain&&end.terrainIntersection&&end.underwater==0)
+                    s.replayLanding=SoldierNetworkable151::Landing{end.pose.columns[3].xyz,end.support.normal};
             }
         }
         if(predict&&actions.size()){
@@ -1335,6 +1506,12 @@ void RemoteGameWorld::applyGhosts(const net::NetworkGhostBatch& batch){
                     if(replayVehicle)++observation.replayed;
                 }
             }
+        }
+        if(restoredVehicle&&s.vehicles.flight().retainedRoot()==object->second){
+            if(s.gameStatus==1&&observation.replayed==replayTicks)
+                s.vehicles.flight().finishCorrection(batch.simulationFrame,replayTicks,s.settings.simulationFps,
+                    s.network.interpolationTime());
+            else s.vehicles.flight().resetPresentation();
         }
         if(hasClockCorrection){
             s.simulationTick=batch.simulationFrame+replayTicks;
@@ -1410,11 +1587,27 @@ void RemoteGameWorld::applyGhosts(const net::NetworkGhostBatch& batch){
     if(batch.control&&batch.control->feedbackFlag){
         if(auto* local=s.players.localHumanPlayer())local->setNetworkField19c(1.f);
     }
+    if(s.peerClock)s.peerClock->observe(batch.simulationFrame);
+}
+void RemoteGameWorld::setConnectionType(int type){
+    // GameClient::setConnectionType 408f58..408f84 copies words 4 and 5
+    // into NetworkManager +44/+48. Type 6 leaves both values unchanged.
+    if(const auto profile=net::originalConnectionProfile(type)){
+        impl_->network.setPredictionTimes(profile->interpolationMs,profile->extrapolationMs);
+        if(!impl_->peerClock)impl_->peerClock.emplace();
+    }
 }
 void RemoteGameWorld::predictSimulationObjects(){
-    predict(float(1000.0*impl_->worldSeconds()));
+    auto& s=*impl_;
+    const float time=float(1000.0*s.worldSeconds());
+    const float peer=s.peerClock&&s.gameStatus==1?s.peerClock->advance(time,s.settings.simulationFps,
+        s.network.interpolationTime(),s.network.extrapolationTime()):time;
+    const float carrier=s.peerClock&&s.gameStatus==1?s.peerClock->carrierTime(peer,s.settings.simulationFps,
+        s.network.interpolationTime()):peer;
+    predict(time,peer,carrier);
 }
-void RemoteGameWorld::predict(float time){
+void RemoteGameWorld::predict(float time){predict(time,time,time);}
+void RemoteGameWorld::predict(float time,float peerTime,float carrierTime){
     auto& s=*impl_;auto* local=s.players.localHumanPlayer();if(!local)return;
     const auto activeObject=[](const NetworkableReference& root){
         if(auto* c=root.camera())return bool(c->state().field0c);
@@ -1433,7 +1626,7 @@ void RemoteGameWorld::predict(float time){
     auto* log=s.settings.movementLog.get();
     if(log&&!log->recording())log=nullptr;
     auto* controlled=local->controlState().controlled;
-    const auto* localRoot=log&&controlled?&controlled->root():nullptr;
+    const auto* localRoot=controlled?&controlled->root():nullptr;
     for(const auto& [id,descriptor]:s.network.descriptors()){
         if(!activeObject(descriptor->rootNetworkable()))continue;
         for(const auto& group:descriptor->properties())for(const auto& member:group){
@@ -1443,18 +1636,26 @@ void RemoteGameWorld::predict(float time){
             const auto* peer=trackRoot&&member.simpleObject()&&s.actors?s.actors->owner(*object):nullptr;
             const bool track=trackRoot&&(member.soldier()||(peer&&peer->pco()));
             V3 before{};if(track)before=object->worldPosition();
+            // The driver predicts the hull. A passenger predicts only their
+            // own station. Sample the other player's hull and its moving
+            // camera parents together, without the passenger's input lead.
+            float actorTime=peerTime;
+            if(localRoot && &object->root()==localRoot){
+                const bool own=controlled==localRoot||descriptor->rootNetworkable().associatedObject()==controlled;
+                actorTime=own?time:carrierTime;
+            }
             if(auto* camera=member.camera())camera->predictNetwork(time,lag,lead);
-            else if(auto* simple=member.simpleObject())simple->predictNetwork(time,lag,lead,mode);
-            else if(auto* part=member.vehiclePart())part->predict(time,lag,lead);
+            else if(auto* simple=member.simpleObject())simple->predictNetwork(actorTime,lag,lead,mode);
+            else if(auto* part=member.vehiclePart())part->predict(actorTime,lag,lead);
             else if(auto* projectile=member.projectile())projectile->predict(time,lag,lead);
-            else if(auto* soldier=member.soldier())soldier->predict(time,lag,lead,mode);
+            else if(auto* soldier=member.soldier())soldier->predict(actorTime,lag,lead,mode);
             if(track){
                 const auto distance=simd_distance(before,object->worldPosition());
                 if(distance>peak.metres){
                     const auto* soldier=member.soldier();const auto* simple=member.simpleObject();
                     const auto stamp=soldier?soldier->samples().readFloat(soldier->state().baselineIndex,4):
                         simple->baseline().readFloat(simple->state().baselineIndex,4);
-                    peak={id,distance,time-stamp,soldier!=nullptr,{},lag,lead};peakObject=object;
+                    peak={id,distance,actorTime-stamp,soldier!=nullptr,{},lag,lead};peakObject=object;
                 }
             }
         }
@@ -1474,14 +1675,18 @@ void RemoteGameWorld::predict(float time){
     if(s.actors&&s.network.movingObjectFlag()){
         auto* controlled=local->controlState().controlled;
         if(auto* soldier=controlled?s.actors->soldier(*controlled):nullptr)
-            soldier->predict(time,s.network.interpolationTime(),s.network.extrapolationTime(),s.network.predictionMode());
+            soldier->predict(time,lag,lead,mode,local->alive()&&s.replayLanding?&*s.replayLanding:nullptr);
     }
 }
 void RemoteGameWorld::destroyObjects(){
+    if(impl_->peerClock)impl_->peerClock.emplace();
     impl_->engineHudOwner=impl_->engineHudStation=nullptr;
     impl_->temporaryCameras.clear();impl_->pendingCameraDelay=-1;
     impl_->scoutList.clear();impl_->activeScout=0;impl_->scoutSelection={};
     impl_->vehicles.clear();
+    impl_->exitPath.clear();
+    impl_->pendingCanopy.reset();
+    impl_->zoomedInputs.clear();
     impl_->previousRoots.clear();impl_->previousRotations.clear();
     impl_->renderBatch.reset();
     for(const auto& [station,rider]:impl_->stationOccupants)
@@ -1536,51 +1741,91 @@ void RemoteGameWorld::visitObjects(const std::function<void(ObjectNode&,const Ob
     if(impl_->actors)impl_->actors->visit([&](ObjectNode& node,const ObjectSimpleOwner136& owner){visitor(node,*owner.definition());});
 }
 uint64_t RemoteGameWorld::geometryRevision()const{return impl_->actors?impl_->actors->geometryRevision():0;}
-void RemoteGameWorld::visitMeshes(const std::function<void(ObjectNode&,const StandardMeshInstance&)>& visitor,bool visibleOnly,bool allLodLevels)const{
-    if(impl_->actors)impl_->actors->visit([&](ObjectNode& node,const ObjectSimpleOwner136& owner){
+static void visitActorMeshes(RemoteActorWorld143* actors,const std::function<void(ObjectNode&,const StandardMeshInstance&)>& visitor,bool visibleOnly,bool allLodLevels,const RenderLodFrame* frame,const RemoteReplayInfantry::Draw* exterior){
+    if(actors)actors->visit([&](ObjectNode& node,const ObjectSimpleOwner136& owner){
         auto* mesh=owner.geometryInstance();if(!mesh)return;
         if(visibleOnly){
             auto& root=node.root();
             if(root.templateClass==0x9495){
-                auto* projectile=impl_->actors->projectile(root);
-                if(projectile&&(!projectile->active()||impl_->actors->definitionFor(root)->projectile->invisible))return;
+                auto* projectile=actors->projectile(root);
+                if(projectile&&(!projectile->active()||actors->definitionFor(root)->projectile->invisible))return;
             }
             // QuadTreeCuller 1a9504/1a9818 checks this object's visible bit.
-            if((node.flags&3)!=2)return;
+            if(exterior){
+                if(!exterior->enabled(node)||(!(node.flags&2)&&!exterior->visible.count(&node)))return;
+            }else if((node.flags&3)!=2)return;
             bool hidden=false;
             for(auto* ancestor=node.parent;ancestor;ancestor=ancestor->parent){
-                hidden=hidden||(ancestor->flags&1);
+                hidden=hidden||(exterior?!exterior->enabled(*ancestor):bool(ancestor->flags&1));
                 if(ancestor->templateClass==0x9493){if(hidden)return;break;}
             }
         }
         visitor(node,*mesh);
     },allLodLevels?RemoteActorWorld143::Traversal::AllLodLevels:
-        visibleOnly?RemoteActorWorld143::Traversal::Render:RemoteActorWorld143::Traversal::Runtime);
+        visibleOnly?RemoteActorWorld143::Traversal::Render:RemoteActorWorld143::Traversal::Runtime,frame);
 }
-void RemoteGameWorld::visitDisplayedMeshes(const std::function<void(ObjectNode&,const StandardMeshInstance&,const M4&)>& draw)const{
+void RemoteGameWorld::visitMeshes(const std::function<void(ObjectNode&,const StandardMeshInstance&)>& visitor,bool visibleOnly,bool allLodLevels,const RenderLodFrame* frame)const{
+    impl_->visitModeScenery(visibleOnly,visitor);
+    visitActorMeshes(impl_->actors.get(),visitor,visibleOnly,allLodLevels,frame,nullptr);
+}
+void RemoteGameWorld::visitDisplayedMeshes(const std::function<void(ObjectNode&,const StandardMeshInstance&,const M4&)>& draw,bool detached,const M4* recordedEye)const{
     // The render traversal visits siblings consecutively. On a moving vehicle
     // every wheel, passenger and turret mesh shares some of the same poses.
     // Retain one ancestor per depth for this draw only. A packet or a seat
     // change between draws must be visible on the very next traversal.
     struct Ancestor {ObjectNode* object=nullptr;std::optional<M4> pose;};
     std::vector<Ancestor> branch;
+    RemoteReplayInfantry::Draw exterior;
+    const auto* overrides=detached?&exterior:nullptr;
     const auto resolve=[&](const auto& self,ObjectNode& node,size_t depth)->const std::optional<M4>&{
         auto& entry=branch[depth];
         if(entry.object!=&node){
-            if(node.parent&&!(node.flags&ObjectNode::absoluteMode))
-                entry.pose=impl_->interpolatedPart(node,self(self,*node.parent,depth-1));
+            if(node.parent&&!(node.flags&ObjectNode::absoluteMode)){
+                const auto& parent=self(self,*node.parent,depth-1);
+                if(overrides&&overrides->relative.count(&node))
+                    entry.pose=originalMatrixMultiply(overrides->relative.at(&node),parent?*parent:node.parent->worldTransform());
+                else entry.pose=impl_->interpolatedPart(node,parent);
+            }
             else entry.pose=impl_->interpolatedPart(node,{});
             entry.object=&node;
         }
         return entry.pose;
     };
-    visitMeshes([&](ObjectNode& node,const StandardMeshInstance& mesh){
+    // Retain the camera-relative cockpit pose when replaying a recorded eye.
+    // Spectator cameras instead need the occupied station's exterior selectors.
+    ObjectNode* cockpitRoot=nullptr;
+    M4 recordedOffset=matrix_identity_float4x4;
+    RenderLodFrame frame;
+    if((detached||recordedEye)&&impl_->actors){
+        const auto* player=localPlayer();
+        auto* station=player?player->controlState().controlled:nullptr;
+        auto* owner=station?impl_->actors->owner(*station):nullptr;
+        if(detached&&owner&&owner->soldier()&&player->alive())
+            impl_->replayBody.prepare(exterior,*impl_->actors,*station,displayTransform(*station).columns[3].xyz);
+        if(owner&&owner->pco()&&!owner->soldier()){
+            if(detached)impl_->actors->exteriorStationLod(*station,frame);
+            else if(localCrosshairCameraMode()==3){
+                M4 eye;
+                if(cameraTransform(eye,0,true)){
+                    cockpitRoot=&station->root();
+                    recordedOffset=*recordedEye*originalRigidInverse(eye);
+                }
+            }
+        }
+    }
+    const auto poseFor=[&](ObjectNode& node){
         size_t depth=0;
         for(auto* parent=node.parent;parent;parent=parent->parent)++depth;
         if(branch.size()<=depth)branch.resize(depth+1);
         const auto& pose=resolve(resolve,node,depth);
-        draw(node,mesh,pose?*pose:node.worldTransform());
-    },true);
+        const auto displayed=pose?*pose:node.worldTransform();
+        return cockpitRoot&&cockpitRoot==&node.root()?recordedOffset*displayed:displayed;
+    };
+    frame.position=[&](ObjectNode& node)->V3{return poseFor(node).columns[3].xyz;};
+    impl_->visitModeScenery(true,[&](ObjectNode& node,const StandardMeshInstance& mesh){
+        draw(node,mesh,node.worldTransform());
+    });
+    visitActorMeshes(impl_->actors.get(),[&](ObjectNode& node,const StandardMeshInstance& mesh){draw(node,mesh,poseFor(node));},true,false,&frame,overrides);
 }
 void RemoteGameWorld::filterLocalInfantryInput(AiPlayerInput& input){
     auto* player=localPlayer();
@@ -1617,8 +1862,7 @@ void RemoteGameWorld::applyLocalInfantryInput(const AiPlayerInput& input,float s
     if(!node||node->parent||!impl_->actors->soldierLife(*node))return;
     const auto& actions=player->identity().actions().queuedActions();
     const auto number=actions.empty()?std::optional<uint32_t>{}:actions.back().index;
-    auto* camera=player->controlState().selectedCamera;
-    const auto pose=camera?std::optional<M4>{camera->worldTransform()}:std::nullopt;
+    const auto pose=impl_->infantryShotCamera(*player,number);
     const M4* cameraWorld=pose?&*pose:nullptr;
     auto& soldier=*impl_->actors->owner(*node)->soldier();
     const bool normal=number&&(!soldier.lastPredictedWeaponInput||int32_t(*number-*soldier.lastPredictedWeaponInput)>0);
@@ -1633,13 +1877,17 @@ void RemoteGameWorld::applyLocalInfantryInput(const AiPlayerInput& input,float s
         (!s.lastGroundInput||int32_t(*number-*s.lastGroundInput)>0)&&
         (s.groundSamples.empty()||s.groundSamples.back().first+1==*number);
     if(move&&s.groundSamples.empty())s.recordGround(*actor,*number-1);
+    if(move)s.predictCanopy(*actor,input,*number);
     auto movementInput=input;
-    const auto before=move?s.actors->prepareLadderInput(*node,s.settings.infantryTerrain,movementInput):s.actors->groundInput(*node,input);
-    const auto scales=impl_->actors->applyInfantryAnimationInput(*node,movementInput,seconds);
+    auto before=move?s.actors->prepareLadderInput(*node,s.settings.infantryTerrain,movementInput):s.actors->groundInput(*node,input);
+    if(normal)s.rememberZoom(soldier,*number);
+    if(number)before.lookScale=s.lookScale(*number);
+    const auto scales=s.actors->applyInfantryAnimationInput(*node,movementInput,seconds,false,before.lookScale);
     if(normal){
         impl_->actors->updateInfantryDeviation(*node,input,before); // d90a8..d9150, excluded from correction replay.
         impl_->actors->advanceInfantryWeapon(*node,*number,cameraWorld,seconds);
     }
+    if(before.jumpAction!=0||before.ladderForward)s.replayLanding.reset();
     if(move){s.pendingInfantry=Impl::InfantryStep{node,*number,movementInput,before,scales};s.predictedScales.record(*number,scales);}
 }
 void RemoteGameWorld::beginClientFrame(double seconds,int inputCount,double fractionalTick,const std::function<void()>& receivePackets){
@@ -1649,6 +1897,9 @@ void RemoteGameWorld::beginClientFrame(double seconds,int inputCount,double frac
     if(inputCount&&receivePackets)receivePackets();
 }
 void RemoteGameWorld::advanceRenderTime(double seconds,int inputCount,double fractionalTick){
+    // Latch once, before receiving corrections or running physics. Sampling
+    // again after simulation advances the camera by the cost of a busy tick
+    // and leaves correspondingly less motion for the next display frame.
     auto& s=*impl_;s.renderTime=s.settings.presentationTime?s.settings.presentationTime():s.renderTime+seconds;
     if(!inputCount)return;
     s.renderBatch.reset();s.previousRoots.clear();s.previousRotations.clear();
@@ -1669,7 +1920,7 @@ void RemoteGameWorld::advanceRenderTime(double seconds,int inputCount,double fra
         if(node->parent||node->destroyed||(node->flags&1))continue;
         if(node!=localRoot&&(node->flags&(ObjectNode::rootFlag|8))!=(ObjectNode::rootFlag|8))continue;
         if(s.actors->soldier(*node)||s.actors->component(*node))
-            s.previousRoots.try_emplace(node,node->worldTransform());
+            s.previousRoots.try_emplace(node,node==localRoot?s.vehicles.displayRoot(*node):node->worldTransform());
     }
     // storeObjectState (0x5c456c) saves rotational children's own relative
     // matrices. Nested yaw, pitch, meshes and the seat camera share the result.
@@ -1687,9 +1938,8 @@ M4 RemoteGameWorld::displayTransform(ObjectNode& object)const{
     return object.worldTransform();
 }
 
-RemoteInfantryView RemoteGameWorld::updateLocalInfantryView(float seconds){
+RemoteInfantryView RemoteGameWorld::updateLocalInfantryView(float seconds,bool replay){
     if(impl_->actors)impl_->actors->weaponSelection.update(seconds);
-    if(impl_->settings.presentationTime)impl_->renderTime=impl_->settings.presentationTime();
     if(impl_->actors)impl_->actors->updateWorldVisuals(seconds);
     impl_->updateCarriedFlags();
     auto* local=localPlayer();
@@ -1720,6 +1970,7 @@ RemoteInfantryView RemoteGameWorld::updateLocalInfantryView(float seconds){
         view=impl_->actors->updateInfantryView(*control.controlled,relative,seconds);
         view.renderRoot=root;
     }
+    if(replay)impl_->replayBody.sample(*impl_->actors,view.soldier,seconds);
     if(playerView&&playerView->playerDefinedFovEnabled()&&!view.worldFieldOfView)
         view.worldFieldOfView=playerView->fieldOfView();
     return view;
@@ -1779,7 +2030,6 @@ bool RemoteGameWorld::bindLocalHud(HudView& hud,const KitMenuProfile* kits)const
     // Weapons, seats and availability belong to the current frame.
     hud={};
     const auto* player=localPlayer();if(!player||!player->alive()||!impl_->actors)return false;
-    hud.carriedFlagTeam=impl_->carriedFlagTeam(*player);
     auto& actors=*impl_->actors;auto* station=player->controlState().controlled;
     if(!station||!actors.owner(*station))return false;
     const auto seat=impl_->stationOccupants.find(station);
@@ -1795,6 +2045,7 @@ bool RemoteGameWorld::bindLocalHud(HudView& hud,const KitMenuProfile* kits)const
         }
     }else if(seat==impl_->stationOccupants.end())return false;
     else{hud.alive=player->alive();hud.team=player->team();hud.kit=-1;}
+    hud.carriedFlagTeam=impl_->carriedFlagTeam(*player);
     if(const auto* ids=impl_->settings.levelObjectIdentities){
         SupplyHudPlayer target;
         target.alive=player->alive();target.team=player->team();target.soldier=soldier;target.controlled=station;
@@ -1961,15 +2212,34 @@ void RemoteGameWorld::bindScoreboard(SpawnMenuView& view)const{
     },&teams);
 }
 PlayerConstruction* RemoteGameWorld::localPlayer()const{return impl_->players.localHumanPlayer();}
-GameplayMapPlayer RemoteGameWorld::localMapPlayer()const{
+int RemoteGameWorld::observerKitType()const{
+    const auto* viewer=localPlayer();auto* actor=viewer?viewer->controlState().controlled:nullptr;
+    if(!actor||!impl_->actors)return -1;
+    const auto* life=soldierLife(*actor);
+    const auto* kit=life&&life->equippedKit?impl_->actors->definitionFor(*life->equippedKit):nullptr;
+    return kit&&kit->kit?kit->kit->type:-1;
+}
+GameplayMapPlayer RemoteGameWorld::localMapPlayer(bool collectMarkers)const{
     GameplayMapPlayer map;
     const auto* player=localPlayer();
     if(!player)return map;
     map.team=player->team();map.alive=player->alive();
+    map.carriedFlagTeam=impl_->carriedFlagTeam(*player);
     auto* control=player->controlState().controlled;
     if(!control)return map;
     map.hasControlObject=true;map.pose=control->worldTransform();
     map.onFoot=soldierLife(*control)!=nullptr;
+    map.kitType=observerKitType();
+    if(collectMarkers&&impl_->actors&&map.team>0)for(const auto& entry:impl_->network.objects()){
+        auto* node=entry.second;
+        if(!node||node->templateClass!=0x9495||node->parent||(node->flags&1))continue;
+        const auto* owner=impl_->actors->owner(*node);
+        const auto* life=owner?owner->projectile():nullptr;
+        if(!life||!life->active||life->ended||life->team!=unsigned(map.team))continue;
+        const auto* def=impl_->actors->definitionFor(*node);
+        if(def&&def->projectile&&def->projectile->addToProjectileList&&def->projectile->projectileType==1)
+            map.friendlyMines.push_back(node->worldPosition());
+    }
     if(!impl_->stationOccupants.count(control))return map;
     const auto* entered=impl_->actors->definitionFor(*control);
     auto& root=control->root();
@@ -1988,6 +2258,7 @@ std::vector<PlayerNameTagSubject> RemoteGameWorld::nameTagSubjects()const{
     std::vector<PlayerNameTagSubject> result;
     const auto* local=localPlayer();
     if(!local||!impl_->actors)return result;
+    const int kit=observerKitType();
     for(const auto* player:impl_->players.players()){
         auto* object=player->controlState().controlled;
         if(player==local||!player->alive()||!object||(object->flags&1))continue;
@@ -1996,7 +2267,15 @@ std::vector<PlayerNameTagSubject> RemoteGameWorld::nameTagSubjects()const{
         V3 offset{};
         if(definition->soldierSkeleton)offset=definition->soldierSkeleton->nameTagOffset;
         else if(definition->pco)offset=definition->pco->nameTagOffset;
-        result.push_back({player->identity().id(),player->team(),object,offset,player->identity().name()});
+        result.push_back({player->identity().id(),player->team(),object,offset,player->identity().name(),
+                          impl_->carriedFlagTeam(*player)!=0});
+        const bool infantry=bool(definition->soldierSkeleton);
+        if(player->team()!=local->team()||kit!=(infantry?3:4))continue;
+        auto* member=impl_->actors->owner(*object);
+        auto* armor=member?member->directArmorState():nullptr;
+        if(!armor&&!infantry)if(auto* root=impl_->actors->owner(object->root()))armor=root->directArmorState();
+        if(armor)result.back().conditionPercent=originalTagCondition(kit,true,infantry,
+            armor->hitpoints,armor->maxHitpoints,armor->parameters.criticalDamage);
     }
     return result;
 }
@@ -2005,12 +2284,15 @@ std::vector<GameplayMapInfantry> RemoteGameWorld::friendlyMapInfantry()const{
     const auto* local=localPlayer();
     if(!local||!impl_->actors)return infantry;
     for(const auto* player:impl_->players.players()){
-        if(player==local||!player->alive()||player->team()!=local->team())continue;
+        if(player==local||!player->alive())continue;
+        const int flagTeam=impl_->carriedFlagTeam(*player);
+        if(!flagTeam&&player->team()!=local->team())continue;
         auto* object=player->controlState().controlled;
+        if(flagTeam&&player->identity().defaultVehicle())object=player->identity().defaultVehicle();
         if(!object||player->identity().defaultVehicle()!=object||!soldierLife(*object))continue;
         auto* armor=impl_->actors->owner(*object)->directArmorState();
         if(armor&&armor->hitpoints==0)continue;
-        infantry.push_back({player->team(),object->worldTransform(),player->identity().id()});
+        infantry.push_back({player->team(),object->worldTransform(),player->identity().id(),flagTeam});
     }
     return infantry;
 }
@@ -2067,6 +2349,22 @@ bool RemoteGameWorld::updateMapControlPoints(SpawnMapProfile& map,const ObjectId
         point.icon=map.controlPointIcon(point.team,point.takeable);
         nearFlag=nearFlag||conquestNearControlPoint(observer,spec,point.team,point.position);
         map.controlPoints.push_back(std::move(point));
+    }
+    // MenuMapNode::onPaint 0x557d24..0x558160 enumerates enabled flags
+    // separately. A held, disabled item is represented by its carrier above.
+    for(auto id:identities.flagIds()){
+        auto* object=identities.registeredObject(id);
+        if(!object||object->destroyed||(object->flags&1))continue;
+        const auto* owner=impl_->actors->owner(*object);
+        if(!owner||!owner->definition()->flag)continue;
+        const auto& flag=*owner->definition()->flag;
+        const auto team=map.teams.find(flag.itemTeam);
+        if(team==map.teams.end())continue;
+        const auto position=object->worldPosition();
+        map.controlPoints.push_back({owner->definition()->name,{},team->second.teamFlagIcon,position,
+                                     flag.itemTeam,-1,true,SIZE_MAX});
+        if(observer.alive&&observer.team!=flag.itemTeam&&flag.radius&&
+           simd::distance(observer.controlledPosition,position)<=*flag.radius)nearFlag=true;
     }
     return nearFlag;
 }

@@ -7,8 +7,55 @@
 #include "object_template_registry.hpp"
 #include "object_world_registry.hpp"
 #include "particle_effects.hpp"
+#include "emitted_object_world.hpp"
+#include "soldier_vehicle_contacts.hpp"
+#include "vehicle_static_contacts.hpp"
 
 namespace bf {
+struct RemoteDebrisPhysics::Impl {
+    const Scene& scene;
+    const Terrain& terrain;
+    const ContactMaterials& materials;
+    SoldierVehicleContacts contacts;
+    std::unique_ptr<VehicleStaticContacts> scenery;
+    std::weak_ptr<EmittedObjectWorld> world;
+    Impl(const Scene& map,const Terrain& ground,const ContactMaterials& m):
+        scene(map),terrain(ground),materials(m),contacts(ground.worldSize,m){}
+    ~Impl(){if(auto w=world.lock())w->disconnectWorld();}
+};
+RemoteDebrisPhysics::RemoteDebrisPhysics(const Scene& scene,const Terrain& terrain,const ContactMaterials& materials):
+    impl_(std::make_unique<Impl>(scene,terrain,materials)){}
+RemoteDebrisPhysics::~RemoteDebrisPhysics()=default;
+void RemoteDebrisPhysics::bind(ParticleScene& scene){
+    auto& s=*impl_;
+    auto next=scene.emittedObjectWorld().lock();
+    auto previous=s.world.lock();
+    if(previous==next)return;
+    if(previous)previous->disconnectWorld();
+    next->configureWorld(s.terrain,s.materials,s.scenery.get(),&s.contacts);
+    s.world=next;
+}
+void RemoteDebrisPhysics::integrate(ParticleScene& scene,float seconds,float gravity,V3 wind){
+    auto& s=*impl_;
+    scene.integrateObjects(seconds,gravity,wind);
+    auto world=s.world.lock();
+    if(!world)return;
+    const auto bodies=world->responseBodies();
+    if(bodies.empty())return;
+    // Most frames have only sprites. Build the static collision projection
+    // once, when a locally simulated effect first needs a collision mesh.
+    if(!s.scenery)s.scenery=std::make_unique<VehicleStaticContacts>(s.scene,
+        originalObjectWorldGridParameters(V2{0,0},V2{s.terrain.worldSize,s.terrain.worldSize}));
+    s.scenery->beginFrame();
+    s.contacts.beginServerFrame({});
+    for(auto* body:bodies){
+        body->sharedScenery=s.scenery.get();
+        s.scenery->beginVehicle();s.contacts.beginVehicle(*body);
+        body->gatherWorld();
+    }
+    for(auto* body:bodies)body->solveWorld();
+    for(auto* body:bodies)body->finishFrame();
+}
 namespace {
 uint64_t effectOwner(uint32_t object){return uint64_t(6)<<60|object;}
 bool activeBranch(const ObjectNode& object){

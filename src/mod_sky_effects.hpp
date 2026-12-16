@@ -17,7 +17,13 @@ struct ModSkyEffects {
     struct Element {V2 size;simd::float4 color;float position;unsigned cell;};
     Cloud cloud;
     std::string cloudImage,flareImage;
+    float viewDistanceScale=1;
+    WorldFog displayFog(WorldFog fog) const {
+        fog.viewDistance*=viewDistanceScale;fog.start*=viewDistanceScale;fog.end*=viewDistanceScale;
+        return fog;
+    }
     float opacity=0,intensity=0;
+    std::optional<V2> cloudAltitude; // World-space base and top in metres.
     unsigned columns=1,rows=1;
     bool alignToSky=false;
     V3 sun={0,0,0};
@@ -108,8 +114,13 @@ struct ModSkyEffects {
             auto str=[&](const char* name){auto it=cmd.strings.find(name);return it!=cmd.strings.end()?it->second:std::string{};};
             auto num=[&](const char* name,double defaultValue){auto it=cmd.numbers.find(name);return it==cmd.numbers.end()?defaultValue:it->second;};
             const auto op=str("op");
-            if(op=="cloudLayer"){
+            if(op=="viewDistance"){
+                out.viewDistanceScale=float(std::clamp(num("scale",1),.25,4.));
+            }else if(op=="cloudLayer"){
                 cloudName=canonical(str("name"));out.cloudImage=str("image");out.opacity=std::clamp(num("opacity",1),0.,1.);
+                const double base=num("baseHeight",-1),top=num("topHeight",-1);
+                out.cloudAltitude.reset();
+                if(base>=0&&top>base&&top<=100000)out.cloudAltitude=V2{float(base),float(top)};
             }else if(op=="sunFlare"){
                 out.alignToSky=num("alignToSky",0)==1;out.flareImage=str("image");out.intensity=std::clamp(num("intensity",1),0.,1.);
                 out.columns=unsigned(std::clamp(num("columns",1),1.,16.));out.rows=unsigned(std::clamp(num("rows",1),1.,16.));

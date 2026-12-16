@@ -115,6 +115,44 @@ SoldierInventoryCatalog SoldierInventoryCatalog::load(Vfs& assets,const std::vec
                 startingRounds.emplace(canonical(item),rounds).second,"Invalid loose round grant in "+looseFile);
         }
     }
+    const auto equipment=assets.levelPrefix()+"/openbf42/ce-inventory-v1";
+    if(assets.contains(equipment)){
+        auto& eagle=out.eagle.emplace();
+        std::istringstream rows(assets.text(equipment));std::string line;
+        while(std::getline(rows,line)){
+            std::istringstream row(line);std::string kind,extra;unsigned a,b;
+            require(bool(row>>kind>>a>>b)&&!(row>>extra),"Invalid imported inventory row");
+            if(kind=="ammo"){
+                require((a==1||a==4||a==5)&&b<=(a==1?200u:a==4?50u:100u),"Unknown imported resource");
+                eagle.startingAmmo[a]=int(b);
+            }else if(kind=="weapon"){
+                require(a>=1&&a<=10&&(b==1||b==4||b==5)&&eagle.slotResource.emplace(int(a),b).second,"Invalid imported weapon");
+            }else if(kind=="grant"){
+                require(b==1&&eagle.slotResource.count(int(a)),"Unknown starting weapon");eagle.startingWeapons.insert(int(a));
+            }else throw std::runtime_error("Unknown imported equipment instruction");
+        }
+        const std::string defaults="objects/handweapons/common/ce-equipment.cfg";
+        if(assets.contains(defaults)){
+            std::istringstream fields(assets.text(defaults));std::string kind;
+            unsigned id,value;
+            while(fields>>kind){
+                require(bool(fields>>id>>value),"Incomplete imported player constructor");
+                if(kind=="ammo"){
+                    require(id<eagle.startingAmmo.size()&&value<=32767,"Invalid constructor resource");
+                    eagle.startingAmmo[id]+=int(value);
+                }else if(kind=="knife"){
+                    require(id>=1&&id<=10&&value==0,"Invalid imported melee slot");
+                    eagle.slotResource.emplace(int(id),0);eagle.startingWeapons.insert(int(id));
+                }else if(kind=="cost"){
+                    require(eagle.slotResource.count(int(id))&&value>=1&&value<=32767,"Invalid imported firing resource");
+                    eagle.roundCost.emplace(int(id),value);
+                }else if(kind=="remote"){
+                    require(eagle.slotResource.count(int(id))&&value==1,"Invalid imported remote charge");
+                    eagle.remoteChargeSlot=id;
+                }else throw std::runtime_error("Unknown imported constructor instruction");
+            }
+        }
+    }
     out.geometryDeclarations=SoldierKitGeometryCatalog::load(assets);
     for(const auto& name:names)try {
         const auto& source=templates.at(canonical(name));require(source.type=="kit","Not a Kit template "+name);
@@ -143,6 +181,7 @@ SoldierInventoryCatalog SoldierInventoryCatalog::load(Vfs& assets,const std::vec
                     const auto& weapon=entry->second;
                     HandWeaponDefinition item;try {item=HandWeaponDefinition::fromProperties(weapon.name,weapon.source,weapon.properties);}
                     catch(const std::exception& e){throw std::runtime_error(weapon.name+" "+weapon.source+": "+e.what());}
+                    item.zoom.eagleSniper=out.eagle.has_value()&&item.zoom.useScope;
                     if(const auto grant=startingRounds.find(name);grant!=startingRounds.end())item.startingLooseRounds=grant->second;
                     std::function<void(const std::string&,unsigned)> variants=[&](const std::string& name,unsigned depth){
                         require(depth<32,"Recursive item child declarations");const auto found=templates.find(name);if(found==templates.end())return;
@@ -244,6 +283,7 @@ void SoldierInventory::putItemObjectsInKit(ObjectNode& kit){
 }
 void SoldierInventory::constructKitItems(const std::string& name) {
     shells_=definitions_.startingShells;
+    if(definitions_.eagle){eagleAmmo_=definitions_.eagle->startingAmmo;eagleWeapons_=definitions_.eagle->startingWeapons;}
     const auto& next=definitions_.kits.at(canonical(name));clearItems();selected_=-1;kit_=&next;
     // Bundle constructs each child in authored order. Item subtree variants and
     // worn variants consume the same world ordinal. Retained pickup reuses both.
@@ -262,6 +302,13 @@ void SoldierInventory::constructKitItems(const std::string& name) {
             key=originalBundleVariantName(variants->second.base,variants->second.count,*bundleOrdinal_);
         if(auto weapon=weapons_.weapons.find(key);weapon!=weapons_.weapons.end()){
             auto item=std::make_unique<HandWeaponState>(definitions_.items.at(key),weapon->second,sharedRandom_);
+            if(definitions_.eagle){
+                auto type=definitions_.eagle->slotResource.find(slot);
+                if(type!=definitions_.eagle->slotResource.end()&&type->second){
+                    const auto cost=definitions_.eagle->roundCost.find(slot);
+                    item->firearms().bindLooseAmmo(eagleAmmo_.at(type->second),cost==definitions_.eagle->roundCost.end()?1:cost->second);
+                }
+            }
             item->constructChildVariants(*bundleOrdinal_);auto* actual=item.get();items_[slot]=std::move(item);
             if(itemCreated_)itemCreated_(*actual);
         }
@@ -300,16 +347,17 @@ void SoldierInventory::pickupRetained(double time,uint32_t lowerFlags,const std:
     // pickupKit0xdc538..dc574 enables2, selects best loaded, then enables3.
     // Unsupported items retain authored slots in kit(), never shift positions.
     select(2,lowerFlags,time);
-    for(int slot:kit_->priority)if(items_.count(slot)&&items_.at(slot)->firearms().totalAmmo()!=0){select(slot,lowerFlags,time);break;}
+    for(int slot:kit_->priority)if((!definitions_.eagle||eagleWeapons_.count(slot))&&items_.count(slot)&&items_.at(slot)->firearms().totalAmmo()!=0){select(slot,lowerFlags,time);break;}
     // BFSoldier::pickupKit0xdc55c resets both body instances and FaceLook
     // between best-loaded selection and the final slot3 enable.
     if(resetAnimationDefaults)lowerFlags=resetAnimationDefaults();
-    select(3,lowerFlags,time);
+    if(!definitions_.eagle)select(3,lowerFlags,time);
     if(objectKit_){objectKit_->setPhysicsPosition({0,0,0});objectKit_->updateFlags(1);}
     // 0xdc5dc..0xdc608 walks every carried FireArms, including an unselected AI weapon.
     for(auto& [slot,item]:items_)item->firearms().setFakeFire(false);
 }
 bool SoldierInventory::select(int index,uint32_t flags,double time,unsigned recoil) {
+    if(definitions_.eagle&&!eagleWeapons_.count(index))return false;
     if(index==selected_||(flags&2)||!items_.count(index))return false;
     if(auto* current=selectedItem();current&&!current->canChange(recoil))return false;
     auto* target=items_.at(index).get();int linked=target->definition().linkedItem;
@@ -320,6 +368,8 @@ bool SoldierInventory::select(int index,uint32_t flags,double time,unsigned reco
         current->disable(time);
     }
     selected_=index;
+    eaglePlunger_=hasEagleDetonatorSelected()&&shells()<2;
+    eagleChargeModeReady_=0;
     if(target->objectPose().initialized()){
         require(objectOwner_,"Selected item lacks actual soldier object owner");
         auto& pose=target->objectPose();
@@ -330,19 +380,79 @@ bool SoldierInventory::select(int index,uint32_t flags,double time,unsigned reco
     return true;
 }
 void SoldierInventory::selectNumbered(int slot,uint32_t flags,double time,unsigned recoil) {
-    require(slot>=1&&slot<=8,"Invalid numbered soldier item");
+    require(slot>=1&&slot<=(definitions_.eagle?10:8),"Invalid numbered soldier item");
     if((flags&2)||recoil)return;
     if(const auto* current=selectedItem();current&&!current->canChange(recoil))return;
+    if(slot==selected_&&hasEagleDetonatorSelected()){
+        if(eagleChargeModeReady(time)&&(!eaglePlunger_||shells()>=2))selectEaglePlunger(!eaglePlunger_,time);
+        return;
+    }
+    if(slot==selected_)if(auto* item=selectedItem();item&&item->definition().zoom.eagleSniper){
+        item->zoom().set(!item->zoom().zoomed());
+        return;
+    }
     select(slot,flags,time,recoil);
-    if(slot==4&&selectedItem()&&canonical(itemName())!="exppack")select(11,flags,time,recoil);
+    if(!definitions_.eagle&&slot==4&&selectedItem()&&canonical(itemName())!="exppack")select(11,flags,time,recoil);
+}
+bool SoldierInventory::collectEagleEquipment(unsigned resource,unsigned amount,unsigned capacity){
+    if(!definitions_.eagle){
+        const auto pistol=items_.find(2);
+        return resource==1&&pistol!=items_.end()&&pistol->second->firearms().giveLooseRounds(amount,capacity);
+    }
+    const bool gasCanister=resource==5;
+    bool acquired=false;
+    if(resource>=16){
+        const int slot=int(resource-16);
+        const auto it=definitions_.eagle->slotResource.find(slot);
+        if(it==definitions_.eagle->slotResource.end()||!items_.count(slot))return false;
+        resource=it->second;acquired=eagleWeapons_.insert(slot).second;
+        if(resource==0)return acquired;
+    }
+    if(resource!=1&&resource!=4&&resource!=5)return false;
+    auto& pool=eagleAmmo_[resource];
+    // GasAmmo tests cap < current. The other HitItem scripts test equality,
+    // then add and clamp. A soldier may return with an overfull vehicle pool.
+    if(gasCanister?unsigned(pool)>capacity:unsigned(pool)==capacity)return acquired;
+    pool=int(std::min(unsigned(pool)+amount,capacity));
+    return true;
+}
+bool SoldierInventory::spendEagleBullet(){
+    if(definitions_.eagle){
+        if(eagleAmmo_[1]<=0)return false;
+        --eagleAmmo_[1];return true;
+    }
+    // Early local imports stored bullets on the loose-ammunition sidearm.
+    const auto item=std::find_if(items_.begin(),items_.end(),[](const auto& pair){
+        return pair.second->definition().startingLooseRounds.has_value();
+    });
+    return item!=items_.end()&&item->second->firearms().spendLooseRound();
+}
+bool SoldierInventory::spendShells(unsigned count){
+    if(count>shells())return false;
+    if(definitions_.eagle)eagleAmmo_[4]-=int(count);else shells_-=count;
+    return true;
+}
+int SoldierInventory::cycleEagleWeapon(bool forward) const {
+    if(eagleWeapons_.empty())return 0;
+    if(forward){
+        auto it=eagleWeapons_.upper_bound(selected_);
+        return it==eagleWeapons_.end()?*eagleWeapons_.begin():*it;
+    }
+    auto it=eagleWeapons_.lower_bound(selected_);
+    return *(it==eagleWeapons_.begin()?eagleWeapons_.rbegin():std::make_reverse_iterator(it));
 }
 bool SoldierInventory::selectBestLoaded(uint32_t flags,double time,unsigned recoil) {
     if(!kit_||kit_->priority.empty()||(flags&2))return false;
     // BFSoldier0xd71e8..d72bc: original Kit priority order, with first-slot
     // fallback if every available item has zero total ammunition.
-    for(int slot:kit_->priority)if(auto i=items_.find(slot);i!=items_.end()&&i->second->firearms().totalAmmo()!=0)
-        return select(slot,flags,time,recoil);
-    return select(kit_->priority.front(),flags,time,recoil);
+    int fallback=-1;
+    for(int slot:kit_->priority){
+        if(definitions_.eagle&&!eagleWeapons_.count(slot))continue;
+        if(fallback==-1)fallback=slot;
+        if(auto i=items_.find(slot);i!=items_.end()&&i->second->firearms().totalAmmo()!=0)
+            return select(slot,flags,time,recoil);
+    }
+    return fallback!=-1&&select(fallback,flags,time,recoil);
 }
 void SoldierInventory::disable(double time){for(auto& [slot,item]:items_){(void)slot;item->disable(time);}}
 HandWeaponState* SoldierInventory::selectedItem(){auto i=items_.find(selected_);return i==items_.end()?nullptr:i->second.get();}

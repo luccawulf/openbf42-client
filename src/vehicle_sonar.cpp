@@ -139,18 +139,14 @@ VehicleRadarInput vehicleRadarInput(JeepLiveWorld& world) {
     demand(controlIdentity!=world.vehicleIdentities.end(),"Radar control object lacks its ObjectManager identity");
     out.controlledId=controlIdentity->second.id;
     auto* sensor=vehicleSeatSonar(control,graph.context);if(!sensor)return out;
-    std::map<const ObjectNode*,uint32_t> identities;
-    for(const auto& [id,object]:world.objectIdentities->allRegisteredObjects()) {
-        if(object->parent&&object!=&control)continue;
-        identities.emplace(object,id);
-    }
     auto settings=VehicleSonar::load(graph.model.nodes.at(graph.index(*sensor)));
     auto position=sensor->worldPosition();
     auto accept=[&](ObjectNode& target,bool ownArmor) {
         if(target.parent||&target==&control||!settings.sense(position,target.worldPosition(),ownArmor))return;
-        auto found=identities.find(&target);
-        demand(found!=identities.end(),"Radar candidate lacks its ObjectManager identity");
-        out.sensed.push_back({found->second,target.worldPosition()});
+        // A queued grid refresh can still expose a retired object. Only
+        // currently registered contacts can be resolved by subsequent paints.
+        if(auto id=world.objectIdentities->registeredId(target))
+            out.sensed.push_back({*id,target.worldPosition()});
     };
     world.collisions.anyRootCandidate(settings.candidateRequest(position),[&](VehicleDynamics& target) {
         accept(target.graph.nodes.front()->object,target.armor.count(0)!=0);return false;

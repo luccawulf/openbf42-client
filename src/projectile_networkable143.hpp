@@ -14,6 +14,10 @@ class ProjectileNetworkable143 {
     std::unique_ptr<ProjectileBaselineStorage143> baseline_;
     std::optional<int32_t> field50_;
     ObjectSimpleOwner136* owner_=nullptr;
+    // Presentation only. Neither the authoritative ring nor simulation
+    // transforms are snapped to a cell.
+    bool lastPositionCompressed_=false,drawingAhead_=false;
+    std::optional<simd::float3> displayAnchor_;
     simd::float3 position(size_t slot)const;
     simd::float4 orientation(size_t slot)const;
     void place(simd::float3,simd::float4);
@@ -43,6 +47,9 @@ public:
     void setGhostActive(bool active){state_.field0c=uint8_t(active);}
     void bindOwner(ObjectSimpleOwner136&);
     bool active()const;
+    std::optional<simd::float3> displayPosition()const{
+        return drawingAhead_?displayAnchor_:std::nullopt;
+    }
     void advanceMessages(float seconds);
     void stopPresentation();
     void validate(net::NetworkBitReader&,const std::array<float,3>& origin)const;

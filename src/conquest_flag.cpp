@@ -20,7 +20,7 @@ ConquestFlagModel::ConquestFlagModel(Vfs& v,const VehicleModels& models,const st
 }
 void ConquestFlagModel::selectTeam(int team) {
     if(team==currentTeam)return;currentTeam=team;
-    if(definition->model.nodes.size()<2||definition->model.nodes[1].type!="animatedbundle")return;
+    if(definition->model.nodes.front().type!="controlpoint"||definition->model.nodes.size()<2||definition->model.nodes[1].type!="animatedbundle")return;
     const auto found=definition->teamGeometry.find(team);firstVisible=found!=definition->teamGeometry.end()&&!found->second.mesh.empty();
     if(!firstVisible)return;const auto& selected=found->second;firstScale=selected.meshScale;
     for(auto& entry:animated)if(entry->node==1){

@@ -42,6 +42,57 @@ struct GroundFrame {
     std::vector<GroundPartState> parts;
     std::vector<std::pair<ObjectNode*,RemoteMarineState>> marine;
 };
+// An ordinary (server-owned) vehicle can push a sleeping local chassis before
+// its separate collision pass. Keep only responses that reached that pass.
+struct IncomingResponse {
+    size_t part;
+    M4 pose;
+    uint32_t initialCount,groups;
+    SoldierResponse contacts;
+    V3 adjustment;
+};
+struct IncomingImpact {
+    uint32_t sequence;
+    M4 rootPose;
+    std::vector<IncomingResponse> responses;
+};
+bool sameContactPose(const M4& a,const M4& b){
+    // Control updates transmit orientation as a quaternion. Allow its matrix
+    // round trip, but require the same world position at control precision.
+    for(unsigned i=0;i<3;++i)
+        if(!simd_all(simd_abs(a.columns[i].xyz-b.columns[i].xyz)<=0.00001f))return false;
+    return simd_all(simd_abs(a.columns[3].xyz-b.columns[3].xyz)<=0.0005f);
+}
+// Values read by the mesh sweeps. A moved or steered local hull must query
+// the corrected scene rather than receive the impulse from its previous path.
+struct MovingContactSource {
+    M4 pose;
+    V3 rootPosition,velocity,spin;
+    uint32_t groups;
+    float partRadius,rootRadius,mass;
+    bool sleeping;
+    bool matches(const MovingContactSource& other,float dt)const{
+        if(groups!=other.groups||sleeping!=other.sleeping||mass!=other.mass||
+            partRadius!=other.partRadius||rootRadius!=other.rootRadius)return false;
+        // Steering and drive feedback are normalized on the wire. Bound the
+        // displacement of a mesh point over this sweep, including its rotation.
+        const float speedDifference=simd_distance(velocity,other.velocity)+simd_distance(spin,other.spin)*rootRadius;
+        float basisDifference=0;
+        for(unsigned i=0;i<3;++i)basisDifference+=simd_length_squared(pose.columns[i].xyz-other.pose.columns[i].xyz);
+        const float displacement=simd_distance(pose.columns[3].xyz,other.pose.columns[3].xyz)+
+            std::sqrt(basisDifference)*partRadius+speedDifference*dt;
+        return simd_distance(rootPosition,other.rootPosition)<=.0005f&&displacement<=.0005f;
+    }
+};
+struct MovingContactPart {
+    std::optional<MovingContactSource> source;
+    std::vector<ObjectContact> ordered;
+    bool hitVehicle=false;
+};
+struct MovingContactFrame {
+    uint32_t sequence;
+    std::vector<MovingContactPart> parts;
+};
 struct GroundTraversal {
     std::vector<ObjectNode*> physics,ordinary,contacts,rewind;
     void clear(){physics.clear();ordinary.clear();contacts.clear();rewind.clear();}
@@ -50,11 +101,55 @@ struct GroundTraversal {
     }
 };
 }
+struct MovingVehicleContactPass {
+    MovingContactFrame& frame;
+    bool replay;
+    std::vector<ObjectContact>& scratch;
+    size_t index=0;
+};
 struct RemoteGroundVehiclePrediction175::Impl {
     ObjectNode* root=nullptr;
     std::optional<uint32_t> pending;
     GroundTraversal order,scratch;
     std::deque<GroundFrame> history;
+    std::deque<IncomingImpact> impacts;
+    std::deque<MovingContactFrame> movingContacts;
+    std::vector<ObjectContact> contactScratch;
+    std::vector<uint32_t> countsBeforeOrdinary;
+    void beginOrdinaryContacts(RemoteActorWorld143& actors,bool sleeping){
+        countsBeforeOrdinary.clear();
+        if(sleeping)for(auto* node:order.contacts)
+            countsBeforeOrdinary.push_back(actors.owner(*node)->dynamicResponse()->contacts.count);
+    }
+    void rememberIncomingContacts(RemoteActorWorld143& actors,uint32_t sequence){
+        for(size_t i=0;i<countsBeforeOrdinary.size();++i){
+            auto* node=order.contacts[i];
+            const auto* response=actors.owner(*node)->dynamicResponse();
+            if(response->contacts.count<=countsBeforeOrdinary[i])continue;
+            if(impacts.empty()||impacts.back().sequence!=sequence)
+                impacts.push_back({sequence,root->worldTransform(),{}});
+            impacts.back().responses.push_back({i,node->worldTransform(),countsBeforeOrdinary[i],response->collisionGroups(),
+                response->contacts,response->positionalAdjusts});
+        }
+        countsBeforeOrdinary.clear();
+    }
+    void replayIncomingContacts(RemoteActorWorld143& actors,uint32_t sequence)const{
+        if(impacts.empty()||actors.owner(*root)->dynamicPhysics()->sleepiness>0)return;
+        const auto it=std::find_if(impacts.begin(),impacts.end(),[&](const auto& impact){return impact.sequence==sequence;});
+        if(it==impacts.end()||!sameContactPose(root->worldTransform(),it->rootPose))return;
+        // A correction can put the driver elsewhere or change a steered wheel.
+        // Validate the whole contact before touching any part of a compound hull.
+        for(const auto& hit:it->responses){
+            auto* node=order.contacts[hit.part];const auto* response=actors.owner(*node)->dynamicResponse();
+            if(!sameContactPose(node->worldTransform(),hit.pose)||response->contacts.count!=hit.initialCount||
+                response->collisionGroups()!=hit.groups||response->permanentGrip()!=hit.contacts.permanentGrip)return;
+        }
+        for(const auto& hit:it->responses){
+            auto* response=actors.owner(*order.contacts[hit.part])->dynamicResponse();
+            response->contacts=hit.contacts;
+            response->positionalAdjusts=hit.adjustment;
+        }
+    }
     bool prepare(RemoteActorWorld143& actors,ObjectNode& vehicle){
         auto& root=vehicle;
         scratch.clear();
@@ -65,7 +160,9 @@ struct RemoteGroundVehiclePrediction175::Impl {
             if((node.flags&0x1000)&&(owner->wing()||owner->floater()||owner->engine()))scratch.ordinary.push_back(&node);
             // Static rotational parents can steer a mobile child. Their later
             // transform cannot be carried back across an acknowledged input.
-            if(mobile||owner->rotational())scratch.rewind.push_back(&node);
+            // The local view samples its own input once. Correction replays
+            // chassis controls, but never resamples a Camera's look or pivot.
+            if(!owner->camera()&&(mobile||owner->rotational()))scratch.rewind.push_back(&node);
             if((node.flags&0x200)&&owner->dynamicResponse())scratch.contacts.push_back(&node);
             for(auto* child=actors.child(node);child;child=child->sibling)
                 if(child->templateClass!=0xc4c2&&child->templateClass!=0x9493)self(self,*child,mobilePath&&mobile);
@@ -81,7 +178,7 @@ struct RemoteGroundVehiclePrediction175::Impl {
         collect(collect,root,true);
         if(!wheel||!groundEngine||otherForce)return false;
         if(this->root==&root&&order==scratch)return true;
-        this->root=&root;std::swap(order,scratch);history.clear();pending.reset();
+        this->root=&root;std::swap(order,scratch);history.clear();impacts.clear();movingContacts.clear();countsBeforeOrdinary.clear();pending.reset();
         return true;
     }
     GroundFrame capture(RemoteActorWorld143& actors,uint32_t sequence)const{
@@ -142,11 +239,18 @@ bool RemoteGroundVehiclePrediction175::restore(RemoteActorWorld143& actors,Objec
         }
     }
     for(const auto& [node,state]:it->marine)restoreRemoteMarineState(*actors.owner(*node),state);
+    while(!s.impacts.empty()&&int32_t(s.impacts.front().sequence-confirmed)<=0)s.impacts.pop_front();
+    while(!s.movingContacts.empty()&&int32_t(s.movingContacts.front().sequence-confirmed)<=0)s.movingContacts.pop_front();
     s.history.erase(s.history.begin(),it);
     s.history.erase(std::next(s.history.begin()),s.history.end());
     s.pending.reset();return true;
 }
 
+void RemoteGroundVehiclePrediction175::retainConfirmation(RemoteActorWorld143& actors,ObjectNode& root,uint32_t confirmed){
+    auto& s=*impl_;
+    if(s.root==&root&&!s.history.empty()&&s.history.front().sequence==confirmed)
+        s.history.front()=s.capture(actors,confirmed);
+}
 bool RemoteGroundVehiclePrediction175::advance(RemoteActorWorld143& actors,ObjectNode& root,const Terrain& terrain,
     const AiPlayerInput& input,float dt,uint32_t sequence,bool deferCollision){
     auto& s=*impl_;
@@ -185,14 +289,30 @@ bool RemoteGroundVehiclePrediction175::advance(RemoteActorWorld143& actors,Objec
         }else childPhysics->sleepiness=body.sleepiness;
     }
     storeRemoteVehicleBody175(physics,body);s.pending=sequence;
-    return deferCollision||finish(actors,terrain,true);
+    if(deferCollision){
+        s.beginOrdinaryContacts(actors,body.sleeping());
+        return true;
+    }
+    return finish(actors,terrain,true);
 }
 
 bool RemoteGroundVehiclePrediction175::finish(RemoteActorWorld143& actors,const Terrain& terrain,bool replay){
     auto& s=*impl_;if(!s.pending)return true;
     const auto sequence=*s.pending;s.pending.reset();
     if(!s.history.empty()&&s.history.back().sequence==sequence)return true;
-    if(!actors.solveControlledVehicleContacts(*s.root,s.order.contacts,terrain,replay)){
+    if(replay)s.replayIncomingContacts(actors,sequence);
+    else s.rememberIncomingContacts(actors,sequence);
+    std::optional<MovingVehicleContactPass> pass;
+    if(replay){
+        const auto it=std::find_if(s.movingContacts.begin(),s.movingContacts.end(),
+            [&](const auto& f){return f.sequence==sequence;});
+        if(it!=s.movingContacts.end())pass.emplace(MovingVehicleContactPass{*it,true,s.contactScratch});
+    }else{
+        auto& f=s.movingContacts.emplace_back();
+        f.sequence=sequence;f.parts.resize(s.order.contacts.size());
+        pass.emplace(MovingVehicleContactPass{f,false,s.contactScratch});
+    }
+    if(!actors.solveControlledVehicleContacts(*s.root,s.order.contacts,terrain,replay,pass?&*pass:nullptr)){
         restore(actors,*s.root,s.history.back().sequence);
         actors.world_->drainGrid();
         clear();
@@ -205,7 +325,8 @@ ObjectSimpleOwner136* RemoteActorWorld143::groundCollisionOwner(ObjectNode& obje
     auto* constructed=owner(object);
     return constructed?constructed:placedCollisionOwner_?placedCollisionOwner_(object):nullptr;
 }
-bool RemoteActorWorld143::solveControlledVehicleContacts(ObjectNode& root,const std::vector<ObjectNode*>& nodes,const Terrain& terrain,bool replay){
+bool RemoteActorWorld143::solveControlledVehicleContacts(ObjectNode& root,const std::vector<ObjectNode*>& nodes,const Terrain& terrain,bool replay,MovingVehicleContactPass* pass){
+    const auto mode=replay?VehicleContactPass::Replay:VehicleContactPass::Normal;
     world_->drainGrid();
     responses_->resetCollisionCheck();
     auto& physics=*owner(root)->dynamicPhysics();
@@ -220,7 +341,8 @@ bool RemoteActorWorld143::solveControlledVehicleContacts(ObjectNode& root,const 
         const bool shared=!replay||!node->parent||!candidates.refreshRequested;
         auto& part=*owner(*node);
         std::optional<int> material;
-        if(!solveGroundVehicleContact(*node,part,&terrain,&body,shared?&candidates:nullptr,part.spring()&&!replay?&material:nullptr))return false;
+        if(!solveGroundVehicleContact(*node,part,&terrain,&body,shared?&candidates:nullptr,part.spring()&&!replay?&material:nullptr,mode,pass))return false;
+        if(pass)++pass->index;
         if(material)materials.emplace_back(part.spring(),*material);
         storeRemoteVehicleBody175(physics,body);
     }
@@ -228,7 +350,8 @@ bool RemoteActorWorld143::solveControlledVehicleContacts(ObjectNode& root,const 
     return true;
 }
 bool RemoteActorWorld143::gatherGroundScenery(ObjectNode& node,const ObjectSimpleOwner136& part,VehicleResponse& wheel,
-        const VehicleRootPhysics& body,const std::function<ContactMaterial(uint32_t)>& material,CandidateReuse* shared,std::optional<int>* springMaterial,bool observing,ObjectNode* controlledRecipient){
+        const VehicleRootPhysics& body,const std::function<ContactMaterial(uint32_t)>& material,CandidateReuse* shared,std::optional<int>* springMaterial,VehicleContactPass mode,ObjectNode* controlledRecipient,MovingVehicleContactPass* pass){
+    const bool observing=mode!=VehicleContactPass::Normal&&mode!=VehicleContactPass::Replay;
     auto* response=part.dynamicResponse();
     response->collisionChecked=responses_->collisionCheckedCounter(); // checkObjectVsObjects 3f364..3f380
     auto& root=node.root();const float dt=1.f/simulationFps_;
@@ -240,15 +363,36 @@ bool RemoteActorWorld143::gatherGroundScenery(ObjectNode& node,const ObjectSimpl
     candidates.prepare(&node,false,[&](GridResults& results){
         const auto request=collisionCandidateRequest(node.worldPosition(),radius,body.linear.velocity,dt,false);
         queryCollisionSphereGrid(world_->collisionBinary().root(),world_->collisionQuad(),*request,results);
-        if(controlledRecipient){
+        if(mode==VehicleContactPass::ObservedHull||mode==VehicleContactPass::ObservedDriver){
             results.erase(std::remove_if(results.begin(),results.end(),[&](const auto* entry){
-                return entry->owner!=controlledRecipient;
+                const auto* peer=entry->owner;
+                return peer!=controlledRecipient&&!(mode==VehicleContactPass::ObservedHull&&peer->templateClass==0x9493);
             }),results.end());
         }
     });
     const CollisionObjectState source{reinterpret_cast<uintptr_t>(&node),
         {reinterpret_cast<uintptr_t>(&root),rootRadius,false,true,true,body.sleeping(),body.linear.velocity},
         node.worldPosition(),radius,node.flags,response->collisionGroups(),response->collisionChecked,false};
+    const auto applyContact=[&](const ObjectContact& c){
+        wheel.accumulate(c.relativePoint,c.velocity,c.normal,material(c.firstMaterial),material(c.secondMaterial),c.penetration);
+        if(&node!=&root)if(auto* sourceRoot=owner(root)->dynamicResponse())
+            wheel.secondaryCorrection=sourceRoot->contacts.penetrationCorrection;
+    };
+    auto* sample=pass?&pass->frame.parts[pass->index]:nullptr;
+    bool matched=false;
+    if(sample){
+        const MovingContactSource state{node.worldTransform(),root.worldPosition(),body.linear.velocity,
+            body.angular.velocity,response->collisionGroups(),radius,rootRadius,chassis->mass,body.sleeping()};
+        if(!pass->replay){sample->source=state;pass->scratch.clear();}
+        else matched=sample->source&&sample->source->matches(state,dt);
+        if(matched&&sample->hitVehicle){
+            // Mixed contacts share a single order-sensitive response accumulator.
+            // Apply this input's original mesh contributions, then let the normal
+            // terrain, suspension and friction solve consume the result.
+            for(const auto& hit:sample->ordered)applyContact(hit);
+            return true;
+        }
+    }
     bool resolved=true;
     visitCandidateResponses(candidates.scratch,traversal_,[&](ObjectNode& object){
         auto& targetRoot=object.root();
@@ -257,6 +401,10 @@ bool RemoteActorWorld143::gatherGroundScenery(ObjectNode& node,const ObjectSimpl
         if((!observing&&!resolved)||&targetRoot==&root||(object.flags&1)||(node.parent&&object.parent))return;
         auto* other=groundCollisionOwner(object);auto* targetOwner=groundCollisionOwner(targetRoot);
         if(!other||!targetOwner){resolved=false;return;}
+        const bool vehicle=targetOwner->pco()&&!targetOwner->soldier()&&targetOwner->dynamicPhysics();
+        // A peer occupying this spot today cannot introduce a contact into a
+        // numbered input which already ran here with the road clear.
+        if(matched&&vehicle)return;
         auto* fixed=other->response();auto* dynamic=other->dynamicResponse();auto* point=other->pointResponse();
         if(!fixed&&!dynamic&&!point){resolved=false;return;}
         auto* targetPhysics=targetOwner->dynamicPhysics();
@@ -323,7 +471,8 @@ bool RemoteActorWorld143::gatherGroundScenery(ObjectNode& node,const ObjectSimpl
             };
             calls.firstTangentSpeed=[&](V3 p){return velocity(p,ours);};
             calls.secondTangentSpeed=[&](V3 p){return velocity(p,!ours);};
-            const auto allowsContact=[&](const ObjectNode& source,const ObjectNode& peer,const ObjectContact& contact){
+            const auto allowsContact=[&](ObjectNode& source,ObjectNode& peer,const ObjectContact& contact){
+                if(mode!=VehicleContactPass::Replay&&source.templateClass==0x9493)presentVehicleSoldierContact(source,peer,contact);
                 if(springMaterial && &source==&node)*springMaterial=int(contact.secondMaterial);
                 if(&source==&targetRoot){
                     const auto* projectile=targetOwner->projectile();
@@ -347,8 +496,11 @@ bool RemoteActorWorld143::gatherGroundScenery(ObjectNode& node,const ObjectSimpl
                 // PointResponse leaves its checked stamp unwritten until its
                 // first manager pass. Only a real chassis impulse depends on it.
                 if(unknownStamp){resolved=false;return;}
-                wheel.accumulate(c.relativePoint,c.velocity,c.normal,material(c.firstMaterial),material(c.secondMaterial),c.penetration);
-                if(&node!=&root)if(auto* sourceRoot=owner(root)->dynamicResponse())wheel.secondaryCorrection=sourceRoot->contacts.penetrationCorrection;
+                if(sample&&!pass->replay){
+                    pass->scratch.push_back(c);
+                    if(vehicle)sample->hitVehicle=true;
+                }
+                applyContact(c);
             };
             const auto reciprocal=[&](const ObjectContact& c){
                 // During the ordinary manager pass an awake peer can hit even
@@ -370,6 +522,7 @@ bool RemoteActorWorld143::gatherGroundScenery(ObjectNode& node,const ObjectSimpl
         };
         dispatchObjectPair(source,target,dt,responses_->collisionCheckedCounter(),pair);
     });
+    if(sample&&!pass->replay&&sample->hitVehicle)sample->ordered=pass->scratch;
     return resolved;
 }
 

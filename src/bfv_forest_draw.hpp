@@ -18,7 +18,7 @@ struct BfvForestDraw {
     };
     std::vector<Geometry> geometry;
     std::vector<Patch> patches;
-    id<MTLRenderPipelineState> solid=nil,blended=nil;
+    id<MTLRenderPipelineState> solid=nil,blended=nil,mappedSolid=nil,mappedBlended=nil;
     size_t nearCount=0,farCount=0;
     bool hidden=false,resident=false;
 
@@ -37,15 +37,23 @@ struct BfvForestDraw {
         color.destinationAlphaBlendFactor=MTLBlendFactorOneMinusSourceAlpha;
         blended=[device newRenderPipelineStateWithDescriptor:d error:&error];
         if(!blended)throw std::runtime_error(error.localizedDescription.UTF8String);
+        d.vertexFunction=[library newFunctionWithName:@"bfvMappedForestVertex"];
+        d.fragmentFunction=[library newFunctionWithName:@"bfvMappedForestFragment"];
+        mappedBlended=[device newRenderPipelineStateWithDescriptor:d error:&error];
+        if(!mappedBlended)throw std::runtime_error(error.localizedDescription.UTF8String);
+        color.blendingEnabled=NO;
+        mappedSolid=[device newRenderPipelineStateWithDescriptor:d error:&error];
+        if(!mappedSolid)throw std::runtime_error(error.localizedDescription.UTF8String);
     }
 
-    template<class Texture>
-    void load(id<MTLDevice> device,const bf::Scene& scene,const bf::Terrain& terrain,Texture&& texture){
+    template<class Texture,class NormalTexture>
+    void load(id<MTLDevice> device,const bf::Scene& scene,const bf::Terrain& terrain,Texture&& texture,NormalTexture&& normalTexture){
         if(!scene.bfvForest)return;
         const float width=scene.bfvForest->patchSize;
         std::map<std::string,size_t> meshes;
         std::map<std::pair<int,int>,size_t> cells;
         std::map<std::string,id<MTLTexture>> images;
+        std::map<std::string,id<MTLTexture>> normalImages;
         auto meshIndex=[&](const std::string& name){
             const auto [it,added]=meshes.emplace(name,geometry.size());
             if(!added)return it->second;
@@ -58,6 +66,21 @@ struct BfvForestDraw {
                     {v.uv.x,v.uv.y,0,0},{}});
                 auto& tex=images[part.texture];if(!tex)tex=texture(part.texture);
                 batch.texture=tex;
+                if(hasMeshNormalFrame(part)){
+                    auto [image,added]=normalImages.try_emplace(part.normalMap,nil);
+                    if(added)image->second=normalTexture(part.normalMap);
+                    if((batch.normalTexture=image->second)){
+                        std::vector<NormalMapBasis> frames;frames.reserve(part.vertices.size());
+                        for(size_t i=0;i<part.vertices.size();++i)frames.push_back(meshNormalFrame(part,i));
+                        batch.normalFrame=uploadNormalFrames(device,frames);
+                        bf::demand(batch.normalFrame!=nil,"Cannot upload BFV forest normal-map frames");
+                        if(!part.glossMap.empty()){
+                            auto [gloss,newGloss]=normalImages.try_emplace(part.glossMap,nil);
+                            if(newGloss)gloss->second=normalTexture(part.glossMap);
+                            batch.glossTexture=gloss->second;
+                        }
+                    }
+                }
                 batch.vertices=[device newBufferWithBytes:verts.data() length:verts.size()*sizeof(Vertex) options:MTLResourceStorageModeShared];
                 batch.indices=[device newBufferWithBytes:part.indices.data() length:part.indices.size()*sizeof(uint32_t) options:MTLResourceStorageModeShared];
                 bf::demand(batch.vertices&&batch.indices&&tex,"Cannot upload BFV canopy geometry or texture");
@@ -98,7 +121,7 @@ struct BfvForestDraw {
     void draw(id<MTLRenderCommandEncoder> enc,id<MTLDevice> device,id<MTLDepthStencilState> depth,
               id<MTLDepthStencilState> readDepth,const bf::BfvForestSettings& settings,
               float3 eye,float extent,const float4x4& mvp,const float4x4& view,float zoom,
-              const bf::StandardMeshLighting& lighting){
+              const bf::StandardMeshLighting& lighting,bool normalMaps){
         nearCount=farCount=0;
         if(hidden||patches.empty())return;
         const auto offset=float3{extent*.5f,0,extent*.5f};
@@ -161,7 +184,9 @@ struct BfvForestDraw {
             std::memcpy(static_cast<uint8_t*>(poses.contents)+first,group.data(),bytes);
             [enc setVertexBuffer:poses offset:first atIndex:7];first+=bytes;
             for(const auto& batch:mesh.batches){
-                [enc setRenderPipelineState:(batch.transparent||fading)?blended:solid];
+                const bool mapped=normalMaps&&batch.normalTexture&&batch.normalFrame;
+                const bool blend=batch.transparent||fading;
+                [enc setRenderPipelineState:mapped?(blend?mappedBlended:mappedSolid):(blend?blended:solid)];
                 [enc setDepthStencilState:batch.depthWrite?depth:readDepth];
                 [enc setCullMode:batch.twoSided?MTLCullModeNone:MTLCullModeBack];
                 const float4 material[]={simd_make_float4(batch.materialDiffuse,batch.directionalLighting?1.f:0.f),
@@ -170,6 +195,17 @@ struct BfvForestDraw {
                 [enc setVertexBytes:&material length:sizeof(material) atIndex:4];
                 [enc setFragmentBytes:&batch.alphaTestRef length:sizeof(float) atIndex:5];
                 [enc setFragmentTexture:batch.texture atIndex:0];
+                if(mapped){
+                    const auto illumination=makeNormalMapLight(lighting,lighting.sunDirection,lighting.secondaryDirection,
+                        batch.materialDiffuse,batch.ambient,batch.selfIllum,batch.materialSpecular,
+                        batch.lightingSpecular?batch.materialSpecularPower:0.f);
+                    [enc setFragmentTexture:batch.normalTexture atIndex:3];
+                    const uint32_t hasGloss=batch.glossTexture?1:0;
+                    [enc setFragmentTexture:batch.glossTexture?batch.glossTexture:batch.normalTexture atIndex:11]; // 4 holds the sun shadows all frame
+                    [enc setFragmentBytes:&hasGloss length:sizeof(hasGloss) atIndex:6];
+                    [enc setFragmentBytes:&illumination length:sizeof(illumination) atIndex:9];
+                    [enc setVertexBuffer:batch.normalFrame offset:0 atIndex:8];
+                }
                 [enc setVertexBuffer:batch.vertices offset:0 atIndex:0];
                 [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:batch.count indexType:MTLIndexTypeUInt32
                                indexBuffer:batch.indices indexBufferOffset:0 instanceCount:group.size()];

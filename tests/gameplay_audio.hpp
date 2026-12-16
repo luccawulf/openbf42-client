@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "gameplay_audio.hpp"
+#include "camera.hpp"
 static void gameplayAudioTests(const std::function<void(const char*,const std::function<void()>&)>& test) {
     using namespace bf;
     auto soundEvent=[](uint64_t owner,const std::string& name){GameplaySoundEvent event;event.owner=owner;event.performance=name;return event;};
@@ -50,6 +51,48 @@ static void gameplayAudioTests(const std::function<void(const char*,const std::f
         GameplaySoundScene scene(bank(),[]{return 0u;});scene.event(soundEvent(1,"one"));std::vector<float> pcm(20,.1f);
         scene.update(1.f/30,matrix_identity_float4x4);scene.mix(pcm.data(),10,44100);check(pcm[0]==.1f);
         scene.update(1.f/30,matrix_identity_float4x4);scene.mix(pcm.data(),10,44100);check(pcm[0]>.1f&&scene.activeVoices()==1);
+    });
+    test("Stereo output follows the camera for engines and bound multiplayer sounds",[=]{
+        auto b=bank();auto& performance=b.performances.at("loop");
+        performance.patches[0].layers[0].sound.minDistance=50;
+        VehicleSoundScene engines(VehicleSoundScript::fromPerformance(performance),1);
+        GameplaySoundScene gameplay(std::move(b),[]{return 0u;});gameplay.event(soundEvent(1,"loop"));
+        auto render=[&](V3 eye,V3 facing,V3 offset){
+            const M4 camera=originalRigidInverse(viewMatrix(eye,eye+facing));
+            M4 source=matrix_identity_float4x4;source.columns[3].xyz=eye+offset;
+            EngineSoundInput input;input.running=true;input.position=eye+offset;input.pose=source;
+            engines.update(.1f,{input},camera);
+            gameplay.update(.1f,camera,[&](uint64_t id)->std::optional<BoundSoundSource>{
+                check(id==1);return BoundSoundSource{source,{}};
+            });
+            std::array<float,2> local{},remote{};
+            engines.render(local.data(),1,44100);gameplay.mix(remote.data(),1,44100);
+            check(local==remote&&local[0]>0&&local[1]>0);
+            return local;
+        };
+        const V3 eye={1350,5,710},ahead={0,0,1};
+        // This port keeps each ear's level unrounded (sound_panning.hpp), so the same
+        // direction seen from far out on a map agrees to the float's last digits.
+        auto same=[](float a,float b){return std::abs(a-b)<1e-4f;};
+        auto front=render(eye,ahead,V3{0,0,10}),back=render(eye,-ahead,V3{0,0,10});
+        check(same(front[0],front[1])&&same(back[0],back[1])&&back[0]<front[0]);
+        auto left=render(eye,V3{1,0,0},V3{0,0,10}),right=render(eye,V3{-1,0,0},V3{0,0,10});
+        check(left[0]>left[1]&&same(left[0],right[1])&&same(left[1],right[0]));
+        // The view matrix round trip at a large origin can move a source
+        // off the exact axis by one quantized channel step.
+        auto near=[](const auto& a,const auto& b){
+            return std::abs(a[0]-b[0])<=.5f/256&&std::abs(a[1]-b[1])<=.5f/256;
+        };
+        // Looking up doesn't move a sound. One above the listener sits nearer the middle here, so it is
+        // compared with itself rather than with the level one.
+        check(near(render(eye,V3{1,0,0},V3{0,8,10}),render(eye,V3{1,1,0},V3{0,8,10})));
+        check(near(front,render(eye,V3{3,0,4},V3{6,0,8})));
+        for(float depth:{10.f,2.f,-2.f,-6.f}) {
+            auto a=render(eye,ahead,V3{-2,0,depth}),b=render(eye,ahead,V3{2,0,depth});
+            check(a[0]>a[1]&&same(a[0],b[1])&&same(a[1],b[0]));
+            const auto origin=render(V3{0,0,0},ahead,V3{-2,0,depth});
+            check(same(a[0],origin[0])&&same(a[1],origin[1]));
+        }
     });
     test("Engine and gameplay PCM share original Default and Menu volume groups",[=]{
         for(const auto& name:{"Default","Menu","unknown"}) {

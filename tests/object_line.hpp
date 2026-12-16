@@ -37,6 +37,21 @@ static void objectLineTests(const std::function<void(const char*,const std::func
         o.flags|=0x200;check(restrictedExitLineBlocked(V3{-1,0,0},V3{1,0,0},{&o},nullptr,c));
         o.flags|=1;check(o.boundingRadius(c)==0&&!restrictedExitLineBlocked(V3{-1,0,0},V3{1,0,0},{&o},nullptr,c));
     });
+    test("Plain obstruction roots retain their order beside live child selectors",[&]{
+        std::vector<int> order;bool select=false;
+        CollisionFaceInterface firstFaces,childFaces;GeometryBinding firstGeometry{nullptr,&firstFaces},childGeometry{nullptr,&childFaces};
+        firstFaces.query=[&](const M4&,V3,V3,uint32_t)->std::optional<CollisionMeshHit>{
+            order.push_back(2);if(select)return {};return CollisionMeshHit{};
+        };
+        childFaces.query=[&](const M4&,V3,V3,uint32_t)->std::optional<CollisionMeshHit>{order.push_back(3);return CollisionMeshHit{};};
+        ObjectNode first,selector,child;setup(first,firstGeometry,2);setup(child,childGeometry,2);
+        selector.flags=ObjectNode::rootFlag;child.flags=0x200;child.parent=&selector;
+        selector.selectChild=[&](bool)->ObjectNode*{order.push_back(1);return select?&child:nullptr;};
+        CollisionTraversalContext context;
+        auto hit=[&]{return restrictedExitLineBlocked(V3{0,0,0},V3{1,0,0},{&first,&selector},nullptr,context);};
+        check(hit()&&order==std::vector<int>({1,2}));
+        select=true;order.clear();check(hit()&&order==std::vector<int>({1,2,3}));
+    });
     test("Exit enumeration reaches children of noncolliding parents in sibling-first order",[&]{
         std::vector<int> order;CollisionFaceInterface a,b;GeometryBinding ga{nullptr,&a},gb{nullptr,&b};
         a.query=[&](const M4&,V3,V3,uint32_t)->std::optional<CollisionMeshHit>{order.push_back(1);return {};};

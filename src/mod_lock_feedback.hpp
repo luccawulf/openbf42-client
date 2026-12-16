@@ -10,6 +10,7 @@ namespace bf {
 class ModLockFeedback {
     std::map<std::string,std::string> cues;
     std::string playing;
+    bool warningPlaying=false;
     std::optional<uint32_t> target;
 public:
     static constexpr uint64_t soundOwner=0x63a4000000000000ULL;
@@ -20,7 +21,7 @@ public:
             const auto op=command.strings.find("op"),state=command.strings.find("state"),path=command.strings.find("sample");
             const auto gain=command.numbers.find("volume");
             if(op==command.strings.end()||op->second!="loop"||state==command.strings.end()||
-               (state->second!="acquiring"&&state->second!="acquired")||path==command.strings.end()||
+               (state->second!="acquiring"&&state->second!="acquired"&&state->second!="lowAltitude")||path==command.strings.end()||
                gain==command.numbers.end()||gain->second<=0||gain->second>1||cues.count(state->second))continue;
             const auto sample=canonical(path->second);
             if(sample.rfind("sound/",0)!=0||sample.find("..")!=std::string::npos||
@@ -32,14 +33,21 @@ public:
             try{
                 auto loaded=bank.instantiate(assets,declaration);
                 if(loaded.patches.empty())continue;
-                auto name="openbf42/weaponlock/"+state->second;
+                auto name="openbf42/weaponlock/"+canonical(state->second);
                 if(bank.performances.emplace(name,std::move(loaded)).second)cues.emplace(state->second,std::move(name));
             }catch(const std::exception& err){
                 bank.issues.push_back("Optional HUD recording "+sample+": "+err.what());
             }
         }
     }
-    void reset(){playing.clear();target.reset();}
+    void reset(){playing.clear();target.reset();warningPlaying=false;}
+    template<class Play>
+    void altitudeWarning(bool active,Play&& play){
+        const auto cue=cues.find("lowAltitude");
+        if(cue==cues.end()||active==warningPlaying)return;
+        GameplaySoundEvent event;event.owner=soundOwner+1;event.attachToListener=true;
+        event.performance=cue->second;event.stop=!active;play(event);warningPlaying=active;
+    }
 
     template<class Play>
     void present(const ModWeaponLock& lock,bool visible,Play&& play){

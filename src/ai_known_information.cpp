@@ -18,9 +18,6 @@ simd::float3 AiKnownInformation::facing()const{return transformation().columns[2
 float AiKnownInformation::security(float time)const{return securityAt(time);}
 float AiKnownInformation::securityAt(double time)const{
     const float elapsed=float(time-double(observedTime_)),ratio=elapsed/degeneration_;
-    // SCurve admits infinities; NaN reaches an undefined retail table index.
-    if(ratio>=1)return 0;if(ratio<0)return 1;
-    demand(std::isfinite(ratio),"Native guard: undefined Known security table index");
     return 1.f-originalAiSCurve(ratio);
 }
 float AiKnownInformation::security(const std::function<double()>& timer)const{

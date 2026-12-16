@@ -6,6 +6,7 @@
 #include "ai_goto_waypoint.hpp"
 #include "ai_plan_combiners.hpp"
 #include "ai_cover_selection.hpp"
+#include "ai_plane_fire.hpp"
 #include <cmath>
 #pragma STDC FP_CONTRACT OFF
 namespace bf {namespace {
@@ -85,10 +86,9 @@ V3 stationApproachPoint(const AiChangeInformation& target,const AiPathfindingSet
         fromStation?station:aft,fromStation?aft:station,result);
     return {result[0],0,result[1]};
 }
-std::shared_ptr<AiPlanStatement> groundDriverChange(AiBotPlanState& bot,int behavior,const AiChangeInformation& current,
+std::shared_ptr<AiPlanStatement> driverChange(AiBotPlanState& bot,int behavior,const AiChangeInformation& current,
         const AiChangeInformation& target,uint32_t handle,uint64_t controls,bool& update,const AiInfantryChangePlanServices& s){
-    demand(current.mobile&&!(View(current).types()&0x10u),
-           "Ground driver Change requires ground Mobile equipment");
+    demand(bool(current.mobile),"Driver Change requires Mobile equipment");
     const V3 there=View(target).position(),here=View(current).position();
     const float dx=there.x-here.x,dz=there.z-here.z;
     const float radius=float(std::sqrt(double(std::fma(dx,dx,dz*dz))))-5.f;
@@ -98,7 +98,21 @@ std::shared_ptr<AiPlanStatement> groundDriverChange(AiBotPlanState& bot,int beha
         return info?std::optional<V3>(View(*info).position()):std::nullopt;
     });
     std::shared_ptr<AiPlanStatement> movement;
-    if(call(target.unitProperty).useNoPathfindingToGetToObject){
+    const bool noPathfinding=call(target.unitProperty).useNoPathfindingToGetToObject;
+    if(View(current).types()&0x10u){
+        demand(s.flight.has_value(),"Aircraft Change requires flight controls");
+        auto stop=[reached](AiPlanContext&){return reached();};
+        const float maximum=call(current.mobile->maximumSpeed);
+        const float nextSpeed=call(current.mobile->maximumSpeed);
+        if(noPathfinding){
+            // 0x67c4dc constructs the point leaf from the target's current position.
+            // Its registered PlaneMoveTo entry reads clearance and owns the throttle.
+            movement=std::make_shared<AiPlanePointPlan>(*s.flight,View(target).position(),25.f,controls,behavior,stop);
+        }else{
+            movement=std::make_shared<AiPlaneObjectPlan>(*s.flight,s.resolve,handle,.5f,maximum,
+                .5f*nextSpeed,25.f,stop,controls,behavior);
+        }
+    }else if(noPathfinding){
         AiMoveToFindingArguments args;
         demand(s.navigation,"Vehicle station approach requires the level navigation map");
         args.target=stationApproachPoint(target,*s.navigation,current.mobileSearchType,true);
@@ -203,8 +217,15 @@ std::shared_ptr<AiPlanStatement> originalAiInfantryChangePlan(AiChangeGeneratorS
     const auto* current=call(s.current);demand(current&&current->real,"Infantry Change requires actual current Real Information");
     const View own(*current);
     if(!s.vehicleControls)demand(s.control&&s.control->hasInformation(*current->real),"Change needs this generation's actual Control");
-    const auto& property=s.vehicleControls?s.vehicleControls(own.handle()):s.control->property(own.handle());
-    const auto controls=uint64_t(int64_t(originalAiWaypointDriveControls(property)));
+    uint64_t controls;
+    if(s.flight){
+        const auto frame=call(s.flight->current);
+        demand(frame.has_value(),"Aircraft Change lost its issuing pilot");
+        controls=originalAiPlaneFlightControls(*frame);
+    }else{
+        const auto& property=s.vehicleControls?s.vehicleControls(own.handle()):s.control->property(own.handle());
+        controls=uint64_t(int64_t(originalAiWaypointDriveControls(property)));
+    }
     const auto* target=call(s.resolve,*state.target);demand(target,"Original Change factory dereferences stale target Information");
     const auto* physical=target;
     if(!call(target->isPrimary))physical=call(s.resolve,call(target->primaryInformation,call(s.side)));
@@ -215,7 +236,7 @@ std::shared_ptr<AiPlanStatement> originalAiInfantryChangePlan(AiChangeGeneratorS
         demand(bool(s.vehicleControls),"Mounted Change requires vehicle Control");
         if(!*state.samePrimary&&(own.flags()&4u)){
             demand(updateCurrentEquipment,"Mobile Change lacks its deferred equipment update");
-            return groundDriverChange(bot,behavior,*current,*target,*state.target,controls,*updateCurrentEquipment,s);
+            return driverChange(bot,behavior,*current,*target,*state.target,controls,*updateCurrentEquipment,s);
         }
         return mountedSeatTrigger(bot,behavior,*target,*state.target,*state.samePrimary);
     }

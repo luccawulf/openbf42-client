@@ -6,6 +6,10 @@
 #else
 #import <Cocoa/Cocoa.h>
 #endif
+#include "proving_ground.hpp"
+#include "terrain_patch_textures.hpp"
+#include "ce_handheld_pose.hpp"
+#include "binary.hpp"
 #import <os/log.h>
 #import <MetalKit/MetalKit.h>
 #import <CoreGraphics/CoreGraphics.h>
@@ -13,7 +17,6 @@
 #include <ctime>
 #include "aircraft_surface_wash.hpp"
 #include "game_mode_names.hpp"
-#include "ctf_events.hpp"
 #include "system_exact_time.hpp"
 static bf::SystemExactTime clientSystemClock(bf::nativeAiPerformanceCounter());
 #include <mach-o/dyld.h>
@@ -79,9 +82,13 @@ static bf::SystemExactTime clientSystemClock(bf::nativeAiPerformanceCounter());
 #include "game_mods.hpp"
 #include "mod_extension.hpp"
 #include "mod_sky_effects.hpp"
+#include "cloud_field.hpp"
 #include "underwater_view.hpp"
 #include "water_look.hpp"
 #include "water_tile.hpp"
+#include "match_demo.hpp"
+#include "match_replay_camera.hpp"
+#include "ai_object_declarations.hpp"
 #include "night_lighting.hpp"
 #include "tree_sway.hpp"
 #include "player_render_view.hpp"
@@ -89,8 +96,11 @@ static bf::SystemExactTime clientSystemClock(bf::nativeAiPerformanceCounter());
 #include "mod_body_step.hpp"
 #include "mod_gameplay.hpp"
 #include "mod_extension_flight.hpp"
+#include "local_walker.hpp"
 #include "map_precipitation.hpp"
 #include "map_collectibles.hpp"
+#include "eagle_hud.hpp"
+#include "eagle_ctf.hpp"
 #include "level_textures.hpp"
 #include "front_feedback.hpp"
 #include "front_skirmish.hpp"
@@ -142,6 +152,7 @@ static bf::SystemExactTime clientSystemClock(bf::nativeAiPerformanceCounter());
 #include "gameplay_hud_layout.hpp"
 #include "gameplay_map.hpp"
 #include "conquest_flag.hpp"
+#include "capture_the_flag.hpp"
 #include "conquest_object.hpp"
 #include "conquest_round.hpp"
 #include "player_profile.hpp"
@@ -177,6 +188,9 @@ using namespace simd;
 // Setup::Setup calls srand(time(nullptr)) at 0x5cee74. Keep the C random
 // stream across hosted rounds, including Replay, for the life of the client.
 static uint32_t hostedSpawnRandomState=uint32_t(std::time(nullptr));
+#if TARGET_OS_IPHONE
+static std::optional<uint32_t> replayWeatherSeed; // while a replay's map loads (weather_draw.inc)
+#endif
 struct Vertex { float4 position, color, uv, sprite; };
 #include "bfv_undergrowth_render.inc"
 // What the Enhanced water reads (iOS): the map's sun, light, sky and water colours.
@@ -194,7 +208,10 @@ static const HudVertex depthClearTriangle[]={
     {{-1,3,bf::metalDepthClearValue,1},{0,0,0,0}}};
 struct MenuVertex { float4 position,color,uv; };
 struct ParticleVertex { float4 position,color,uvOffset; };
-struct DrawBatch { id<MTLBuffer> vertices,indices,normals; id<MTLTexture> texture,landscapeDetail; NSUInteger count; bool transparent=false,depthWrite=true,twoSided=false,alphaTest=true,environmentMap=false; bool particleMesh=false,additive=false,treeSway=false,canopyGlass=false;float alphaTestRef=0; bool originalTransparentLighting=false,directionalLighting=false,lightingSpecular=false;float3 materialDiffuse={1,1,1},materialSpecular={1,1,1};float materialSpecularPower=20; bf::GeometryBounds rigidBounds{}; };
+struct PosedNormalCache;
+struct DrawBatch { id<MTLBuffer> vertices,indices,normals,normalFrame; id<MTLTexture> texture,landscapeDetail,normalTexture,glossTexture; float3 normalAmbient={},normalEmissive={}; NSUInteger count; bool transparent=false,depthWrite=true,twoSided=false,alphaTest=true,environmentMap=false; bool particleMesh=false,additive=false,treeSway=false,canopyGlass=false,trackBelt=false;float alphaTestRef=0; bool originalTransparentLighting=false,directionalLighting=false,lightingSpecular=false;float3 materialDiffuse={1,1,1},materialSpecular={1,1,1};float materialSpecularPower=20; bf::GeometryBounds rigidBounds{}; std::shared_ptr<PosedNormalCache> posedNormals; };
+#include "viewer_normal_maps.hpp"
+#include "viewer_ce_soldier.inc"
 struct TerrainDrawCell {
     bf::GeometryBounds bounds;
     NSUInteger firstIndex,indexCount;
@@ -221,9 +238,59 @@ static bool boundsOutsideClip(const bf::GeometryBounds& box,const float4x4& clip
 #include "bfv_forest_draw.hpp"
 #include "bfv_resident_grass.inc"
 struct MovingSceneDraw {
-    size_t instance;uint64_t revision=~uint64_t(0);uint32_t treeSlot=0;
+    size_t instance;uint64_t revision=~uint64_t(0),waveTick=~uint64_t(0);uint32_t treeSlot=0;
     std::vector<DrawBatch> batches;std::vector<size_t> parts;
 };
+// Contact shading for large animated scenery. Sample the two soles from the
+// currently rendered pose, so a raised foot loses its contact independently.
+static DrawBatch walkerContact(id<MTLDevice> device,id<MTLTexture> white,const bf::LocalWalker& w,
+                               const bf::Terrain& terrain,const bf::MeshPart& part){
+    std::vector<Vertex> vertices;
+    std::vector<uint32_t> triangles;
+    const auto transform=w.matrix();
+    const auto half=terrain.worldSize*.5f;
+    const auto scale=w.height/46.f;
+    auto shade=[&](float3 center,float across,float along,float opacity){
+        if(opacity<.005f)return;
+        constexpr int segments=22;
+        const uint32_t offset=uint32_t(vertices.size());
+        for(int ring=0;ring<4;ring++){
+            const float r=ring/3.f;
+            for(int j=0;j<segments;j++){
+                const float a=j*(6.2831853f/segments);
+                auto p=center+transform.columns[0].xyz*(across*r*std::cos(a))
+                             +transform.columns[2].xyz*(along*r*std::sin(a));
+                const auto y=terrain.heightAt(p.x,p.z);
+                float alpha=opacity*(1.f-r*r)*(1.f-r*r)*std::clamp(1.f-std::abs(y-w.root.y)*.4f,0.f,1.f);
+                vertices.push_back({{p.x-half,y+.255f,p.z-half,1},{.036f,.04f,.084f,alpha},{},{}});
+                if(!ring)continue;
+                auto b=offset+(ring-1)*segments+j,c=offset+(ring-1)*segments+(j+1)%segments;
+                triangles.insert(triangles.end(),{b,c,b+segments,c,c+segments,b+segments});
+            }
+        }
+    };
+    shade(w.root+float3{2.6f*scale,0,-1.8f*scale},13.f*scale,16.f*scale,.30f/(1.f+w.air*.14f));
+    for(float side:{-1.f,1.f}){
+        float bottom=w.height;
+        for(auto& v:part.vertices)if(v.position.x*side>0)bottom=std::min(bottom,v.position.y);
+        float3 sum{};int n=0;
+        for(auto& v:part.vertices)if(v.position.x*side>0&&v.position.y<bottom+scale*1.1f){
+            sum+=v.position;n++;
+        }
+        if(!n)continue;
+        float3 at=(transform*simd_make_float4(sum/float(n),1.f)).xyz;
+        shade(at,3.4f*scale,5.7f*scale,.61f/(1+std::max(0.f,w.air+bottom)*1.2f));
+    }
+    DrawBatch batch{};
+    batch.transparent=true;batch.depthWrite=false;batch.twoSided=true;batch.alphaTest=false;
+    batch.texture=white;batch.count=triangles.size();
+    if(batch.count){
+        batch.vertices=[device newBufferWithBytes:vertices.data() length:vertices.size()*sizeof(Vertex) options:MTLResourceStorageModeShared];
+        batch.indices=[device newBufferWithBytes:triangles.data() length:triangles.size()*sizeof(uint32_t) options:MTLResourceStorageModeShared];
+        bf::demand(batch.vertices&&batch.indices,"Cannot upload walker contact");
+    }
+    return batch;
+}
 static std::vector<Vertex> sceneryVertices(const bf::MeshPart& part,bf::M4 m,float extent,bf::V3 defaultColor, const bf::StandardMeshLighting* worldLight,uint32_t treeSlot=0,int lightmap=-1) {
     float3x3 linear{m.columns[0].xyz,m.columns[1].xyz,m.columns[2].xyz};
     auto normals=transpose(inverse(linear));std::vector<Vertex> out;out.reserve(part.vertices.size());
@@ -246,6 +313,7 @@ static std::vector<Vertex> sceneryVertices(const bf::MeshPart& part,bf::M4 m,flo
         out.push_back({pos,color,{v.uv.x,v.uv.y,bf::packLightmap(lightmap,v.lightmapUv.x),bf::lightmapRow(lightmap,v.lightmapUv.y)},{v.spriteOffset.x*length(linear.columns[0]),v.spriteOffset.y*length(linear.columns[1]),float(treeSlot),0}});
     }return out;
 }
+#include "viewer_posed_normals.inc"
 struct TrackDraw {
     std::unique_ptr<bf::VehicleTrackMesh> animation;
     std::vector<DrawBatch> batches;
@@ -360,6 +428,7 @@ struct RetainedSoldierDraw {
     std::vector<SoldierPartDraw> parts;
     SoldierPartDraw face;
     bool renderEnabled=true;
+    int team=0;uint32_t retainedAt=0;
 };
 // Presentation IDs are independent from simulation owner IDs. In particular,
 // an impact remains alive when its projectile immediately resets.
@@ -375,7 +444,7 @@ struct Vertex { float4 position; float4 color; float4 uv; float4 sprite; };
 )METAL"
 #include "night_world_shaders.inc"
 R"METAL(
-struct Out { float4 position [[position]]; float4 color; float4 uv; float fogDepth; };
+struct Out { float4 position [[position]]; float4 color; float4 uv; float fogDepth; float eagleVisibility [[center_no_perspective]]; };
 )METAL"
 #define OPENBF42_ATMOSPHERE(...) #__VA_ARGS__
 #include "atmosphere.inc"
@@ -464,27 +533,27 @@ float4 worldFogAdditive(float4 color,float4 pixel,float depth,float4 range,float
 float4 worldFogDry(float4 color,float4 pixel,float depth,float4 range,float4 fogColor,constant AtmosphereFrame& air){return worldFogWith(color,pixel,depth,range,fogColor,air,false);}
 // CE.EXE 0x45db76..0x45dbcc and 0x45ec9c..0x45ed1c. The legacy
 // hardware renderer interpolates a byte of visibility at each vertex.
-float landscapeVisibility(float3 eye,float viewDistance) {
-    if(viewDistance<=0)return 1;
+float landscapeVisibility(float3 eye,float viewDistance,float faceAlpha=1) {
+    if(viewDistance<=0)return faceAlpha;
     const float outer=viewDistance*.8f;
     const float distance2=dot(eye.xz,eye.xz);
-    return floor(saturate((1-distance2/(outer*outer))*5)*255)/255;
+    return floor(saturate((1-distance2/(outer*outer))*5)*faceAlpha*255)/255;
 }
 vertex Out landscapeVertex(uint id [[vertex_id]],const device Vertex* vertices [[buffer(0)]],
     constant float4x4& mvp [[buffer(1)]],constant float4x4& modelView [[buffer(6)]],
     constant float& viewDistance [[buffer(10)]]) {
     const auto v=vertices[id];const float3 eye=(modelView*v.position).xyz;
     Out o;o.position=mvp*v.position;o.uv=v.uv;o.fogDepth=eye.z;o.color=v.color;
-    o.color.a=landscapeVisibility(eye,viewDistance);return o;
+    o.eagleVisibility=landscapeVisibility(eye,viewDistance);return o;
 }
 fragment float4 landscapeFragment(Out in [[stage_in]],texture2d<float> tex [[texture(0)]],texture2d<float> detail [[texture(1)]],
     constant float& reference [[buffer(5)]],constant float4& fogRange [[buffer(3)]],
     constant float4& fogColor [[buffer(4)]],sampler filter [[sampler(0)]],device const NightFrame& night [[buffer(12)]],constant AtmosphereFrame& air [[buffer(17)]]) {
     float4 c=tex.sample(filter,in.uv.xy);
-    if(c.a<=reference||in.color.a<=0)discard_fragment();
+    if(c.a<=reference||in.eagleVisibility<=0)discard_fragment();
     float3 base=c.rgb*in.color.rgb;
     if(in.uv.w>0)base=saturate(base+detail.sample(filter,in.uv.xy*in.uv.z).rgb);
-    float4 color=float4(base,c.a*in.color.a);
+    float4 color=float4(base,c.a*in.eagleVisibility);
     color=nightShade(color,in.position,in.fogDepth,night);
     return fogRange.w>0 ? worldFog(color,in.position,in.fogDepth,fogRange,fogColor,air) : float4(airMist(airSurface(color.rgb,in.position,in.fogDepth,air,true)*fogColor.w,in.position,in.fogDepth,air),color.a); // the weather's dimming and the air too
 }
@@ -494,7 +563,12 @@ vertex Out terrainVertex(uint id [[vertex_id]], const device Vertex* vertices [[
     // Retail shaders/tree/sprite.vso offsets view-space X AND Y before
     // projection (byte offsets 0x36c..0x3a4). Both sprite axes follow the camera.
     float4 p=vertices[id].position; p.xyz+=cameraRight.xyz*vertices[id].sprite.x+cameraUp.xyz*vertices[id].sprite.y;
-    Out o; o.position=mvp*p; o.color=vertices[id].color; o.uv=vertices[id].uv;o.fogDepth=(modelView*p).z;return o;
+    Out o; o.position=mvp*p; o.color=vertices[id].color; o.uv=vertices[id].uv;o.fogDepth=(modelView*p).z;
+    // PatchTerrain uses the colour varying for a smooth normal and the
+    // original scalar daylight. Scenery retains its per-vertex RGBA.
+    // (The ground has 1 in uv.z; a building part with a lightmap has 2.5 or more, packLightmap.)
+    if(o.uv.z>0.5f&&o.uv.z<2.f)o.color.xyz=(modelView*float4(o.color.xyz,0)).xyz;
+    return o;
 }
 vertex Out treeSceneryVertex(uint id [[vertex_id]],const device Vertex* vertices [[buffer(0)]],
     constant float4x4& mvp [[buffer(1)]],constant float4& cameraRight [[buffer(2)]],
@@ -506,23 +580,35 @@ vertex Out treeSceneryVertex(uint id [[vertex_id]],const device Vertex* vertices
     p.xyz+=cameraRight.xyz*v.sprite.x+cameraUp.xyz*v.sprite.y;
     const float3 eye=(modelView*p).xyz;
     Out o;o.position=mvp*p;o.uv=v.uv;o.color=v.color;o.fogDepth=eye.z;
-    if(landscapeDistance>0)o.color.a=landscapeVisibility(eye,landscapeDistance);
+    o.eagleVisibility=landscapeVisibility(eye,landscapeDistance);
     return o;
 }
-fragment float4 terrainFragment(Out in [[stage_in]], texture2d<float> tex [[texture(0)]], texture2d<float> detail [[texture(1)]], constant float& objectOpacity [[buffer(2)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]], sampler sampleFilter [[sampler(0)]],device const NightFrame& night [[buffer(12)]],constant AtmosphereFrame& air [[buffer(17)]]) {
+fragment float4 terrainFragment(Out in [[stage_in]], texture2d<float> tex [[texture(0)]], texture2d<float> detail [[texture(1)]], constant float& objectOpacity [[buffer(2)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]], sampler sampleFilter [[sampler(0)]],sampler repeatFilter [[sampler(1)]],device const NightFrame& night [[buffer(12)]],constant AtmosphereFrame& air [[buffer(17)]]) {
 
-    float4 color=tex.sample(sampleFilter,in.uv.xy)*in.color;
-    if(in.uv.z>0.5)color.rgb*=detail.sample(sampleFilter,in.uv.xy*in.uv.w).rgb*2;
+    float4 color=tex.sample(sampleFilter,in.uv.xy);
+    const bool ground=in.uv.z>0.5f;
+    if(ground){
+        color.rgb*=in.color.w;
+        color.rgb*=detail.sample(repeatFilter,in.uv.xy*in.uv.w).rgb*2;
+    }else color*=in.color;
     if(color.a<0.45) discard_fragment();
-    color.a*=objectOpacity;return worldFog(nightShade(color,in.position,in.fogDepth,night),in.position,in.fogDepth,fogRange,fogColor,air);
+    color.a*=objectOpacity;
+    color=nightShade(color,in.position,in.fogDepth,night,ground?in.color.xyz:float3(0));
+    return worldFog(color,in.position,in.fogDepth,fogRange,fogColor,air);
 }
 // The ground itself (0.16.0): as terrainFragment, with its smooth slope for the wet look.
-fragment float4 groundFragment(Out in [[stage_in]], texture2d<float> tex [[texture(0)]], texture2d<float> detail [[texture(1)]], constant float& objectOpacity [[buffer(2)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]], sampler sampleFilter [[sampler(0)]],device const NightFrame& night [[buffer(12)]],constant AtmosphereFrame& air [[buffer(17)]],texture2d<float> groundSlopes [[texture(10)]]) {
+fragment float4 groundFragment(Out in [[stage_in]], texture2d<float> tex [[texture(0)]], texture2d<float> detail [[texture(1)]], constant float& objectOpacity [[buffer(2)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]], sampler sampleFilter [[sampler(0)]],sampler repeatFilter [[sampler(1)]],device const NightFrame& night [[buffer(12)]],constant AtmosphereFrame& air [[buffer(17)]],texture2d<float> groundSlopes [[texture(10)]]) {
 
-    float4 color=tex.sample(sampleFilter,in.uv.xy)*in.color;
-    if(in.uv.z>0.5)color.rgb*=detail.sample(sampleFilter,in.uv.xy*in.uv.w).rgb*2;
+    float4 color=tex.sample(sampleFilter,in.uv.xy);
+    const bool ground=in.uv.z>0.5f;
+    if(ground){
+        color.rgb*=in.color.w;
+        color.rgb*=detail.sample(repeatFilter,in.uv.xy*in.uv.w).rgb*2;
+    }else color*=in.color;
     if(color.a<0.45) discard_fragment();
-    color.a*=objectOpacity;return worldFogGround(nightShade(color,in.position,in.fogDepth,night),in.position,in.fogDepth,fogRange,fogColor,air,groundSlopes);
+    color.a*=objectOpacity;
+    color=nightShade(color,in.position,in.fogDepth,night,ground?in.color.xyz:float3(0));
+    return worldFogGround(color,in.position,in.fogDepth,fogRange,fogColor,air,groundSlopes);
 }
 // The active BFV undergrowth pass uses the terrain color map in a Modulate4x
 // stage. Its opacity and alpha-test reference both come from the patch.
@@ -651,9 +737,12 @@ fragment float4 lightmapShadowFragment(Out in [[stage_in]], texture2d<float> tex
 }
 fragment float4 terrainShadowFragment(Out in [[stage_in]], texture2d<float> tex [[texture(0)]], texture2d<float> detail [[texture(1)]],depth2d<float> shadows [[texture(4)]],depth2d<float> farShadows [[texture(5)]],
     texture2d<float> cloudHills [[texture(8)]],texture3d<float> cloudNoise [[texture(9)]],
-    constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],constant ShadowView& shadowView [[buffer(15)]], sampler sampleFilter [[sampler(0)]],constant AtmosphereFrame& air [[buffer(17)]],texture2d<float> groundSlopes [[texture(10)]]) {
-    float4 color=tex.sample(sampleFilter,in.uv.xy)*in.color;
-    if(in.uv.z>0.5)color.rgb*=detail.sample(sampleFilter,in.uv.xy*in.uv.w).rgb*2;
+    constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],constant ShadowView& shadowView [[buffer(15)]], sampler sampleFilter [[sampler(0)]],sampler repeatFilter [[sampler(1)]],constant AtmosphereFrame& air [[buffer(17)]],texture2d<float> groundSlopes [[texture(10)]]) {
+    float4 color=tex.sample(sampleFilter,in.uv.xy);
+    if(in.uv.z>0.5f){ // the ground's colour holds its normal and, in w, its daylight (terrainVertex)
+        color.rgb*=in.color.w;
+        color.rgb*=detail.sample(repeatFilter,in.uv.xy*in.uv.w).rgb*2;
+    }else color*=in.color;
     color.rgb*=sunlight(in.position,in.fogDepth,shadowView,shadows,farShadows,cloudHills,cloudNoise);
     return worldFogGround(float4(color.rgb,1),in.position,in.fogDepth,fogRange,fogColor,air,groundSlopes);
 }
@@ -675,7 +764,7 @@ fragment float4 vehicleTransparentFragment(Out in [[stage_in]], texture2d<float>
     // source-alpha blending and alpha reference zero (including propeller blur).
     if(color.a<=0)discard_fragment();color.a*=objectOpacity;return worldFog(nightShade(color,in.position,in.fogDepth,night),in.position,in.fogDepth,fogRange,fogColor,air);
 }
-struct EnvironmentOut { float4 position [[position]];float4 color;float2 uv;float fogDepth;float3 reflection;float lit; };
+struct EnvironmentOut { float4 position [[position]];float4 color;float2 uv;float fogDepth;float3 reflection;float lit;float eagleVisibility [[center_no_perspective]]; };
 vertex EnvironmentOut environmentVertex(uint id [[vertex_id]],const device Vertex* vertices [[buffer(0)]],
     constant float4x4& mvp [[buffer(1)]],constant float4x4& environmentRotation [[buffer(3)]],
     constant float4x4& normalMatrix [[buffer(4)]],constant float4x4& modelView [[buffer(6)]],const device float4* normals [[buffer(8)]],constant float4* lighting [[buffer(9)]]) {
@@ -684,6 +773,8 @@ vertex EnvironmentOut environmentVertex(uint id [[vertex_id]],const device Verte
     normal=normalLength>0?normal/normalLength:float3(0);
     const float eyeLength=length(eye);const float3 eyeDirection=eyeLength>0?eye/eyeLength:float3(0);
     EnvironmentOut o;o.position=mvp*v.position;o.color=v.color;o.uv=v.uv.xy;o.fogDepth=eye.z;o.lit=lighting[6].x;
+    o.uv.y+=lighting[6].z;
+    o.eagleVisibility=o.lit==2?landscapeVisibility(eye,lighting[6].y):1;
     if(o.lit>0){
         const float lightLength=length(lighting[0].xyz);
         const float3 light=lightLength>0?lighting[0].xyz/lightLength:float3(0);
@@ -697,14 +788,14 @@ vertex EnvironmentOut environmentVertex(uint id [[vertex_id]],const device Verte
         }
         // GL_LIGHT_MODEL_TWO_SIDE remains false: disabling culling does not
         // flip a glass back-face normal. Primary color includes specular.
-        o.color=float4(saturate(color),o.lit==2?landscapeVisibility(eye,lighting[6].y):1);
+        o.color=float4(saturate(color),1);
     }
     // GL_REFLECTION_MAP is generated at vertices. The original stage matrix
     // removes the view rotation and applies its authored 180-degree Y turn.
     o.reflection=(environmentRotation*float4(reflect(eyeDirection,normal),0)).xyz;return o;
 }
 float4 environmentColor(EnvironmentOut in,float4 base,float3 reflection,float objectOpacity,float4 fogRange,float4 fogColor,float alphaReference,device const NightFrame& night,constant AtmosphereFrame& air) {
-    float4 color=base*in.color;
+    float4 color=base*in.color;color.a*=in.eagleVisibility;
     if(in.lit>0)color.rgb=saturate(color.rgb*2); // Original stage0 MODULATE2X.
     color.rgb=saturate(color.rgb+reflection*(1-color.a));
     if(color.a<=alphaReference)discard_fragment();color.a*=objectOpacity;
@@ -723,8 +814,8 @@ fragment float4 directionalMeshFragment(EnvironmentOut in [[stage_in]],texture2d
     constant float& opacity [[buffer(2)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],
     constant float& alphaReference [[buffer(5)]],sampler filter [[sampler(0)]],device const NightFrame& night [[buffer(12)]],constant AtmosphereFrame& air [[buffer(17)]]) {
     float4 color=tex.sample(filter,in.uv);
-    if(color.a<=alphaReference||in.color.a<=0)discard_fragment();
-    color.rgb*=in.color.rgb;color.a=opacity*in.color.a;
+    if(color.a<=alphaReference||in.eagleVisibility<=0)discard_fragment();
+    color.rgb*=in.color.rgb;color.a=opacity*in.eagleVisibility;
     return worldFog(nightShade(color,in.position,in.fogDepth,night),in.position,in.fogDepth,fogRange,fogColor,air);
 }
 fragment float4 litTransparentFragment(EnvironmentOut in [[stage_in]],texture2d<float> tex [[texture(0)]],
@@ -765,12 +856,14 @@ fragment float4 particleFragment(ParticleOut in [[stage_in]],texture2d<float> te
     if(!emissive)color=nightShade(color,in.position,in.depth,night);
     color.rgb=mix(fogColor.rgb,color.rgb*fogColor.w,saturate(in.fog));return color;
 }
-struct WaterOut { float4 position [[position]]; float4 color,uv; float3 world; float fogDepth; };
+struct WaterOut { float4 position [[position]]; float4 color,uv; float3 world; float fogDepth; float eagleVisibility [[center_no_perspective]]; };
 vertex WaterOut finiteWaterVertex(uint id [[vertex_id]],const device Vertex* vertices [[buffer(0)]],
-    constant float4x4& clip [[buffer(1)]],constant float4x4& view [[buffer(6)]],constant uint& tick [[buffer(8)]]) {
+    constant float4x4& clip [[buffer(1)]],constant float4x4& view [[buffer(6)]],constant uint& tick [[buffer(8)]],constant float& mapDistance [[buffer(10)]]) {
     Vertex v=vertices[id];float4 p=v.position;
     if(v.uv.z>=0) p.y-=v.uv.w*sin(float((uint(v.uv.z)+tick)&255u)*0.0245436926f);
-    WaterOut out;out.position=clip*p;out.color=v.color;out.uv=v.uv;out.world=p.xyz;out.fogDepth=(view*p).z;return out;
+    const float3 eye=(view*p).xyz;
+    WaterOut out;out.position=clip*p;out.color=v.color;out.uv=v.uv;out.world=p.xyz;out.fogDepth=eye.z;
+    out.eagleVisibility=landscapeVisibility(eye,mapDistance,140.f/255.f);return out;
 }
 // Give the underside of each existing animated water material diffuse light.
 float4 waterUnderside(float4 surface,float4 fogColor,float immersion,float3 position,float4 eyeTime){
@@ -792,7 +885,7 @@ fragment float4 finiteWaterFragment(WaterOut in [[stage_in]],texture2d<float> ba
     texture2d<float> detail [[texture(1)]],constant float4& fogRange [[buffer(3)]],
     constant float4& fogColor [[buffer(4)]],constant float4& eyeTime [[buffer(6)]],sampler filter [[sampler(0)]],constant AtmosphereFrame& air [[buffer(17)]]) {
     float3 color=base.sample(filter,in.uv.xy).rgb*in.color.rgb+detail.sample(filter,in.uv.xy*16.f).rgb;
-    return worldFogDry(waterUnderside(float4(saturate(color),140.f/255.f),fogColor,fogRange.w,in.world,eyeTime),in.position,in.fogDepth,fogRange,fogColor,air);
+    return worldFogDry(waterUnderside(float4(saturate(color),in.eagleVisibility),fogColor,fogRange.w,in.world,eyeTime),in.position,in.fogDepth,fogRange,fogColor,air);
 }
 )METAL"
 #define OPENBF42_WATER_WAVES(...) #__VA_ARGS__
@@ -826,6 +919,28 @@ vertex WaterOut waterVertex(uint id [[vertex_id]],const device Vertex* vertices 
     Vertex v=vertices[id];float4 p=float4(surfacePoint(v,world,seaState),1);
     WaterOut out;out.position=mvp*p;out.color=v.color;out.uv=v.uv;out.world=(world*p).xyz;out.fogDepth=(modelView*p).z;return out;
 }
+struct BfvWaterOut {float4 position [[position]],color;float2 uv;float3 eyeDirection;float fogDepth;};
+vertex BfvWaterOut bfvWaterVertex(uint id [[vertex_id]],const device Vertex* vertices [[buffer(0)]],
+    constant float4x4& mvp [[buffer(1)]],constant float4& eye [[buffer(3)]],constant float4& material [[buffer(4)]],
+    constant float4& scroll [[buffer(5)]],constant float4x4& modelView [[buffer(6)]],constant float4x4& world [[buffer(7)]]) {
+    Vertex v=vertices[id];BfvWaterOut out;out.position=mvp*v.position;
+    float3 p=(world*v.position).xyz;float3 toEye=eye.xyz-p;float distanceToEye=max(length(toEye),1e-6f);
+    out.eyeDirection=toEye/distanceToEye;
+    out.uv=(p.xz+eye.w)/material.x+scroll.xy*scroll.w;
+    // BFV's rashaderwater.fx uses UVWSpeed.z as the incidence exponent.
+    // The shipped maps disable distance fade with zero (a clamped +infinity).
+    float distanceFade=material.y>0?clamp(distanceToEye/material.y,0.f,4.f):4.f;
+    out.color=v.color;out.color.a=saturate(pow(max(0.f,1.f-out.eyeDirection.y),scroll.z)*material.z*distanceFade*v.color.a);
+    out.fogDepth=(modelView*v.position).z;return out;
+}
+fragment float4 bfvWaterFragment(BfvWaterOut in [[stage_in]],texture2d<float> normals [[texture(0)]],
+    texturecube<float> sky [[texture(1)]],sampler filter [[sampler(0)]],constant float4& material [[buffer(0)]],
+    constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],device const NightFrame& night [[buffer(12)]],constant AtmosphereFrame& air [[buffer(17)]]) {
+    constexpr sampler cubeFilter(coord::normalized,address::clamp_to_edge,filter::linear);
+    float3 direction=normals.sample(filter,in.uv).rgb*in.eyeDirection;
+    float3 reflected=sky.sample(cubeFilter,direction).rgb;
+    return worldFogDry(nightShade(float4(mix(in.color.rgb,reflected,material.w),in.color.a),in.position,in.fogDepth,night),in.position,in.fogDepth,fogRange,fogColor,air);
+}
 fragment float4 waterFragment(WaterOut in [[stage_in]], texture2d<float> layer1 [[texture(0)]], texture2d<float> layer2 [[texture(1)]],
     constant float4& settings [[buffer(0)]], constant float4& offset [[buffer(1)]],constant float4& seaState [[buffer(2)]],
     constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],constant float4& eyeTime [[buffer(6)]],constant float4& waterOptics [[buffer(7)]],device const NightFrame& night [[buffer(12)]], sampler waterSampler [[sampler(0)]],constant AtmosphereFrame& air [[buffer(17)]]) {
@@ -853,7 +968,11 @@ fragment float4 waterFragment(WaterOut in [[stage_in]], texture2d<float> layer1 
     if(waterOptics.w>0 && fogRange.w<1){
         float3 n=cross(dfdx(in.world),dfdy(in.world));
         float across=dot(in.world-eyeTime.xyz,n)*sign(n.y)/max(length(n),1e-8f);
-        float wet=smoothstep(0.f,.02f,across);
+        // The triangle plane is infinite. A distant crest can put the eye
+        // on its negative side even when every nearby wave is below the eye.
+        // Only the water crossing the camera near plane can supply this cue.
+        float nearEye=1.f-smoothstep(.10f,.50f,length(in.world-eyeTime.xyz));
+        float wet=nearEye*smoothstep(0.f,.02f,across);
         if(wet>fogRange.w){
             float4 medium=mix(waterOptics,fogColor,fogRange.w);
             c=waterUnderside(c,medium,wet,in.world,eyeTime);
@@ -975,6 +1094,7 @@ fragment float4 menuFragment(MenuOut in [[stage_in]],texture2d<float> tex [[text
 #include "weather_shaders.inc"
 #include "sun_rays_shaders.inc"
 #include "night_sky_shaders.inc"
+#include "normal_map_shaders.inc"
 #include "bfv_forest_shaders.inc"
 ;
 
@@ -1050,6 +1170,7 @@ struct StereoEyePass{bool active=false;simd::float4x4 headEye=matrix_identity_fl
     std::shared_ptr<bf::Vfs> levelAssetsOwner; // Selected levels outlive all lazy readers.
     std::optional<bf::GameModActivation> gameMod;
     std::unique_ptr<bf::ModExtensionRuntime> modExtensions;
+    bf::ModVehiclePresentation modVehiclePresentation;
     bf::VehicleMusicPlayer vehicleMusic;
     bf::ModLockFeedback lockFeedback;
     float yaw, pitch, distance, extent, sea;
@@ -1072,6 +1193,27 @@ struct StereoEyePass{bool active=false;simd::float4x4 headEye=matrix_identity_fl
     uint32_t remoteRenderFrame;
     std::optional<uint64_t> preparedRemoteGeometryRevision;
     bool menuOnly; // Front-end presentation owns no world until a map is selected.
+    std::filesystem::path demoOutput;
+    std::unique_ptr<bf::demo::Writer> demoWriter;
+    std::unique_ptr<bf::demo::Reader> demoReader;
+    bf::demo::Frame demoFrame;
+    std::optional<bf::demo::Frame> nextDemoFrame;
+    bf::MatchOrbit demoOrbit;
+    std::string demoTarget,demoError;
+    std::set<unsigned short> demoFreeKeys;
+    std::function<void()> demoReceive;
+    bf::M4 demoOriginalCamera,demoFreeCamera;
+    bf::V3 demoLastTarget;
+    bool demoInsideReceive,demoPaused,demoEnded,demoApplying,demoHaveCamera,demoHaveTarget;
+    double demoSeconds,demoBudget;
+    unsigned demoSpeed;
+    bool demoFreeBoost;
+    std::optional<double> demoSeekTarget;
+    bool demoPauseAfterSeek,demoMuteAfterSeek;
+    std::chrono::steady_clock::time_point demoPrevious;
+    size_t demoInput,demoBudgetSample,demoWeaponTime,demoHit;
+    bool demoDeliveringHit,demoLegacyDiverged;
+    double demoCameraMismatchTime;
     unsigned wakeBotCount;
     std::optional<bf::FrontMatchSettings> frontMatchSettings;
     uint32_t wakeStartSeed;
@@ -1081,12 +1223,25 @@ struct StereoEyePass{bool active=false;simd::float4x4 headEye=matrix_identity_fl
     bf::V3 objectManagerCameraPosition;
     std::unique_ptr<bf::SceneAnimation> sceneAnimation;
     std::vector<MovingSceneDraw> movingScenery;
+    std::unique_ptr<bf::LocalWalker> walker;
+    DrawBatch walkerShade;
     bf::VehicleModels vehicleModels;
     std::vector<bf::VehicleModelIndex> vehicleModelIndices;
     bf::VehicleWeaponCatalog weaponCatalog;
     std::vector<bf::MountedSoldierIkBindings> mountedSoldierIk;
     bf::SoldierInventoryCatalog soldierInventoryCatalog;
     int equippedKitIndex;
+    struct Appearance {int body=1,head=1;int slot()const{return (body-1)*2+head;}};
+    std::map<int,Appearance> selectedAppearances;
+    int equippedAppearance;
+    std::unique_ptr<EagleSoldierDraw> eagleSoldier;
+    unsigned eagleFootCamera;
+    std::optional<bf::ProvingGround> provingGround;
+    double rangeSelectedUntil;
+
+    std::vector<std::string> eagleCanopyFrames;
+    uint32_t eagleCanopyOpened;
+    std::optional<uint32_t> eagleSoldierDeathFrame;
     std::map<std::string,std::vector<DrawBatch>> vehicleBatches;
     std::map<std::string,std::vector<DrawBatch>> particleMeshBatches;
     std::map<std::pair<size_t,size_t>,TrackDraw> vehicleTracks;
@@ -1140,6 +1295,10 @@ struct StereoEyePass{bool active=false;simd::float4x4 headEye=matrix_identity_fl
     bool samplingSoldierVisual;
     float soldierVisualSeconds;
     std::map<std::string,std::unique_ptr<bf::HandheldModel>> handheldModels;
+    std::map<std::string,std::string> eagleFirstPersonProjects;
+    std::map<std::string,bf::ce::HandheldPose> eagleEquipmentPoses;
+    double eagleEquipmentWalkPhase;
+    uint64_t eagleEquipmentLastFrame;
     std::map<std::string,std::unique_ptr<bf::SoldierKitVisualModel>> soldierKitModels;
     const bf::SoldierPreview* handheldSoldier;
     size_t handheldLife;
@@ -1156,6 +1315,7 @@ struct StereoEyePass{bool active=false;simd::float4x4 headEye=matrix_identity_fl
     float cameraFrameSeconds;
     size_t cockpitOpaqueBatches,cockpitTransparentBatches;
     size_t rigidBatchesDrawn,rigidBatchesCulled;bool auditDisableRigidCulling;
+    std::function<void()> auditRemoteMeshSelection;
     size_t environmentDrawBatches,environmentViewMatrixBuilds;
     bf::SoldierLookLimits lookLimits;
     bf::SoldierMouseSettings mouseSettings;
@@ -1175,6 +1335,9 @@ struct StereoEyePass{bool active=false;simd::float4x4 headEye=matrix_identity_fl
     int deploymentTeam;
     bf::ConquestCatalog conquestCatalog;
     std::vector<ConquestFlagDraw> conquestFlags;
+    std::optional<bf::CaptureTheFlag> localCtf;
+    std::vector<ConquestFlagDraw> ctfDraws;
+    std::map<int,std::string> ctfSounds;
     bf::ConquestFeedback conquestFeedback;
     std::map<std::string,float> conquestHudNumbers,debriefingNumbers,artilleryNumbers;
     bf::ConquestRoundText conquestRoundText;
@@ -1199,7 +1362,6 @@ struct StereoEyePass{bool active=false;simd::float4x4 headEye=matrix_identity_fl
     std::map<int,bf::SoldierSoundProfile> teamSoldierSounds;
     std::map<int,std::string> radioPerformances;
     std::map<int,std::string> teamOutsidePerformances;
-    bool ctfSoundsLoaded; // bf1942/game/ctf.ssc, loaded for online CTF (0.20.0)
     int soldierVisualTeam;
     std::string outsideSoundPerformance;
     bool outsideWarningArmed;
@@ -1214,18 +1376,19 @@ struct StereoEyePass{bool active=false;simd::float4x4 headEye=matrix_identity_fl
     std::map<uint64_t,std::pair<size_t,size_t>> particleOwners;
     struct AttachedParticleOwner {size_t model,node;bf::M4 relative;};
     std::map<uint64_t,AttachedParticleOwner> attachedParticleOwners;
+    bf::M4 modHudWorldToClip;
     struct EngineParticleOwner {size_t model,visual,level,node;};
     std::map<uint64_t,EngineParticleOwner> engineParticleOwners;
     std::map<uint64_t,bf::V3> weaponParticleVelocities;
     std::map<uint64_t,bf::WeaponEffectParent> muzzleParticleParents;
-    std::map<uint64_t,WeaponPresentedEffect> projectileEffects,muzzleEffects;
+    std::map<uint64_t,WeaponPresentedEffect> projectileEffects,muzzleEffects,remoteArmorSounds;
     uint64_t weaponEffectSerial;
     bf::AnimationRandomStream soundRandom;
     uint64_t soldierSoundOwner,collisionSoundOwner;
     bf::SpawnMenuProfile spawnMenuProfile;
     bf::SpawnMenuProfile combatWarningProfile,hitIndicationProfile;
     bf::SpawnMenuProfile conquestHudProfile,scoreboardProfile,debriefingHeadingProfile,debriefingProfile,messageProfile,artilleryProfile;
-    bf::SpawnMenuProfile roundClockProfile;
+    bf::SpawnMenuProfile roundClockProfile,winchHudProfile;
     bf::SpawnMenuProfile radioMenuProfile;
     bf::RadioControls radioControls;
     bf::RadioWheel radioWheel;
@@ -1272,6 +1435,7 @@ struct StereoEyePass{bool active=false;simd::float4x4 headEye=matrix_identity_fl
     StereoEyePass stereoEye; // set only while a headset eye is drawn
     float stereoFar;         // the far plane of the last frame drawn in the window, for the headset's depth range
     Renderer* frontBackdrop; // Selected loaded world behind the original Ready panel.
+    std::function<void()> prepareRemoteBriefing;
     std::vector<std::shared_ptr<bf::MenuEditState>> frontEditors;
     std::shared_ptr<bf::MenuEditState> frontFocusedEditor;
     std::optional<bf::SpawnMenuDraw> frontCaret;
@@ -1293,6 +1457,7 @@ struct StereoEyePass{bool active=false;simd::float4x4 headEye=matrix_identity_fl
     std::function<void(bool)> menuVisibilityChanged;
     std::function<void(std::string_view)> spawnButtonSound;
     std::function<void()> roundFinished;
+    std::function<bool()> advanceHostedRound;bool restartsSameMap; // admin.restartMap: not a finished round
     std::function<void()> encounterPlayerDied;
     bf::SoldierPoseCameras poseCameras;
     std::unique_ptr<bf::SoldierPreview> physicsPreview;
@@ -1322,11 +1487,17 @@ struct StereoEyePass{bool active=false;simd::float4x4 headEye=matrix_identity_fl
     id<MTLRenderPipelineState> nightSkyPipeline,nightGlowPipeline,nightGogglePipeline,nightCockpitPipeline,nightCockpitSpillPipeline;
     bf::ObjectNode* pendingTorchOwner;
     double torchDeadline;
-    std::vector<bf::V3> nightProbes;
-    bool goggleGlare;
+    std::array<std::vector<bf::V3>,bf::goggleExposureBands> nightProbes;
+    std::array<float,bf::goggleExposureBands> nightExposure;
+    float goggleGlare;
     bf::V3 glareForward;
     std::optional<bf::UnderwaterView> underwater;
     bf::WaterAppearance waterAppearance;
+    id<MTLRenderPipelineState> bfvWaterPipeline;
+    struct WaterTextures {id<MTLTexture> cube;std::vector<id<MTLTexture>> frames;};
+    WaterTextures bfvWaterTextures,belowWaterTextures;
+    bf::WaterSurface belowWaterSurface;
+    std::vector<id<MTLBuffer>> belowWaterCells;
     bf::WaterSurface waterSurface;
     std::vector<DrawBatch> finiteWaterDraws;
     id<MTLRenderPipelineState> finiteWaterPipeline;
@@ -1335,22 +1506,29 @@ struct StereoEyePass{bool active=false;simd::float4x4 headEye=matrix_identity_fl
     std::vector<id<MTLBuffer>> waterCells;
     id<MTLBuffer> waterIndices,shoreIndices;
     float4 surfaceState;
+    float bubbleStrength,waterMuffle;
+    id<MTLRenderPipelineState> bubblePipeline;
     bf::AircraftSurfaceWash aircraftWash;
     bool hasAircraftWash;
     std::map<std::string,bf::SurfaceWashProfile> washProfiles;
     bf::WaterScroll waterScroll;
     bf::SkyAppearance skyAppearance;
     bf::ModSkyEffects modSky;
+    id<MTLCommandBuffer> cloudFrameCommand; // this frame's cloud pass, for the frame monitor's GPU time
     id<MTLTexture> cloudTexture,opticsTexture;
     id<MTLRenderPipelineState> cloudPipeline,opticsPipeline;
+    // The volumetric clouds' field, how far inside a cloud the camera is, and the queue of the command buffer
+    // this renderer is drawn into when that isn't its own (the briefing screen's backdrop): the cloud pass must
+    // run on it, before that buffer. Only iOS fills the field (volumetric_clouds_draw.inc).
+    bf::CloudField cloudField;id<MTLTexture> cloudHillsTexture,cloudNoiseTexture;float cloudInside,sceneDepthNear;bool cloudHistoryValid;uint32_t cloudFrame;id<MTLCommandQueue> cloudQueue;
 #if TARGET_OS_IPHONE
     // The map's own clouds (volumetric_clouds_draw.inc): who draws them, its layer, Original's picture.
     bf::CloudDrawing mapCloudDrawing;bf::MapCloudLayer mapCloudLayer;id<MTLTexture> mapCloudTexture;
     // Volumetric: the field (kept for the camera's fog), its textures, the two buffers the pass
     // takes turns writing (one is the history), and last frame's view for reprojection.
-    bf::CloudField cloudField;id<MTLTexture> cloudHillsTexture,cloudNoiseTexture,cloudTargets[2],cloudDistances[2],cloudCurrent,cloudCurrentDistance;simd::float3 cloudPrevEye;
+    id<MTLTexture> cloudTargets[2],cloudDistances[2],cloudCurrent,cloudCurrentDistance;simd::float3 cloudPrevEye;
     id<MTLRenderPipelineState> cloudMarchPipeline,cloudResolvePipeline,cloudCompositePipeline;
-    int cloudTarget;bool cloudHistoryValid;uint32_t cloudFrame;simd::float4 cloudPrevBasis[3];float cloudInside;double cloudFogClock;size_t cloudWakeTrailsLogged;
+    int cloudTarget;simd::float4 cloudPrevBasis[3];float cloudPrevTime;double cloudFogClock;size_t cloudWakeTrailsLogged;
     bf::CloudWakes cloudWakes; // the planes' paths through the clouds
     // Volumetric sky: Clean: the clean sky's colour per degree above the horizon, read from the sky
     // box when the map loads, drawn instead of it; and its colour overhead, which lights the clouds.
@@ -1364,14 +1542,11 @@ struct StereoEyePass{bool active=false;simd::float4x4 headEye=matrix_identity_fl
     id<MTLTexture> sunRayMask,sunRayLight;bool sunRaysWanted,sunRaysMasking,sunRaysMasked,sunRaysReady;float sunRayShow,sunRayAspect;simd::float2 sunRayNow,sunRayThen;
     uint32_t boltSeed;bf::BoltPath boltPoints;id<MTLRenderPipelineState> rainPipeline;id<MTLDepthStencilState> flashDepthState;
     id<MTLTexture> emptyVolume; // stands in for the clouds' noise where there are no cloud shadows
-    // The queue of the command buffer this renderer is drawn into, when that isn't its own (as the
-    // briefing screen's backdrop): the cloud pass must run on it, before that buffer.
-    id<MTLCommandQueue> cloudQueue;
     // The clouds' steps now (0: not yet chosen) and the last pass's GPU time in ms, written when it finishes
     // (-1 once read): fewer steps while the pass is slow (bf::cloudStepsAfter, 0.19.1).
     int cloudSteps;std::shared_ptr<std::atomic<float>> cloudPassMs;
 #endif
-    struct SunQuery {id<MTLBuffer> buffer;id<MTLCommandBuffer> command;bf::V3 eye;uint64_t sequence;bool issued;bf::V3 forward;bool goggles;};
+    struct SunQuery {id<MTLBuffer> buffer;id<MTLCommandBuffer> command;bf::V3 eye;uint64_t sequence;bool issued;bf::V3 forward;bool goggles;std::array<float,bf::goggleExposureBands> exposure;};
     std::array<SunQuery,3> sunQueries;
     int activeSunQuery;
     uint64_t sunSequence,completedSunSequence;
@@ -1380,7 +1555,10 @@ struct StereoEyePass{bool active=false;simd::float4x4 headEye=matrix_identity_fl
     bf::AuthoredEnvironmentMap authoredEnvironment;
     id<MTLTexture> environmentTexture;
     bf::StandardMeshLighting standardMeshLighting;
-    bool directionalMeshLighting;
+    bool directionalMeshLighting,normalMapping;
+    size_t mappedDrawCalls;
+    id<MTLRenderPipelineState> mappedOpaque,mappedBlended;
+    std::map<std::string,id<MTLTexture>> materialTextures;
     id<MTLRenderPipelineState> litTransparentPipeline,directionalFadePipeline,meshLandscapePipeline;
     std::chrono::steady_clock::time_point environmentStart;
     id<MTLTexture> terrainTexture,whiteTexture,detailTexture,waterTexture1,waterTexture2,waterNormal,waterHalfVectors;
@@ -1389,10 +1567,18 @@ struct StereoEyePass{bool active=false;simd::float4x4 headEye=matrix_identity_fl
     NSUInteger worldSamples,worldAnisotropy;
     std::optional<bf::MapPrecipitation> precipitation;
     std::optional<bf::MapCollectibles> collectibles;
+    std::optional<bf::EagleCtf> eagleCtf;
+    std::optional<bf::EagleHud> eagleHud;
+    bool eagleMapHeld,hasEagleFootsteps,hasEagleMovementSounds;
+    double eagleHudHurtUntil,eagleChatUntil;
+    int eagleHudPriorHealth,eagleHudPriorSlot;
+    double eagleItemMenuUntil,eagleWeaponMenuUntil;
     id<MTLTexture> precipitationTexture;
     size_t precipitationVertices;
     bool hidePrecipitationForAudit;
-    id<MTLSamplerState> worldSampler;
+    id<MTLSamplerState> worldSampler,terrainPageSampler;
+    struct TerrainPage {id<MTLTexture> base=nil,detail=nil;};
+    std::vector<TerrainPage> terrainPages;
     id<MTLRenderPipelineState> pipeline,vehicleFadePipeline,waterPipeline,skyPipeline,waterHighlightPipeline,crosshairPipeline,menuPipeline,menuChatPipeline,clearDepthPipeline;
     id<MTLRenderPipelineState> enhancedWaterPipeline; // iOS, when chosen on the first screen
     bool enhancedWater; // read when the map loaded
@@ -1458,6 +1644,7 @@ struct StereoEyePass{bool active=false;simd::float4x4 headEye=matrix_identity_fl
 - (void)configureRetainedSoldiers;
 - (void)updateRetainedSoldiers:(float)seconds;
 - (void)configureWorldSounds;
+- (void)playVehicleContact:(const bf::ObjectContact&)contact;
 - (void)configureWorldSoundsFrom:(size_t)first;
 - (void)configureWorldParticlesFrom:(size_t)first;
 - (void)registerVehiclePresentation:(size_t)model;
@@ -1467,12 +1654,12 @@ struct StereoEyePass{bool active=false;simd::float4x4 headEye=matrix_identity_fl
 - (void)sendConquestFeedback:(const bf::ConquestFeedbackOutput&)output;
 - (void)presentCapture:(const bf::ConquestControlPointDefinition&)point event:(const bf::ConquestControlEvent&)event;
 - (void)playGameplayPatch:(unsigned)patch;
-- (void)presentCtf:(bf::CtfAnnouncement)what player:(uint8_t)playerId;
 - (BOOL)showingRemoteResults;
 - (bf::SpawnMenuFrame)roundClockFrame;
 - (bf::SpawnMenuFrame)remoteResultsFrame;
 - (void)presentChatText:(const std::string&)text team:(int)team;
 - (void)configureWorldLifecycle;
+- (BOOL)useCarriedVehicleSupply:(BOOL)cycle;
 - (void)configureWorldParticles;
 - (void)configureWorldWeapons;
 - (void)updateStatus;
@@ -1486,6 +1673,8 @@ struct StereoEyePass{bool active=false;simd::float4x4 headEye=matrix_identity_fl
 - (void)deliverRadioMessage:(unsigned)message;
 - (void)submitRemoteRadio:(const bf::net::ServerRadioMessageEvent&)event;
 - (void)receiveRemoteRadio:(const bf::net::ServerRadioMessageEvent&)event;
+- (void)presentFlagAction:(bf::CaptureTheFlag::Action)action playerName:(const std::string&)name
+    team:(int)team localTeam:(int)localTeam;
 - (void)presentRemoteRadio:(const bf::net::ServerRadioMessageEvent&)event;
 - (bf::RadioContext)radioContext;
 - (void)dispatchRadio:(const bf::RadioCommand&)command context:(const bf::RadioContext&)context;
@@ -1496,6 +1685,7 @@ struct StereoEyePass{bool active=false;simd::float4x4 headEye=matrix_identity_fl
 - (void)updateRadioMenu:(float)seconds;
 - (bf::SpawnMenuView)radioMenuView;
 - (void)updateVehicleTracks;
+- (void)visitRangeSelection;
 - (void)updateSoldierModels;
 - (void)finishSoldierModelFrame;
 - (void)finishMenuFrame;
@@ -1511,6 +1701,8 @@ struct StereoEyePass{bool active=false;simd::float4x4 headEye=matrix_identity_fl
 - (bf::ScopeHudView)scopeHud;
 - (bf::CrosshairState)remoteCrosshairState;
 - (void)prepareSoldierBody;
+- (id<MTLTexture>)materialTexture:(const std::string&)path;
+- (void)configureNormalMaterial:(DrawBatch&)draw part:(const bf::MeshPart&)part;
 - (void)loadMeshBatches:(const std::map<std::string,bf::Mesh>&)meshes;
 - (id<MTLTexture>)worldTexture:(const bf::Bytes&)bytes fileMipmaps:(BOOL)fileMipmaps;
 #if TARGET_OS_IPHONE
@@ -1527,6 +1719,16 @@ struct StereoEyePass{bool active=false;simd::float4x4 headEye=matrix_identity_fl
 - (void)updateSoldierBuffers:(SoldierPartDraw&)draw mesh:(const bf::Mesh&)mesh;
 - (void)updateSoldierBuffers:(SoldierPartDraw&)draw mesh:(const bf::Mesh&)mesh textureOffsetU:(float)offset;
 - (void)startDeployment;
+- (void)startDeploymentWithGroup:(std::optional<int>)group;
+- (void)recordMatchHeader:(bf::demo::Header)head;
+- (std::vector<std::pair<std::string,std::string>>)replayTargets;
+- (BOOL)replayPosition:(const std::string&)key at:(bf::V3*)position;
+- (void)advanceReplay:(double)elapsed;
+- (bf::M4)replayCameraPose;
+- (float)replayTargetRadius:(const std::string&)key;
+- (void)changeVehicleCamera:(bf::VehicleCameraCommand)command;
+- (double)worldSeconds;
+- (void)applyReplayAction:(const bf::demo::Action&)action;
 - (void)updateSpawnMenu:(float)dt;
 - (bf::SpawnMenuPlayerView)menuPlayer;
 - (bf::SpawnMenuFrame)hitIndicationFrame:(float)seconds showCrosshair:(bool)showCrosshair periscope:(bool)periscope;
@@ -1576,8 +1778,11 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
         frontMovieStart=std::chrono::steady_clock::now();
         if(!path.empty()&&frontMovie.open(path))[self uploadFrontMovie];
     }
-    if(menuTextures.count(key))
-        for(const auto& [index,name]:frame.movies)if(name==stem)frame.draws.at(index).texture=key;
+    for(const auto& [index,name]:frame.movies)if(name==stem){
+        auto& draw=frame.draws.at(index);
+        if(menuTextures.count(key))draw.texture=key;
+        else if(draw.texture.empty())draw.rgba[3]=0;
+    }
 }
 - (id<MTLTexture>)uiTexture:(const bf::Image&)image {
     auto td=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:image.width height:image.height mipmapped:NO];
@@ -1605,9 +1810,18 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     }
 }
 - (void)setFrontFrame:(bf::SpawnMenuFrame)frame {
+    // BFV paints padded 1024-pixel artwork into its 800-pixel menu.
+    // Clip authored pictures and list scissors at the edge of that canvas.
+    for(auto& draw:frame.draws){
+        const auto c=draw.clip.value_or(std::array<float,4>{0,0,800,600});
+        const float x=std::max(0.f,c[0]),y=std::max(0.f,c[1]);
+        draw.clip=std::array<float,4>{x,y,std::max(0.f,std::min(800.f,c[0]+c[2])-x),
+                                         std::max(0.f,std::min(600.f,c[1]+c[3])-y)};
+    }
     [self prepareMenuFrameResources:frame];frontFrame=std::move(frame);
 }
 - (void)initializeGraphicsWithForest:(BOOL)hasForest undergrowth:(BOOL)hasUndergrowth {
+    normalMapping=![clientPreferences objectForKey:@"OpenBF42NormalMapping"]||[clientPreferences boolForKey:@"OpenBF42NormalMapping"];
     radioWheel.enabled=[clientPreferences boolForKey:@"OpenBF42RadioWheel"];
     device=MTLCreateSystemDefaultDevice();
     if (!device) throw std::runtime_error("No Metal device available");
@@ -1622,7 +1836,9 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     sampling.mipFilter=MTLSamplerMipFilterLinear;sampling.maxAnisotropy=worldAnisotropy;
     sampling.sAddressMode=sampling.tAddressMode=MTLSamplerAddressModeRepeat;
     worldSampler=[device newSamplerStateWithDescriptor:sampling];
-    if(!worldSampler)throw std::runtime_error("Cannot create world texture sampler");
+    sampling.sAddressMode=sampling.tAddressMode=MTLSamplerAddressModeClampToEdge;
+    terrainPageSampler=[device newSamplerStateWithDescriptor:sampling];
+    if(!worldSampler||!terrainPageSampler)throw std::runtime_error("Cannot create world texture sampler");
     NSError* error=nil;
     auto compile=[MTLCompileOptions new];if(!night)compile.preprocessorMacros=@{@"OPENBF42_DAY":@1};
     compile.languageVersion=MTLLanguageVersion2_4; // the newest iOS 15 knows, on every device alike
@@ -1640,6 +1856,15 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     groundPipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
     if (!groundPipeline) throw std::runtime_error(error.localizedDescription.UTF8String);
     descriptor.fragmentFunction=[lib newFunctionWithName:@"terrainFragment"];
+    auto makeMappedPipeline=[&]{
+        MTLRenderPipelineDescriptor* mapped=[descriptor copy];
+        mapped.vertexFunction=[lib newFunctionWithName:@"mappedMeshVertex"];
+        mapped.fragmentFunction=[lib newFunctionWithName:@"mappedMeshFragment"];
+        auto state=[device newRenderPipelineStateWithDescriptor:mapped error:&error];
+        if(!state)throw std::runtime_error(error.localizedDescription.UTF8String);
+        return state;
+    };
+    mappedOpaque=makeMappedPipeline();
     if(hasForest)forestDraw.preparePipelines(device,lib,descriptor);
     // Preserve the exact fragment, blend and sampling setup for each scenery
     // material. Only tree batches need the palette-aware vertex function.
@@ -1690,6 +1915,7 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     vehicleFadePipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
     descriptor.fragmentFunction=[lib newFunctionWithName:@"vehicleTransparentFragment"];
     colorAttachment.sourceAlphaBlendFactor=MTLBlendFactorSourceAlpha;
+    mappedBlended=makeMappedPipeline();
     vehicleTransparentPipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
     treeTransparentPipeline=treeVariant();
     if(!vehicleTransparentPipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
@@ -1751,6 +1977,10 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     enhancedWaterPipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
     if(!enhancedWaterPipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
 #endif
+    descriptor.vertexFunction=[lib newFunctionWithName:@"bfvWaterVertex"];
+    descriptor.fragmentFunction=[lib newFunctionWithName:@"bfvWaterFragment"];
+    bfvWaterPipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
+    if(!bfvWaterPipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
     descriptor.vertexFunction=[lib newFunctionWithName:@"finiteWaterVertex"];
     descriptor.fragmentFunction=[lib newFunctionWithName:@"finiteWaterFragment"];
     finiteWaterPipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
@@ -1843,6 +2073,10 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
         colorAttachment.destinationRGBBlendFactor=MTLBlendFactorOneMinusSourceAlpha;
         if(!nightCockpitSpillPipeline||!nightCockpitPipeline||!nightSkyPipeline||!nightGlowPipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
     }
+    descriptor.vertexFunction=[lib newFunctionWithName:@"nightGlowVertex"];
+    descriptor.fragmentFunction=[lib newFunctionWithName:@"bubbleFragment"];
+    bubblePipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
+    if(!bubblePipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
     if(!cloudPipeline||!opticsPipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
     descriptor.vertexFunction=[lib newFunctionWithName:@"menuVertex"];
     descriptor.fragmentFunction=[lib newFunctionWithName:@"menuFragment"];
@@ -1901,6 +2135,7 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     textureLimit=openbf42TextureLimit();compressedTextures=openbf42CompressedTextures();
     if(textureLimit)textureBudget.emplace(textureLimit);
 #endif
+    eagleHudPriorHealth=eagleHudPriorSlot=-1;
     soldierVariantOrdinal=bf::originalInitialBundleVariantOrdinal;
     vehicleView=seatView=bf::ViewSmoother(bf::ViewSmoother::vehicleReach);vehicleViewSeat=-1;partModel=-1;
     modelAssets=&assets;rosterMode=hosted;remoteWorld=remote;wakeBotCount=defaultWakeBotCount;
@@ -1909,6 +2144,10 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     underwater=bf::UnderwaterView::load(mod.mod().directory);
     modExtensions=bf::ModExtensionRuntime::load(mod.mod().directory,remoteWorld);
     if(modExtensions)for(const auto& archive:modExtensions->localArchives())assets.mount(archive);
+    if(modExtensions&&modExtensions->handles("skyEffects")){
+        bf::ModExtensionEvent event;event.strings["level"]=t.name;
+        modSky=bf::ModSkyEffects::load(assets,t.prefix,modExtensions->dispatch("skyEffects",event));
+    }
     staticMinimap=true;
     const auto vegetationMode=t.prefix+"/openbf42/vegetation.mode";
     if(assets.contains(vegetationMode)){
@@ -1935,9 +2174,40 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     // unresolved; this is a visible integration preview, not a complete port.
     contactProfile=bf::loadContactMaterials(assets,"bf1942/game/materialmanagerdefine.con");
     if(!contactProfile.complete())previewProblem="Material definitions are incomplete; physics preview unavailable.";
-    terrain=t;scene=bf::Scene::load(assets,t.prefix,&t,remoteWorld?bf::onlineModeScriptName(levelScript):std::string{});
+    terrain=t;scene=bf::Scene::load(assets,t.prefix,&t);
     if(night)night->placeInteriors(scene,terrain);
     const auto pickupsFile=t.prefix+"/openbf42/pickups.bin";
+    const auto directory=t.prefix+"/openbf42/range.tsv";
+    if(!remoteWorld&&assets.contains(directory)){
+        provingGround=bf::ProvingGround::read(assets.text(directory),t);
+        // Display static exhibits without activating a supply operation whose
+        // destructible parent has no live world object in the scenery pass.
+        scene.supplies.erase(std::remove_if(scene.supplies.begin(),scene.supplies.end(),[](const auto& p){
+            if(p.ancestorHasArmor)std::clog<<"Range scenery only, no live supply parent: "<<p.source<<'\n';
+            return p.ancestorHasArmor;
+        }),scene.supplies.end());
+    }
+    const auto ctfFile=t.prefix+"/openbf42/ce-ctf";
+    if(!remoteWorld&&assets.contains(ctfFile)){
+        eagleCtf.emplace(assets.text(ctfFile),scene);
+        if(assets.contains("menu/ce/server-limits.txt")){
+            std::istringstream limits(assets.text("menu/ce/server-limits.txt"));
+            bf::demand(bool(limits>>eagleCtf->fragLimit>>eagleCtf->scoreLimit>>eagleCtf->timeLimitMinutes),
+                       "Invalid CE round limits");
+        }
+        for(int team:{1,2}){
+            const auto path=ctfFile+"-wave-"+std::to_string(team);
+            if(assets.contains(path)){
+                auto& flag=eagleCtf->flags[team];
+                flag.wave.emplace().load(assets.read(path),scene.meshes.at(scene.instances.at(flag.instance).mesh));
+            }
+        }
+        if(assets.contains(ctfFile+"-map"))eagleCtf->loadMapIcons(assets.text(ctfFile+"-map"));
+        if(assets.contains("menu/ce/ctf-dialogue.txt")){
+            std::istringstream input(assets.text("menu/ce/ctf-dialogue.txt"));std::string key,line;
+            while(input>>key&&std::getline(input,line))eagleCtf->dialogue.emplace(key,line.substr(1));
+        }
+    }
     if(!remoteWorld&&assets.contains(pickupsFile))collectibles.emplace(assets.read(pickupsFile),scene,t.prefix);
     const auto lightingPath=t.prefix+"/openbf42/mesh-lighting";
     if(assets.contains(lightingPath)){
@@ -1945,11 +2215,25 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
         directionalMeshLighting=true;
     }
     for(const auto& issue:scene.scriptDiagnostics)std::cerr<<"Scene script: "<<issue<<'\n';
-    sceneAnimation=std::make_unique<bf::SceneAnimation>(scene);
+    std::optional<bf::EagleTrainRoute> trainRoute;
+    const auto trainFile=t.prefix+"/openbf42/train.bin";
+    if(!remoteWorld&&assets.contains(trainFile))trainRoute=bf::EagleTrainRoute::read(assets.read(trainFile),t.prefix);
+    sceneAnimation=std::make_unique<bf::SceneAnimation>(scene,std::move(trainRoute));
+    const auto walkerPath=t.prefix+"/openbf42/walker.bin";
+    if(!remoteWorld&&assets.contains(walkerPath)){
+        walker=std::make_unique<bf::LocalWalker>(scene,t,assets.read(walkerPath));
+        walker->effect=[owner=(__bridge void*)self](unsigned patch){
+            auto* r=(__bridge Renderer*)owner;
+            if(!r->vehicleAudio||!r->walker)return;
+            bf::GameplaySoundEvent event;event.owner=(uint64_t(6)<<60)+patch;
+            event.performance=r->walker->performance;event.patches={patch};event.attachToListener=true;
+            try{r->vehicleAudio->sound(event);}
+            catch(const std::exception& e){r->audioProblem=e.what();r->vehicleAudio.reset();}
+        };
+    }
     for(const auto& [id,issue]:sceneAnimation->unsupported)std::cerr<<"Scenery animation "<<id<<": "<<issue<<'\n';
-    // Online CTF uses its own layout (0.20.0); every other mode keeps the Conquest one.
-    const std::string placementMode=singleplayer?"SinglePlayer":remoteWorld?bf::onlineModeDirectory(levelScript):"Conquest";
     conquestCatalog=bf::ConquestCatalog::loadScript(assets,t.prefix,levelScript,!remoteWorld);
+    const std::string placementMode=conquestCatalog.captureTheFlag?"Ctf":singleplayer?"SinglePlayer":remoteWorld?bf::onlineModeDirectory(levelScript):"Conquest"; // online CTF has its own layout too (0.20.0)
     vehicleModels=bf::VehicleModels::load(assets,t.prefix,placementMode,conquestCatalog,!remoteWorld);
     for(const auto& warning:vehicleModels.consoleWarnings)std::clog<<"Vehicle console: "<<warning<<'\n';
     if(hosted)std::stable_partition(vehicleModels.vehicles.begin(),vehicleModels.vehicles.end(),
@@ -1995,6 +2279,23 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     }
     for(const auto& issue:weaponCatalog.issues)std::cout<<"Weapon import: "<<issue<<'\n';
     std::vector<std::string> weaponEffects(vehicleModels.spawnerEffectResources.begin(),vehicleModels.spawnerEffectResources.end());
+    modVehiclePresentation={};
+    if(modExtensions&&modExtensions->handles("vehiclePresentation")){
+        for(const auto& command:modExtensions->dispatch("vehiclePresentation",{})){
+            const auto op=command.strings.find("op"),fx=command.strings.find("effect");
+            if(op==command.strings.end()||fx==command.strings.end()||fx->second.empty())continue;
+            const auto effect=bf::canonical(fx->second);
+            if(op->second=="wreckFire")modVehiclePresentation.wreckEffect=effect;
+            else if(op->second=="seatLaunch"){
+                auto value=[&](const char* key){auto it=command.numbers.find(key);return it==command.numbers.end()?0.:it->second;};
+                const double a=value("acceleration"),burn=value("burnSeconds"),open=value("openBy");
+                if(!(a>0&&a<=240&&burn>0&&burn<=1&&open>=burn&&open<=3))continue;
+                modVehiclePresentation.launchAcceleration=float(a);modVehiclePresentation.burnSeconds=float(burn);
+                modVehiclePresentation.openBy=float(open);modVehiclePresentation.launchEffect=effect;
+            }else continue;
+            weaponEffects.push_back(effect);
+        }
+    }
     std::vector<uint32_t> projectileMaterials;
     for(const auto& [name,weapon]:weaponCatalog.weapons){(void)name;if(!weapon.barrelEffect.empty())weaponEffects.push_back(weapon.barrelEffect);for(const auto& child:weapon.childEffects)weaponEffects.push_back(child.effect);}
     for(const auto& [name,projectile]:weaponCatalog.projectiles){(void)name;
@@ -2007,9 +2308,11 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
         for(const auto& child:projectile.childEffects)weaponEffects.push_back(child.effect);
     }
     bf::GameplaySoundBank bank;
+    // Online vehicles arrive after level load. Their declared effect graphs
+    // must be in both the audio bank and the particle catalogue by then.
+    weaponEffects.insert(weaponEffects.end(),vehicleModels.vehicleEffectResources.begin(),vehicleModels.vehicleEffectResources.end());
     effectSounds=bf::VehicleEffectSounds::load(assets,presentationModels,bank,projectileMaterials,weaponEffects);
     for(auto material:projectileMaterials){auto names=effectSounds.collisionTemplateNames(material);weaponEffects.insert(weaponEffects.end(),names.begin(),names.end());}
-    weaponEffects.insert(weaponEffects.end(),vehicleModels.vehicleEffectResources.begin(),vehicleModels.vehicleEffectResources.end());
     particleEffects=bf::ParticleEffects::load(assets,presentationModels,weaponEffects,textureLimit);
     for(const auto& issue:particleEffects.issues)std::cout<<"Particle import: "<<issue<<'\n';
     particles=std::make_unique<bf::ParticleScene>(particleEffects,effectRandom);particles->setWaterLevel(t.waterLevel);
@@ -2020,7 +2323,7 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     damageProfile=bf::DamageMaterials::load(assets);
     spawnCatalog=bf::SoldierSpawnCatalog::load(assets,t.prefix,vehicleModels,placementMode);
     // Temporary Wake playtest setting, shared by deployment, HUD and Replay.
-    if(!remoteWorld&&bf::canonical(t.name)=="wake")conquestCatalog.settings.authoredTickets={0,300,300};
+    if(!remoteWorld&&!conquestCatalog.captureTheFlag&&bf::canonical(t.name)=="wake")conquestCatalog.settings.authoredTickets={0,300,300};
     conquestRoundText=bf::ConquestRoundText::load(assets,t.prefix);deploymentTeam=2;
     combatAreaSettings=remoteWorld?bf::CombatAreaSettings::load(assets,t.prefix,bf::onlineModeScriptName(selectedLevelScript)):bf::CombatAreaSettings::load(assets,t.prefix);
     try {
@@ -2035,6 +2338,9 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
         auto random=[owner=(__bridge void*)self]{return ((__bridge Renderer*)owner)->soundRandom.next();};
         vehicleAudio=std::make_unique<bf::NativeVehicleAudio>(std::move(engines),random,std::move(rotations));
         vehicleAudio->configureImported(assets,vehicleModels);
+        if(assets.contains("animations/ce/player.bin"))
+            for(auto* family:{"grhit","grdies"})for(int n=1;n<=3;++n)
+                bank.load(assets,"objects/ce/player/"+std::string(family)+std::to_string(n)+".ssc","");
         soldierSounds=bf::SoldierSoundProfile::load(assets);
         bank.loadSoldier(assets,soldierSounds,"USEnglish");
         // RadioVoice addresses an individual patch of soldier performance23.
@@ -2058,14 +2364,28 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
             const std::string gameplay="bf1942/game/gameplay.ssc";
             const auto alias=gameplay+"@"+bf::canonical(definition.radioLanguage);
             bank.load(assets,gameplay,definition.radioLanguage,alias);teamOutsidePerformances[team]=alias;
+            const std::string ctfScript="bf1942/game/ctf.ssc";
+            if((conquestCatalog.captureTheFlag||(remoteWorld&&assets.levelScriptMode.gameplay==1))&&assets.contains(ctfScript)){
+                const auto key=ctfScript+"@"+bf::canonical(definition.radioLanguage);
+                bank.load(assets,ctfScript,definition.radioLanguage,key);ctfSounds[team]=key;
+            }
         }
         outsideSoundPerformance="bf1942/game/gameplay.ssc";outsideWarningArmed=true;
         bank.load(assets,outsideSoundPerformance,"USEnglish");
-        // Online games play announcements in UsEnglish, like the gameplay patches above.
-        ctfSoundsLoaded=remoteWorld&&bf::onlineModeStem(selectedLevelScript)=="ctf"&&assets.contains("bf1942/game/ctf.ssc");
-        if(ctfSoundsLoaded)bank.load(assets,"bf1942/game/ctf.ssc","USEnglish");
-        if(collectibles)for(const auto& item:collectibles->definitions)bank.load(assets,item.performance,"");
+        if(const auto* train=sceneAnimation->trainRoute())for(const auto& sound:train->sounds)bank.load(assets,sound,"");
+        hasEagleMovementSounds=assets.contains("objects/ce/player/cswim.ssc");
+        if(hasEagleMovementSounds)for(const char* name:{"cswim","grfall","pust"})
+            bank.load(assets,"objects/ce/player/"+std::string(name)+".ssc","");
+        hasEagleFootsteps=assets.contains(t.prefix+"/openbf42/steps/terrain.ssc");
+        if(hasEagleFootsteps)for(auto* surface:{"terrain","solid"})
+            bank.load(assets,t.prefix+"/openbf42/steps/"+surface+".ssc","");
+        if(eagleCtf)for(const auto& entry:eagleCtf->dialogue)bank.load(assets,"sound/ce/ctf/"+entry.first+".ssc","");
+        if(collectibles)for(const auto& item:collectibles->definitions){
+            if(!item.performance.empty())bank.load(assets,item.performance,"");
+            if(!item.vehiclePerformance.empty())bank.load(assets,item.vehiclePerformance,"");
+        }
         bank.load(assets,"bf1942/game/heartbeats.ssc","");
+        if(walker)bank.load(assets,walker->performance,"");
         // BfMenu getDefaultLanguage maps the current English UI to UsEnglish,
         // independently of the occupied soldier team/language.
         bank.load(assets,"menu/menuradiosound.ssc","UsEnglish");
@@ -2074,7 +2394,7 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
             for(const auto& node:projectile.model.nodes)for(const auto& script:node.soundScripts)bank.load(assets,script,"");
         }
         for(const auto& model:presentationModels.vehicles)for(const auto& node:model.nodes)
-            if(node.type=="sonarobject")for(const auto& script:node.soundScripts)bank.load(assets,script,"");
+            if(node.type=="sonarobject"||node.winchLink)for(const auto& script:node.soundScripts)bank.load(assets,script,"");
         auto ambient=bf::AmbientSoundCatalog::load(assets,scene,bank,&presentationModels);
         for(const auto& issue:ambient.issues){std::cerr<<"Ambient audio: "<<issue<<'\n';audioProblem+=issue+"; ";}
         std::cout<<"Ambient audio: "<<ambient.objects.size()<<" scenery bindings, environment="<<ambient.environment<<'\n';
@@ -2111,6 +2431,8 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
         textureBytes+=tex.allocatedSize;
         return tex;
     };
+    if(assets.contains("animations/ce/player.bin"))
+        eagleSoldier=std::make_unique<EagleSoldierDraw>(device,assets.read("animations/ce/player.bin"),retailTexture);
     if(assets.contains(t.prefix+"/growth/undergrowth.wst")){
         undergrowth.emplace(assets,t.prefix);
         undergrowth->atlas=retailTexture(undergrowth->texturePath);
@@ -2122,9 +2444,10 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
         precipitationTexture=retailTexture(t.prefix+"/openbf42/precipitation.dds");
     }
     whiteTexture=texture(bf::Image{1,1,{255,255,255,255}});
-    for(const std::string name:{"ceblast_flash","ceblast_smoke","cetrail_smoke"}){
+    for(const std::string name:{"ceblast_flash","ceblast_smoke","cetrail_smoke","ceripple"}){
         const auto path=t.prefix+"/openbf42/"+name+".dds";
         if(assets.contains(path))particleTextures[name]=retailTexture(path);
+        else if(const auto shared="texture/ce/"+name+".dds";assets.contains(shared))particleTextures[name]=retailTexture(shared);
     }
     hasAircraftWash=modExtensions&&modExtensions->handles("aircraftWash");
     if(hasAircraftWash)particleTextures[bf::AircraftSurfaceWash::textureKey]=texture(bf::AircraftSurfaceWash::texture());
@@ -2154,6 +2477,7 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     submarineHudNumbers=submarineHudProfile.numericDefaults();
     for(const auto& entry:submarineBeforeMapProfile.numericDefaults())submarineHudNumbers.insert(entry);
     radioMenuProfile=bf::SpawnMenuProfile::radioFromMenu(assets.read("menu/radiomenu"));
+    if(assets.contains("menu/bfv/winch"))winchHudProfile=bf::SpawnMenuProfile::radioFromMenu(assets.read("menu/bfv/winch"));
     radioInputTime=0;radioMenuNumbers=radioMenuProfile.numericDefaults();
     lexicon=bf::MenuLexicon::load(assets);spawnMap.configureWorld(int(terrain.worldSize),combatAreaSettings);menuMouse={-1,-1};
     // Explicit native writable-profile adapter. The retail media selects a
@@ -2161,10 +2485,11 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     NSString* nativeName=[clientPreferences stringForKey:@"OpenBF42PlayerName"];
     localPlayerName=bf::originalCreatedPlayerName(bf::originalValidPlayerName(nativeName?nativeName.UTF8String:"",
         bf::menuUTF8(lexicon.at("DEFAULT_PLAYER_NAME"))),0,[](const auto&){return false;});
-    personalScores.weights=bf::PlayerScoreWeights::load(assets,2); // Original Conquest settings script.
+    personalScores.weights=bf::PlayerScoreWeights::load(assets,conquestCatalog.captureTheFlag?1:2);
     auto uiTexture=[&](const bf::Image& image){return [self uiTexture:image];};
     hudProfile=bf::HudProfile::load(assets);kitInteraction={};
     auto uiNames=spawnMenuProfile.textures();
+    for(const auto& name:winchHudProfile.textures())uiNames.push_back(name);
     for(size_t model=0;model<vehicleModels.vehicles.size();++model) {
         const auto& nodes=vehicleModels.vehicles[model].nodes;
         for(size_t node=0;node<nodes.size();++node)if(nodes[node].type=="playercontrolobject") {
@@ -2222,6 +2547,16 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     nameTagTexture=uiTexture(bf::decodeMenuTGA(assets.read(nameTagFont.texture)));
     spawnMapProfile=bf::SpawnMapProfile::load(assets,terrain.prefix,conquestCatalog);
     gameplayMapProfile=bf::GameplayMapProfile::load(assets,terrain.prefix);
+    const auto eagleUiPath=terrain.prefix+"/openbf42/ce-hud/";
+    if(assets.contains(eagleUiPath+"map-v1")){
+        eagleHud.emplace(assets.read(eagleUiPath+"map-v1"),assets.text(eagleUiPath+"items"),eagleUiPath);
+        for(const char* asset:{"map0","map1","map2","map3","mapmark","target","interfc1","interfc2"}){
+            const auto key=eagleUiPath+asset+".dds";
+            menuTextures[key]=uiTexture(bf::decodeDDS(assets.read(key)));
+        }
+        const std::string chatFont="menu/ce/chat-font.dds";
+        if(assets.contains(chatFont))menuTextures[chatFont]=uiTexture(bf::decodeDDS(assets.read(chatFont)));
+    }
     auto mapNames=spawnMapProfile.textures();for(const auto& name:gameplayMapProfile.textures())mapNames.push_back(name);
     for(const auto& name:mapNames)menuTextures[name]=uiTexture(bf::decodeDDS(assets.read(name)));
     for(size_t i=0;i<vehicleModels.vehicles.size();++i){
@@ -2233,6 +2568,26 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     menuTextures["Minimap/Icon_mapbar_small.tga"]=uiTexture(bf::decodeDDS(assets.read(bf::SpawnMenuProfile::textureAsset(assets,"Minimap/Icon_mapbar_small.tga",terrain.prefix))));
     defaultModelColor=bf::defaultShaderSolidColor(assets.text(terrain.prefix+"/init.con"));
     auto loadMeshBatches=[&](const std::map<std::string,bf::Mesh>& meshes){[self loadMeshBatches:meshes];};
+    if(eagleSoldier)for(const auto& [slot,path]:eagleSoldier->handMeshes)loadMeshBatches({{path,bf::loadVehicleMesh(assets,path)}});
+    if(eagleSoldier)for(unsigned i=0;i<256;++i){
+        auto path="standardmesh/ce/parachute_"+std::to_string(i)+".sm";
+        if(!assets.contains(path))break;
+        loadMeshBatches({{path,bf::loadVehicleMesh(assets,path)}});
+        eagleCanopyFrames.push_back(std::move(path));
+    }
+    auto loadEagleFirstPerson=[&](const std::string& path){
+        constexpr std::string_view prefix="standardmesh/ce/";
+        if(!eagleSoldier||path.compare(0,prefix.size(),prefix)!=0||eagleFirstPersonProjects.count(path))return;
+        auto project=std::string(prefix)+"first_"+path.substr(prefix.size());
+        const auto pose=project.substr(0,project.size()-3)+".pose";
+        if(!assets.contains(project)||!assets.contains(pose))return;
+        eagleEquipmentPoses.try_emplace(project,assets.read(pose));
+        loadMeshBatches({{project,bf::loadVehicleMesh(assets,project)}});
+        eagleFirstPersonProjects.emplace(path,std::move(project));
+    };
+    const std::string throwCharge="standardmesh/ce/held_throw_charge.sm";
+    loadEagleFirstPerson(throwCharge);
+    if(assets.contains(throwCharge))loadMeshBatches({{throwCharge,bf::loadVehicleMesh(assets,throwCharge)}});
     loadMeshBatches(vehicleModels.meshes);loadMeshBatches(weaponCatalog.meshes);loadMeshBatches(particleEffects.meshes);
     for(const auto& [name,mesh]:particleEffects.meshes) {
         auto& meshBatches=particleMeshBatches[name];meshBatches=vehicleBatches.at(name);size_t index=0;
@@ -2245,13 +2600,23 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     for(const auto& [name,item]:soldierInventoryCatalog.items)try {
         auto model=std::make_unique<bf::HandheldModel>(assets,
             bf::HandheldVisualDefinition::load(assets,item.name,item.source,soldierInventoryCatalog.geometryDeclarations),landAnimations.definitions);
-        for(const auto& [node,mesh]:model->geometry)
-            loadMeshBatches(std::map<std::string,bf::Mesh>{{model->definition.nodes[node].mesh,mesh}});
+        for(const auto& [node,mesh]:model->geometry){
+            const auto& path=model->definition.nodes[node].mesh;
+            loadMeshBatches(std::map<std::string,bf::Mesh>{{path,mesh}});
+            loadEagleFirstPerson(path);
+        }
         loadMeshBatches(model->childVariantMeshes());
         handheldModels[name]=std::move(model);
     }catch(const std::exception& e){std::cout<<"Handheld model boundary "<<name<<": "<<e.what()<<'\n';}
     for(const auto& [name,kit]:soldierInventoryCatalog.kits) {
-        auto model=std::make_unique<bf::SoldierKitVisualModel>(assets,kit);
+        std::unique_ptr<bf::SoldierKitVisualModel> model;
+        try{model=std::make_unique<bf::SoldierKitVisualModel>(assets,kit);}
+        catch(const std::runtime_error& error){
+            if(!provingGround)throw;
+            std::clog<<"Range kit missing worn geometry: "<<name<<" / "<<error.what()<<'\n';
+            auto withoutAccessories=kit;withoutAccessories.kitParts.clear();
+            model=std::make_unique<bf::SoldierKitVisualModel>(assets,withoutAccessories);
+        }
         for(const auto& part:model->parts)loadMeshBatches(std::map<std::string,bf::Mesh>{{part.mesh,part.geometry}});
         if(kit.worldGeometry)loadMeshBatches(std::map<std::string,bf::Mesh>{{kit.worldGeometry->mesh,kit.worldGeometry->geometry}});
         soldierKitModels[name]=std::move(model);
@@ -2276,6 +2641,7 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
         for(size_t p=0;p<draw.model->geometry.mesh.parts.size();++p) {
             const auto& mesh=draw.model->geometry.mesh.parts[p];if(mesh.indices.empty())continue;
             const auto* first=static_cast<const Vertex*>([draw.batches.at(draw.parts.size()).vertices contents]);
+            PosedNormalCache::attach(draw.batches.at(draw.parts.size()),mesh);
             draw.parts.push_back(p);draw.vertices.emplace_back(first,first+mesh.vertices.size());
         }
         canopyModels.emplace(team,std::move(draw));
@@ -2292,7 +2658,8 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
             for(auto& batch:track.batches){batch.originalTransparentLighting=false;batch.directionalLighting=false;}
             for(size_t part=0;part<track.animation->mesh.parts.size();++part) {
                 const auto& geometry=track.animation->mesh.parts[part];if(geometry.indices.empty())continue;
-                const auto& batch=track.batches.at(track.parts.size());
+                auto& batch=track.batches.at(track.parts.size());
+                PosedNormalCache::attach(batch,geometry);
                 const auto* begin=static_cast<const Vertex*>([batch.vertices contents]);
                 track.parts.push_back(part);track.vertices.emplace_back(begin,begin+geometry.vertices.size());
             }
@@ -2304,7 +2671,7 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     std::cout<<"Original vehicle models="<<vehicleModels.vehicles.size()<<" unique meshes="<<vehicleModels.meshes.size()<<'\n';
     // PatchTerrain::drawWater returns immediately for maps with zero water level.
     const bool visibleWater=!t.finiteWater&&bf::WaterSurface::hasVisibleCells(t);
-    waterAppearance=visibleWater?bf::WaterAppearance::load(assets.text(t.prefix+"/init.con")):bf::WaterAppearance{};
+    waterAppearance=visibleWater?bf::WaterAppearance::load(assets,t.prefix):bf::WaterAppearance{};
     if(modExtensions&&modExtensions->handles("waterSurface")){
         bf::ModExtensionEvent event;event.strings["level"]=t.name;
         for(const auto& cmd:modExtensions->dispatch("waterSurface",event)){
@@ -2312,6 +2679,7 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
             auto strength=[&](const char* key){auto found=cmd.numbers.find(key);
                 return found==cmd.numbers.end()?0.f:float(std::clamp(found->second,0.,1.));};
             surfaceState.y=strength("chop");surfaceState.z=strength("surf");
+            bubbleStrength=strength("bubbles");waterMuffle=strength("muffle");
         }
     }
 #if TARGET_OS_IPHONE
@@ -2353,7 +2721,30 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
             [environmentTexture replaceRegion:MTLRegionMake2D(0,0,image.width,image.height) mipmapLevel:0 slice:face withBytes:image.rgba.data() bytesPerRow:image.width*4 bytesPerImage:image.rgba.size()];
         }
     }
-    if(visibleWater){
+    auto loadBfvTextures=[&](const bf::BfvWaterMaterial& material,WaterTextures& gpu){
+        for(const auto& frame:material.frames)gpu.frames.push_back(retailTexture(frame));
+        for(unsigned face=0;face<6;++face){
+            const auto img=bf::decodeDDS(assets.read(material.cubeFaces[face]));
+            if(!face){
+                auto descriptor=[MTLTextureDescriptor textureCubeDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm size:img.width mipmapped:NO];
+                descriptor.storageMode=MTLStorageModeShared;descriptor.usage=MTLTextureUsageShaderRead;
+                gpu.cube=[device newTextureWithDescriptor:descriptor];
+            }
+            bf::demand(gpu.cube&&img.width==img.height&&gpu.cube.width==img.width,"Invalid BFV water reflection cube");
+            [gpu.cube replaceRegion:MTLRegionMake2D(0,0,img.width,img.height) mipmapLevel:0 slice:face withBytes:img.rgba.data() bytesPerRow:img.width*4 bytesPerImage:img.rgba.size()];
+        }
+    };
+    if(waterAppearance.bfv) {
+        loadBfvTextures(*waterAppearance.bfv,bfvWaterTextures);
+        if(std::isfinite(t.waterBelowLevel)){
+            bf::demand(waterAppearance.bfvBelow.has_value(),"Missing BFV underground water material");
+            const auto& below=*waterAppearance.bfvBelow;
+            if(below.frames==waterAppearance.bfv->frames&&below.cubeFaces==waterAppearance.bfv->cubeFaces)
+                belowWaterTextures=bfvWaterTextures;
+            else loadBfvTextures(below,belowWaterTextures);
+            belowWaterSurface=bf::WaterSurface::load(t,waterAppearance,false,true);
+        }
+    }else if(visibleWater){
         waterAppearance.resolveTextures(assets,t.prefix);
         waterTexture1=retailTexture(waterAppearance.layer1);
         waterTexture2=retailTexture(waterAppearance.layer2);
@@ -2368,8 +2759,6 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     }
     skyAppearance=bf::SkyAppearance::load(assets,t.prefix);
     if(modExtensions&&modExtensions->handles("skyEffects")){
-        bf::ModExtensionEvent event;event.strings["level"]=t.name;
-        modSky=bf::ModSkyEffects::load(assets,t.prefix,modExtensions->dispatch("skyEffects",event));
         modSky.alignSunToSky(assets,skyAppearance);
         if(!modSky.cloudImage.empty()){
             const auto& art=modExtensions->hudImages();
@@ -2457,26 +2846,32 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
             landscapeBatches.push_back(batch);
         }
     }else{
-        terrainTexture=texture(t.textureAtlas(assets));
         const auto detailPath=t.detailTextureAsset(assets);
         bf::demand(!detailPath.empty(),"Explicitly cleared terrain detail texture is not yet supported");
         detailTexture=retailTexture(detailPath);
+        if(t.side==8192){
+#include "viewer_terrain_pages.inc"
+        }else terrainTexture=texture(t.textureAtlas(assets));
     }
-    forestDraw.load(device,scene,t,retailTexture);
-    struct CpuBatch {std::vector<Vertex> vertices;std::vector<uint32_t> indices;bool treeSway=false;};
+    forestDraw.load(device,scene,t,retailTexture,[&](const std::string& path){return [self materialTexture:path];});
+    struct CpuBatch {std::vector<Vertex> vertices;std::vector<uint32_t> indices;bool treeSway=false;
+        const bf::MeshPart* material=nullptr;std::vector<NormalMapBasis> axes;};
     std::vector<uint32_t> treeSlots(scene.instances.size());
     for(size_t i=0;i<scene.instances.size();++i)if(scene.instances[i].treeSway){
         treeSwayInstances.push_back(i);
         treeSlots[i]=uint32_t(treeSwayInstances.size());
     }
-    using SceneryMaterial=std::tuple<std::string,bool,bool,bool,bool,float>;
+    using SceneryMaterial=std::tuple<std::string,bool,bool,bool,bool,float,const bf::MeshPart*>;
     std::map<SceneryMaterial,CpuBatch> grouped;
     const auto lightmapLayers=[self loadObjectLightmaps:assets terrain:t];
     for(size_t i=0;i<scene.instances.size();++i) {
         const auto& instance=scene.instances[i];
-        if(instance.moving||instance.bfvForest||(collectibles&&collectibles->owns(i)))continue;
+        if(instance.moving||instance.bfvForest||(collectibles&&collectibles->owns(i))||(walker&&walker->instance==i))continue;
         for(const auto& part:scene.meshes.at(instance.mesh).parts) {
-            auto& batch=grouped[{part.texture,part.transparent,part.depthWrite,part.twoSided,part.alphaTest,part.alphaTestRef}];auto base=uint32_t(batch.vertices.size());
+            const auto* mapped=hasMeshNormalFrame(part)&&!treeSlots[i]?&part:nullptr;
+            auto& batch=grouped[{part.texture,part.transparent,part.depthWrite,part.twoSided,part.alphaTest,part.alphaTestRef,mapped}];
+            if(mapped){batch.material=mapped;appendNormalFrames(batch.axes,part,instance.matrix);}
+            auto base=uint32_t(batch.vertices.size());
             batch.treeSway|=treeSlots[i]!=0;
             const auto layer=lightmapLayers.find(i);
             auto sceneryData=sceneryVertices(part,instance.matrix,t.worldSize,defaultModelColor,directionalMeshLighting?&standardMeshLighting:nullptr,treeSlots[i],layer==lightmapLayers.end()?-1:layer->second);
@@ -2501,12 +2896,16 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
         draw.treeSway=batch.treeSway;draw.alphaTest=std::get<4>(material);draw.alphaTestRef=std::get<5>(material);
         draw.vertices=[device newBufferWithBytes:batch.vertices.data() length:batch.vertices.size()*sizeof(Vertex) options:MTLResourceStorageModeShared];
         draw.indices=[device newBufferWithBytes:batch.indices.data() length:batch.indices.size()*sizeof(uint32_t) options:MTLResourceStorageModeShared];
+        if(batch.material){
+            [self configureNormalMaterial:draw part:*batch.material];
+            draw.normalFrame=uploadNormalFrames(device,batch.axes);
+        }
         draw.texture=tex;draw.count=batch.indices.size();objectTriangles+=draw.count/3;
         if(!draw.vertices||!draw.indices)throw std::runtime_error("Cannot allocate building geometry");
         batches.push_back(draw);
     }
     for(size_t i=0;i<scene.instances.size();++i) {
-        const auto& instance=scene.instances[i];if(!instance.moving&&!(collectibles&&collectibles->owns(i)))continue;
+        const auto& instance=scene.instances[i];if(!instance.moving&&!(collectibles&&collectibles->owns(i))&&!(walker&&walker->instance==i))continue;
         MovingSceneDraw moving;moving.instance=i;moving.treeSlot=treeSlots[i];const auto& parts=scene.meshes.at(instance.mesh).parts;
         for(size_t p=0;p<parts.size();++p){
             const auto& part=parts[p];if(part.indices.empty())continue;auto sceneryData=sceneryVertices(part,instance.matrix,t.worldSize,defaultModelColor,directionalMeshLighting?&standardMeshLighting:nullptr,moving.treeSlot);
@@ -2514,6 +2913,11 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
             draw.transparent=part.transparent;draw.depthWrite=part.depthWrite;draw.twoSided=part.twoSided;
 
             draw.alphaTest=part.alphaTest;draw.alphaTestRef=part.alphaTestRef;
+            if(!moving.treeSlot&&hasMeshNormalFrame(part)){
+                [self configureNormalMaterial:draw part:part];
+                std::vector<NormalMapBasis> axes;appendNormalFrames(axes,part,instance.matrix);
+                draw.normalFrame=uploadNormalFrames(device,axes);
+            }
             draw.count=part.indices.size();draw.texture=whiteTexture;
             if(!part.texture.empty()){
                 auto found=sceneryTextures.find(part.texture);
@@ -2541,6 +2945,9 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     std::vector<Vertex> verts; std::vector<uint32_t> inds;
     // PatchTerrain wraps source samples and draws translated cells outside the map.
     // The edge vertex repeats sample zero; it is not a new authored sample.
+    if(t.side==8192){
+#include "viewer_large_terrain.inc"
+    }else{
     verts.reserve(size_t(t.side+1)*(t.side+1));
     inds.reserve(size_t(t.side)*t.side*6);
     float step=extent/t.side;
@@ -2549,9 +2956,7 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
         float h=height(x,z);
         float3 normal=normalize(float3{height(int(x)-1,z)-height(int(x)+1,z),2*step,height(x,int(z)-1)-height(x,int(z)+1)});
         float light=0.40f+0.60f*std::max(0.0f,dot(normal,normalize(float3{-0.5f,1,0.4f})));
-        float3 color={1,1,1};
-        color*=light;
-        verts.push_back({{x*step-extent/2,h,z*step-extent/2,1},{color.x,color.y,color.z,1},{float(x)/t.side,float(z)/t.side,1,t.worldSize/16},{0,0,0,0}});
+        verts.push_back({{x*step-extent/2,h,z*step-extent/2,1},{normal.x,normal.y,normal.z,light},{float(x)/t.side,float(z)/t.side,1,t.worldSize/16},{0,0,0,0}});
     }
     // PatchTerrain::getVisibleCells maps height samples to 16x16 cells
     // (0x8570ec..0x857158). Keep the exact uploaded vertices at shared edges.
@@ -2581,17 +2986,21 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
         }
         terrainBlocks.push_back({blockBounds,firstCell,terrainCells.size()});
     }
+    }
     indexCount=inds.size();
     vertices=[device newBufferWithBytes:verts.data() length:verts.size()*sizeof(Vertex) options:MTLResourceStorageModeShared];
     indices=[device newBufferWithBytes:inds.data() length:inds.size()*sizeof(uint32_t) options:MTLResourceStorageModeShared];
     }
     // Reuse each original color/mask cell while placing water cells around
     // the camera, including beyond the terrain. No expanding CPU mesh.
-    for(const auto& cell:waterSurface.cells) {
-        std::vector<Vertex> data;data.reserve(cell.vertices.size());
-        for(const auto& v:cell.vertices)data.push_back({{v.position.x,v.position.y,v.position.z,1},v.color,{v.uv.x,v.uv.y,v.shoreDistance,v.depth},{0,0,0,0}});
-        waterCells.push_back(data.empty()?nil:[device newBufferWithBytes:data.data() length:data.size()*sizeof(Vertex) options:MTLResourceStorageModeShared]);
-    }
+    auto uploadWaterCells=[&](const bf::WaterSurface& surface,std::vector<id<MTLBuffer>>& buffers){
+        for(const auto& cell:surface.cells) {
+            std::vector<Vertex> data;data.reserve(cell.vertices.size());
+            for(const auto& v:cell.vertices)data.push_back({{v.position.x,v.position.y,v.position.z,1},v.color,{v.uv.x,v.uv.y,v.shoreDistance,v.depth},{0,0,0,0}});
+            buffers.push_back(data.empty()?nil:[device newBufferWithBytes:data.data() length:data.size()*sizeof(Vertex) options:MTLResourceStorageModeShared]);
+        }
+    };
+    uploadWaterCells(waterSurface,waterCells);uploadWaterCells(belowWaterSurface,belowWaterCells);
     auto indicesForWater=[&](uint32_t n){
         std::vector<uint32_t> data;data.reserve(n*n*6);
         for(uint32_t z=0;z<n;++z)for(uint32_t x=0;x<n;++x){
@@ -2611,37 +3020,28 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     focused=true;
     return self;
 }
+#include "viewer_ce_collectibles.inc"
+#include "viewer_ctf.inc"
 - (void)configureWorldLifecycle {
-    if(collectibles){
-        collectibles->reset();
-        jeepWorld->updateMapCollectibles=[owner=(__bridge void*)self](bf::SoldierPreview& soldier,double time){
-            Renderer* r=(__bridge Renderer*)owner;
-            std::optional<bf::GeometryBounds> actor;
-            if(r->jeepWorld->playerState().alive&&!soldier.dead()&&!soldier.removed()&&!soldier.seated()&&!r->jeepWorld->driving()){
-                const auto position=soldier.state().object.worldPosition();
-                const auto previousPosition=position-soldier.state().physics.velocity/30.f;
-                // The native soldier's collision root is one metre above its feet.
-                actor=bf::GeometryBounds{simd_min(previousPosition,position)+bf::V3{-.4f,-1,-.4f},
-                                         simd_max(previousPosition,position)+bf::V3{.4f,.8f,.4f}};
-            }
-            r->collectibles->step(time,actor,[&](const bf::MapCollectibles::Definition& item){
-                if(item.resource==bf::MapCollectibles::Resource::Health){
-                    auto* armor=soldier.obstacleArmor();
-                    if(!armor||armor->hitpoints<=0||armor->hitpoints>=armor->maxHitpoints)return false;
-                    armor->heal(armor->maxHitpoints*float(item.amount)/float(item.capacity));
-                }else{
-                    auto* inventory=r->jeepWorld->soldierInventory();
-                    if(!inventory)return false;
-                    auto weapon=inventory->items().find(2);
-                    if(weapon==inventory->items().end()||!weapon->second->firearms().giveLooseRounds(item.amount,item.capacity))return false;
-                }
-                if(!item.message.empty())r->conquestMessages.gameInfo(item.message,r->jeepWorld->playerState().team);
-                if(r->vehicleAudio){
-                    bf::GameplaySoundEvent event;event.owner=(uint64_t(4)<<60)+4;
-                    event.performance=item.performance;event.attachToListener=true;r->vehicleAudio->sound(event);
-                }
-                return true;
-            });
+    if(walker)walker->reset(scene);
+    if(sceneAnimation->hasStationTrigger()){
+        constexpr uint64_t trainSoundOwner=(uint64_t(4)<<60)+5;
+        auto* soldier=physicsPreview.get();
+        soldier->observeSceneryContact([animation=sceneAnimation.get(),soldier](uint64_t object){
+            animation->playerTouched(object,reinterpret_cast<uintptr_t>(&soldier->state().object));
+        });
+        sceneAnimation->carryTrainRider=[soldier](uintptr_t rider,bf::V3 delta){
+            if(soldier->dead()||soldier->seated()||rider!=reinterpret_cast<uintptr_t>(&soldier->state().object))return;
+            auto pose=soldier->state().object.worldTransform();pose.columns[3].xyz+=delta;
+            soldier->relocateLiving(pose);
+        };
+        sceneAnimation->trainSound=[owner=(__bridge void*)self](const std::string& sound,bf::V3 position,bool stop){
+            Renderer* r=(__bridge Renderer*)owner;if(!r->vehicleAudio)return;
+            bf::GameplaySoundEvent e;e.owner=trainSoundOwner;e.performance=sound;e.position=position;e.stop=stop;
+            r->vehicleAudio->sound(e);
+        };
+        sceneAnimation->moveTrainSounds=[owner=(__bridge void*)self](bf::V3 position){
+            Renderer* r=(__bridge Renderer*)owner;if(r->vehicleAudio)r->vehicleAudio->moveSounds(trainSoundOwner,position);
         };
     }
     if(modExtensions&&modExtensions->handles("vehicleStep"))
@@ -2689,7 +3089,7 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
         if(killer&&dead&&r->jeepWorld->conquestState()&&r->jeepWorld->conquestState()->playing())
             r->conquestMessages.kill(killer->name,dead->name,killer->team,friendly,weapon,r->lexicon,victim==r->jeepWorld->playerState().id);
     };
-    pendingRoundAction=bf::ConquestRoundAction::None;artilleryNumbers=artilleryProfile.numericDefaults();artilleryFovSaved=false;
+    pendingRoundAction=bf::ConquestRoundAction::None;restartsSameMap=false;artilleryNumbers=artilleryProfile.numericDefaults();artilleryFovSaved=false;
     if(vehicleAudio)vehicleAudio->initializeFlags();
     jeepWorld->scoutCameraPlaced=[owner=(__bridge void*)self]{auto* r=(__bridge Renderer*)owner;
         const int team=r->jeepWorld->playerState().team;
@@ -2704,6 +3104,7 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     [self configureFlagModels:vehicleModels catalog:conquestCatalog];
     if(frontMatchSettings){
         const auto& match=*frontMatchSettings;auto& settings=conquestCatalog.settings;
+        jeepWorld->friendlyFire={match.friendlyFire,match.soldierSplashRatio,match.vehicleSplashRatio};
         settings.maxPlayers=int(match.players);settings.ticketRatio=match.ticketRatio;
         settings.ticketLossPerDeath=uint32_t(match.ticketLossPerDeath);settings.timeLimitSeconds=match.timeLimit;
     }else if(rosterMode&&wakeBotCount>=unsigned(conquestCatalog.settings.maxPlayers)){
@@ -2722,7 +3123,11 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
         [r presentCapture:point event:event];
     };
     const bool hosted=frontMatchSettings&&(frontMatchSettings->cooperative||!frontMatchSettings->versusAI);
-    jeepWorld->configureConquest(conquestCatalog,hosted,hosted?std::optional<float>(frontMatchSettings->startDelay):std::nullopt);
+    const std::optional<float> startDelay=hosted&&!spawnCatalog.teamDeployment?
+        std::optional<float>(frontMatchSettings->startDelay):std::nullopt;
+    jeepWorld->configureConquest(conquestCatalog,hosted,startDelay);
+    [self configureCollectibles];
+    [self configureCaptureTheFlag];
     [self updateConquestFlags:0];
     jeepWorld->vehicleSpawned=[owner=(__bridge void*)self](size_t model){
         auto* r=(__bridge Renderer*)owner;[r registerVehiclePresentation:model];
@@ -2748,22 +3153,6 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     event.performance=team==teamOutsidePerformances.end()?outsideSoundPerformance:team->second;
     event.patches={patch};event.attachToListener=true;vehicleAudio->sound(event);
 }
-// The original's flag announcement (0x6e4290): "<player> stole the flag" in the
-// game-info lines, and the CTF.ssc voice line for the player's team.
-- (void)presentCtf:(bf::CtfAnnouncement)what player:(uint8_t)playerId {
-    if(!remoteLevel)return;
-    const auto* who=remoteLevel->remoteWorld()->player(playerId);
-    if(!who){std::clog<<"CTF: "<<bf::ctfLexiconKey(what)<<" for unknown player "<<int(playerId)<<'\n';return;}
-    const int team=who->team()==1||who->team()==2?who->team():0;
-    const auto name=bf::menuByteStringUTF8(who->identity().name());
-    std::clog<<"CTF: "<<name<<' '<<bf::ctfLexiconKey(what)<<" (team "<<team<<")\n";
-    conquestMessages.gameInfo(name+" "+bf::menuUTF8(lexicon.at(bf::ctfLexiconKey(what))),team);
-    if(!ctfSoundsLoaded||!vehicleAudio)return;
-    try{
-        bf::GameplaySoundEvent event;event.owner=(uint64_t(4)<<60)+5;event.performance="bf1942/game/ctf.ssc";
-        event.patches={unsigned(bf::ctfSoundPatch(what,team))};event.attachToListener=true;vehicleAudio->sound(event);
-    }catch(const std::exception& error){audioProblem=error.what();vehicleAudio.reset();}
-}
 - (void)presentCapture:(const bf::ConquestControlPointDefinition&)point event:(const bf::ConquestControlEvent&)event {
     const auto context=[self conquestFeedbackContext];
     conquestMessages.capture(point,event,context.playing,lexicon);
@@ -2771,7 +3160,8 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
 }
 - (void)presentChatText:(const std::string&)text team:(int)team {
     // outputChatMessage calls playSoundRadioCrackle before it appends text.
-    [self playGameplayPatch:5];
+    if(eagleHud)eagleChatUntil=(demoReader?demoSeconds:CACurrentMediaTime())+3;
+    else [self playGameplayPatch:5];
     conquestMessages.radio(text,team);
 }
 - (void)sendConquestFeedback:(const bf::ConquestFeedbackOutput&)output {
@@ -2798,8 +3188,11 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     if(!game&&jeepWorld)game=jeepWorld->conquestState();
     if(!game)return;
     const auto& points=game->points();
-    for(size_t n=0;n<conquestFlags.size();++n){
-        auto& flag=conquestFlags[n];const int team=points.at(n).team;
+    for(size_t n=0;n<conquestFlags.size()+ctfDraws.size();++n){
+        const bool ctf=n>=conquestFlags.size();
+        const auto partIndex=ctf?n-conquestFlags.size():n;
+        auto& flag=ctf?ctfDraws.at(partIndex):conquestFlags[n];
+        const int team=ctf?localCtf->bases().at(partIndex/2).team:points.at(n).team;
         flag.model->updateVisual(seconds,team,[&]{return physicsPreview->nextAnimationRandom();});
         const auto& meshes=flag.model->draws();
         if(flag.team!=team){
@@ -2853,9 +3246,23 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     }
     if(!initial){[self configureWorldSoundsFrom:model];[self configureWorldParticlesFrom:model];}
 }
+- (void)playVehicleContact:(const bf::ObjectContact&)contact {
+    if(!vehicleAudio)return;
+    auto controls=bf::collisionEffectControls(contact.velocity,contact.normal);
+    auto world=bf::collisionEffectTransform(contact.worldPoint,contact.normal);
+    for(const auto& sound:effectSounds.collision(contact.secondMaterial,contact.firstMaterial,controls.speed)){
+        auto pose=bf::originalMatrixMultiply(sound.relative,world);bf::GameplaySoundEvent event;
+        event.owner=(uint64_t(2)<<60)|++collisionSoundOwner;event.performance=sound.performance;event.position=pose.columns[3].xyz;
+        event.pose=pose;event.controls=controls;vehicleAudio->sound(event);
+    }
+}
 - (void)configureWorldSounds {[self configureWorldSoundsFrom:0];}
 - (void)configureWorldSoundsFrom:(size_t)first {
     if(!jeepWorld||!vehicleAudio)return;
+    jeepWorld->eagleHullSound=[renderer=(__bridge void*)self](size_t model,unsigned slot,bf::V3 position){
+        auto* r=(__bridge Renderer*)renderer;
+        if(r->vehicleAudio)r->vehicleAudio->eagleHullSound(model,slot,position);
+    };
     jeepWorld->enginesUpdated=[renderer=(__bridge void*)self]{
         auto* r=(__bridge Renderer*)renderer;if(!r->vehicleAudio)return;
         try{r->vehicleAudio->sampleEngines(*r->jeepWorld);}
@@ -2875,14 +3282,7 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     };
     for(size_t model=first;model<jeepWorld->modelCount();++model){auto* body=&jeepWorld->dynamics(model);
         body->collisionSound=[renderer=(__bridge void*)self](const bf::ObjectContact& contact){
-            auto* r=(__bridge Renderer*)renderer;if(!r->vehicleAudio)return;
-            auto controls=bf::collisionEffectControls(contact.velocity,contact.normal);
-            auto world=bf::collisionEffectTransform(contact.worldPoint,contact.normal);
-            for(const auto& sound:r->effectSounds.collision(contact.secondMaterial,contact.firstMaterial,controls.speed)){
-                auto pose=bf::originalMatrixMultiply(sound.relative,world);bf::GameplaySoundEvent event;
-                event.owner=(uint64_t(2)<<60)|++r->collisionSoundOwner;event.performance=sound.performance;event.position=pose.columns[3].xyz;
-                event.pose=pose;event.controls=controls;r->vehicleAudio->sound(event);
-            }
+            [(__bridge Renderer*)renderer playVehicleContact:contact];
         };
         for(auto& entry:body->armor){const auto index=entry.first;auto& armor=entry.second;
             armor.updateEffects=[renderer=(__bridge void*)self,body,index,model,priorEffect=bf::ArmorSoundSelection{},initialized=false,committed=false]() mutable {
@@ -2912,7 +3312,19 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
         if(auto found=teamSoldierSounds.find(soldierVisualTeam);found!=teamSoldierSounds.end())soldierSounds=found->second;}
     [self configureSoldierModels];
     ++soldierSoundOwner;auto owner=soldierSoundOwner;
-    if(!physicsPreview||!vehicleAudio)return;
+    if(!physicsPreview)return;
+    if(modelAssets&&modelAssets->contains("animations/ce/player.bin"))
+        physicsPreview->configureEaglePlayer([renderer=(__bridge void*)self,owner](bool fatal){
+            auto* r=(__bridge Renderer*)renderer;
+            if(!r->vehicleAudio)return;
+            const auto random=r->soundRandom.next()&32767;
+            unsigned n=fatal?(random*3u)>>15:random%3u;
+            bf::GameplaySoundEvent event;
+            event.owner=owner;event.position=r->physicsPreview->state().object.worldPosition();
+            event.performance="objects/ce/player/"+std::string(fatal?"grdies":"grhit")+std::to_string(n+1)+".ssc";
+            r->vehicleAudio->sound(event);
+        });
+    if(!vehicleAudio)return;
     physicsPreview->observeObstacle([renderer=(__bridge void*)self](uint64_t id,bf::M4 world){
         auto* r=(__bridge Renderer*)renderer;if(!r->vehicleAudio)return;size_t n=0;
         for(const auto& sound:r->effectSounds.effect("e_barbwire")){
@@ -2922,6 +3334,8 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     });
     physicsPreview->configureSounds(soldierSounds,[renderer=(__bridge void*)self,owner](const bf::SoldierSoundSelection& selection){
         auto* r=(__bridge Renderer*)renderer;if(!r->vehicleAudio||!r->physicsPreview)return;
+        if(r->hasEagleMovementSounds&&selection.trigger==17)return;
+        if(r->hasEagleFootsteps&&(selection.trigger==1||selection.trigger==2||selection.trigger==3||selection.trigger==5))return;
         bf::GameplaySoundEvent event;event.owner=owner;event.performance=selection.performance;
         event.position=r->physicsPreview->state().object.worldPosition();event.patches=selection.patches;
         if(selection.stopFalling){auto stop=event;stop.performance=r->soldierSounds.performances[16];stop.patches.clear();stop.stop=true;r->vehicleAudio->sound(stop);}
@@ -2932,6 +3346,7 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     jeepWorld->soldierRetained=[owner=(__bridge void*)self](bf::SoldierPreview& corpse){
         auto* r=(__bridge Renderer*)owner;
         auto draw=std::make_unique<RetainedSoldierDraw>();draw->soldier=&corpse;
+        draw->team=r->jeepWorld->playerState().team;draw->retainedAt=r->eagleSoldierDeathFrame.value_or(r->jeepWorld->frames());
         draw->parts=std::move(r->soldierBody.parts);draw->face=std::move(r->soldierBody.face);
         draw->renderEnabled=r->soldierBody.renderEnabled;
         draw->visual=std::make_unique<bf::RetainedSoldierVisual>(corpse,std::move(r->soldierBody.model),nullptr,
@@ -3115,12 +3530,30 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
         for(auto& entry:body->armor) {
             const size_t index=entry.first;auto& armor=entry.second;
             armor.updateEffects=[renderer=(__bridge void*)self,body,index,model,audio=std::move(armor.updateEffects),
-                prior=bf::ArmorParticleSelection{},initialized=false,committed=false]() mutable {
+                prior=bf::ArmorParticleSelection{},initialized=false,committed=false,
+                wreckFire=index==0&&body->graph.model.nodes.front().type=="playercontrolobject"&&!jeepWorld->isGuidedVehicle(model)?modVehiclePresentation.wreckEffect:std::string{},
+                burning=false,fireOffset=bf::V3{}]() mutable {
                 if(audio)audio();
                 auto* r=(__bridge Renderer*)renderer;if(!r->particles)return;
                 try {
                 const auto& armor=body->armor.at(index);auto world=body->graph.nodes[index]->object.worldTransform();
                 auto owner=[&](size_t n){return uint64_t((model+1)<<40)|uint64_t((index+1)<<20)|uint64_t(n+1);};
+                if(!wreckFire.empty()){
+                    const auto id=owner(0xffffe);
+                    if(armor.destroyed){
+                        if(!burning)if(auto bounds=body->graph.physicsBounds(index)){
+                            fireOffset=(bounds->minimum+bounds->maximum)*.5f;
+                            fireOffset.y+=.18f*(bounds->maximum.y-bounds->minimum.y);
+                        }
+                        auto pose=world;pose.columns[3].xyz=bf::originalTransformPoint(world,fireOffset);
+                        if(burning)r->particles->move(id,pose,body->body.linear.velocity);
+                        else{
+                            r->particleOwners[id]={model,index};
+                            r->particles->start(id,wreckFire,pose,body->body.linear.velocity);
+                            burning=true;
+                        }
+                    }else if(burning){r->particles->stop(id);r->particleOwners.erase(id);burning=false;}
+                }
                 float damage=1.f-armor.hitpoints/armor.maxHitpoints;
                 if(!committed) {
                     auto selected=r->particleEffects.select(body->graph.model.nodes[index],armor.hitpoints,armor.lastHitMaterial,armor.collisionWithWater);
@@ -3150,7 +3583,7 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     };
 
     jeepWorld->configureWeapons(weaponCatalog,[renderer=(__bridge void*)self]{return ((__bridge Renderer*)renderer)->soundRandom.next();},
-        [renderer=(__bridge void*)self]{return std::chrono::duration<double>(std::chrono::steady_clock::now()-((__bridge Renderer*)renderer)->environmentStart).count();},&effectRandom,rosterMode?&hostedIdentities:nullptr);
+        [renderer=(__bridge void*)self]{return [(__bridge Renderer*)renderer worldSeconds];},&effectRandom,rosterMode?&hostedIdentities:nullptr);
     if(modExtensions&&modExtensions->handles("projectileSpawn")){
         jeepWorld->weaponProjectiles().modProjectileProfile=[runtime=modExtensions.get()](const std::string& projectile){
             return bf::localModProjectileProfile(*runtime,projectile);
@@ -3202,23 +3635,44 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
         try{r->vehicleAudio->sound(event);}catch(const std::exception& e){r->audioProblem=e.what();r->vehicleAudio.reset();}
     };
 }
+- (void)startEffectSounds:(WeaponPresentedEffect&)effect at:(const bf::M4&)world controls:(bf::SoundControls)controls {
+    if(!vehicleAudio)return;
+    for(const auto& sound:effectSounds.effect(effect.name)){
+        bf::GameplaySoundEvent send;
+        send.owner=(uint64_t(3)<<60)|++weaponEffectSerial;
+        send.performance=sound.performance;send.controls=controls;
+        send.pose=bf::originalMatrixMultiply(sound.relative,world);
+        send.position=send.pose->columns[3].xyz;
+        vehicleAudio->sound(send);effect.sounds.push_back(send.owner);
+    }
+}
+- (void)moveEffectSounds:(const WeaponPresentedEffect&)effect to:(const bf::M4&)world {
+    if(!vehicleAudio)return;
+    const auto& sounds=effectSounds.effect(effect.name);
+    for(size_t i=0;i<effect.sounds.size();++i)
+        vehicleAudio->moveSounds(effect.sounds[i],bf::originalMatrixMultiply(sounds.at(i).relative,world));
+}
+- (void)stopEffectSounds:(const WeaponPresentedEffect&)effect {
+    if(!vehicleAudio)return;
+    const auto& sounds=effectSounds.effect(effect.name);
+    for(size_t i=0;i<effect.sounds.size();++i){
+        bf::GameplaySoundEvent sound;
+        sound.owner=effect.sounds[i];sound.performance=sounds.at(i).performance;sound.stop=true;
+        vehicleAudio->sound(sound);
+    }
+}
 - (void)presentWeaponEvent:(const bf::VehicleWeaponEvent&)event encounter:(BOOL)encounter {
         Renderer* r=self;
         auto nextOwner=[&]{return (uint64_t(3)<<60)|++r->weaponEffectSerial;};
         auto stop=[&](WeaponPresentedEffect& effect){
             if(r->particles)r->particles->stop(effect.particle);
             r->weaponParticleVelocities.erase(effect.particle);r->muzzleParticleParents.erase(effect.particle);
-            const auto& sounds=r->effectSounds.effect(effect.name);
-            if(r->vehicleAudio)for(size_t i=0;i<effect.sounds.size();++i){
-                bf::GameplaySoundEvent sound;sound.owner=effect.sounds[i];sound.performance=sounds.at(i).performance;sound.stop=true;r->vehicleAudio->sound(sound);
-            }
+            [r stopEffectSounds:effect];
         };
         auto move=[&](WeaponPresentedEffect& effect){
             r->weaponParticleVelocities[effect.particle]=event.velocity;
             if(r->particles)r->particles->move(effect.particle,event.world,event.velocity);
-            const auto& sounds=r->effectSounds.effect(effect.name);
-            if(r->vehicleAudio)for(size_t i=0;i<effect.sounds.size();++i)
-                r->vehicleAudio->moveSounds(effect.sounds[i],bf::originalMatrixMultiply(sounds.at(i).relative,event.world));
+            [r moveEffectSounds:effect to:event.world];
         };
         // Emitter starts at -1. BFSoldier 0xcd380 -> 0xcb678 propagates its
         // first-person FOV through its own weapon hierarchy, not the observer.
@@ -3242,14 +3696,9 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
             if(name.empty())return effect;
             if(attached)r->weaponParticleVelocities[effect.particle]=event.velocity;
             if(r->particles)r->particles->start(effect.particle,name,event.world,impact?bf::V3{0,0,0}:event.velocity);
-            if(r->vehicleAudio)for(const auto& sound:r->effectSounds.effect(name)){
-                bf::GameplaySoundEvent send;send.owner=nextOwner();send.performance=sound.performance;
-                send.pose=bf::originalMatrixMultiply(sound.relative,event.world);send.position=send.pose->columns[3].xyz;
-                // Game::playCollisionEffect uses speed for engine and the
-                // absolute contact cosine for speed/external1.
-                if(impact){send.controls.engine=event.speed;send.controls.speed=event.angle;send.controls.external1=event.angle;}
-                r->vehicleAudio->sound(send);effect.sounds.push_back(send.owner);
-            }
+            bf::SoundControls controls{};
+            if(impact){controls.engine=event.speed;controls.speed=event.angle;controls.external1=event.angle;}
+            [r startEffectSounds:effect at:event.world controls:controls];
             return effect;
         };
         try {
@@ -3332,7 +3781,7 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     outsideWarningArmed=true;
     if(night)night->flashes.clear();
     if(particles)particles->reset();aircraftWash.clear();particleOwners.clear();attachedParticleOwners.clear();engineParticleOwners.clear();particleProblem.clear();
-    weaponParticleVelocities.clear();muzzleParticleParents.clear();projectileEffects.clear();muzzleEffects.clear();weaponEffectSerial=0;
+    weaponParticleVelocities.clear();muzzleParticleParents.clear();projectileEffects.clear();muzzleEffects.clear();remoteArmorSounds.clear();weaponEffectSerial=0;
     primaryMouseHeld=alternateMouseHeld=false;pendingReload=false;
     lockFeedback.reset();
     if(vehicleAudio)try{vehicleAudio->reset();}catch(const std::exception& e){audioProblem=e.what();vehicleAudio.reset();}
@@ -3341,6 +3790,7 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
 #if TARGET_OS_IPHONE
     cloudWakes={}; // the round's planes' paths: model numbers start again in the next
 #endif
+    demoWriter.reset();
     vehicleMusic.updateVehicle({});
     [self clearWakeRoster];
     [self resetVehicleAudio];
@@ -3379,7 +3829,9 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
             if(r->vehicleAudio)r->vehicleAudio->sampleScenerySounds(*r->sceneAnimation);};
         jeepWorld->configureLifecycle(spawnCatalog,deploymentTeam);jeepWorld->spawnClock()=[self configuredRespawnClock];jeepWorld->configureCombatArea(combatAreaSettings);spawnMenu={};spawnMenu.wasAlive=true;spawnMenu.showSpawnText=false;
         jeepWorld->soldierSpawned=[owner=(__bridge void*)self](bf::SoldierPreview&){
-            auto* r=(__bridge Renderer*)owner;[r configureSoldierSounds];r->equippedKitIndex=r->kitInteraction.selectedKit;
+            auto* r=(__bridge Renderer*)owner;
+            r->equippedAppearance=r->selectedAppearances[r->jeepWorld->playerState().team].slot();
+            [r configureSoldierSounds];r->equippedKitIndex=r->kitInteraction.selectedKit;
             r->jeepWorld->chooseSoldierKit(r->kitProfile.teams.at(r->jeepWorld->playerState().team).at(r->equippedKitIndex).objectTemplate);
         };
         [self configureWorldLifecycle];
@@ -3415,7 +3867,9 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
             if(r->vehicleAudio)r->vehicleAudio->sampleScenerySounds(*r->sceneAnimation);};
         jeepWorld->configureLifecycle(spawnCatalog,team);jeepWorld->spawnClock()=[self configuredRespawnClock];jeepWorld->configureCombatArea(combatAreaSettings);spawnMenu={};spawnMenu.wasAlive=true;spawnMenu.showSpawnText=false;
         jeepWorld->soldierSpawned=[owner=(__bridge void*)self](bf::SoldierPreview&){
-            auto* r=(__bridge Renderer*)owner;[r configureSoldierSounds];r->equippedKitIndex=r->kitInteraction.selectedKit;
+            auto* r=(__bridge Renderer*)owner;
+            r->equippedAppearance=r->selectedAppearances[r->jeepWorld->playerState().team].slot();
+            [r configureSoldierSounds];r->equippedKitIndex=r->kitInteraction.selectedKit;
             r->jeepWorld->chooseSoldierKit(r->kitProfile.teams.at(r->jeepWorld->playerState().team).at(r->equippedKitIndex).objectTemplate);
         };
         [self configureWorldLifecycle];
@@ -3434,11 +3888,27 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     if(!audioProblem.empty())problem+=" Audio: "+audioProblem;
     if(problem!=reportedProblem){reportedProblem=problem;if(!problem.empty())std::cerr<<problem<<'\n';}
 }
-- (void)startDeployment {
+#include "client_match_replay.inc"
+- (void)startDeployment {[self startDeploymentWithGroup:std::nullopt];}
+- (void)startDeploymentWithGroup:(std::optional<int>)group {
     if(physicsPreview)[self unloadLocalRound];
+    if(!demoReader && gameMod && frontMatchSettings){
+        bf::demo::Header h;h.mod=gameMod->mod().id;h.map=levelArchive.stem().string();
+        h.playerName=localPlayerName;h.settings=*frontMatchSettings;h.settings.team=deploymentTeam;h.restartGroup=group;h.seed=hostedSpawnRandomState;h.bots=rosterMode?wakeBotCount:0;
+        [self recordMatchHeader:std::move(h)];
+    }
     [self createPhysicsWorldAwaitingSpawn:YES];bf::demand(physicsPreview&&jeepWorld&&previewProblem.empty(),previewProblem.c_str());
+    if(demoWriter||(demoReader&&demoReader->version>=2))[self bindReplayDamage];
     spawnMenu={};spawnMenu.activate(true);
+    if(spawnCatalog.teamDeployment&&!demoReader){
+        bf::demand(jeepWorld->selectDeploymentTeam(*physicsPreview,deploymentTeam),"CE team has no authored deployment");
+        // Replay readers still accept the former team buttons. Preserve that
+        // first-frame event in new recordings so both formats deploy once.
+        if(demoWriter)demoFrame.actions.push_back({bf::demo::Gesture::MenuClick,deploymentTeam==1?312.f:488.f,300.f,1});
+        spawnMenu.close();eagleFootCamera=0;
+    }
     spawnMap={};spawnMap.configureWorld(int(terrain.worldSize),combatAreaSettings);
+    if(group&&jeepWorld->chooseSpawnGroup(*group)){spawnMenu.chosenGroup=*group;spawnMenu.submittedGroup=*group;}
     if(rosterMode)[self configureWakeRoster];
     [self updateSpawnMenu:0];[self syncMenuVisibility:false];
     previous=std::chrono::steady_clock::now();
@@ -3536,11 +4006,13 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     bool wasVisible=spawnMenu.visible,wasAlive=spawnMenu.wasAlive;
     auto p=[self menuPlayer];radioControls.updatePlayerVisibility(p.alive);
     radioControls.updateSpawnMenuVisibility(spawnMenu.visible,spawnMap.expansion);
-    spawnMenu.update(dt,p,jeepWorld->spawnMenuGroups());
+    if(spawnCatalog.teamDeployment)spawnMenu.wasAlive=p.alive;
+    else spawnMenu.update(dt,p,jeepWorld->spawnMenuGroups());
     // Original BfMenu clears fullscreen map on the first alive-to-dead update.
     if(wasAlive&&!p.alive)gameplayMap.fullscreen=false;
     if(const auto* game=jeepWorld->conquestState())if(!game->playing()){scoreboardHeld=false;spawnMenu.activate(true);}
     auto camera=jeepWorld->playerCamera(*physicsPreview);
+    if(walker&&walker->occupied)camera=walker->camera(terrain);
     const auto controlled=jeepWorld->controlledObjectWorld(*physicsPreview);
     bool submarineShown=false;
     if(p.alive&&jeepWorld->driving()){
@@ -3615,23 +4087,23 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
 }
 - (void)processRoundAction {
     const auto action=pendingRoundAction;pendingRoundAction=bf::ConquestRoundAction::None;
+    const bool sameMap=restartsSameMap;restartsSameMap=false;
     if(action==bf::ConquestRoundAction::None||!jeepWorld)return;
     const int team=jeepWorld->playerState().team,group=spawnMenu.chosenGroup;
     if(action==bf::ConquestRoundAction::Done){
         if(roundFinished){auto finish=roundFinished;finish();}
         return;
     }
+    if(action==bf::ConquestRoundAction::Replay&&!sameMap&&advanceHostedRound&&!demoReader){
+        const auto advance=advanceHostedRound;
+        if(advance())return;
+    }
     // Native local adapter for restartMap. Rebuild only AFTER the menu
     // traversal returns, preserving no references into the disposed world.
     [self unloadLocalRound];
     if(action==bf::ConquestRoundAction::Replay){
         sceneAnimation->reset();
-        deploymentTeam=team;[self createPhysicsWorldAwaitingSpawn:YES];bf::demand(physicsPreview&&jeepWorld&&previewProblem.empty(),previewProblem.c_str());
-        spawnMenu={};spawnMenu.activate(true);
-        spawnMap={};spawnMap.configureWorld(int(terrain.worldSize),combatAreaSettings);
-        if(jeepWorld->chooseSpawnGroup(group)){spawnMenu.chosenGroup=group;spawnMenu.submittedGroup=group;}
-        if(rosterMode)[self configureWakeRoster];
-        [self updateSpawnMenu:0];[self syncMenuVisibility:false];
+        deploymentTeam=team;[self startDeploymentWithGroup:group];
     }
 }
 - (void)finishMenuFrame {
@@ -3689,6 +4161,7 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     score.alive=player->alive();score.team=player->team();score.shown=spawnMenu.visible;
     if(!remoteLevel->scores().bindHud(score,remoteLevel->runtime().content().level.gamePlayMode,
         world->gameStatus()==1,spawnMapProfile,scoreHudFullscreen))return {};
+    spawnMapProfile.bindTicketPictures(score);
     return conquestHudProfile.paint(score);
 }
 - (bf::SpawnMenuFrame)roundClockFrame {
@@ -3729,6 +4202,24 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
         bf::bindLocalPlayerDebriefing(result,personalScores,jeepWorld->playerState().id,spawnMapProfile.teams.at(2).teamFlagIcon,spawnMapProfile.teams.at(1).teamFlagIcon);
         return debriefingProfile.paint(result);
     }
+    if(spawnCatalog.teamDeployment&&!demoReader)return {};
+    if(spawnCatalog.teamDeployment){
+        bf::SpawnMenuFrame frame;
+        if(!spawnMenu.visible)return frame;
+        for(int team:{1,2}){
+            bf::SpawnMenuButton button;button.selectedTeam=team;
+            button.rectangle={team==1?233.f:409.f,280,158,40};
+            bf::SpawnMenuDraw background;background.rectangle=button.rectangle;
+            background.rgba=team==1?std::array<float,4>{.40f,.12f,.10f,.95f}:std::array<float,4>{.11f,.23f,.39f,.95f};
+            if(button.contains(menuMouse.x,menuMouse.y))for(int i=0;i<3;++i)background.rgba[i]+=.12f;
+            frame.draws.push_back(background);
+            bf::SpawnMenuDraw label;label.kind=bf::SpawnMenuDraw::Kind::Text;label.font=radioWheelFont;
+            label.style="CenterAlignedStyle";label.text=team==1?"Red Team":"Blue Team";
+            label.rectangle={button.rectangle[0],291,158,22};label.textOutline=true;
+            frame.draws.push_back(std::move(label));frame.buttons.push_back(std::move(button));
+        }
+        return frame;
+    }
     bf::SpawnMenuView state;state.shown=spawnMenu.visible&&spawnMap.panelReady();state.alive=p.alive;state.team=p.team;
     state.includeTeamSelection=true; // Local Conquest host, neither campaign nor skirmish.
     state.numbers["ChangeTeam/AllowTeamChange"]=float(spawnMenu.teamChanges);
@@ -3740,6 +4231,8 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     state.strings["TimerText"]=bf::menuUTF8(lexicon.at(bf::SpawnMenuState::countdownKey(p.gameState)));
     std::vector<const bf::SoldierPlayerOwner*> kitRoster=jeepWorld->hostedDamagePlayers;
     if(kitRoster.empty())for(const auto& owner:jeepWorld->playerOwners().records())kitRoster.push_back(owner.get());
+    const auto appearance=selectedAppearances[p.team];
+    state.numbers["Kit/SelectedSkin"]=appearance.body;state.numbers["Kit/SelectedHead"]=appearance.head;
     kitProfile.bind(state,kitInteraction.selectedKit,bf::originalKitClassCounts(jeepWorld->localPlayerOwner(),kitRoster));kitInteraction.bind(state);
     kitInteraction.move(spawnMenuProfile.paint(state),menuMouse.x,menuMouse.y);kitInteraction.bind(state);
     return spawnMenuProfile.paint(state);
@@ -3755,13 +4248,25 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
 }
 #endif
 - (void)menuClick:(bf::V2)point button:(int)button {
+    if(demoWriter)demoFrame.actions.push_back({bf::demo::Gesture::MenuClick,point.x,point.y,button});
     if(remoteLevel){[self remoteMenuClick:point button:button];return;}
     menuMouse=point;if(scoreboardHeld||!jeepWorld||!spawnMenu.visible||button!=1)return;
     bool wasVisible=spawnMenu.visible;const auto p=[self menuPlayer];auto frame=[self menuFrame];
     for(const auto& control:frame.buttons)if(control.contains(point.x,point.y)) {
         if(const auto* game=jeepWorld->conquestState())if(!game->playing()){debriefingProfile.activateButton(control.action,debriefingNumbers);return;}
-        if(control.selectedKit>=0){if(kitProfile.hasKit(p.team,control.selectedKit))kitInteraction.select(control);}
+        if(control.numericWrites.count("Kit/SelectedSkin")||control.numericWrites.count("Kit/SelectedHead")){
+            auto choice=selectedAppearances[p.team];
+            if(auto it=control.numericWrites.find("Kit/SelectedSkin");it!=control.numericWrites.end())choice.body=int(it->second);
+            if(auto it=control.numericWrites.find("Kit/SelectedHead");it!=control.numericWrites.end())choice.head=int(it->second);
+            if(spawnCatalog.appearances.count({p.team,choice.slot()}))selectedAppearances[p.team]=choice;
+        }else if(control.selectedKit>=0){if(kitProfile.hasKit(p.team,control.selectedKit))kitInteraction.select(control);}
         else if(control.selectedTeam>=0) {
+            if(spawnCatalog.teamDeployment){
+                if(jeepWorld->selectDeploymentTeam(*physicsPreview,control.selectedTeam)){
+                    spawnMenu.close();[self syncMenuVisibility:wasVisible];
+                }
+                return;
+            }
             if(spawnMenu.requestTeam(control.selectedTeam,p.team)) {
                 bf::demand(jeepWorld->changeTeam(*physicsPreview,control.selectedTeam),"Authored team is unavailable");
                 [self updateSpawnMenu:0];
@@ -3777,13 +4282,18 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
         if(spawnButtonSound)spawnButtonSound(control.action);
         [self syncMenuVisibility:wasVisible];return;
     }
-    spawnMenu.click(point,button,p,jeepWorld->spawnMenuGroups(),spawnMap);
+    if(!spawnCatalog.teamDeployment)spawnMenu.click(point,button,p,jeepWorld->spawnMenuGroups(),spawnMap);
 }
 - (void)menuEnter {
+    if(demoWriter)demoFrame.actions.push_back({bf::demo::Gesture::MenuEnter});
     if(remoteLevel&&remoteBridge){if([self showingRemoteResults]||!remoteLevel->menuStateReady())return;const bool before=spawnMenu.visible;
         if(auto selected=spawnMenu.enter(remoteLevel->menuPlayer().alive))remoteLevel->requestSpawn(*remoteBridge,remoteGeneration,*selected,spawnMenu.playerKit);
         [self syncMenuVisibility:before];return;}
     if(scoreboardHeld||!jeepWorld||(jeepWorld->conquestState()&&!jeepWorld->conquestState()->playing()))return;bool wasVisible=spawnMenu.visible;
+    if(spawnCatalog.teamDeployment){
+        if(demoReader&&jeepWorld->deploymentTeamChosen())spawnMenu.activate(!wasVisible);
+        [self syncMenuVisibility:wasVisible];return;
+    }
     auto selected=spawnMenu.enter(jeepWorld->playerState().alive);
     if(selected)jeepWorld->chooseSpawnGroup(*selected);
     [self syncMenuVisibility:wasVisible];
@@ -3836,6 +4346,7 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     health.scope=[self scopeHud];
     health.recovery=jeepWorld->soldierRecoveryHud();
     health.team=local.team;health.kit=equippedKitIndex;health.pose=physicsPreview->pose();
+    if(localCtf)health.carriedFlagTeam=localCtf->carriedBy(jeepWorld->playerState().id);
     const auto supply=jeepWorld->supplyHud();
     health.nearHealing=supply.heal;health.nearAmmunition=supply.ammo;health.nearRepair=supply.repair;
     if(const auto* game=jeepWorld->conquestState()){
@@ -3954,6 +4465,10 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
         if(!frontPlayingIntro)paintMenuPointer();
         return;
     }
+    if(spawnCatalog.teamDeployment&&spawnMenu.visible&&jeepWorld&&
+       jeepWorld->conquestState()&&jeepWorld->conquestState()->playing()){
+        paintFrame([self menuFrame]);paintMenuPointer();return;
+    }
     if(scoreboardHeld&&spawnMenu.visible&&jeepWorld&&jeepWorld->conquestState()&&jeepWorld->conquestState()->playing()){
         paintFrame([self scoreboardFrame]);return;
     }
@@ -4005,6 +4520,25 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
         return frame;
     };
     auto paintScope=[&](const bf::ScopeHudView& scope){
+        if(scope.eagleSniper){
+            if(!scope.showCrossHair||scope.showPeriscope)return;
+            auto picture=[&](float x,float y,float w,float h,std::array<float,4> uv,const std::string& name){
+                const auto a=ui.unproject({x,y}),b=ui.unproject({x+w,y+h});
+                paint({a.x,a.y,b.x-a.x,b.y-a.y},{1,1,1,1},uv,[self ensureMenuTexture:name]);
+            };
+            if(!scope.scopeIndex){
+                picture(width*.5f-4,height*.5f-4,8,8,{0,1,1,0},scope.sightIcon);
+            }else{
+                // CE's HUD samples bottom-origin texture coordinates. The four
+                // quads reflect a single authored mask around the physical viewport.
+                const float w=width*.5f,h=height*.5f;
+                picture(0,0,w,h,{0,1,1,0},scope.scopeIcon);
+                picture(w,0,w,h,{1,1,0,0},scope.scopeIcon);
+                picture(0,h,w,h,{0,0,1,1},scope.scopeIcon);
+                picture(w,h,w,h,{1,0,0,1},scope.scopeIcon);
+            }
+            return;
+        }
         const auto frame=hudProfile.paintScope(scope);shroudOutside(frame);
         for(const auto& draw:frame.draws)
             paint(draw.rectangle,draw.rgba,draw.uv,draw.texture.empty()?whiteTexture:[self ensureMenuTexture:draw.texture]);
@@ -4026,7 +4560,14 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
         if(remotePlayer&&scoreboardHeld&&remoteLevel->menuStateReady()&&remoteLevel->menuPlayer().gameState==1){
             paintFrame([self scoreboardFrame]);return;
         }
-        if(remotePlayer){const auto local=world->localMapPlayer();
+        if(remotePlayer){auto local=world->localMapPlayer();
+            remoteHud.nearFriendlyMine=local.nearFriendlyMine();
+            if(local.kitType==3||local.kitType==4)for(const auto& [id,tag]:nameTags.players)if(tag.requesting(local.kitType)){
+                const auto* caller=world->player(id);
+                if(!caller||!caller->alive()||caller->team()!=local.team)continue;
+                if(auto* object=caller->controlState().controlled;object&&!(object->flags&1))
+                    local.requests.emplace_back(id,object->worldPosition());
+            }
             bf::SpawnMenuView submarine;submarine.shown=spawnMenu.visible;submarine.alive=local.alive;submarine.numbers=submarineHudNumbers;
             const auto mask=submarineBeforeMapProfile.paint(submarine);shroudOutside(mask);paintFrame(mask);
             if(!spawnMenu.visible&&!remoteHud.occupied)paintScope(remoteHud.scope);
@@ -4042,6 +4583,9 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
                 remoteLevel->spawnGroups(),spawnMenu.chosenGroup,world->mapVehicles(local),scoutMapIcons,world->friendlyMapInfantry(),radarMapFrame));
             paintFrame(bf::alignHudEquipment(submarineHudProfile.paint(submarine),ui.rightGutter()));
             if(remoteHud.alive&&(remoteHud.occupied||remoteHud.heldKit||kitProfile.hasKit(remoteHud.team,remoteHud.kit))){
+                // BfMenu::updateHud 0x41e3e0 uses the occupied station and the
+                // direction actually rendered, including interpolated camera turns.
+                remoteHud.turret=bf::vehicleTurretHud(remoteHud.vehicle,remoteHud.crosshairCameraMode,local.pose,forward);
                 const auto frame=hudProfile.paint(remoteHud,kitProfile,false,ui.rightGutter());
                 [self prepareMenuFrameResources:frame];paintFrame(frame);
             }
@@ -4101,6 +4645,10 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
         return;
     }
     const auto scope=[self scopeHud];
+    if(eagleHud&&jeepWorld&&physicsPreview&&(!jeepWorld->conquestState()||jeepWorld->conquestState()->playing())){
+#include "viewer_eagle_hud.inc"
+        return;
+    }
     bf::SpawnMenuView submarine;submarine.shown=spawnMenu.visible;submarine.alive=physicsPreview&&!physicsPreview->dead();submarine.numbers=submarineHudNumbers;
     const auto submarineMask=submarineBeforeMapProfile.paint(submarine);
     shroudOutside(submarineMask);paintFrame(submarineMask);
@@ -4135,12 +4683,23 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
         const auto& root=jeepWorld->modelDefinition(*model).nodes.front();
         local.vehicleIconSize=root.properties.count("setminimapiconsize")?int(root.scalar("setminimapiconsize")):16;
     }
+    if(const auto* inv=jeepWorld->soldierInventory();inv&&inv->kit()&&local.onFoot)local.kitType=bf::originalAiKitType(inv->kit()->type);
+    local.friendlyMines=jeepWorld->friendlyMinePositions();
     local.vehicleViewDistance=fog.viewDistance; // Local-host RenderView admission.
     if(auto model=jeepWorld->drivenModel())if(auto control=jeepWorld->occupiedControlNode())
         if(const auto* sub=jeepWorld->dynamics(*model).submarineState(*control))local.submarinePosition=sub->settings.position;
     const auto mapVehicles=[self mapVehicles];
     const auto* game=jeepWorld->conquestState();
     auto currentMap=game?spawnMapProfile.withConquest(*game):spawnMapProfile;
+    if(localCtf)for(const auto& base:localCtf->bases()){
+        const auto& flagIcon=currentMap.teams.at(base.team).teamFlagIcon;
+        const bool home=base.state==bf::CaptureTheFlag::Base::State::Home;
+        currentMap.controlPoints.push_back({base.name,{},home?flagIcon:currentMap.controlPointIcon(base.team,false),
+            base.pole.columns[3].xyz,base.team,-1,false});
+        if(!home)
+            currentMap.controlPoints.push_back({base.flag,{},flagIcon,
+                base.world.columns[3].xyz,base.team});
+    }
     std::vector<bf::GameplayMapInfantry> otherInfantry;
     if(wakeRoster)for(size_t i=0;i<wakeRoster->botCount();++i){
         const auto& bot=wakeRoster->bot(i);
@@ -4153,28 +4712,46 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     auto mapFrame=bf::paintGameplayMap(gameplayMapProfile,currentMap,displayMap,gameplayMap,local,spawnMenu.visible,
         jeepWorld->spawnMenuGroups(),spawnMenu.chosenGroup,mapVehicles,scoutMapIcons,otherInfantry,radarMapFrame);
     paintMap(mapFrame);
-    const auto health=[self healthHudWithForward:forward];
+    auto health=[self healthHudWithForward:forward];
+    health.nearFriendlyMine=local.nearFriendlyMine();
     auto frame=[self menuFrame];
     const auto submarineFrame=bf::alignHudEquipment(submarineHudProfile.paint(submarine),ui.rightGutter());
     frame.draws.insert(frame.draws.begin(),submarineFrame.draws.begin(),submarineFrame.draws.end());
     auto hurt=damageFrame(local.alive);frame.draws.insert(frame.draws.end(),hurt.draws.begin(),hurt.draws.end());
     if(jeepWorld->localHitIndicationTime>0&&local.alive&&!spawnMenu.visible){
-        const bool showCrosshair=!jeepWorld->driving()||int(jeepWorld->vehicleCameraMode())==0||int(jeepWorld->vehicleCameraMode())==3;
+        const bool showCrosshair=!(walker&&walker->occupied)&&(!jeepWorld->driving()||int(jeepWorld->vehicleCameraMode())==0||int(jeepWorld->vehicleCameraMode())==3);
         auto marks=[self hitIndicationFrame:jeepWorld->localHitIndicationTime showCrosshair:showCrosshair periscope:submarineHud.periscope];
         frame.draws.insert(frame.draws.end(),marks.draws.begin(),marks.draws.end());
     }
-    auto hud=hudProfile.paint(health,kitProfile,false,ui.rightGutter());frame.draws.insert(frame.draws.end(),hud.draws.begin(),hud.draws.end());
+    health.showWinch=jeepWorld->controlledWinch()!=nullptr;
+    auto hud=hudProfile.paint(health,kitProfile,false,ui.rightGutter());
+    if(!(walker&&walker->occupied)){
+        frame.draws.insert(frame.draws.end(),hud.draws.begin(),hud.draws.end());
+    }
     if(gamePaused&&!radioWheelFont.empty()){ // the original's own word for it
         bf::SpawnMenuDraw notice;notice.kind=bf::SpawnMenuDraw::Kind::Text;notice.rectangle={0,280,800,30};notice.style="CenterAlignedStyle";
         notice.font=radioWheelFont;notice.textOutline=true;notice.rgba={1,1,1,1};
         if(auto word=lexicon.find("GAME_PAUSE"))notice.text=bf::menuUTF8(*word);else notice.text="PAUSE";
         frame.draws.push_back(std::move(notice));
     }
+    if(local.alive&&!spawnMenu.visible)if(const auto* w=jeepWorld->controlledWinch()){
+        const auto& node=jeepWorld->modelDefinition(w->model).nodes[w->node];
+        // The retail HUD publishes visible link count and elapsed hookup time.
+        const bool acquiring=w->timeLeft!=w->hookTime;
+        const bool ready=w->timeLeft<=std::numeric_limits<float>::epsilon();
+        bf::SpawnMenuView state;state.numbers={{"ShowWinch",1},{"ShowGreenWinchLight",acquiring&&ready},
+            {"ShowRedWinchLight",acquiring&&!ready},{"WinchRopeLength",float(w->joints.empty()?0:w->joints.size()-1)},
+            {"MaxWinchRopeLength",node.scalar("nbrlinks")},{"WinchTimeLeft",w->hookTime-w->timeLeft},
+            {"MaxWinchTimeLeft",w->hookTime}};
+        auto gauge=bf::moveHudPanel(winchHudProfile.paint(state),ui.rightGutter());
+        frame.draws.insert(frame.draws.end(),gauge.draws.begin(),gauge.draws.end());
+    }
 #include "client_extension_hud.inc"
 #include "client_extension_flight.inc"
     if(const auto* game=jeepWorld->conquestState()) {
         bf::SpawnMenuView score;score.numbers=conquestHudNumbers;score.alive=local.alive;score.team=local.team;score.shown=spawnMenu.visible;
         bf::bindConquestHud(score,*game,spawnMapProfile.teams.at(2).teamFlagIcon,spawnMapProfile.teams.at(1).teamFlagIcon,scoreHudFullscreen,conquestFeedback.blink());
+        spawnMapProfile.bindTicketPictures(score);
         auto tickets=alignMapScore(conquestHudProfile.paint(score));frame.draws.insert(frame.draws.end(),tickets.draws.begin(),tickets.draws.end());
         auto clock=alignMapScore([self roundClockFrame]);
         frame.draws.insert(frame.draws.end(),clock.draws.begin(),clock.draws.end());
@@ -4188,17 +4765,101 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     frame.draws.insert(frame.draws.end(),chatFrame.draws.begin(),chatFrame.draws.end());
     const auto warningFrame=[self combatWarningFrame:jeepWorld->combatAreaState().warningSeconds(jeepWorld->combatAreaSettings()) alive:local.alive];
     frame.draws.insert(frame.draws.end(),warningFrame.draws.begin(),warningFrame.draws.end());
-    auto radioFrame=bf::moveHudPanel(radioMenuProfile.paint([self radioMenuView]),-ui.rightGutter());frame.draws.insert(frame.draws.end(),radioFrame.draws.begin(),radioFrame.draws.end());
+    const bool instruments=walker&&walker->occupied&&modHudImages.count("PilotInstruments");
+    if(!instruments||radioControls.category!=0){
+        auto radioFrame=bf::moveHudPanel(radioMenuProfile.paint([self radioMenuView]),-ui.rightGutter());
+        frame.draws.insert(frame.draws.end(),radioFrame.draws.begin(),radioFrame.draws.end());
+    }
     if(const auto* game=jeepWorld->conquestState())if(!game->playing())frame=[self menuFrame];
     if(scoreboardHeld&&game&&game->playing()){
         auto board=[self scoreboardFrame];frame.draws.insert(frame.draws.end(),board.draws.begin(),board.draws.end());
     }
+    if(collectibles&&local.alive&&!spawnMenu.visible&&!scoreboardHeld&&(!game||game->playing())){
+        std::string label;
+        if(const auto model=jeepWorld->drivenModel()){
+            if(auto* mobile=dynamic_cast<bf::PassiveVehiclePhysics*>(&jeepWorld->dynamics(*model)))
+                if(const auto fuel=mobile->importedFuel())label="Fuel "+std::to_string(std::lround(*fuel*100.f))+"%";
+        }else if(const auto* supply=collectibles->selectedSupply()){
+            label=supply->message.compare(0,10,"Picked up ")==0?supply->message.substr(10):supply->itemName;
+            label+="  [Return]";
+        }
+        if(!label.empty()){
+            bf::SpawnMenuDraw draw;
+            draw.kind=bf::SpawnMenuDraw::Kind::Text;draw.text=std::move(label);draw.font=radioWheelFont;
+            draw.style="Style";draw.textOutline=true;draw.rectangle={12-ui.rightGutter(),499,250,20};
+            frame.draws.push_back(std::move(draw));
+        }
+    }
     paintFrame(frame);
+    if(instruments&&!spawnMenu.visible&&!scoreboardHeld&&!gameplayMap.fullscreen&&(!game||game->playing())){
+#include "client_pilot_hud.inc"
+    }
     if(vehicleMusic.visible()&&modExtensions&&!spawnMenu.visible&&!scoreboardHeld){
+        if(modHudImages.count("TapeFace")){
+#include "client_tape_hud.inc"
+        }else{
 #include "client_vehicle_music_hud.inc"
+        }
+    }
+    if(provingGround&&physicsPreview&&jeepWorld&&local.alive&&!spawnMenu.visible&&!scoreboardHeld&&!gameplayMap.fullscreen){
+        auto& guide=*provingGround;
+        if(!guide.searching&&!jeepWorld->driving()&&CACurrentMediaTime()>=rangeSelectedUntil)
+            guide.selected=guide.nearest(physicsPreview->state().object.worldPosition());
+        const auto& entry=guide.entries[guide.selected];
+        const auto driven=jeepWorld->drivenModel();
+        const auto* inventory=jeepWorld->soldierInventory();
+        std::string title=driven?"Vehicle   "+jeepWorld->modelDefinition(*driven).name:
+            entry.section+"   "+entry.name+"    "+std::to_string(guide.selected+1)+" / "+std::to_string(guide.entries.size());
+        std::string sub;
+        if(inventory&&inventory->kit()){
+            sub=inventory->kit()->name;
+            if(auto* item=inventory->selectedItem())sub+="  /  "+item->definition().name;
+        }
+        std::string hint=driven?"Leave vehicle to browse":"[  ]  Browse     Shift + [  ]  Section     /  Find";
+        if(guide.searching){
+            title="Find by name or number    "+guide.query+"_";
+            auto match=guide.match();
+            sub=match?std::to_string(*match+1)+"   "+guide.entries[*match].name:guide.query.empty()?"":"No match";
+            hint="Return  Visit       Escape  Cancel";
+        }
+        bf::SpawnMenuFrame panel;
+        bf::SpawnMenuDraw bg;bg.rectangle={120,512,560,65};bg.rgba={.045f,.06f,.035f,.81f};panel.draws.push_back(bg);
+        for(int i=0;i<3;++i){
+            bf::SpawnMenuDraw line;line.kind=bf::SpawnMenuDraw::Kind::Text;line.font=radioWheelFont;
+            line.text=i==2?hint:i?sub:title;line.style="CenterAlignedStyle";line.textOutline=true;
+            line.rectangle={120,516.f+19*i,560,20};panel.draws.push_back(line);
+        }
+        paintFrame(panel);
+    }
+    if(walker&&physicsPreview&&!spawnMenu.visible&&!ingameChat.active()&&!radioWheel.open&&
+       ((walker->occupied&&!modHudImages.count("PilotInstruments"))||walker->nearby(*physicsPreview))){
+        const bool pilot=walker->occupied;
+        bf::SpawnMenuFrame panel;
+        bf::SpawnMenuDraw bg;bg.rectangle={220,518,360,24};bg.rgba={.025f,.055f,.06f,.84f};panel.draws.push_back(bg);
+        bg.rgba={1,.31f,.095f,1};bg.rectangle={220,518,4,24};panel.draws.push_back(bg);
+        bf::SpawnMenuDraw line;line.kind=bf::SpawnMenuDraw::Kind::Text;line.font=radioWheelFont;
+        line.style="CenterAlignedStyle";line.textOutline=true;line.rectangle={225,522,350,18};
+        line.text=pilot?std::string(walker->blocked?"LIMIT   ":"SYNC   ")+
+            std::to_string(int(simd_length(walker->velocity)*3.6f))+" km/h     C  View     E  Exit":"E    Enter "+walker->caption;
+        panel.draws.push_back(line);paintFrame(panel);
     }
     if(radioWheel.open)paintFrame(radioWheel.paint(radioControls,[self radioContext],radioWheelFont));
     if(spawnMenu.visible)paintMenuPointer();
+}
+- (void)visitRangeSelection {
+    if(!provingGround||demoReader||remoteWorld||!jeepWorld||!physicsPreview||
+       !jeepWorld->playerState().alive||physicsPreview->seated())return;
+    const auto& entry=provingGround->entries.at(provingGround->selected);
+    auto p=entry.position;
+    auto forward=physicsPreview->cameraWorld().columns[2].xyz;
+    forward.y=0;
+    const float distance=entry.section=="Scenery"?26:entry.section.find("Ships")!=std::string::npos?14:entry.section=="Kit"?.35f:8;
+    p-=(simd_length_squared(forward)>.0001f?simd_normalize(forward):bf::V3{0,0,1})*distance;
+    p.y=std::max(terrain.heightAt(p.x,p.z),terrain.waterLevel)+1.1f;
+    auto pose=physicsPreview->state().object.worldTransform();pose.columns[3].xyz=p;
+    physicsPreview->relocateLiving(pose);physicsPreview->resetServerVehicleExitPhysics();
+    physicsPreview->setPhysicsAwake();
+    rangeSelectedUntil=CACurrentMediaTime()+4;
 }
 - (void)toggleWalking {
     [self clearWakeRoster];
@@ -4232,12 +4893,15 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
             [texture replaceRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:level withBytes:blocks->levels[level].data() bytesPerRow:std::max(1u,(w+3)/4)*blockBytes];
     }
     if(!texture&&fileMipmaps) {
-        const auto levels=bf::decodeDDSMipmaps(bytes,limit);const auto& first=levels.front();
-        auto td=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:first.width height:first.height mipmapped:levels.size()>1];
+        const auto levels=bf::decodeDDSMipmaps(bytes,limit);
+        if(levels.size()>1){ // a file with one level gets the GPU's below
+        const auto& first=levels.front();
+        auto td=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:first.width height:first.height mipmapped:YES];
         td.mipmapLevelCount=levels.size();td.storageMode=MTLStorageModeShared;td.usage=MTLTextureUsageShaderRead;
         texture=[device newTextureWithDescriptor:td];bf::demand(texture!=nil,"Cannot allocate original model texture");
         for(size_t level=0;level<levels.size();++level)
             [texture replaceRegion:MTLRegionMake2D(0,0,levels[level].width,levels[level].height) mipmapLevel:level withBytes:levels[level].rgba.data() bytesPerRow:levels[level].width*4];
+        }
     }
     if(!texture) {
         const auto image=bf::decodeDDS(bytes,limit);
@@ -4251,6 +4915,40 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     }
     textureBytes+=texture.allocatedSize;++worldTextureCount;
     return texture;
+}
+- (id<MTLTexture>)materialTexture:(const std::string&)path {
+    if(auto it=materialTextures.find(path);it!=materialTextures.end())return it->second;
+    const auto data=modelAssets->read(path);
+    if(std::filesystem::path(bf::canonical(path)).extension()!=".tga"){ // within the device's texture limit
+        auto texture=[self worldTexture:data fileMipmaps:YES];texture.label=[NSString stringWithUTF8String:path.c_str()];
+        materialTextures.emplace(path,texture);return texture;
+    }
+    const std::vector<bf::Image> levels{bf::decodeMenuTGA(data)};
+    const auto& first=levels.front();
+    auto td=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+        width:first.width height:first.height mipmapped:YES];
+    if(levels.size()>1)td.mipmapLevelCount=levels.size();
+    td.storageMode=MTLStorageModeShared;td.usage=MTLTextureUsageShaderRead;
+    auto texture=[device newTextureWithDescriptor:td];
+    bf::demand(texture!=nil,"Cannot allocate material texture");
+    texture.label=[NSString stringWithUTF8String:path.c_str()];
+    for(size_t i=0;i<levels.size();++i){
+        const auto& level=levels[i];
+        [texture replaceRegion:MTLRegionMake2D(0,0,level.width,level.height) mipmapLevel:i withBytes:level.rgba.data() bytesPerRow:level.width*4];
+    }
+    if(levels.size()==1 && td.mipmapLevelCount>1){
+        auto command=[queue commandBuffer];auto blit=[command blitCommandEncoder];
+        [blit generateMipmapsForTexture:texture];[blit endEncoding];[command commit];[command waitUntilCompleted];
+        bf::demand(command.status!=MTLCommandBufferStatusError,"Material texture mip generation failed");
+    }
+    materialTextures.emplace(path,texture);return texture;
+}
+- (void)configureNormalMaterial:(DrawBatch&)draw part:(const bf::MeshPart&)part {
+    draw.normalTexture=[self materialTexture:part.normalMap];
+    if(!part.glossMap.empty())draw.glossTexture=[self materialTexture:part.glossMap];
+    draw.materialDiffuse=part.materialDiffuse;draw.normalAmbient=part.materialAmbient;
+    draw.normalEmissive=part.selfIllum;draw.materialSpecular=part.materialSpecular;
+    draw.materialSpecularPower=part.materialSpecularPower;draw.lightingSpecular=part.lightingSpecular;
 }
 - (void)loadMeshBatches:(const std::map<std::string,bf::Mesh>&)meshes {
     for(const auto& [name,mesh]:meshes) {
@@ -4273,25 +4971,17 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
                 const auto color=part.defaultShader?float4{defaultModelColor.x,defaultModelColor.y,defaultModelColor.z,1}:float4{light,light,light,1};
                 data.push_back({{vertex.position.x,vertex.position.y,vertex.position.z,1},color,{vertex.uv.x,vertex.uv.y,0,0},{0,0,0,0}});
             }
-            if(!part.defaultShader&&!part.texture.empty()&&!vehicleTextures.count(part.texture)) {
-                const auto bytes=modelAssets->read(part.texture);
-                const bool tga=std::filesystem::path(bf::canonical(part.texture)).extension()==".tga";
-                if(!tga)vehicleTextures[part.texture]=[self worldTexture:bytes fileMipmaps:YES];
-                else {
-                    const auto image=bf::decodeMenuTGA(bytes);
-                    auto td=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:image.width height:image.height mipmapped:YES];
-                    td.storageMode=MTLStorageModeShared;td.usage=MTLTextureUsageShaderRead;
-                    auto texture=[device newTextureWithDescriptor:td];
-                    bf::demand(texture!=nil,"Cannot allocate original model texture");
-                    [texture replaceRegion:MTLRegionMake2D(0,0,image.width,image.height) mipmapLevel:0 withBytes:image.rgba.data() bytesPerRow:image.width*4];
-                    auto command=[queue commandBuffer];auto blit=[command blitCommandEncoder];
-                    [blit generateMipmapsForTexture:texture];[blit endEncoding];[command commit];[command waitUntilCompleted];
-                    bf::demand(command.status!=MTLCommandBufferStatusError,"Model texture mip generation failed");
-                    vehicleTextures[part.texture]=texture;
-                }
-            }
+            if(!part.defaultShader&&!part.texture.empty()&&!vehicleTextures.count(part.texture))
+                vehicleTextures[part.texture]=[self materialTexture:part.texture];
             DrawBatch draw;draw.rigidBounds=rigidBounds;
+            if(hasMeshNormalFrame(part)){
+                [self configureNormalMaterial:draw part:part];
+                std::vector<NormalMapBasis> axes;axes.reserve(data.size());
+                appendNormalFrames(axes,part,matrix_identity_float4x4);
+                draw.normalFrame=uploadNormalFrames(device,axes);
+            }
             const auto paint=bf::canonical(part.texture);
+            draw.trackBelt=std::filesystem::path(paint).filename()=="larvband.dds";
             draw.canopyGlass=paint.find("glass")!=std::string::npos||paint.find("window")!=std::string::npos||paint.find("canopy")!=std::string::npos;
             draw.texture=part.defaultShader||part.texture.empty()?whiteTexture:vehicleTextures.at(part.texture);draw.count=part.indices.size();
             draw.transparent=part.transparent;draw.depthWrite=part.depthWrite;draw.twoSided=part.twoSided;
@@ -4347,12 +5037,13 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
 - (SoldierPartDraw)soldierBuffers:(const bf::Mesh&)mesh name:(const std::string&)name {
     if(!vehicleBatches.count(name))[self loadMeshBatches:std::map<std::string,bf::Mesh>{{name,mesh}}];
     SoldierPartDraw draw;draw.batches=vehicleBatches.at(name);
-    // This skinned path updates positions only. Retain its prior lighting
-    // until the original animated-normal producer is connected as well.
+    // The legacy transparent-lighting path still uses its unposed normals.
+    // Normal-mapped materials have their own animated per-instance basis.
     for(auto& batch:draw.batches)batch.originalTransparentLighting=false;
     for(size_t p=0;p<mesh.parts.size();++p) {
         const auto& part=mesh.parts[p];if(part.indices.empty())continue;
         const auto* first=static_cast<const Vertex*>([draw.batches.at(draw.parts.size()).vertices contents]);
+        PosedNormalCache::attach(draw.batches.at(draw.parts.size()),part);
         draw.parts.push_back(p);draw.vertices.emplace_back(first,first+part.vertices.size());
     }
     return draw;
@@ -4382,11 +5073,18 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     if(soldierBody.soldier==physicsPreview.get()&&soldierBody.life==jeepWorld->respawns())return;
     SoldierBodyDraw fresh;
     const auto team=soldierVisualTeam;
+    const auto skin=spawnCatalog.appearances.find({team,equippedAppearance?equippedAppearance:1});
+    auto& first=soldierModels.at(team);
+    if(skin!=spawnCatalog.appearances.end()&&bf::canonical(first.model->definition.name)!=bf::canonical(skin->second)){
+        SoldierModelDraw next;
+        next.model=std::make_unique<bf::SoldierFirstPersonModel>(*modelAssets,bf::SoldierVisualDefinition::load(*modelAssets,skin->second));
+        for(const auto& part:next.model->parts)next.parts.push_back([self soldierBuffers:part.geometry.mesh name:part.definition.mesh]);
+        first=std::move(next);
+    }
     fresh.model=std::make_unique<bf::SoldierBodyVisualModel>(*modelAssets,
         soldierModels.at(team).model->definition,landAnimations.definitions,soldierVariantOrdinal);
     // Both views belong to the same Bundle instance. A first-person body
     // variant uses the choice already made in authored child order.
-    auto& first=soldierModels.at(team);
     const auto& authored=first.model->definition.parts;
     if(std::any_of(authored.begin(),authored.end(),[](const auto& part){return part.firstPerson==1&&part.randomVariants;})){
         first.model->setSpawnParts(fresh.model->definition);
@@ -4432,6 +5130,7 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     if(const auto* inventory=jeepWorld->soldierInventory())if(const auto* item=inventory->selectedItem()) {
         const auto& zoom=item->definition().zoom;
         scope.sniperSight=zoom.sniperSight;scope.scopeIcon=zoom.scopeIcon;scope.sightIcon=zoom.sightIcon;
+        scope.eagleSniper=zoom.eagleSniper;
     }
     return scope;
 }
@@ -4456,8 +5155,13 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
         auto* r=(__bridge Renderer*)owner;
         r->samplingSoldierVisual=true;[r updateSoldierModels];r->samplingSoldierVisual=false;
         auto& body=r->soldierBody;
-        if(body.active) {
-            body.model->updateBound(dt,0,r->physicsPreview->seated(),random);
+        if(body.active||(r->demoReader&&!r->physicsPreview->removed())) {
+            if(body.active)body.model->updateBound(dt,0,r->physicsPreview->seated(),random);
+            else if(auto* face=body.model->face.get()){
+                const auto& skeleton=body.model->body.skeleton();
+                face->bindSoldierBones(skeleton,size_t(skeleton.find(face->definition.boundBone)),face->definition.boundBoneCount);
+                face->update(body.model->faceState());
+            }
             if(body.model->face)[r updateSoldierBuffers:body.face mesh:body.model->face->geometry.mesh];
             const auto* inventory=r->jeepWorld->soldierInventory();
             if(inventory&&inventory->kit())
@@ -4481,6 +5185,11 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
 - (void)updateSoldierModels {
     if(jeepWorld)jeepWorld->setSoldierWeaponWorld(std::nullopt);
     if(!physicsPreview||!jeepWorld)return;
+    if(eagleSoldier){
+        if(physicsPreview->dead()){
+            if(!eagleSoldierDeathFrame)eagleSoldierDeathFrame=jeepWorld->frames();
+        }else eagleSoldierDeathFrame.reset();
+    }
     [self prepareHandheldModels];[self prepareSoldierBody];
     const auto frame=physicsPreview->visualFrames()+(samplingSoldierVisual?1:0);
     const auto* inventory=jeepWorld->soldierInventory();
@@ -4546,16 +5255,19 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
         if(draw.active&&draw.model->hasSampledPose())skeleton=&draw.model->skeleton();
     }
     soldierBody.active=!firstPerson&&!physicsPreview->removed();
-    if(soldierBody.active&&lower&&upper) {
+    if((soldierBody.active||(demoReader&&!physicsPreview->removed()))&&lower&&upper) {
         if(soldierBody.visualFrame!=frame) {
             soldierBody.visualFrame=frame;
-            soldierBody.model->updateBody(*lower,*upper,
-                {physicsPreview->look(),physicsPreview->state().support.flags,samplingSoldierVisual?soldierVisualSeconds:0.f,false},
-                physicsPreview->overlayAnimation());
+            const bf::SoldierBodyPoseInput pose{physicsPreview->look(),physicsPreview->state().support.flags,samplingSoldierVisual?soldierVisualSeconds:0.f,false};
+            const auto* overlay=physicsPreview->overlayAnimation();
+            if(demoReader&&firstPerson){
+                const auto bodyOverlay=overlay?std::optional(overlay->thirdPersonPose()):std::nullopt;
+                soldierBody.model->updateBody(lower->thirdPersonPose(),upper->thirdPersonPose(),pose,bodyOverlay?&*bodyOverlay:nullptr);
+            }else soldierBody.model->updateBody(*lower,*upper,pose,overlay);
             for(size_t part=0;part<soldierBody.parts.size();++part)
                 [self updateSoldierBuffers:soldierBody.parts[part] mesh:soldierBody.model->parts[part].geometry.mesh];
         }
-        skeleton=&soldierBody.model->body.skeleton();
+        if(soldierBody.active)skeleton=&soldierBody.model->body.skeleton();
     }
     if(sampledIkFrame)mountedIk(bf::MountedSoldierIkBindings::Phase::AfterBody);
     // Called both before and after the selected AnimatedBundle's visual
@@ -4611,18 +5323,21 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     std::cerr<<reason.UTF8String<<std::endl;
 }
 - (void)updateVehicleMusicOwner {
-    if(!modExtensions||modExtensions->vehiclePlaylist().empty())return;
+    if(!modExtensions||(modExtensions->vehiclePlaylist().empty()&&!modHudImages.count("TapeFace")))return;
     std::optional<size_t> current;
     if(jeepWorld&&jeepWorld->playerState().alive&&!spawnMenu.visible&&
        (!jeepWorld->conquestState()||jeepWorld->conquestState()->playing())){
         current=jeepWorld->drivenModel();
         if(current&&jeepWorld->isGuidedVehicle(*current))current.reset();
+        if(walker&&walker->occupied)current=SIZE_MAX-1;
     }
     vehicleMusic.updateVehicle(current);
 }
 - (void)updateMovement {
     [self updateVehicleMusicOwner];
     auto now=std::chrono::steady_clock::now();double dt=std::chrono::duration<double>(now-previous).count();previous=now;
+    if(demoApplying){dt=demoFrame.seconds;}
+    if(demoWriter){demoFrame.seconds=dt;demoFrame.focused=focused;demoFrame.menu=spawnMenu.visible;demoFrame.score=scoreboardHeld;demoFrame.map=eagleHud?eagleMapHeld:gameplayMap.fullscreen;}
     cameraFrameSeconds=0;
     if(gamePaused&&pendingRoundAction!=bf::ConquestRoundAction::None)[self togglePause]; // the round is over
     if(gamePaused&&jeepWorld&&!remoteWorld){ // the round, its bots and its effects stand still
@@ -4668,13 +5383,16 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     // Original mainLoop updates menu timers before simulating new damage.
     // Expiring them afterward can erase a late frame's hit before any paint.
     damageHudProfile.updateNumbers(damageHudNumbers,float(dt),{});
+    if(!frontFrame&&!demoReader&&advanceHostedRound&&jeepWorld&&jeepWorld->hostedRotationDue()&&
+        pendingRoundAction==bf::ConquestRoundAction::None)pendingRoundAction=bf::ConquestRoundAction::Replay;
     if(pendingRoundAction!=bf::ConquestRoundAction::None){[self processRoundAction];return;}
     if(!physicsPreview&&!walking)return;
     const auto held=[self heldInfantryKeys];
     bf::MoveInput input{held.forward,held.strafe,held.walk,jumpRequested};jumpRequested=false;
     if(physicsPreview) {
         if(previewProblem.empty())try {
-            physicsPreview->setFirstPersonAnimation(!snapshotCamera&&!physicsPreview->dead()&&
+            if(eagleFootCamera&&(physicsPreview->dead()||physicsPreview->seated()))eagleFootCamera=0;
+            physicsPreview->setFirstPersonAnimation(!eagleFootCamera&&!snapshotCamera&&!physicsPreview->dead()&&
                 (!jeepWorld||jeepWorld->firstPersonVehicleCamera()));
 #if TARGET_OS_IPHONE
             // What the last frame's view would show now, before the next simulation step.
@@ -4693,7 +5411,19 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
                 if(inVehicle&&[self smoothsVehicleView])[self recordShownVehicle:shownVehicle seat:shownSeat];
                 if(fleet)fleetView.record([self vehicleRoots]);
 #endif
-                if(!focused)return bf::JeepLiveInput{};
+                if(demoApplying){
+                    bf::demand(demoInput<demoFrame.hosted.size(),"Replay input tick differs from recorded match");
+                    demoBudgetSample=demoWeaponTime=0;
+                    auto recorded=demoFrame.hosted[demoInput++];
+                    if(walker)walker->sample(scene,terrain,*physicsPreview,recorded);
+                    return recorded;
+                }
+                if(!focused){
+                    bf::JeepLiveInput idle;idle.cancelPilotUse=true;
+                    if(demoWriter)demoFrame.hosted.push_back(idle);
+                    if(walker)walker->sample(scene,terrain,*physicsPreview,idle);
+                    return idle;
+                }
                 if(!ingameChat.active())[self sampleRadioInput];
                 bf::JeepLiveInput sample;
                 sample.seat=pendingSeat;pendingSeat=0;sample.reload=pendingReload;pendingReload=false;
@@ -4758,8 +5488,15 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
                     }
                 }
                 sample.use=!vehicleMusic.visible()&&keys.count(14)!=0;sample.pickup=keys.count(5)!=0;
+                sample.cancelPilotUse=spawnMenu.visible||ingameChat.active()||vehicleMusic.visible()||!mouseCaptured;
+                if(hardwareInputs&&driving&&!devicePresses.empty())
+                    for(const auto& pressed:devicePresses)
+                        for(const auto& binding:gameplayBindings.pressed("Air",pressed))
+                            if(binding.action=="c_piuse")sample.usePressed=true;
                 devicePresses.clear();
                 if(ingameChat.active())bf::originalChatLiveInput(sample,ingameChat.openingThrottle());
+                if(demoWriter)demoFrame.hosted.push_back(sample);
+                if(walker)walker->sample(scene,terrain,*physicsPreview,sample);
                 return sample;
             });
             else physicsPreview->updateInput(dt,[&]{return pendingControls.sample(held,mouseSettings.sensitivity,mouseSettings.invert);});
@@ -4777,6 +5514,9 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
             }
             if(fleet&&jeepWorld->frames()!=ticks)fleetView.step([self vehicleRoots]);
 #endif
+            if(walker&&walker->occupied&&physicsPreview->dead()){
+                walker->occupied=false;walker->air=0;++scene.instances[walker->instance].poseRevision;
+            }
         }
         catch(const std::exception& e){
             previewProblem=e.what();
@@ -4790,11 +5530,14 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
         if(jeepWorld&&previewProblem.empty())cameraFrameSeconds=float(dt);
         if(vehicleAudio)try {
             if(focused&&jeepWorld&&previewProblem.empty()){
+                lockFeedback.altitudeWarning(!spawnMenu.visible&&jeepWorld->pilotLowAltitudeWarning(),
+                    [&](const auto& event){vehicleAudio->sound(event);});
                 lockFeedback.present(jeepWorld->modWeaponLock(),jeepWorld->playerState().alive&&!spawnMenu.visible,
                     [&](const auto& event){vehicleAudio->sound(event);});
                 vehicleAudio->moveSounds(soldierSoundOwner,physicsPreview->state().object.worldPosition());
-                vehicleAudio->updateAmbientFrame(objectManagerCameraPosition);
-                vehicleAudio->update(float(dt),*jeepWorld,jeepWorld->playerCamera(*physicsPreview));
+                const auto listener=demoReader&&demoHaveCamera?[self replayCameraPose]:walker&&walker->occupied?walker->camera(terrain):jeepWorld->playerCamera(*physicsPreview);
+                vehicleAudio->updateAmbientFrame(demoReader?listener.columns[3].xyz:objectManagerCameraPosition);
+                vehicleAudio->update(float(dt),*jeepWorld,listener);
             }
             else vehicleAudio->enable(false);
         }catch(const std::exception& e){audioProblem=e.what();vehicleAudio.reset();}
@@ -4864,7 +5607,7 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     }catch(const std::exception& error){audioProblem=error.what();vehicleAudio.reset();}
 }
 - (void)sampleRadioInput {
-    if(!jeepWorld||!physicsPreview)return;
+    if(eagleHud||!jeepWorld||!physicsPreview)return;
     // Native keys are the installed Common/Air/Infantry F1..F8 bindings.
     // The shared component preserves original first-held-key priority and
     // once flags; Cocoa key repeat is not the original input clock.
@@ -4885,6 +5628,8 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
 #include "water_reflection_draw.inc"
 #include "weather_draw.inc"
 #include "sun_rays_draw.inc"
+#else
+- (BOOL)modCloudsAreVolumetric { return NO; } // this fork's Mac build keeps the flat layer
 #endif
 #include "night_lighting_draw.inc"
 - (void)dispatchRadio:(const bf::RadioCommand&)command context:(const bf::RadioContext&)context {
@@ -4948,7 +5693,10 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
         auto center=sprite.center-float3{extent/2,0,extent/2};
         for(unsigned corner:{0u,1u,2u,0u,2u,3u}) {
             const auto uv=sprite.uv[corner],offset=sprite.offsets[corner];
-            data.push_back({{center.x,center.y,center.z,1},sprite.color,{uv.x,uv.y,offset.x,offset.y}});
+            if(sprite.horizontal)
+                data.push_back({{center.x+offset.x,center.y,center.z+offset.y,1},sprite.color,{uv.x,uv.y,0,0}});
+            else
+                data.push_back({{center.x,center.y,center.z,1},sprite.color,{uv.x,uv.y,offset.x,offset.y}});
         }
         runs.back().count+=6;
     }
@@ -4974,7 +5722,10 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
         if(!selected){draw.active=false;continue;}
         const auto* animation=physicsPreview->parachuteAnimation();if(!animation){draw.active=false;continue;}
         const bool reset=!draw.active||draw.soldier!=physicsPreview.get()||draw.life!=jeepWorld->respawns();
-        if(reset)draw.model->reset();
+        if(reset){
+            draw.model->reset();
+            if(!eagleCanopyFrames.empty())eagleCanopyOpened=jeepWorld->frames();
+        }
         draw.active=true;draw.soldier=physicsPreview.get();draw.life=jeepWorld->respawns();
         if(!reset&&draw.visualFrame==physicsPreview->visualFrames())continue;
         draw.visualFrame=physicsPreview->visualFrames();draw.model->update(*animation);
@@ -4994,10 +5745,9 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
         // continueStartSkirmish clears Setup::isMainMenu after activating
         // the info panel. RenderSetup draws the loaded world before BfMenu.
         if(frontBackdrop){
-#if TARGET_OS_IPHONE
-            frontBackdrop->cloudQueue=queue; // the frame's command buffer comes from this renderer's queue
-#endif
+            frontBackdrop->cloudQueue=queue;
             [frontBackdrop encodeWorld:enc width:width height:height hud:NO];
+            frontBackdrop->cloudQueue=nil;
         }
         [self uploadFrontMovie];[self encodeMenu:enc width:width height:height forward:bf::V3{0,0,1}];return;
     }
@@ -5052,7 +5802,7 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
 }
 // Local rounds only: online play already smooths its own view.
 // Local rounds in a vehicle. Online play already smooths its own view.
-- (BOOL)smoothsVehicleView { return physicsPreview&&jeepWorld&&!remoteWorld&&!infantryEncounter&&jeepWorld->driving()&&jeepWorld->playerState().alive; }
+- (BOOL)smoothsVehicleView { return demoTarget.empty()&&physicsPreview&&jeepWorld&&!remoteWorld&&!infantryEncounter&&jeepWorld->driving()&&jeepWorld->playerState().alive; }
 // Which vehicle, seat and kind of view the smoothing belongs to.
 - (int64_t)vehicleSeat {
     return int64_t(*jeepWorld->drivenModel())*4096+int64_t(*jeepWorld->occupiedControlNode())*2+(jeepWorld->firstPersonVehicleCamera()?1:0);
@@ -5064,7 +5814,7 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     return root;
 }
 // Bots' vehicles are smoothed in local games; online vehicles arrive from the network on their own path.
-- (BOOL)smoothsFleet { return physicsPreview&&jeepWorld&&!remoteWorld&&!infantryEncounter&&!snapshotCamera; }
+- (BOOL)smoothsFleet { return demoTarget.empty()&&physicsPreview&&jeepWorld&&!remoteWorld&&!infantryEncounter&&!snapshotCamera; }
 // Every vehicle's hull as the last step left it, without scale; the index is the model. Removed
 // vehicles keep a placeholder.
 - (std::vector<bf::ViewPose>)vehicleRoots {
@@ -5149,7 +5899,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
     for(int c=0;c<3;++c)shown.columns[c].xyz*=scale[c];
     return shown;
 }
-- (BOOL)smoothsFootView { return physicsPreview&&jeepWorld&&!remoteWorld&&!infantryEncounter&&!jeepWorld->driving()&&jeepWorld->playerState().alive&&!physicsPreview->dead(); }
+- (BOOL)smoothsFootView { return demoTarget.empty()&&physicsPreview&&jeepWorld&&!remoteWorld&&!infantryEncounter&&!jeepWorld->driving()&&jeepWorld->playerState().alive&&!physicsPreview->dead(); }
 // The camera of the last simulation step, plus the mouse movement waiting for the next one.
 - (bf::M4)steppedFootCamera {
     return physicsPreview->cameraWorldAfterMouse(bf::soldierMouseAxis(pendingControls.mouseX,1.f/30,mouseSettings.sensitivity,false),
@@ -5186,7 +5936,8 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         photo.step(seconds);snapshotCamera=photo.camera();
     }
     [enc setFragmentSamplerState:worldSampler atIndex:0];
-    if(remoteWorld&&!eyePass)++remoteRenderFrame;
+    [enc setFragmentSamplerState:worldSampler atIndex:1];
+    if(remoteWorld&&!eyePass&&!demoReader)++remoteRenderFrame;
     const char* renderStage="scene";
     try {
     float3 target={0,sea,0};
@@ -5241,6 +5992,17 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
             }
         }
 #endif
+        if(walker&&walker->occupied){camera=walker->camera(terrain);viewCamera=bf::PrecisePose(camera);}
+        if(eagleFootCamera&&eagleSoldier&&!physicsPreview->dead()&&!physicsPreview->seated()&&!demoReader){
+            const auto forward=camera.columns[2].xyz;
+            bf::MatchOrbit orbit;
+            orbit.yaw=std::atan2(forward.x,forward.z)+(eagleFootCamera==1?float(M_PI):0.f);
+            orbit.pitch=std::clamp(-std::asin(std::clamp(float(forward.y),-1.f,1.f))+.32f,-1.25f,1.25f);
+            orbit.distance=std::hypot(6.f,1.98f);
+            const float3 pivot=camera.columns[3].xyz;
+            camera=orbit.camera(terrain,pivot);
+            camera.columns[3].xyz=jeepWorld->clipFootCamera(pivot,camera.columns[3].xyz);viewCamera=bf::PrecisePose(camera);
+        }
         camera.columns[3].xyz+=float3{-extent/2,0,-extent/2};
         eye=camera.columns[3].xyz;target=eye+camera.columns[2].xyz;
         view=bf::originalRigidInverse(camera);
@@ -5260,6 +6022,18 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
             view=bf::originalRigidInverse(camera);
         }
     }
+    // A replayed local round shows this port's smoothed view while the round agrees with the recording.
+    const bool replayedOwnView=demoReader&&demoHaveCamera&&demoTarget.empty()&&physicsPreview&&jeepWorld&&!remoteLevel&&
+        bf::PrecisePose(jeepWorld->playerCamera(*physicsPreview)).agrees(demoOriginalCamera,.25f,.05f);
+    if(demoReader&&demoHaveCamera&&!replayedOwnView){
+        auto camera=[self replayCameraPose];viewCamera=bf::PrecisePose(camera);handsCarry={};vehicleCarry={};seatSmoothed=false;vehicleToView=matrix_identity_float4x4;
+#if TARGET_OS_IPHONE
+        partsSmoothed=false;
+#endif
+        camera.columns[3].xyz+=float3{-extent/2,0,-extent/2};eye=camera.columns[3].xyz;target=eye+camera.columns[2].xyz;
+        view=bf::originalRigidInverse(camera);
+        if(!demoTarget.empty())hud=NO;
+    }
     if(snapshotCamera) {
         auto camera=*snapshotCamera;viewCamera=bf::PrecisePose(camera);camera.columns[3].xyz+=float3{-extent/2,0,-extent/2};
         eye=camera.columns[3].xyz;view=bf::originalRigidInverse(camera);
@@ -5276,10 +6050,22 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
     const auto* soldierZoom=infantryEncounter&&infantryEncounter->humanControlled()?&infantryEncounter->actor(0).hand.zoom:
         jeepWorld?jeepWorld->soldierZoomView():nullptr;
     if(jeepWorld&&!remoteWorld)jeepWorld->updateVehicleCameraFov(vehicleViewSettings.fieldOfView);
-    [self settleNightTap:CACurrentMediaTime()];
-    const bool goggles=[self gogglesActive];
+    [self settleNightTap:demoReader?demoSeconds:CACurrentMediaTime()];
+    const bool detached=!demoTarget.empty();
+    const bool goggles=!detached&&[self gogglesActive];
     const float baseFov=jeepWorld&&jeepWorld->driving()?vehicleViewSettings.fieldOfView:(remoteWorld?remoteInfantryView.worldFieldOfView.value_or(startupWorldFieldOfView):soldierZoom?soldierZoom->fieldOfView:startupWorldFieldOfView);
-    const float fieldOfView=goggles?baseFov*.72f:baseFov;
+    const float fieldOfView=demoReader&&demoHaveCamera&&demoTarget.empty()?demoFrame.fov:goggles?baseFov*.72f:baseFov;
+    // The render traversal evaluates LOD from the eye that sees the mesh.
+    // Restore the recorded inputs before the next physics or network tick.
+    struct ReplayDrawCamera {
+        Renderer* renderer;
+        bool restore;
+        bf::V3 eye;
+        float fov;
+        ~ReplayDrawCamera(){
+            if(restore){renderer->objectManagerCameraPosition=eye;renderer->renderViewFieldOfView=fov;}
+        }
+    } replayDrawCamera{self,bool(demoReader),objectManagerCameraPosition,renderViewFieldOfView};
     renderViewFieldOfView=fieldOfView;
     const bf::V3 cameraWorldPosition=eye+bf::V3{extent/2,0,extent/2};
     lastCamera=bf::originalRigidInverse(view);lastCamera.columns[3].xyz=cameraWorldPosition; // photo mode starts here
@@ -5288,8 +6074,24 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
     objectManagerCameraPosition=cameraWorldPosition;
     if(remoteLevel)if(auto* camera=remoteLevel->cachedManagerCamera()){
         auto pose=bf::originalRigidInverse(view);pose.columns[3].xyz=cameraWorldPosition;
-        camera->setRootAbsoluteTransformation(pose);
+        camera->setRootAbsoluteTransformation(demoReader&&demoHaveCamera?demoOriginalCamera:pose);
     }
+    const auto displayFog=modSky.displayFog(fog);
+    constexpr float worldNear=.05f;
+    const float worldFar=gameplay?displayFog.viewDistance:30000.f;
+    const float waterFar=gameplay&&!terrain.finiteWater&&!eyePass?std::max(worldFar,200.f):worldFar; // a headset eye keeps its own viewport
+    auto projection=bf::metalReversedProjectionMatrix(width/height,fieldOfView,worldNear,worldFar);
+    // The original water pass can see farther than the map's object frustum.
+    // Place both frusta on the same reversed depth scale while keeping their
+    // independent clip planes. Otherwise deep water can pass in front of a
+    // nearer street or vehicle when looking down from a short-range map camera.
+    const MTLViewport fullDepth={0,0,width,height,0,1};
+    auto sceneDepth=fullDepth;
+    if(waterFar>worldFar){
+        sceneDepth.znear=double(worldNear)*(waterFar-worldFar)/(double(worldFar)*(waterFar-worldNear));
+        [enc setViewport:sceneDepth];
+    }
+    sceneDepthNear=float(sceneDepth.znear); // what reads or writes a pixel's depth itself allows for it (sun shadows, clouds)
 #if TARGET_OS_IPHONE
     if(gameplay&&!snapshotCamera){ // close thunder shakes the view (only the picture: the game's camera stays put)
         const double now=CACurrentMediaTime();
@@ -5311,30 +6113,31 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         const auto baseTurn=jeepWorld&&jeepWorld->driving()?turned:bf::stereo::levelCamera(turned);
         viewFromCamera=simd::inverse(baseTurn*stereoEye.headEye)*cameraTurn;
     }
-    const float farPlane=gameplay?fog.viewDistance:30000.f;
-    auto projection=eyePass?bf::stereo::withReverseDepthRange(bf::stereo::leftHandedProjection(stereoEye.projection),.05f,farPlane):
-        bf::metalReversedProjectionMatrix(width/height,fieldOfView,.05f,farPlane);
-    if(!eyePass)stereoFar=farPlane;
+    if(eyePass)projection=bf::stereo::withReverseDepthRange(bf::stereo::leftHandedProjection(stereoEye.projection),worldNear,worldFar);
+    else stereoFar=worldFar;
     float4x4 mvp=projection*view;
+    modHudWorldToClip=mvp;
     std::vector<NightGlowDraw> nightGlows;
-    [self bindNightLighting:enc view:view projection:projection eye:cameraWorldPosition width:width height:height glows:nightGlows];
-    float4 fogRange={fog.start,fog.end,gameplay&&fog.enabled?1.f:0.f,0};
-    float4 fogColor={fog.color.x,fog.color.y,fog.color.z,1};
+    [self bindNightLighting:enc view:view projection:projection eye:cameraWorldPosition viewDistance:displayFog.viewDistance
+                      width:width height:height glows:nightGlows];
+    float4 fogRange={displayFog.start,displayFog.end,gameplay&&displayFog.enabled?1.f:0.f,0};
+    float4 fogColor={displayFog.color.x,displayFog.color.y,displayFog.color.z,1};
     const float waterDepth=underwater?bf::cameraWaterDepth(terrain,waterSurface,surfaceState,cameraWorldPosition):0;
     // A Wake breaker can clear the eye by just a few centimetres.
     const float immersion=simd_smoothstep(0.f,terrain.finiteWater?.32f:.02f,waterDepth);
+    if(vehicleAudio)vehicleAudio->setImmersion(waterMuffle*immersion);
     if(immersion>0){
         const float daylight=std::exp2(-waterDepth/11.f);
         const float waterEnd=std::max(2.f,underwater->visibility*std::sqrt(daylight));
         const float waterStart=-.24f*waterEnd;
         // Interpolate extinction slopes. A linear blend of the distances
         // would keep the view nearly clear until the very end of the dip.
-        const float airRate=fogRange.z>0&&fog.end>fog.start?(1-immersion)/(fog.end-fog.start):0;
+        const float airRate=fogRange.z>0&&displayFog.end>displayFog.start?(1-immersion)/(displayFog.end-displayFog.start):0;
         const float waterRate=immersion/(waterEnd-waterStart);
         const float rate=airRate+waterRate;
-        const float start=(airRate*fog.start+waterRate*waterStart)/rate;
+        const float start=(airRate*displayFog.start+waterRate*waterStart)/rate;
         fogRange={start,start+1/rate,1,immersion};
-        fogColor.xyz=simd_mix(fog.color,underwater->color*daylight,airRate>0?immersion:1.f);
+        fogColor.xyz=simd_mix(displayFog.color,underwater->color*daylight,airRate>0?immersion:1.f);
         fogColor.w=1.f+immersion*(daylight-1.f);
     }
 #if TARGET_OS_IPHONE
@@ -5376,11 +6179,12 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
                 air.wet={airLook.wet,airLook.sheen,0,0};air.sky={fogColor.x,fogColor.y,fogColor.z,1};
                 if(!groundSlopes&&!terrain.landscape&&!terrain.heights.empty()&&terrain.side>1&&terrain.worldSize>0){ // once a map
                     const auto levels=bf::groundNormalLevels(terrain.heights,terrain.side,terrain.worldSize); // with a halving for each distance
-                    auto td=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:terrain.side height:terrain.side mipmapped:YES];
+                    const NSUInteger finest=bf::groundNormalSide(terrain.side);
+                    auto td=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:finest height:finest mipmapped:YES];
                     td.mipmapLevelCount=levels.size();td.storageMode=MTLStorageModeShared;td.usage=MTLTextureUsageShaderRead;
-                    groundSlopes=[device newTextureWithDescriptor:td];
+                    groundSlopes=levels.empty()?nil:[device newTextureWithDescriptor:td];
                     for(NSUInteger k=0;groundSlopes&&k<levels.size();++k){
-                        const NSUInteger s=NSUInteger(terrain.side>>k);
+                        const NSUInteger s=finest>>k;
                         [groundSlopes replaceRegion:MTLRegionMake2D(0,0,s,s) mipmapLevel:k withBytes:levels[k].data() bytesPerRow:s*4];
                     }
                 }
@@ -5426,7 +6230,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
     else for(auto& batch:skyBatches){[enc setVertexBuffer:batch.vertices offset:0 atIndex:0];[enc setFragmentTexture:batch.texture atIndex:0];[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:batch.count indexType:MTLIndexTypeUInt32 indexBuffer:batch.indices indexBufferOffset:0];}
     [enc setRenderPipelineState:pipeline];[enc setDepthStencilState:depthState];
     [enc setVertexBytes:&mvp length:sizeof(mvp) atIndex:1];
-    if(!night&&cloudTexture&&immersion<1&&!eyePass){
+    if(!night&&cloudTexture&&![self modCloudsAreVolumetric]&&immersion<1&&!eyePass){
         auto camera=bf::originalRigidInverse(view);camera.columns[3].xyz=cameraWorldPosition;
         [self drawModClouds:enc camera:camera projection:projection];
         [enc setRenderPipelineState:pipeline];[enc setDepthStencilState:depthState];
@@ -5488,9 +6292,10 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
             cloudMatrix=float4x4{float4{1/period,0,0,0},float4{-sx/period,-sz/period,0,0},float4{0,1/period,0,0},
                 float4{(half+sx*middle-cloudField.driftX*time)/period,(half+sz*middle-cloudField.driftZ*time)/period,0,1}};
         }
-        const ShadowView shadowView{bf::screenToShadow(shadowMatrix,eye,projection,view),
-            longShaded?bf::screenToShadow(farShadowMatrix,eye,projection,view):matrix_identity_float4x4,
-            cloudShadows?bf::screenToShadow(cloudMatrix,eye,projection,view):matrix_identity_float4x4,
+        const auto ownDepth=bf::screenDepthWithin(sceneDepthNear); // the scene's share of the depth range on maps with a short view
+        const ShadowView shadowView{bf::screenToShadow(shadowMatrix,eye,projection,view)*ownDepth,
+            longShaded?bf::screenToShadow(farShadowMatrix,eye,projection,view)*ownDepth:matrix_identity_float4x4,
+            cloudShadows?bf::screenToShadow(cloudMatrix,eye,projection,view)*ownDepth:matrix_identity_float4x4,
             {1/width,1/height,bf::shadowStrength(standardMeshLighting.globalAmbient+standardMeshLighting.ambient,standardMeshLighting.diffuse),0},
             bf::stereo::screenRays(projection,width,height),
             {sunView.x,sunView.y,sunView.z,0},
@@ -5508,8 +6313,9 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
     [enc setVertexBuffer:vertices offset:0 atIndex:0];
     // Reuse the source cells at the original unwrapped tile offsets. Coalesce
     // adjacent visible cells from the shared index buffer into one submission.
+    if(!terrainPages.empty())[enc setFragmentSamplerState:terrainPageSampler atIndex:0];
     terrainTrianglesAvailable=terrainTrianglesDrawn=0;
-    float terrainRadius=bf::WaterSurface::visibleRadius(fieldOfView,width/height,gameplay?fog.viewDistance:extent*1.5f);
+    float terrainRadius=bf::WaterSurface::visibleRadius(fieldOfView,width/height,gameplay?displayFog.viewDistance:extent*1.5f);
     if(!terrain.landscape)for(const auto offset:terrain.renderTileOffsets(eye+float3{extent/2,0,extent/2},terrainRadius)) {
         auto world=matrix_identity_float4x4;world.columns[3].xyz=offset;
         auto terrainView=view*world,terrainMvp=projection*terrainView;
@@ -5521,13 +6327,24 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
             [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:count indexType:MTLIndexTypeUInt32
                 indexBuffer:indices indexBufferOffset:start*sizeof(uint32_t)];
         };
-        if(auditDisableSurfaceCulling){submit(0,indexCount);continue;}
+        if(auditDisableSurfaceCulling&&terrainPages.empty()){submit(0,indexCount);continue;}
         NSUInteger first=0,count=0;
+        id<MTLTexture> bound=nil;
         for(const auto& block:terrainBlocks){
-            if(boundsOutsideClip(block.bounds,terrainMvp))continue;
+            if(!auditDisableSurfaceCulling&&boundsOutsideClip(block.bounds,terrainMvp))continue;
+            if(!terrainPages.empty()){
+                const auto& page=terrainPages.at(block.firstCell);
+                id<MTLTexture> base=page.base?page.base:terrainTexture;
+                if(bound!=base){
+                    if(count){submit(first,count);count=0;}
+                    [enc setFragmentTexture:base atIndex:0];
+                    [enc setFragmentTexture:(page.detail?page.detail:detailTexture) atIndex:1];
+                    bound=base;
+                }
+            }
             for(size_t i=block.firstCell;i<block.endCell;++i){
                 const auto& cell=terrainCells[i];
-                if(boundsOutsideClip(cell.bounds,terrainMvp))continue;
+                if(!auditDisableSurfaceCulling&&boundsOutsideClip(cell.bounds,terrainMvp))continue;
                 if(count&&first+count!=cell.firstIndex){submit(first,count);count=0;}
                 if(!count)first=cell.firstIndex;
                 count+=cell.indexCount;
@@ -5535,9 +6352,14 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         }
         if(count)submit(first,count);
     }
+    if(!terrainPages.empty()){
+        [enc setFragmentSamplerState:worldSampler atIndex:0];
+        [enc setFragmentTexture:detailTexture atIndex:1];
+        [enc setFragmentTexture:terrainTexture atIndex:0];
+    }
     [enc setVertexBytes:&mvp length:sizeof(mvp) atIndex:1];
     [enc setVertexBytes:&view length:sizeof(view) atIndex:6];
-    const float meshViewDistance=gameplay?fog.viewDistance:0.f;
+    const float meshViewDistance=gameplay?displayFog.viewDistance:0.f;
     if(directionalMeshLighting)[enc setVertexBytes:&meshViewDistance length:sizeof(meshViewDistance) atIndex:10];
     if(!landscapeBatches.empty()){
         const float reference=-1;
@@ -5579,6 +6401,28 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         }
     }
     std::vector<const DrawBatch*> transparentScenery;
+    mappedDrawCalls=0;
+    const auto mappedSun=(view*simd_make_float4(standardMeshLighting.sunDirection,0)).xyz;
+    const auto mappedSecondary=(view*simd_make_float4(standardMeshLighting.secondaryDirection,0)).xyz;
+    auto bindNormalMapping=[&](const DrawBatch& batch,const float4x4& modelView,bool blend,float trackOffset){
+        ++mappedDrawCalls;
+        const auto material=makeNormalMapLight(standardMeshLighting,mappedSun,mappedSecondary,
+            batch.materialDiffuse,batch.normalAmbient,batch.normalEmissive,batch.materialSpecular,
+            batch.lightingSpecular?batch.materialSpecularPower:0.f);
+        const auto normals=transpose(inverse(modelView));
+        const float reference=batch.alphaTest?batch.alphaTestRef:batch.transparent?0.f:-1.f;
+        const float2 options={batch.glossTexture?1.f:0.f,batch.transparent?1.f:0.f};
+        [enc setRenderPipelineState:blend?mappedBlended:mappedOpaque];
+        const auto normalFrame=batch.posedNormals?batch.posedNormals->frame(device,batch):batch.normalFrame;
+        [enc setVertexBuffer:normalFrame offset:0 atIndex:8];
+        [enc setVertexBytes:&normals length:sizeof(normals) atIndex:4];
+        [enc setVertexBytes:&trackOffset length:sizeof(trackOffset) atIndex:16];
+        [enc setFragmentBytes:&reference length:sizeof(reference) atIndex:5];
+        [enc setFragmentBytes:&options length:sizeof(options) atIndex:6];
+        [enc setFragmentBytes:&material length:sizeof(material) atIndex:9];
+        [enc setFragmentTexture:batch.normalTexture atIndex:3];
+        [enc setFragmentTexture:(batch.glossTexture?batch.glossTexture:batch.normalTexture) atIndex:11]; // 4 holds the sun shadows all frame
+    };
     auto drawScenery=[&](const DrawBatch& batch){
         [enc setVertexBytes:&mvp length:sizeof(mvp) atIndex:1];
         [enc setVertexBytes:&view length:sizeof(view) atIndex:6];
@@ -5602,22 +6446,42 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         const float opacity=1;[enc setFragmentBytes:&opacity length:sizeof(opacity) atIndex:2];
         const float reference=(directionalMeshLighting||baked)&&!batch.alphaTest?-1.f:batch.alphaTestRef;
         [enc setFragmentBytes:&reference length:sizeof(reference) atIndex:5];
+        if(normalMapping&&batch.normalFrame)bindNormalMapping(batch,view,batch.transparent,0);
         [enc setVertexBuffer:batch.vertices offset:0 atIndex:0];[enc setFragmentTexture:batch.texture atIndex:0];
         [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:batch.count indexType:MTLIndexTypeUInt32 indexBuffer:batch.indices indexBufferOffset:0];
     };
     for(auto& moving:movingScenery) {
+        if(eagleCtf&&eagleCtf->hidden(moving.instance))continue;
         if(collectibles&&collectibles->hidden(moving.instance))continue;
         const auto& instance=scene.instances[moving.instance];
-        if(moving.revision!=instance.poseRevision){
+        const bool articulated=walker&&walker->instance==moving.instance;
+        if(articulated&&!snapshotCamera&&walker->hideBody(terrain))continue;
+        const auto* wave=eagleCtf?eagleCtf->wave(moving.instance):nullptr;
+        const uint64_t tick=wave&&jeepWorld?jeepWorld->eagleWorldTick():0;
+        if(moving.revision!=instance.poseRevision||(wave&&moving.waveTick!=tick)){
+            moving.waveTick=tick;
             const auto& parts=scene.meshes.at(instance.mesh).parts;
             for(size_t p=0;p<moving.parts.size();++p){
-                auto sceneryData=sceneryVertices(parts[moving.parts[p]],instance.matrix,extent,defaultModelColor,directionalMeshLighting?&standardMeshLighting:nullptr,moving.treeSlot);
+                const auto index=moving.parts[p];const auto* geometry=&parts[index];
+                bf::MeshPart animated;
+                if(wave){animated=*geometry;wave->sample(animated,index);geometry=&animated;}
+                if(articulated){
+                    animated=*geometry;walker->animate(animated);geometry=&animated;
+                    if(!directionalMeshLighting)walkerShade=walkerContact(device,whiteTexture,*walker,terrain,animated);
+                }
+                auto sceneryData=sceneryVertices(*geometry,articulated?walker->matrix():instance.matrix,extent,defaultModelColor,directionalMeshLighting?&standardMeshLighting:nullptr,moving.treeSlot);
+                if(moving.batches[p].normalTexture){
+                    std::vector<NormalMapBasis> axes;
+                    appendNormalFrames(axes,*geometry,articulated?walker->matrix():instance.matrix);
+                    moving.batches[p].normalFrame=uploadNormalFrames(device,axes);
+                }
                 // Retain the previous upload for any in-flight Metal command.
                 moving.batches[p].vertices=[device newBufferWithBytes:sceneryData.data() length:sceneryData.size()*sizeof(Vertex) options:MTLResourceStorageModeShared];
                 bf::demand(moving.batches[p].vertices!=nil,"Cannot refresh animated scenery geometry");
             }
             moving.revision=instance.poseRevision;
         }
+        if(articulated&&walkerShade.count)transparentScenery.push_back(&walkerShade);
         for(const auto& batch:moving.batches){
             if(batch.transparent)transparentScenery.push_back(&batch);else drawScenery(batch);
         }
@@ -5627,7 +6491,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
     }
     if(scene.bfvForest){
         const float zoom=fieldOfView==startupWorldFieldOfView?1.f:bf::originalRenderViewFovModifier(fieldOfView,startupWorldFieldOfView);
-        forestDraw.draw(enc,device,depthState,transparentDepthState,*scene.bfvForest,cameraWorldPosition,extent,mvp,view,zoom,standardMeshLighting);
+        forestDraw.draw(enc,device,depthState,transparentDepthState,*scene.bfvForest,cameraWorldPosition,extent,mvp,view,zoom,standardMeshLighting,normalMapping);
     }
     if(undergrowth){
         [enc setVertexBytes:&mvp length:sizeof(mvp) atIndex:1];
@@ -5679,7 +6543,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
                 aircraft=w->controlMap()==bf::RemoteControlMap::Air;
             }
         }
-        if(cabinRoot&&cabinRoot->vehicleLamps.value_or(false)&&!snapshotCamera&&
+        if(cabinRoot&&cabinRoot->vehicleLamps.value_or(false)&&!snapshotCamera&&!detached&&
             (remoteWorld?remoteLevel->remoteWorld()->localCrosshairCameraMode()==3:jeepWorld->firstPersonVehicleCamera()&&!jeepWorld->usesOutsideHud())){
             auto it=night->cockpits.find(type);if(it==night->cockpits.end()&&aircraft)it=night->cockpits.find("*");
             if(it!=night->cockpits.end())cabin=&it->second;
@@ -5701,7 +6565,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
     bool vehiclesReceiveShadows=shaded; // not for the first-person pass, which has its own projection
 #endif
     bool stillReceiver=false; // set for each local vehicle: casters are a frame old, so a moving one would catch its own shadow late
-    auto drawVehicleBatch=[&](const DrawBatch& batch,const float4x4& vehicleView,const float4x4& vehicleMvp,uint8_t alpha,bool cockpit,bool cabinShell) {
+    auto drawVehicleBatch=[&](const DrawBatch& batch,const float4x4& vehicleView,const float4x4& vehicleMvp,uint8_t alpha,bool cockpit,bool cabinShell,float beltPhase=0) {
         if(cockpit){if(batch.transparent)++cockpitTransparentBatches;else ++cockpitOpaqueBatches;}
         // StandardMeshShader::beginPass 0x328834 retains the authored cull,
         // blend and depth-write states in both geometry phases.
@@ -5724,7 +6588,9 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         const bool reflected=batch.environmentMap&&environmentTexture&&!batch.particleMesh;
         const bool lit=batch.originalTransparentLighting&&!batch.particleMesh;
         const bool directional=batch.directionalLighting&&!batch.particleMesh;
-        if(reflected||lit||directional){
+        if(normalMapping&&batch.normalFrame&&!batch.particleMesh)
+            bindNormalMapping(batch,vehicleView,batch.transparent||alpha!=255,batch.trackBelt?beltPhase:0);
+        else if(reflected||lit||directional){
             if(reflected)++environmentDrawBatches;
             auto normalMatrix=transpose(inverse(vehicleView));normalMatrix.columns[3]={0,0,0,0};
             const float reference=batch.transparent?0.f:batch.alphaTest?batch.alphaTestRef:-1.f;
@@ -5743,7 +6609,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
                 {standardMeshLighting.specular.x,standardMeshLighting.specular.y,standardMeshLighting.specular.z,0},
                 {batch.materialDiffuse.x,batch.materialDiffuse.y,batch.materialDiffuse.z,1},
                 {batch.materialSpecular.x,batch.materialSpecular.y,batch.materialSpecular.z,batch.lightingSpecular?batch.materialSpecularPower:0},
-                {directional?2.f:lit?1.f:0.f,meshViewDistance,0,0}}};
+                {directional?2.f:lit?1.f:0.f,meshViewDistance,batch.trackBelt?beltPhase:0,0}}};
             [enc setVertexBytes:lighting.data() length:sizeof(lighting) atIndex:9];
             [enc setVertexBytes:&normalMatrix length:sizeof(normalMatrix) atIndex:4];
             [enc setFragmentTexture:environmentTexture atIndex:2];[enc setFragmentBytes:&reference length:sizeof(reference) atIndex:5];
@@ -5790,7 +6656,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
 #endif
         return nullptr;
     };
-    auto drawVehicle=[&](const std::string& mesh,float3 scale,const bf::PrecisePose& placed,uint8_t alpha,const std::vector<DrawBatch>* instanceBatches=nullptr,float fov=-1,bool cockpit=false,bool cabinShell=false) {
+    auto drawVehicle=[&](const std::string& mesh,float3 scale,const bf::PrecisePose& placed,uint8_t alpha,const std::vector<DrawBatch>* instanceBatches=nullptr,float fov=-1,bool cockpit=false,bool cabinShell=false,bool additiveFlash=false,float beltPhase=0) {
         if(mesh.empty()||alpha==0)return;
         if(!instanceBatches&&!vehicleBatches.count(mesh))throw std::runtime_error("Missing native mesh batches: "+mesh);
         const auto at=moveWith?(cockpit&&seatSmoothed&&!partsSmoothed?handsCarry:*moveWith).carry(placed):placed;
@@ -5798,7 +6664,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         // Placed relative to the camera in double: nothing near the camera goes through a map-sized float.
         auto world=shifted.matrix(),modelView=viewFromCamera*at.relativeTo(drawCamera);
         for(unsigned axis=0;axis<3;++axis){world.columns[axis].xyz*=scale[axis];modelView.columns[axis].xyz*=scale[axis];}
-        const auto selectedProjection=fov!=-1&&!eyePass?bf::metalReversedProjectionMatrix(width/height,fov,.05f,gameplay?fog.viewDistance:30000.f):projection;
+        const auto selectedProjection=fov!=-1&&!eyePass?bf::metalReversedProjectionMatrix(width/height,fov,.05f,gameplay?displayFog.viewDistance:30000.f):projection;
         const auto clip=selectedProjection*modelView;
 #if TARGET_OS_IPHONE
         // With long shadows on, the near map takes only what casts wholly inside it and the long map the rest (planes
@@ -5824,10 +6690,34 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
             // pose and Metal buffers; encoding a second phase must not advance
             // propeller selection, track animation or simulation state.
             if(fov!=-1)firstPersonMeshes.push_back({batch,modelView,clip,alpha,cockpit,cabinShell});
-            else if(batch.transparent)transparentVehicles.push_back({batch,modelView,clip,alpha,cockpit,cabinShell});
-            else drawVehicleBatch(batch,modelView,clip,alpha,cockpit,cabinShell);
+            else if(batch.transparent){
+                transparentVehicles.push_back({batch,modelView,clip,alpha,cockpit,cabinShell});
+                if(additiveFlash){
+                    // CE material 0x845 uses SRCALPHA/ONE on the transient mesh.
+                    auto& flash=transparentVehicles.back().batch;
+                    flash.particleMesh=true;flash.additive=true;flash.alphaTestRef=0;
+                }
+            }
+            else drawVehicleBatch(batch,modelView,clip,alpha,cockpit,cabinShell,beltPhase);
         }
     };
+    if(jeepWorld)for(const auto& w:jeepWorld->winches()){
+        if(w.joints.empty())continue;
+        const auto& link=*jeepWorld->modelDefinition(w.model).nodes[w.node].winchLink;
+        const auto right=jeepWorld->modelWorld(w.model,w.node).columns[0].xyz;
+        for(const auto& part:w.linkPoses(right))drawVehicle(link.mesh,link.scale,part,255);
+    }
+    // First-person meshes are posed relative to the simulated eye. Express that
+    // relationship in the recorded camera space before projecting the hands and weapon.
+    auto firstPersonRoot=[&](bf::M4 root){
+        if(!demoReader||!demoHaveCamera||detached||snapshotCamera)return root;
+        bf::M4 eye;
+        if(remoteLevel){if(!remoteLevel->remoteWorld()->cameraTransform(eye,0,true))return root;}
+        else if(physicsPreview&&jeepWorld)eye=jeepWorld->playerCamera(*physicsPreview);
+        else return root;
+        return demoOriginalCamera*bf::originalRigidInverse(eye)*root;
+    };
+    if(auditRemoteMeshSelection)auditRemoteMeshSelection();
     if(remoteLevel&&remoteLevel->remoteWorld())remoteLevel->remoteWorld()->visitDisplayedMeshes([&](bf::ObjectNode& object,const bf::StandardMeshInstance& instance,const bf::M4& displayed){
         const auto key="remote:"+bf::canonical(instance.declaration().name);
         if(!vehicleBatches.count(key))return;
@@ -5842,10 +6732,10 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
             }
             drawVehicle(key,instance.scale(),transform,255,&entry.draw.batches,fov);
         };
-        if(remoteInfantryView.soldier&&&object.root()==remoteInfantryView.soldier){
+        if(!detached&&remoteInfantryView.soldier&&&object.root()==remoteInfantryView.soldier){
             if(instance.skinnedMesh&&object.parent==remoteInfantryView.soldier){
                 if(!remoteInfantryView.sampled)return;
-                drawSkin(remoteInfantryView.renderRoot,remoteInfantryView.fov);
+                drawSkin(firstPersonRoot(remoteInfantryView.renderRoot),remoteInfantryView.fov);
                 return;
             }
             for(auto* part=&object;part&&part!=remoteInfantryView.soldier;part=part->parent)if(part==remoteInfantryView.weapon){
@@ -5853,7 +6743,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
                     // In the soldier's frame from the relative poses, so it stays on the hands however far out he is.
                     const auto relative=bf::poseInAncestor(object,*remoteInfantryView.soldier).value_or(
                         bf::originalMatrixMultiply(object.worldTransform(),bf::originalRigidInverse(remoteInfantryView.soldier->worldTransform())));
-                    drawVehicle(key,instance.scale(),bf::PrecisePose(relative).on(remoteInfantryView.renderRoot),255,nullptr,remoteInfantryView.fov);
+                    drawVehicle(key,instance.scale(),bf::PrecisePose(relative).on(firstPersonRoot(remoteInfantryView.renderRoot)),255,nullptr,remoteInfantryView.fov);
                 }
                 return;
             }
@@ -5869,48 +6759,98 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
             const auto exact=bf::PrecisePose(hung.second).on(bf::PrecisePose(hung.first));if(exact.agrees(displayed))placed=exact;
         }
         drawVehicle(key,instance.scale(),placed,255,nullptr,-1,cockpit,internal&&!cockpit&&cabinHull(key));
-    });
+    },detached,demoReader&&demoHaveCamera&&!snapshotCamera?&demoOriginalCamera:nullptr);
     const auto* flagGame=infantryEncounter?infantryEncounter->objectiveGame():nullptr;
     const auto& flagCatalog=flagGame?flagGame->catalog():conquestCatalog;
-    if(jeepWorld)for(size_t n=0;n<conquestFlags.size();++n){
-        auto world=matrix_identity_float4x4;world.columns[3].xyz=flagCatalog.points[n].position;
-        const auto& flag=conquestFlags[n];const auto& meshes=flag.model->draws();
+    if(jeepWorld)for(size_t n=0;n<conquestFlags.size()+ctfDraws.size();++n){
+        const bool ctf=n>=conquestFlags.size();const auto partIndex=ctf?n-conquestFlags.size():n;
+        auto world=matrix_identity_float4x4;
+        if(ctf){
+            const auto& base=localCtf->bases().at(partIndex/2);
+            world=partIndex%2?base.world:base.pole;
+        }else world.columns[3].xyz=flagCatalog.points[n].position;
+        const auto& flag=ctf?ctfDraws.at(partIndex):conquestFlags[n];const auto& meshes=flag.model->draws();
         for(size_t part=0;part<meshes.size();++part)
             drawVehicle("conquest-flag",meshes[part].scale,bf::originalMatrixMultiply(meshes[part].relative,world),255,&flag.parts.at(part).batches);
     }
+    auto heldMesh=[&](const std::string& normal,const bf::SoldierInventory& inventory)->const std::string& {
+        static const std::string charge="standardmesh/ce/held_throw_charge.sm";
+        return inventory.hasEagleDetonatorSelected()&&!inventory.eaglePlunger()&&vehicleBatches.count(charge)?charge:normal;
+    };
     for(const auto& [team,draw]:soldierModels) {
-        if(!draw.active||!draw.renderEnabled||!physicsPreview||!jeepWorld||soldierVisualTeam!=team||!draw.model->hasSampledPose())continue;
+        if((walker&&walker->occupied)||!demoTarget.empty()||!draw.active||!draw.renderEnabled||!physicsPreview||!jeepWorld||soldierVisualTeam!=team||!draw.model->hasSampledPose())continue;
         if(physicsPreview->state().object.flags&1)continue;
-        for(size_t p=0;p<draw.parts.size();++p) {
+        // CE's first-person equipment project is hidden in states 10–12.
+        if(eagleSoldier&&!physicsPreview->seated()&&physicsPreview->eagleWaterOrFallPose())continue;
+        const auto handWorld=firstPersonRoot(physicsPreview->state().object.worldTransform());
+        const auto* inventory=jeepWorld->soldierInventory();
+        const auto item=inventory&&inventory->selectedItem()?handheldModels.find(bf::canonical(inventory->itemName())):handheldModels.end();
+        bool integratedGrip=false;
+        if(eagleSoldier&&item!=handheldModels.end())for(const auto& [node,mesh]:item->second->geometry){
+            if(eagleFirstPersonProjects.count(heldMesh(item->second->definition.nodes[node].mesh,*inventory))){integratedGrip=true;break;}
+        }
+        if(!integratedGrip)for(size_t p=0;p<draw.parts.size();++p) {
             const auto& part=draw.model->parts[p].definition;
-            if(!bf::soldierVisualPartVisible(part,true,physicsPreview->seated(),0))continue;
-            drawVehicle(part.mesh,part.scale,handsCarry.carry(physicsPreview->state().object.worldTransform()),255,
+            if(!bf::soldierVisualPartVisible(part,true,physicsPreview->seated()&&!jeepWorld->personalWeaponSeat(),0))continue;
+            drawVehicle(part.mesh,part.scale,handsCarry.carry(handWorld),255,
                 &draw.parts[p].batches,draw.model->currentFieldOfView());
         }
-        const auto* inventory=jeepWorld->soldierInventory();
-        if(!physicsPreview->seated()&&!(physicsPreview->lowerAnimation()->flags()&2)&&inventory&&inventory->selectedItem()&&inventory->selectedItem()->enabled()&&inventory->selectedItem()->firearms().hideRemaining()<=0)
-            if(auto item=handheldModels.find(bf::canonical(inventory->itemName()));item!=handheldModels.end())
+        if((!physicsPreview->seated()||jeepWorld->personalWeaponSeat())&&!(physicsPreview->lowerAnimation()->flags()&2)&&inventory&&inventory->selectedItem()&&inventory->selectedItem()->enabled()&&inventory->selectedItem()->firearms().hideRemaining()<=0)
+            if(item!=handheldModels.end())
                 for(const auto& [node,mesh]:item->second->geometry) {
-                    if(!item->second->nodeVisible(node,physicsPreview->state().object.worldTransform(),cameraWorldPosition,fieldOfView))continue;
+                    if(!item->second->nodeVisible(node,handWorld,cameraWorldPosition,fieldOfView))continue;
                     (void)mesh;const auto& definition=item->second->definition.nodes[node];
-                    drawVehicle(definition.mesh,definition.scale,
-                        handsCarry.carry(bf::PrecisePose(item->second->transforms[node]).on(physicsPreview->state().object.worldTransform())),
+                    const auto& held=heldMesh(definition.mesh,*inventory);
+                    const auto project=eagleFirstPersonProjects.find(held);
+                    if(project!=eagleFirstPersonProjects.end()){
+                        // 414c93..414cbf advances the walking carrier by speed/72
+                        // per CE tick, equivalent to distance in metres / 7.2.
+                        const uint64_t tick=physicsPreview->frames();
+                        if(tick!=eagleEquipmentLastFrame){
+                            const auto speed=simd_length(physicsPreview->state().physics.velocity.xz);
+                            if(eagleEquipmentLastFrame+1==tick)eagleEquipmentWalkPhase=std::fmod(eagleEquipmentWalkPhase+speed/(30.*7.2),1.);
+                            else eagleEquipmentWalkPhase=0;
+                            eagleEquipmentLastFrame=tick;
+                        }
+                        const auto& weapon=inventory->selectedItem()->firearms();
+                        const bool firing=weapon.fireRemaining()>0&&weapon.fireSerial()>0;
+                        const double phase=firing?1.-weapon.fireRemaining()*weapon.definition().roundsPerSecond:eagleEquipmentWalkPhase;
+                        auto camera=bf::originalRigidInverse(view);camera.columns[3].xyz=cameraWorldPosition;
+                        drawVehicle(project->second,float3{1,1,1},camera*eagleEquipmentPoses.at(project->second).at(firing,phase),
+                            255,nullptr,fieldOfView);
+                    }else drawVehicle(held,definition.scale,
+                        handsCarry.carry(bf::PrecisePose(item->second->transforms[node]).on(handWorld)),
                         255,nullptr,draw.model->currentFieldOfView());
                 }
     }
-    if(soldierBody.active&&soldierBody.renderEnabled&&physicsPreview&&jeepWorld&&!(physicsPreview->state().object.flags&1)) {
+    if(!(walker&&walker->occupied)&&physicsPreview&&jeepWorld&&((soldierBody.active&&soldierBody.renderEnabled)||(!demoTarget.empty()&&!physicsPreview->removed()&&soldierBody.model))&&!(physicsPreview->state().object.flags&1)) {
         const auto world=physicsPreview->state().object.worldTransform();
         moveWith=physicsPreview->seated()&&inPlayersVehicle(physicsPreview->state().object)?&vehicleCarry:nullptr;
-        drawSoldierBody(*soldierBody.model,soldierBody.parts,soldierBody.face,*physicsPreview,255,drawVehicle);
+        auto itemWorld=world;
+        if(detached&&physicsPreview->firstPersonAnimation()){
+            const auto& hands=soldierModels.at(soldierVisualTeam).model->skeleton();
+            const auto& body=soldierBody.model->body.skeleton();
+            itemWorld=world*body.world.at(body.find("Bip01 R Hand"))*bf::originalRigidInverse(hands.world.at(hands.find("Bip01 R Hand")));
+        }
         const auto* inventory=jeepWorld->soldierInventory();
-        if(inventory&&inventory->kit())for(const auto& part:soldierKitModels.at(bf::canonical(inventory->kit()->name))->parts)if(part.visible)
+        if(eagleSoldier&&(!physicsPreview->seated()||jeepWorld->personalWeaponSeat())){
+            const auto* item=inventory?inventory->selectedItem():nullptr;
+            const auto* gun=item?&item->firearms():nullptr;
+            const double fireSeconds=gun&&gun->fireSerial()&&gun->fireRemaining()>0?
+                std::max(0.f,1.f/gun->definition().roundsPerSecond-gun->fireRemaining()):-1.;
+            const double seconds=eagleSoldierDeathFrame?double(jeepWorld->frames()-*eagleSoldierDeathFrame)/30.:double(physicsPreview->frames())/30.;
+            eagleSoldier->submit(*physicsPreview,jeepWorld->playerState().team,item?inventory->selectedIndex():0,
+                inventory&&inventory->eaglePlunger(),seconds,fireSeconds,255,drawVehicle);
+        }
+        else drawSoldierBody(*soldierBody.model,soldierBody.parts,soldierBody.face,*physicsPreview,255,drawVehicle);
+        if(!eagleSoldier&&inventory&&inventory->kit())for(const auto& part:soldierKitModels.at(bf::canonical(inventory->kit()->name))->parts)if(part.visible)
             drawVehicle(part.mesh,part.scale,bf::originalMatrixMultiply(part.relative,world),255);
-        if(!physicsPreview->seated()&&!(physicsPreview->lowerAnimation()->flags()&2)&&inventory&&inventory->selectedItem()&&inventory->selectedItem()->enabled()&&inventory->selectedItem()->firearms().hideRemaining()<=0)
+        if((!eagleSoldier||eagleSoldier->handMeshes.empty())&&!physicsPreview->seated()&&!(physicsPreview->lowerAnimation()->flags()&2)&&inventory&&inventory->selectedItem()&&inventory->selectedItem()->enabled()&&inventory->selectedItem()->firearms().hideRemaining()<=0)
             if(auto item=handheldModels.find(bf::canonical(inventory->itemName()));item!=handheldModels.end())
                 for(const auto& [node,mesh]:item->second->geometry) {
-                    if(!item->second->nodeVisible(node,world,cameraWorldPosition,fieldOfView))continue;
+                    if(!item->second->nodeVisible(node,itemWorld,cameraWorldPosition,fieldOfView))continue;
                     (void)mesh;const auto& part=item->second->definition.nodes[node];
-                    drawVehicle(part.mesh,part.scale,bf::originalMatrixMultiply(item->second->transforms[node],world),255);
+                    drawVehicle(heldMesh(part.mesh,*inventory),part.scale,bf::originalMatrixMultiply(item->second->transforms[node],itemWorld),255);
                 }
     }
     moveWith=nullptr;
@@ -5918,9 +6858,9 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         if(!draw->renderEnabled||draw->soldier->removed())continue;
         const auto& corpse=*draw->soldier;const auto& model=*draw->visual->model;
         const uint8_t opacity=corpse.obstacleArmor()?corpse.obstacleArmor()->opacity:255;
-        drawSoldierBody(model,draw->parts,draw->face,corpse,opacity,drawVehicle);
+        if(eagleSoldier)eagleSoldier->submit(corpse,draw->team,0,false,double(jeepWorld->frames()-draw->retainedAt)/30.,-1.,opacity,drawVehicle);
+        else drawSoldierBody(model,draw->parts,draw->face,corpse,opacity,drawVehicle);
     }
-    [self updateWakeRosterVisuals];
     rosterDrawnBodies=0;
     if(wakeRoster)for(auto& [id,draw]:rosterDraws){
         draw.submitted=false;
@@ -5999,7 +6939,16 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
     for(auto& [team,canopy]:canopyModels) {
         if(!canopy.active||!physicsPreview||!jeepWorld||soldierVisualTeam!=team)continue;
         if(physicsPreview->state().object.flags&1)continue;
-        const bool firstPerson=!snapshotCamera&&!physicsPreview->dead()&&
+        if(!eagleCanopyFrames.empty()){
+            const auto elapsed=jeepWorld->frames()-eagleCanopyOpened;
+            const double phase=1.-std::min(1.,elapsed/30.);
+            const size_t index=std::lround((eagleCanopyFrames.size()-1)*phase);
+            auto world=physicsPreview->state().object.worldTransform();
+            world.columns[3].xyz+=world.columns[1].xyz*(physicsPreview->footOffsetY()+1.8f)-world.columns[2].xyz*.1f;
+            drawVehicle(eagleCanopyFrames[index],float3{1,1,1},world,255);
+            continue;
+        }
+        const bool firstPerson=!snapshotCamera&&!detached&&!physicsPreview->dead()&&
             !(jeepWorld->driving()&&!jeepWorld->firstPersonVehicleCamera());
         const auto& definition=canopy.model->definition;
         if(bf::soldierVisualPartVisible(definition,firstPerson,physicsPreview->seated(),0)) {
@@ -6016,10 +6965,10 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         stillReceiver=jeepWorld&&simd_length(jeepWorld->dynamics(vi).body.linear.velocity)<6; // a parked plane, a ship at anchor
         // Requested clean F9 presentation. Camera offset and mode math are
         // recovered separately; original final self-visibility is unresolved.
-        if(!snapshotCamera&&jeepWorld&&jeepWorld->drivenModel()==vi&&jeepWorld->firstPersonVehicleCamera()&&jeepWorld->usesOutsideHud())continue;
+        if(!snapshotCamera&&!detached&&jeepWorld&&jeepWorld->drivenModel()==vi&&jeepWorld->firstPersonVehicleCamera()&&jeepWorld->usesOutsideHud())continue;
         const auto& vehicle=jeepWorld?jeepWorld->modelDefinition(vi):vehicleModels.vehicles[vi];
         const auto& modelIndex=jeepWorld?jeepWorld->dynamics(vi).graph.modelIndex:vehicleModelIndices[vi];
-        const bool crewInterior=cabin&&!snapshotCamera&&jeepWorld&&jeepWorld->drivenModel()==vi&&jeepWorld->firstPersonVehicleCamera()&&!jeepWorld->usesOutsideHud();
+        const bool crewInterior=cabin&&!snapshotCamera&&!detached&&jeepWorld&&jeepWorld->drivenModel()==vi&&jeepWorld->firstPersonVehicleCamera()&&!jeepWorld->usesOutsideHud();
         for(size_t ni=0;ni<vehicle.nodes.size();++ni) {
             const auto& node=vehicle.nodes[ni];if(node.mesh.empty()&&node.seatedMesh.empty()&&!node.seatedAlternative)continue;
             if(jeepWorld){
@@ -6039,7 +6988,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
             // Cockpit LOD belongs to its nearest PCO. The Willy passenger
             // must not activate the driver's internal cockpit tree.
             auto cockpitOwner=modelIndex.controlOwner(ni);
-            const bool occupied=!snapshotCamera&&jeepWorld&&jeepWorld->drivenModel()==vi&&
+            const bool occupied=!snapshotCamera&&!detached&&jeepWorld&&jeepWorld->drivenModel()==vi&&
                 !jeepWorld->modelDestroyed(vi)&&cockpitOwner&&jeepWorld->occupiedControlNode()==cockpitOwner;
             const bool inside=occupied&&jeepWorld->firstPersonVehicleCamera();
             const bool useCockpit=occupied&&(inside||node.seatedUntilExit);
@@ -6078,7 +7027,8 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
                 instanceBatches=&track.batches;
             }
             const bool cockpit=(useCockpit&&!node.seatedMesh.empty())||(crewInterior&&cabinMesh(mesh));
-            drawVehicle(mesh,scale,world,jeepWorld?jeepWorld->modelOpacity(vi,ni):255,instanceBatches,-1,cockpit,crewInterior&&!cockpit&&cabinHull(mesh));
+            const float beltPhase=jeepWorld?jeepWorld->dynamics(vi).graph.nodes[ni]->trackTextureV:0;
+            drawVehicle(mesh,scale,world,jeepWorld?jeepWorld->modelOpacity(vi,ni):255,instanceBatches,-1,cockpit,crewInterior&&!cockpit&&cabinHull(mesh),false,beltPhase);
         }
         for(const auto& visual:vehicle.distanceRender) {
             bool hidden=false;
@@ -6104,7 +7054,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
             // than the occupied DistCompare cockpit selector. Its original
             // projection/UV/selection stay unchanged; count its actual batches
             // for the same native widescreen tank/APC shroud below.
-            const bool interior=!snapshotCamera&&jeepWorld&&jeepWorld->firstPersonVehicleCamera()&&
+            const bool interior=!snapshotCamera&&!detached&&jeepWorld&&jeepWorld->firstPersonVehicleCamera()&&
                 jeepWorld->drivenModel()==vi&&!jeepWorld->modelDestroyed(vi)&&owner&&
                 jeepWorld->occupiedControlNode()==owner&&bf::vehicleDistanceInteriorLeaf(visual,selected);
             const bool cockpit=interior||(crewInterior&&cabinMesh(node.mesh));
@@ -6183,7 +7133,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         bf::demand(visual.model,"Missing weapon dummy model");
         moveWith=riding(visual.world);
         for(const auto& node:visual.model->nodes)
-            drawVehicle(node.mesh,node.meshScale,bf::originalMatrixMultiply(node.model,visual.world),255);
+            drawVehicle(node.mesh,node.meshScale,bf::originalMatrixMultiply(node.model,visual.world),255,nullptr,-1,false,false,visual.additive);
     }
     moveWith=nullptr;
     // Emitter::addChild creates a composite child. Its absolute transform is
@@ -6191,8 +7141,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
     // the previous normal update. Detached smoke keeps its simulated position.
     if(jeepWorld){
         jeepWorld->refreshWeaponVisualPoses();
-        if(wakeRoster)for(size_t i=0;i<wakeRoster->botCount();++i)
-            jeepWorld->refreshSoldierWeaponVisualPose(wakeRoster->bot(i));
+        if(wakeRoster)wakeRoster->refreshWeaponVisualPoses();
     }
     if(infantryEncounter)infantryEncounter->refreshWeaponVisualPoses();
     firstPersonParticleMeshes=0;
@@ -6207,47 +7156,56 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
     moveWith=nullptr;
     [enc setCullMode:MTLCullModeNone];
     objectOpacity=1;[enc setFragmentBytes:&objectOpacity length:sizeof(objectOpacity) atIndex:2];
-    const auto waterInstances=terrain.finiteWater?std::vector<bf::WaterSurfaceInstance>{}:
-        waterSurface.instances(eye+float3{extent/2,0,extent/2},fieldOfView,width/height,gameplay?fog.viewDistance:extent*1.5f);
+    auto waterInstances=[&](const bf::WaterSurface& surface){
+        return surface.side()?surface.instances(eye+float3{extent/2,0,extent/2},fieldOfView,width/height,
+            gameplay?displayFog.viewDistance:extent*1.5f):std::vector<bf::WaterSurfaceInstance>{};
+    };
     // PatchTerrain::drawWater temporarily raises a shorter far plane to200.
-    // That gives water another depth scale than the ground. On maps with a short view,
-    // such as Berlin (100 m), water several metres below the streets then shows from above.
-    auto waterProjection=gameplay&&!eyePass?bf::metalReversedProjectionMatrix(width/height,fieldOfView,.05f,TARGET_OS_IPHONE?fog.viewDistance:std::max(fog.viewDistance,200.f)):projection;
+    auto waterProjection=waterFar>worldFar?bf::metalReversedProjectionMatrix(width/height,fieldOfView,worldNear,waterFar):projection;
+    if(waterFar>worldFar)[enc setViewport:fullDepth];
     // PatchShaderBuilder::beginDrawMesh halves and byte-packs fog RGB for
     // its two water passes; endDrawMesh restores the surrounding world state.
     // Enhanced water by day and from above; night and the view from below keep the original water.
-    const bool enhanced=enhancedWater&&enhancedWaterPipeline&&waterWaveTexture&&waterWeatherTexture&&!night&&immersion<=0&&eye.y>=terrain.waterLevel;
+    const bool enhanced=enhancedWater&&enhancedWaterPipeline&&waterWaveTexture&&waterWeatherTexture&&!night&&!waterAppearance.bfv&&immersion<=0&&eye.y>=terrain.waterLevel;
     // The original fogs water to half the colour and its highlight pass adds the other half.
     // Enhanced water has no highlight pass, so it fogs to the whole colour.
-    auto waterFog= fog.waterColor(waterAppearance.specularEnabled&&!enhanced);
-    waterFog=simd_mix(waterFog,fogColor.xyz,immersion);
+    auto waterFog= displayFog.waterColor(waterAppearance.specularEnabled&&!enhanced);
+    // From a cloud the ocean disappears at the same distance and into the
+    // same colour as the island. Keep the map's own water fog in clear air.
+    waterFog=simd_mix(waterFog,fogColor.xyz,std::max(immersion,cloudInside));
     float4 waterFogColor={waterFog.x,waterFog.y,waterFog.z,fogColor.w};
     [enc setFragmentBytes:&waterFogColor length:sizeof(waterFogColor) atIndex:4];
     struct WaterDraw { size_t sourceCell;float4x4 world,modelView,clip; };
-    std::vector<WaterDraw> visibleWater;
-    visibleWater.reserve(waterInstances.size());
     const float displacement=surfaceState.y+surfaceState.z;
     const bf::GeometryBounds waterBounds{{0,-displacement,0},{256,displacement,256}};
-    for(const auto& instance:waterInstances){
-        auto world=matrix_identity_float4x4;world.columns[3].xyz=instance.origin-float3{extent/2,0,extent/2};
-        const auto modelView=view*world,clip=waterProjection*modelView;
-        if(auditDisableSurfaceCulling||!boundsOutsideClip(waterBounds,clip))
-            visibleWater.push_back({instance.sourceCell,world,modelView,clip});
-    }
-    waterCellsAvailable=waterInstances.size();waterCellsDrawn=visibleWater.size();
+    waterCellsAvailable=waterCellsDrawn=0;
+    auto visibleWaterCells=[&](const bf::WaterSurface& surface){
+        const auto instances=waterInstances(surface);
+        std::vector<WaterDraw> visible;visible.reserve(instances.size());
+        for(const auto& instance:instances){
+            auto world=matrix_identity_float4x4;world.columns[3].xyz=instance.origin-float3{extent/2,0,extent/2};
+            const auto modelView=view*world,clip=waterProjection*modelView;
+            if(auditDisableSurfaceCulling||!boundsOutsideClip(waterBounds,clip))
+                visible.push_back({instance.sourceCell,world,modelView,clip});
+        }
+        waterCellsAvailable+=instances.size();waterCellsDrawn+=visible.size();
+        return visible;
+    };
+    const auto visibleWater=visibleWaterCells(waterSurface);
     [enc setVertexBytes:&surfaceState length:sizeof(surfaceState) atIndex:8];
     [enc setFragmentBytes:&surfaceState length:sizeof(surfaceState) atIndex:2];
     const float4 waterEyeTime={eye.x,eye.y,eye.z,surfaceState.x};
     [enc setFragmentBytes:&waterEyeTime length:sizeof(waterEyeTime) atIndex:6];
     const auto waterTint=underwater?underwater->color:float3(0);
-    const float4 waterOptics={waterTint.x,waterTint.y,waterTint.z,underwater&&surfaceState.z>0?1.f:0.f};
+    const bool eyeWithinWaves=cameraWorldPosition.y<=terrain.waterLevel+displacement+.05f;
+    const float4 waterOptics={waterTint.x,waterTint.y,waterTint.z,underwater&&surfaceState.z>0&&eyeWithinWaves?1.f:0.f};
     [enc setFragmentBytes:&waterOptics length:sizeof(waterOptics) atIndex:7];
-    auto drawWater=[&] {
-        for(const auto& [sourceCell,world,modelView,cellMvp]:visibleWater) {
+    auto drawWater=[&](const auto& draws,const bf::WaterSurface& surface,const std::vector<id<MTLBuffer>>& buffers){
+        for(const auto& [sourceCell,world,modelView,cellMvp]:draws) {
             [enc setVertexBytes:&cellMvp length:sizeof(cellMvp) atIndex:1];[enc setVertexBytes:&modelView length:sizeof(modelView) atIndex:6];
             [enc setVertexBytes:&world length:sizeof(world) atIndex:7];
-            [enc setVertexBuffer:waterCells.at(sourceCell) offset:0 atIndex:0];
-            const auto n=waterSurface.cells[sourceCell].divisions;
+            [enc setVertexBuffer:buffers.at(sourceCell) offset:0 atIndex:0];
+            const auto n=surface.cells[sourceCell].divisions;
             [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:n*n*6 indexType:MTLIndexTypeUInt32 indexBuffer:(n==16?waterIndices:shoreIndices) indexBufferOffset:0];
         }
     };
@@ -6292,8 +7250,31 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
     float4 settings={waterAppearance.tile1,waterAppearance.tile2,0,0};
     float4 offset=waterScroll.offsets(waterAppearance);
     [enc setFragmentBytes:&settings length:sizeof(settings) atIndex:0];[enc setFragmentBytes:&offset length:sizeof(offset) atIndex:1];
-    drawWater();
-    if(!enhanced&&waterAppearance.specularEnabled&&immersion<1) {
+    auto bindBfvWater=[&](const bf::BfvWaterMaterial& m,const WaterTextures& gpu){
+        float4 material={m.scale,m.fade,m.opacity,m.reflectivity},scroll={m.uvSpeed.x,m.uvSpeed.y,m.uvSpeed.z,surfaceState.x};
+        float4 bfvEye={eye.x,eye.y,eye.z,extent*.5f};
+        [enc setCullMode:MTLCullModeNone];[enc setRenderPipelineState:bfvWaterPipeline];
+        [enc setVertexBytes:&bfvEye length:sizeof(bfvEye) atIndex:3];[enc setVertexBytes:&material length:sizeof(material) atIndex:4];
+        [enc setVertexBytes:&scroll length:sizeof(scroll) atIndex:5];[enc setFragmentBytes:&material length:sizeof(material) atIndex:0];
+        // The BFV shader multiplies the cube lookup direction by the sampled RGB.
+        // White gives a flat reflection when the player disables normal mapping.
+        const auto distortion=normalMapping?gpu.frames.at(m.frameAt(surfaceState.x)):whiteTexture;
+        [enc setFragmentTexture:distortion atIndex:0];[enc setFragmentTexture:gpu.cube atIndex:1];
+    };
+    if(belowWaterSurface.side()){
+        bindBfvWater(*waterAppearance.bfvBelow,belowWaterTextures);
+        drawWater(visibleWaterCells(belowWaterSurface),belowWaterSurface,belowWaterCells);
+    }
+    if(waterAppearance.bfv)bindBfvWater(*waterAppearance.bfv,bfvWaterTextures);
+    drawWater(visibleWater,waterSurface,waterCells);
+    if(!enhanced&&waterAppearance.specularEnabled&&immersion<1&&cloudInside<1) {
+        // The additive pass contributes reflected light. Fade its fog share
+        // to black as the base pass supplies the cloud's scattered light.
+        if(cloudInside>0){
+            const auto rgb=displayFog.waterColor(true)*(1-cloudInside);
+            const float4 highlightFog={rgb.x,rgb.y,rgb.z,waterFogColor.w};
+            [enc setFragmentBytes:&highlightFog length:sizeof(highlightFog) atIndex:4];
+        }
         [enc setRenderPipelineState:waterHighlightPipeline];[enc setDepthStencilState:depthState];
         float4 eye4={eye.x,eye.y,eye.z,1};auto rotation=bf::transform(float3{0,0,0},float3{180,0,0});
         [enc setVertexBytes:&eye4 length:sizeof(eye4) atIndex:3];[enc setVertexBytes:&rotation length:sizeof(rotation) atIndex:4];
@@ -6303,15 +7284,17 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         float4 color={specular.x,specular.y,specular.z,1};
         [enc setFragmentBytes:&settings length:sizeof(settings) atIndex:0];[enc setFragmentBytes:&color length:sizeof(color) atIndex:1];
         [enc setFragmentTexture:waterHalfVectors atIndex:0];[enc setFragmentTexture:waterNormal atIndex:1];
-        drawWater();
+        drawWater(visibleWater,waterSurface,waterCells);
     }
     [enc setFragmentBytes:&fogColor length:sizeof(fogColor) atIndex:4];
+    if(waterFar>worldFar)[enc setViewport:sceneDepth];
     float fullOpacity=1;[enc setFragmentBytes:&fullOpacity length:sizeof(fullOpacity) atIndex:2];
     if(!finiteWaterDraws.empty()){
         const uint32_t tick=terrain.finiteWater->waveTick();
         const auto clip=projection*view;
         [enc setRenderPipelineState:finiteWaterPipeline];[enc setDepthStencilState:transparentDepthState];
         [enc setVertexBytes:&clip length:sizeof(clip) atIndex:1];[enc setVertexBytes:&view length:sizeof(view) atIndex:6];
+        [enc setVertexBytes:&meshViewDistance length:sizeof(meshViewDistance) atIndex:10];
         [enc setVertexBytes:&tick length:sizeof(tick) atIndex:8];[enc setFragmentTexture:finiteWaterDetail atIndex:1];
         for(const auto& batch:finiteWaterDraws){
             [enc setVertexBuffer:batch.vertices offset:0 atIndex:0];[enc setFragmentTexture:batch.texture atIndex:0];
@@ -6348,6 +7331,38 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6 instanceCount:nightGlows.size()];
     }
     [self encodeParticles:enc view:view projection:projection camera:particleCamera];
+    if(immersion*bubbleStrength>0){
+        // A small world-anchored volume follows the eye. Particles keep their
+        // phase when the camera turns, and disappear at the local wave crest.
+        constexpr float spacing=1.65f,reach=3.2f;
+        const float rise=surfaceState.x*.36f;
+        const simd_int3 cell=__builtin_convertvector(__builtin_elementwise_floor((cameraWorldPosition-float3{0,rise,0})/spacing),simd_int3);
+        NightGlowDraw bubbles[125];unsigned count=0;
+        for(int z=-2;z<=2;++z)for(int y=-2;y<=2;++y)for(int x=-2;x<=2;++x){
+            const auto at=cell+simd_int3{x,y,z};
+            uint32_t seed=uint32_t(at.x)*73856093u ^ uint32_t(at.y)*19349663u ^ uint32_t(at.z)*83492791u;
+            auto random=[&]{seed=1664525u*seed+1013904223u;return float(seed>>8)/16777216.f;};
+            const float3 offset={random(),random(),random()};
+            float3 point=(__builtin_convertvector(at,float3)+offset)*spacing;
+            point+=float3{.045f*std::sin(surfaceState.x*1.4f+offset.z*14.f),rise,0};
+            const float range=simd_distance(point,cameraWorldPosition);
+            if(range>=reach||range<.18f)continue;
+            const auto clip=mvp*float4{point.x-extent/2,point.y,point.z-extent/2,1};
+            if(clip.w<=0||std::abs(clip.x)>clip.w||std::abs(clip.y)>clip.w)continue;
+            const float depth=bf::cameraWaterDepth(terrain,waterSurface,surfaceState,point);
+            const float fade=immersion*bubbleStrength*simd_smoothstep(0.f,.12f,depth)*(1.f-simd_smoothstep(1.7f,reach,range))*fogColor.w;
+            if(fade<=0)continue;
+            const float radius=(.008f+.012f*offset.x)/clip.w;
+            bubbles[count++]={clip,{fade,0,0,0},{radius*projection.columns[0].x,radius*projection.columns[1].y,0,0}};
+        }
+        if(count){
+            auto buffer=[device newBufferWithBytes:bubbles length:count*sizeof(*bubbles) options:MTLResourceStorageModeShared];
+            bf::demand(buffer!=nil,"Cannot allocate underwater bubbles");
+            [enc setRenderPipelineState:bubblePipeline];[enc setDepthStencilState:transparentDepthState];[enc setCullMode:MTLCullModeNone];
+            [enc setVertexBuffer:buffer offset:0 atIndex:0];
+            [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6 instanceCount:count];
+        }
+    }
     if(precipitation&&!hidePrecipitationForAudit){
         const auto& verts=precipitation->frame(surfaceState.x,particleCamera,projection,width,height);
         precipitationVertices=verts.size();
@@ -6372,6 +7387,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
 #endif
     if(!night&&opticsTexture&&immersion<1&&sunProbes&&!eyePass)[self drawModFlare:enc camera:particleCamera projection:projection width:width height:height opacity:flareOn?1.f-immersion:0.f];
     if(goggles&&!eyePass)[self probeNightLights:enc camera:particleCamera width:width height:height];
+    if(waterFar>worldFar)[enc setViewport:fullDepth];
     if(!hud){if(goggles&&!eyePass)[self drawGoggles:enc width:width height:height];return;}
     radioCamera=particleCamera;radioProjectionY=std::abs(projection.columns[1].y);
     if(radioWheel.open){
@@ -6429,6 +7445,11 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
     }
     const bool encounterHuman=infantryEncounter&&infantryEncounter->humanControlled();
     if(infantryEncounter&&(!encounterHuman||infantryEncounter->actor(0).soldier()->dead()))return;
+    if(eagleHud){
+        renderStage="CE interface";
+        [self encodeMenu:enc width:width height:height forward:bf::V3{view.columns[0].z,view.columns[1].z,view.columns[2].z}];
+        return;
+    }
     renderStage="crosshairs";
     std::vector<bf::CrosshairQuad> quads;
     if(remoteLevel){
@@ -6451,6 +7472,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
                 quads=crosshair.paintMountedQuads(definition,state,item->firearms().deviation(),width,height,0);
             }
         }
+    if(walker&&walker->occupied)quads.clear();
     if(!quads.empty()) {
         std::vector<HudVertex> hud;hud.reserve(quads.size()*6);
         for(const auto& q:quads) {
@@ -6477,13 +7499,32 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
 - (void)prepareWorldFrame {
     nameTagElapsed+=remoteWorld?remoteFrameSeconds:float(cameraFrameSeconds);
     if(cameraFrameSeconds>0){[self updateSoldierModels];[self updateRetainedSoldiers:cameraFrameSeconds];[self updateConquestFlags:cameraFrameSeconds];}
-    if(wakeRoster)wakeRoster->updateDisplayFrame(cameraFrameSeconds);
+    if(wakeRoster){wakeRoster->updateDisplayFrame(cameraFrameSeconds);[self updateWakeRosterVisuals];}
     if(infantryEncounter&&infantryEncounter->objectiveGame()&&encounterFrameSeconds>0)[self updateConquestFlags:encounterFrameSeconds];
     if(!gamePaused)[self updateVehicleTracks]; // tracks move once per call
     [self updateCanopyModels];
     [self updateArtilleryPresentation];
 }
 - (void)finishWorldFrame {
+    if(demoWriter&&!(gamePaused&&jeepWorld&&!remoteWorld)){ // a paused round (P, photo mode) adds no frames
+        try{
+            auto& m=demoFrame.camera;
+            if(jeepWorld&&physicsPreview){
+                m=jeepWorld->playerCamera(*physicsPreview);
+                if(!demoFrame.player)demoFrame.player.emplace();
+                auto& player=*demoFrame.player;
+                player.alive=jeepWorld->playerState().alive;player.independentRoot=!physicsPreview->state().object.parent;
+                player.position=physicsPreview->state().object.worldPosition();
+                if(auto* armor=physicsPreview->obstacleArmor())player.hitpoints=armor->hitpoints;
+            }
+            else if(remoteLevel&&remoteLevel->remoteWorld()){
+                remoteLevel->remoteWorld()->cameraTransform(m,0,true);
+                if(!demoFrame.remoteTicks)demoFrame.remoteTicks=0;
+            }
+            demoFrame.fov=renderViewFieldOfView>0?renderViewFieldOfView:startupWorldFieldOfView;
+            demoWriter->append(demoFrame);demoFrame={};
+        }catch(const std::exception& e){demoError=e.what();demoWriter.reset();NSApp.keyWindow.subtitle=[NSString stringWithUTF8String:demoError.c_str()];}
+    }
     if(remoteLevel&&remoteLevel->remoteWorld())
         bf::finishRemoteSubmarineFrame(*remoteLevel->remoteWorld(),*remoteLevel,remoteSubmarineFrameSeconds);
     if(remoteLevel&&remoteLevel->remoteWorld()&&remoteFrameSeconds>0)remoteLevel->remoteWorld()->finishLocalInfantryFrame(remoteFrameSeconds);
@@ -6513,12 +7554,24 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
     if(frameWorld->hostedFrameStopped||(frameWorld->remoteBridge&&!frameWorld->remoteBridge->isOpen(frameWorld->remoteGeneration)))return;
     const char* stage="simulation";
     try {
-    const bool driveWorld=!frameWorld->menuOnly&&(frameWorld->focused||!frameWorld->jeepWorld);
-    if(driveWorld)[frameWorld updateMovement];
+    if(frameWorld==self&&menuOnly&&!frontBackdrop&&prepareRemoteBriefing){
+        auto prepare=prepareRemoteBriefing;prepare();
+    }
+    // AppKit can run a display callback while attaching a sheet, even
+    // before the first menu frame is published. A menu renderer has no
+    // terrain or world camera to draw in the meantime.
+    if(menuOnly&&!frontFrame)return;
+    const bool driveWorld=!frameWorld->demoReader&&!frameWorld->menuOnly&&(frameWorld->focused||!frameWorld->jeepWorld);
+    if(frameWorld->demoReader){
+        const auto now=std::chrono::steady_clock::now();
+        const double elapsed=std::chrono::duration<double>(now-frameWorld->demoPrevious).count();frameWorld->demoPrevious=now;
+        if(frameWorld->demoSeekTarget)[frameWorld advanceReplaySeek];
+        else [frameWorld advanceReplay:elapsed];
+    }else if(driveWorld)[frameWorld updateMovement];
     if(view.drawableSize.width>0&&view.drawableSize.height>0)
         frameWorld->spawnMap.compactRightOffset=bf::UiViewport(view.drawableSize.width,view.drawableSize.height).rightGutter();
     if(view.delegate!=self)return; // A debriefing action replaced this round.
-    if(wakeRoster&&!frontFrame){
+    if(wakeRoster&&!frontFrame&&!demoReader){
         NSString* title;
         if(!previewProblem.empty())title=[NSString stringWithFormat:@"Round stopped at update %llu · %s",static_cast<unsigned long long>(wakeRoster->ticks()),previewProblem.c_str()];
         else if(!jeepWorld->conquestState()->playing())title=[NSString stringWithFormat:@"%@ co-op · Round finished",mapTitle(terrain.name)];
@@ -6559,7 +7612,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
     stage="frame preparation";
     if(driveWorld&&frameWorld->remoteLevel)[frameWorld prepareRemoteModels];
     auto pass=view.currentRenderPassDescriptor; auto drawable=view.currentDrawable;
-    if(!pass||!drawable||view.drawableSize.height<1){
+    if(!pass||!drawable||view.drawableSize.width<1||view.drawableSize.height<1){
         if(driveWorld){
             [frameWorld prepareWorldFrame];
             stage="frame completion";
@@ -6571,6 +7624,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
     if(driveWorld)[frameWorld prepareWorldFrame];
     stage="drawing";
     auto command=[queue commandBuffer];
+    frameWorld->cloudFrameCommand=nil;
 #if TARGET_OS_IPHONE
     [self encodeShadowMap:command];if(frontBackdrop)[frontBackdrop encodeShadowMap:command];
     [frameWorld prepareSunRays:command width:NSUInteger(view.drawableSize.width) height:NSUInteger(view.drawableSize.height)];
@@ -6579,7 +7633,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
     auto encoder=[command renderCommandEncoderWithDescriptor:pass];
     try{
         [self encode:encoder width:view.drawableSize.width height:view.drawableSize.height];
-        [self finishMenuFrame];
+        if(!demoReader)[self finishMenuFrame];
     }catch(...){[encoder endEncoding];throw;}
     [encoder endEncoding];
 #if TARGET_OS_IPHONE
@@ -6591,7 +7645,11 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
     if(auto history=frameMonitor){
         history->submit(CACurrentMediaTime());
         [drawable addPresentedHandler:^(id<MTLDrawable> shown){history->present(shown.presentedTime);}];
-        [command addCompletedHandler:^(id<MTLCommandBuffer> done){history->complete(done.GPUStartTime,done.GPUEndTime);}];
+        const auto clouds=frameWorld->cloudFrameCommand;
+        [command addCompletedHandler:^(id<MTLCommandBuffer> done){
+            const double cloudSeconds=clouds.GPUEndTime-clouds.GPUStartTime;
+            history->complete(done.GPUStartTime-cloudSeconds,done.GPUEndTime);
+        }];
     }
 #if TARGET_OS_IPHONE
     [command addCompletedHandler:^(id<MTLCommandBuffer> done){openbf42GpuFrame(done.GPUEndTime-done.GPUStartTime);}];
@@ -6653,6 +7711,8 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
     pass.depthAttachment.storeAction=MTLStoreActionDontCare; pass.depthAttachment.clearDepth=bf::metalDepthClearValue;
     auto begin=std::chrono::steady_clock::now();
     auto command=[queue commandBuffer];
+    auto timingWorld=worldOnly?self:(frontBackdrop?:self);
+    timingWorld->cloudFrameCommand=nil;
     [(frontBackdrop?:self) prepareSunQuery:pass command:command];
     auto encoder=[command renderCommandEncoderWithDescriptor:pass];
     try{
@@ -6663,7 +7723,9 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
     [encoder endEncoding]; [command commit];
     snapshotEncodeSeconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-begin).count();
     [command waitUntilCompleted];
-    snapshotGpuSeconds=command.GPUEndTime-command.GPUStartTime;
+    const auto clouds=timingWorld->cloudFrameCommand;
+    snapshotGpuSeconds=command.GPUEndTime-command.GPUStartTime+(clouds.GPUEndTime-clouds.GPUStartTime);
+    if(clouds.status==MTLCommandBufferStatusError)throw std::runtime_error(clouds.error.localizedDescription.UTF8String);
     if (command.status==MTLCommandBufferStatusError) throw std::runtime_error(command.error.localizedDescription.UTF8String);
     if(!path)return; // Timing-only offscreen frame.
 #if TARGET_OS_IPHONE
@@ -6687,7 +7749,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
     // A world capture represents the opaque game window. Some cutout and
     // blend passes use destination alpha as scratch. Preserve their final RGB
     // when the bitmap encoder converts premultiplied pixels to PNG.
-    if(worldOnly){
+    if(worldOnly||(walker&&walker->occupied)){
         auto* pixel=bitmap.bitmapData;
         for(NSUInteger i=0;i<width*height;++i)pixel[4*i+3]=255;
     }
@@ -6699,6 +7761,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
 
 #if !TARGET_OS_IPHONE
 #include "../tools/viewer_terrain_draw_audit.inc"
+#include "../tools/viewer_bfv_water_audit.inc"
 #endif
 
 static Renderer* loadMapRenderer(const bf::Terrain& terrain,bf::Vfs& assets,const std::filesystem::path& path,BOOL hosted,bool skirmish=false,const bf::GameModActivation* active=nullptr,const bf::FrontMatchSettings* match=nullptr,const bf::net::NetworkJoinContent* remote=nullptr) {
@@ -6709,6 +7772,7 @@ static Renderer* loadMapRenderer(const bf::Terrain& terrain,bf::Vfs& assets,cons
     const auto levelScript=remote?remote->startupScript:match?match->levelScript():std::string(hosted||skirmish?"Coop.con":"Conquest.con");
     using Role=bf::LevelScriptMode::Role;
     if(remote)assets.levelScriptMode={Role::Client,remote->level.gamePlayMode};
+    else if(match&&match->captureTheFlag)assets.levelScriptMode={Role::ClientServer,1};
     else if(match&&match->versusAI&&!match->cooperative)assets.levelScriptMode={Role::Single,2};
     else assets.levelScriptMode={Role::ClientServer,(match?match->cooperative:hosted||skirmish)?4u:2u};
     Renderer* renderer=[[Renderer alloc] initWithTerrain:terrain assets:assets rosterMode:hosted singleplayer:hosted||skirmish levelScript:levelScript remoteJoin:remote!=nullptr activeGame:mod];
@@ -6747,6 +7811,8 @@ static Renderer* loadMapRenderer(const bf::Terrain& terrain,bf::Vfs& assets,cons
 #include "../tools/viewer_hosted_guided_audit.inc"
 #include "../tools/viewer_visual_components120_audit.inc"
 #include "../tools/viewer_handheld121_audit.inc"
+#include "../tools/viewer_bfv_passenger_audit.inc"
+#include "../tools/viewer_bfv_turn_audit.inc"
 #include "../tools/viewer_vehicle_components121_audit.inc"
 #include "../tools/viewer_landing_gear186.inc"
 #include "../tools/viewer_vehicle122_audit.inc"
@@ -6757,10 +7823,19 @@ static Renderer* loadMapRenderer(const bf::Terrain& terrain,bf::Vfs& assets,cons
 #include "../tools/viewer_hosted_car_audit.inc"
 #endif
 
+// Snapshot the submitted queue. Opening Create Game during a match is free to
+// change the menu's map list without changing the server that is running.
+struct FrontHostedRotation {
+    bf::FrontCreateSettings settings;
+    std::vector<bf::FrontLevel> maps;
+    size_t current=0;
+    unsigned round=1;
+};
 struct FrontRemoteLoadResult {
     std::shared_ptr<bf::OnlineMovementLog> movementLog;
     std::atomic_bool done{false};
     bf::net::InternetJoinMenu menuRoute=bf::net::InternetJoinMenu::Browser;
+    bf::net::ConnectionAttemptDiagnostic::ContentProblem browserProblem=bf::net::ConnectionAttemptDiagnostic::ContentProblem::None;
     std::map<std::string,float> loadMenuValues;
     std::string error;
     std::optional<uint32_t> contentChecksum;
@@ -6769,7 +7844,7 @@ struct FrontRemoteLoadResult {
 };
 @interface TerrainView : MTKView <NSMenuItemValidation> {
     unsigned short monitorKeyToken,nightKeyToken;
-    BOOL frontMenu,frontLevelReady,frontEditing,frontSelectAll;
+    BOOL frontMenu,frontLevelReady,frontEditing,frontSelectAll,frontEagle;
     bf::RetailFrontPage frontPage;
     bf::RetailFrontFrame frontLayout;
     std::optional<bf::RetailFrontMenu> frontGraph;
@@ -6788,6 +7863,7 @@ struct FrontRemoteLoadResult {
     std::optional<bf::FrontAirSettings> frontAir;
     bf::FrontKeyBindings frontKeys,playKeys;
     std::map<std::string,std::vector<bf::FrontKeySlot>> heldBindings;
+    std::optional<std::pair<std::string,int>> eagleScopeKey;
     std::string heldContext;
     std::string frontControlsLayer,frontControlsPage,frontSoundPage;
     std::optional<bf::GameModCatalog> frontMods;
@@ -6837,8 +7913,25 @@ struct FrontRemoteLoadResult {
     bool frontProfilePopup;
     size_t frontProfileFirst;
     size_t frontSelection,frontFirstRow;
-    int frontTeam;
+    int frontTeam,frontEagleTeam;
     Renderer* frontNext;
+    Renderer* replayReturn;
+    std::filesystem::path replayFile;
+#if TARGET_OS_IPHONE
+    UIView* replayBar; // client_replay_controls_ios.inc
+    UIButton *replaySubjects,*replayPause,*replaySpeed;
+    UILabel* replayTime;
+    UIPinchGestureRecognizer* replayPinch;
+    std::set<int> replayPadKeys;bool replayPadFast; // what a controller holds in the free camera
+#else
+    NSStackView* replayBar;
+    NSPopUpButton* replaySubjects;
+    NSButton *replayPause,*replaySpeed;
+    NSTextField* replayTime;
+#endif
+    NSTimer* replayRefresh;
+    uint32_t replayPriorSeed;
+    NSString* replayPriorTitle;
     BOOL mouseCaptureRequested,ignoreAcquireMotion;
     unsigned radioActivationKey;
     std::set<unsigned short> vehicleMusicKeys;
@@ -6884,9 +7977,14 @@ static constexpr const char* cdKeyReadProblem="The saved CD-key file could not b
 #endif
 @implementation TerrainView
 #include "client_key_bindings.inc"
+#if !TARGET_OS_IPHONE
+#include "client_change_log.inc"
+#endif
 #include "client_front_menu.inc"
+#include "client_replay_controls.inc"
 #include "client_cursor176.inc"
 #if !TARGET_OS_IPHONE
+#include "../tools/viewer_match_replay.inc"
 #include "../tools/viewer_cursor176_audit.inc"
 #endif
 #include "client_chat126.inc"
@@ -6915,8 +8013,11 @@ static NSURL* onlineMovementDirectory(){
 #if !TARGET_OS_IPHONE
 - (NSMenu*)gameMenu {
     NSMenu* game=[[NSMenu alloc] initWithTitle:@"Game"];
+    [game addItemWithTitle:@"Change Log…" action:@selector(showChangeLog:) keyEquivalent:@""].target=self;
     [game addItemWithTitle:@"Main Menu…" action:@selector(showFrontMenu:) keyEquivalent:@""].target=self;
     [game addItemWithTitle:@"Mute Menu Music (M)" action:@selector(toggleMenuMusic:) keyEquivalent:@""].target=self;
+    [game addItemWithTitle:@"Record Matches" action:@selector(toggleMatchRecording:) keyEquivalent:@""].target=self;
+    [game addItemWithTitle:@"Open Match Replay…" action:@selector(openMatchReplay:) keyEquivalent:@""].target=self;
     [game addItemWithTitle:@"Master Server Address…" action:@selector(editMasterServer:) keyEquivalent:@""].target=self;
     [game addItemWithTitle:@"Multiplayer CD Key…" action:@selector(editNetworkKey:) keyEquivalent:@""].target=self;
     [game addItemWithTitle:@"Use Radio Wheel" action:@selector(toggleRadioWheel:) keyEquivalent:@""].target=self;
@@ -6925,6 +8026,7 @@ static NSURL* onlineMovementDirectory(){
     marker.keyEquivalentModifierMask=NSEventModifierFlagCommand|NSEventModifierFlagOption;marker.target=self;
     [game addItemWithTitle:@"Show Round Errors in Finder" action:@selector(showRoundStopLog:) keyEquivalent:@""].target=self;
     [game addItemWithTitle:@"Show Online Movement Logs in Finder" action:@selector(showOnlineMovementLogs:) keyEquivalent:@""].target=self;
+    [game addItemWithTitle:@"Normal Mapping" action:@selector(toggleNormalMapping:) keyEquivalent:@""].target=self;
     NSMenu* graphics=[[NSMenu alloc] initWithTitle:@"Graphics"];
     [game addItemWithTitle:@"Graphics for Next Map" action:nil keyEquivalent:@""].submenu=graphics;
     for(NSString* key in @[@"OpenBF42Samples",@"OpenBF42Anisotropy"]){
@@ -6949,6 +8051,7 @@ static NSURL* onlineMovementDirectory(){
 - (void)setGameFocused:(BOOL)active {
     Renderer* renderer=self.renderer;if(!renderer)return;
     renderer=renderer->frontBackdrop?renderer->frontBackdrop:renderer;
+    if(renderer->demoReader){renderer->focused=active;renderer->demoFreeKeys.clear();renderer->demoFreeBoost=active&&([NSEvent modifierFlags]&NSEventModifierFlagShift);[self stopHostedTimer];return;}
     const bool wasFocused=renderer->focused;
     self.renderer->focused=active;renderer->focused=active;
     if(active||!renderer->jeepWorld)[self stopHostedTimer];
@@ -6956,6 +8059,7 @@ static NSURL* onlineMovementDirectory(){
         if(!wasFocused&&!renderer->jeepWorld)renderer->previous=std::chrono::steady_clock::now();
         [self captureMouseIfRequested];[self updateCursorPresentation];return;
     }
+    renderer->eagleMapHeld=false;
     [self releaseMouseCapture];
     if(hostedBackgroundTimer||!renderer->jeepWorld)return;
     // Metal may stop requesting drawables when the window is covered or minimized.
@@ -7040,10 +8144,29 @@ static NSURL* onlineMovementDirectory(){
     }
 }
 #if !TARGET_OS_IPHONE
+- (void)toggleNormalMapping:(id)sender {
+    const bool enabled=!self.renderer->normalMapping;
+    [clientPreferences setBool:enabled forKey:@"OpenBF42NormalMapping"];
+    self.renderer->normalMapping=enabled;
+    if(frontNext)frontNext->normalMapping=enabled;
+}
 - (void)changeGraphics:(NSMenuItem*)item {[clientPreferences setInteger:item.tag forKey:item.representedObject];}
 #endif
 #if !TARGET_OS_IPHONE
 - (BOOL)validateMenuItem:(NSMenuItem*)item {
+    if(item.action==@selector(toggleNormalMapping:)){
+        item.state=self.renderer&&self.renderer->normalMapping?NSControlStateValueOn:NSControlStateValueOff;
+        return self.renderer&&!frontLoadActive;
+    }
+    if(item.action==@selector(showChangeLog:))return self.window&&!self.window.attachedSheet;
+    if(item.action==@selector(toggleMatchRecording:)){
+        item.state=[clientPreferences boolForKey:@"OpenBF42RecordMatches"]?NSControlStateValueOn:NSControlStateValueOff;
+        return !replayReturn&&!frontLoadActive;
+    }
+    if(item.action==@selector(openMatchReplay:))return [self canOpenReplay];
+    if(item.action==@selector(chooseReplaySubject:))return replayReturn&&item.menu==replaySubjects.menu;
+    if(item.action==@selector(rewindMatchReplay:))return replayReturn&&!self.renderer->demoSeekTarget;
+    if(replayReturn)return NO;
     if(item.action==@selector(toggleMenuMusic:)){
         item.state=frontMenuMusicMuted?NSControlStateValueOn:NSControlStateValueOff;
         return frontMenu&&!frontIntroEnd;
@@ -7125,14 +8248,14 @@ static NSURL* onlineMovementDirectory(){
     return ui.unproject({float(point.x),float(self.bounds.size.height-point.y)});
 }
 - (void)clearHeldInput {
-    heldBindings.clear();heldContext.clear();
+    heldBindings.clear();heldContext.clear();eagleScopeKey.reset();
     if(!self.renderer)return;
     self.renderer->vehicleMusic.close();
     vehicleMusicKeys.clear();
     self.renderer->radioWheel.open=false;radioActivationKey=0;
     self.renderer->hardwareInputs=false;self.renderer->deviceHeld.clear();self.renderer->devicePresses.clear();self.renderer->remoteMouseDelta={};
     self.renderer->keys.clear();self.renderer->jumpRequested=false;self.renderer->pendingControls={};self.renderer->pendingSeat=0;self.renderer->pendingItemScroll=0;self.renderer->player.resetMotion();
-    self.renderer->scoreboardHeld=false;self.renderer->radioKeys.clear();
+    self.renderer->eagleMapHeld=false;self.renderer->scoreboardHeld=false;self.renderer->radioKeys.clear();
     self.renderer->primaryMouseHeld=self.renderer->alternateMouseHeld=false;
     self.renderer->pendingReload=false;
 }
@@ -7155,6 +8278,7 @@ static NSURL* onlineMovementDirectory(){
 }
 #if TARGET_OS_IPHONE
 - (void)captureMouseIfRequested {
+    if(replayReturn)return; // a replay is watched with the pointer, also after coming back to the app
     if(frontMenu||!mouseCaptureRequested||self.renderer->mouseCaptured||![self isFirstPerson]||!self.renderer->focused)return;
     [self clearHeldInput];self.renderer->mouseCaptured=true;ignoreAcquireMotion=NO;
     openbf42PointerCaptured=YES;if(openbf42PointerCaptureChanged)openbf42PointerCaptureChanged();
@@ -7204,13 +8328,19 @@ static NSURL* onlineMovementDirectory(){
     [super viewWillMoveToWindow:window];
 }
 #endif
-- (void)dealloc { [frontIntroEnd invalidate];[self cancelFrontServerWork];[self stopHostedTimer];[self releaseMouseCapture]; }
+- (void)dealloc { [replayRefresh invalidate];[frontIntroEnd invalidate];[self cancelFrontServerWork];[self stopHostedTimer];[self releaseMouseCapture]; }
 - (void)mouseDown:(NSEvent*)e {
+    if(replayReturn){
+#if TARGET_OS_IPHONE
+        if(replayBar.hidden&&e.clickCount>=2)replayBar.hidden=NO; // a double tap brings the controls back
+#endif
+        [self.window makeFirstResponder:self];return;
+    }
     if(frontMenu){
         [self.window makeFirstResponder:self];
         if(frontPage==bf::RetailFrontPage::Controls&&frontNumbers["Options/Controls/WaitForKey"]!=0&&e.buttonNumber>=0&&e.buttonNumber<8)
             [self captureFrontControlInput:("IDButton_"+std::to_string(e.buttonNumber))];
-        else if(e.buttonNumber==0)[self clickFront:[self menuPoint:[self convertPoint:e.locationInWindow fromView:nil]]];
+        else if(e.buttonNumber==0)[self clickFront:[self menuPoint:[self convertPoint:e.locationInWindow fromView:nil]] clickCount:e.clickCount];
         return;
     }
     if(self.renderer->photo.active)return; // photo mode: the soldier doesn't fire
@@ -7244,6 +8374,11 @@ static NSURL* onlineMovementDirectory(){
         if(self.renderer->mouseCaptured&&self.renderer->infantryEncounter&&self.renderer->encounterPaused){
             self.renderer->encounterPaused=false;self.renderer->previous=std::chrono::steady_clock::now();
         }
+        if(e.buttonNumber==1&&self.renderer->mouseCaptured&&self.renderer->collectibles&&
+           self.renderer->collectibles->selectedSupply()&&self.renderer->jeepWorld&&
+           !self.renderer->jeepWorld->driving()&&self.renderer->jeepWorld->playerState().alive){
+            if([self.renderer useCarriedVehicleSupply:NO])return;
+        }
         if(self.renderer->mouseCaptured){
             if(self.renderer->remoteWorld)[self recordDeviceInput:("IDButton_"+std::to_string(e.buttonNumber)) down:YES];
             else if(self.renderer->jeepWorld&&self.renderer->gameMod&&!self.renderer->infantryEncounter)
@@ -7254,6 +8389,7 @@ static NSURL* onlineMovementDirectory(){
     }
 }
 - (void)mouseMoved:(NSEvent*)e {
+    if(replayReturn){return;}
     if(frontMenu){
         auto point=[self menuPoint:[self convertPoint:e.locationInWindow fromView:nil]];
         [self frontSound:bf::RetailFrontFrame::AudioEvent::Kind::Hover point:point];
@@ -7289,12 +8425,14 @@ static NSURL* onlineMovementDirectory(){
     }
 }
 - (void)mouseDragged:(NSEvent*)e {
+    if(replayReturn){[self dragReplayCamera:e];return;}
     if(frontMenu){[self dragFront:[self menuPoint:[self convertPoint:e.locationInWindow fromView:nil]]];return;}
     if(self.renderer->infantryEncounter){if([self isFirstPerson])[self mouseMoved:e];return;}
     if(self.renderer->spawnMenu.visible){[self mouseMoved:e];return;}
     if([self isFirstPerson]){[self mouseMoved:e];return;}
 }
 - (void)mouseUp:(NSEvent*)e {
+    if(replayReturn){return;}
     if(frontMenu){frontSlider.reset();frontListDrag.reset();[self saveFrontSettings];return;}
     if(self.renderer->remoteWorld){[self recordDeviceInput:("IDButton_"+std::to_string(e.buttonNumber)) down:NO];return;}
     if(self.renderer->jeepWorld&&self.renderer->gameMod&&!self.renderer->infantryEncounter){
@@ -7309,6 +8447,7 @@ static NSURL* onlineMovementDirectory(){
 - (void)rightMouseDragged:(NSEvent*)e {[self mouseDragged:e];}
 - (void)otherMouseDragged:(NSEvent*)e {if(self.renderer->mouseCaptured)[self mouseMoved:e];}
 - (void)scrollWheel:(NSEvent*)e {
+    if(replayReturn){if(self.renderer->demoTarget!="free")self.renderer->demoOrbit.zoom(e.scrollingDeltaY);return;}
     if(self.renderer->radioWheel.open)return;
     if(frontMenu){if(e.scrollingDeltaY!=0){
         const auto point=[self menuPoint:[self convertPoint:e.locationInWindow fromView:nil]];
@@ -7353,7 +8492,7 @@ static NSURL* onlineMovementDirectory(){
 - (BOOL)handleVehicleMusicKey:(NSEvent*)event {
     if(vehicleMusicKeys.count(event.keyCode))return YES;
     auto* r=self.renderer;
-    if(!r->modExtensions||r->modExtensions->vehiclePlaylist().empty()||r->radioWheel.open)return NO;
+    if(!r->modExtensions||(r->modExtensions->vehiclePlaylist().empty()&&!r->modHudImages.count("TapeFace"))||r->radioWheel.open)return NO;
     auto& player=r->vehicleMusic;
     if(!player.visible()&&(event.keyCode!=29||
        (event.modifierFlags&(NSEventModifierFlagCommand|NSEventModifierFlagControl|NSEventModifierFlagOption))))return NO;
@@ -7367,9 +8506,11 @@ static NSURL* onlineMovementDirectory(){
     if(heldBindings.erase(token))[self updateBoundHolds];
     vehicleMusicKeys.insert(event.keyCode);
     if(event.isARepeat)return YES;
-    if(event.keyCode==29)player.toggle(); // The BFV Common control map binds the top-row zero.
-    else if(event.keyCode==53)player.close();
-    else if(event.keyCode==51)player.stop();
+    using G=bf::demo::Gesture;
+    auto record=[&](G gesture,int value=0){if(r->demoWriter)r->demoFrame.actions.push_back({gesture,0,0,value});};
+    if(event.keyCode==29){player.toggle();record(G::MusicToggle);} // The BFV Common control map binds the top-row zero.
+    else if(event.keyCode==53){player.close();record(G::MusicClose);}
+    else if(event.keyCode==51){player.stop();record(G::MusicStop);}
     else{
         NSString* letter=event.charactersIgnoringModifiers.uppercaseString;
         unichar c=letter.length==1?[letter characterAtIndex:0]:0;
@@ -7383,12 +8524,14 @@ static NSURL* onlineMovementDirectory(){
         const auto& tracks=r->modExtensions->vehiclePlaylist();
         if(index<tracks.size()){
             player.setGain([self musicPlayer].configuredMusicVolume());
-            if(!player.play(index,tracks))self.window.subtitle=@"Could not play the selected vehicle radio track.";
+            if(player.play(index,tracks))record(G::MusicTrack,int(index));else self.window.subtitle=@"Could not play the selected vehicle radio track.";
         }
     }
     return YES;
 }
 - (void)keyUp:(NSEvent*)e {
+    if(replayReturn){self.renderer->demoFreeKeys.erase(e.keyCode);return;}
+    if(!frontMenu&&self.renderer->eagleHud&&(e.keyCode==48||e.keyCode==12)){if(e.keyCode==48)self.renderer->eagleMapHeld=false;return;}
     if(!frontMenu&&[self handlePhotoKey:e down:NO])return;
     if(nightKeyToken==e.keyCode+1){nightKeyToken=0;return;}
     if(monitorKeyToken==e.keyCode+1){monitorKeyToken=0;return;}
@@ -7403,6 +8546,7 @@ static NSURL* onlineMovementDirectory(){
     if(e.keyCode==48)self.renderer->scoreboardHeld=false;self.renderer->keys.erase(e.keyCode);self.renderer->radioKeys.erase(e.keyCode);
 }
 - (void)flagsChanged:(NSEvent*)e {
+    if(replayReturn){self.renderer->demoFreeBoost=(e.modifierFlags&NSEventModifierFlagShift)!=0;return;}
     if(frontMenu){
         if(frontPage==bf::RetailFrontPage::Controls&&frontNumbers["Options/Controls/WaitForKey"]!=0&&
            eventModifierDown(e))[self frontKey:e];
@@ -7418,11 +8562,58 @@ static NSURL* onlineMovementDirectory(){
     if(e.modifierFlags&NSEventModifierFlagControl)self.renderer->keys.insert(59);else self.renderer->keys.erase(59);
 }
 - (void)keyDown:(NSEvent*)e {
+    if(replayReturn){
+        if(e.keyCode==53)[self closeMatchReplay:nil];
+        else if(e.keyCode==123&&(e.modifierFlags&NSEventModifierFlagCommand)){
+            if(!e.isARepeat)[self chooseRewindDistance:nil];
+        }else if(e.keyCode==123||e.keyCode==124){
+            if(!e.isARepeat)[self stepReplaySpeed:e.keyCode==123?-1:1];
+        }
+        else if([e.charactersIgnoringModifiers.lowercaseString isEqualToString:@"h"]&&!(e.modifierFlags&NSEventModifierFlagCommand)){
+            if(!e.isARepeat)[self toggleReplayControls:nil];
+        }
+        else if(e.keyCode==49){if(!e.isARepeat)[self pauseMatchReplay:nil];}
+        else if((e.keyCode>=18&&e.keyCode<=20)||(e.keyCode>=83&&e.keyCode<=85)){
+            if(!e.isARepeat)[self selectReplayCameraKey:e.keyCode];
+        }
+        else self.renderer->demoFreeKeys.insert(e.keyCode);
+        return;
+    }
+#if TARGET_OS_IPHONE
+    if(frontMenu&&e.keyCode==31&&(e.modifierFlags&NSEventModifierFlagCommand)){[self openMatchReplay:nil];return;} // Command-O: match replays
+#endif
     if(frontMenu){[self frontKey:e];return;}
     if([self handlePhotoKey:e down:YES])return; // photo mode (0.18.0)
     if([self.renderer showingRemoteResults]){
         if(!e.isARepeat)[self recordDeviceInput:bf::frontMacKey(e.keyCode) down:YES];
         return;
+    }
+    if(self.renderer->provingGround&&!self.renderer->demoReader&&!self.renderer->remoteWorld){
+        auto* r=self.renderer;auto& guide=*r->provingGround;
+        if(!r->mouseCaptured||r->spawnMenu.visible||r->ingameChat.active()||r->radioWheel.open||
+           !r->jeepWorld||!r->physicsPreview||!r->jeepWorld->playerState().alive||r->physicsPreview->seated())
+            guide.searching=false;
+        else if(!(e.modifierFlags&(NSEventModifierFlagCommand|NSEventModifierFlagControl|NSEventModifierFlagOption))){
+            bool visit=false;
+            if(guide.searching){
+                if(e.keyCode==53){guide.searching=false;return;}
+                if(e.keyCode==36||e.keyCode==76){
+                    if(auto i=guide.match()){guide.selected=*i;guide.searching=false;visit=true;}
+                }else if(e.keyCode==51){if(!guide.query.empty())guide.query.pop_back();}
+                else if(e.characters.length==1&&guide.query.size()<48){
+                    const auto c=[e.characters characterAtIndex:0];
+                    if(c>=32&&c<=126)guide.query.push_back(char(c));
+                }
+                if(!visit)return;
+            }else if(e.keyCode==44){guide.query.clear();guide.searching=true;return;}
+            else if(e.keyCode==30||e.keyCode==33){
+                guide.step(e.keyCode==30,e.modifierFlags&NSEventModifierFlagShift);visit=true;
+            }
+            if(visit){
+                [r visitRangeSelection];
+                return;
+            }
+        }
     }
     if(self.renderer->radioWheel.open&&e.keyCode==53){self.renderer->radioWheel.open=false;return;}
     if(!self.renderer->ingameChat.active()&&[self handleConsoleKey:e])return; // ~: the console, which then takes every key
@@ -7432,6 +8623,7 @@ static NSURL* onlineMovementDirectory(){
     if(!self.renderer->ingameChat.active()&&!self.renderer->radioWheel.open&&[e.charactersIgnoringModifiers.lowercaseString isEqualToString:@"t"]&&
        !self.renderer->spawnMenu.visible&&!(e.modifierFlags&(NSEventModifierFlagCommand|NSEventModifierFlagControl|NSEventModifierFlagOption))&&
        (!e.isARepeat&&[self.renderer nightTap:CACurrentMediaTime()])){
+        if(self.renderer->demoWriter)self.renderer->demoFrame.actions.push_back({bf::demo::Gesture::NightToggle});
         nightKeyToken=e.keyCode+1;return;
     }
     if(!self.renderer->ingameChat.active()&&[e.charactersIgnoringModifiers.lowercaseString isEqualToString:@"f"]&&
@@ -7439,6 +8631,37 @@ static NSURL* onlineMovementDirectory(){
        !(e.modifierFlags&(NSEventModifierFlagCommand|NSEventModifierFlagControl|NSEventModifierFlagOption|NSEventModifierFlagShift))){
         if(!e.isARepeat){auto& monitor=self.renderer->frameMonitor;monitor=monitor?nullptr:std::make_shared<bf::FrameMonitor>();}
         monitorKeyToken=e.keyCode+1;return;
+    }
+    if(self.renderer->walker&&self.renderer->walker->occupied&&e.keyCode==8&&
+       !self.renderer->ingameChat.active()&&!self.renderer->spawnMenu.visible&&
+       !(e.modifierFlags&(NSEventModifierFlagCommand|NSEventModifierFlagOption|NSEventModifierFlagControl))){
+        if(!e.isARepeat)self.renderer->walker->inside=!self.renderer->walker->inside;
+        return;
+    }
+    if(self.renderer->eagleHud&&!self.renderer->ingameChat.active()&&
+       !(e.modifierFlags&(NSEventModifierFlagCommand|NSEventModifierFlagOption|NSEventModifierFlagControl))){
+        if(self.renderer->jeepWorld&&!self.renderer->jeepWorld->driving()&&self.renderer->physicsPreview&&
+           !self.renderer->physicsPreview->dead()&&!self.renderer->spawnMenu.visible&&
+           (e.keyCode==8||e.keyCode==101||e.keyCode==109||e.keyCode==103)){
+            if(!e.isARepeat){
+                auto& mode=self.renderer->eagleFootCamera;
+                mode=e.keyCode==8?(mode+1)%3:e.keyCode==101?0:e.keyCode==109?1:2;
+                self.renderer->physicsPreview->setFirstPersonAnimation(mode==0);
+            }
+            return;
+        }
+        if(e.keyCode==48){self.renderer->eagleMapHeld=!self.renderer->spawnMenu.visible;return;}
+        if(e.keyCode==12){
+            if(!e.isARepeat)[self.renderer useCarriedVehicleSupply:YES];
+            return;
+        }
+    }
+    if((e.keyCode==36||e.keyCode==76)&&self.renderer->collectibles&&
+       self.renderer->collectibles->selectedSupply()&&!self.renderer->spawnMenu.visible&&self.renderer->jeepWorld&&
+       self.renderer->jeepWorld->playerState().alive&&!self.renderer->jeepWorld->driving()&&!self.renderer->ingameChat.active()&&
+       !(e.modifierFlags&(NSEventModifierFlagCommand|NSEventModifierFlagOption|NSEventModifierFlagControl))){
+        if(!e.isARepeat)[self.renderer useCarriedVehicleSupply:e.keyCode==12];
+        return;
     }
     if(self.renderer->radioWheel.enabled&&e.keyCode==[self radioWheelKeyCode]&&
        !(e.modifierFlags&(NSEventModifierFlagCommand|NSEventModifierFlagControl|NSEventModifierFlagOption))&&
@@ -7530,7 +8753,7 @@ static NSURL* onlineMovementDirectory(){
         else if(e.keyCode==103)command=bf::VehicleCameraCommand::Front;
         else if(e.keyCode==111)command=bf::VehicleCameraCommand::Flyby;
         else if([key isEqualToString:@"c"])command=bf::VehicleCameraCommand::Cycle;
-        if(command){self.renderer->jeepWorld->selectCamera(*command);return;}
+        if(command){[self.renderer changeVehicleCamera:*command];return;}
     }
     if(e.keyCode==25&&!e.isARepeat&&self.renderer->mouseCaptured&&self.renderer->physicsPreview) {
         self.renderer->pendingControls.parachute=true;return;
@@ -7585,6 +8808,7 @@ static NSURL* onlineMovementDirectory(){
 #include "../tools/viewer_round_artillery_audit.inc"
 #include "../tools/viewer_projectile_effects122_audit.inc"
 #include "../tools/viewer_cluster134_audit.inc"
+#include "../tools/viewer_aircraft_wreck234_audit.inc"
 #include "../tools/viewer_aircraft_glass123_audit.inc"
 #include "../tools/viewer_conquest_hud_audit.inc"
 #include "../tools/viewer_sandbag_audit.inc"
@@ -7599,6 +8823,10 @@ static NSURL* onlineMovementDirectory(){
 @property(nonatomic,strong) NSTask* updateTask;
 @end
 @implementation AppDelegate
+- (void)importGames:(id)sender {
+    (void)sender;
+    if(!self.modTask.running) self.modTask=startSetupTask(@[@"games",self.gameData]);
+}
 - (void)installMods:(id)sender {
     (void)sender;
     if(!self.modTask.running) self.modTask=startSetupTask(@[@"mods",self.gameData]);
@@ -7998,6 +9226,9 @@ int main(int argc,char** argv) {
             if(argc==4&&std::string(argv[2])=="--artillery-presentation-audit"){auditArtilleryPresentation(renderer,[NSString stringWithUTF8String:argv[3]]);return 0;}
             if(argc==6&&std::string(argv[2])=="--projectile-effects-audit"){auditProjectileEffects122(renderer,bf::canonical(argv[3]),bf::canonical(argv[4]),[NSString stringWithUTF8String:argv[5]]);return 0;}
             if(argc==4&&std::string(argv[2])=="--cluster134-check"){auditCluster134(renderer,[NSString stringWithUTF8String:argv[3]]);return 0;}
+            if(argc==5&&std::string(argv[2])=="--aircraft-wreck-check"){
+                auditAircraftWreck234(renderer,bf::canonical(argv[3]),[NSString stringWithUTF8String:argv[4]]);return 0;
+            }
             if(argc==4&&std::string(argv[2])=="--aa-reload-audit") {
                 auditAaReload(renderer,[NSString stringWithUTF8String:argv[3]]);return 0;
             }
@@ -8676,6 +9907,7 @@ int main(int argc,char** argv) {
                 auditTerrainDraws(renderer,[NSString stringWithUTF8String:argv[3]]);return 0;
             }
             if(argc==4&&std::string(argv[2])=="--water-light-audit") {
+                if(renderer->waterAppearance.bfv){auditBfvWater(renderer,[NSString stringWithUTF8String:argv[3]]);return 0;}
                 // Same real-asset scene/camera/clock, with only the recovered
                 // additive pass changed. This is a native GPU integration test.
                 bf::demand(renderer->waterAppearance.specularEnabled,"Map does not request water sunlight");
@@ -8764,6 +9996,7 @@ int main(int argc,char** argv) {
             if(argc==1 && hasSetupHelper()){
                 const auto& data=menuGame->dataDirectory();
                 delegate.gameData=[NSString stringWithUTF8String:data.c_str()];
+                [submenu addItemWithTitle:@"Import Games…" action:@selector(importGames:) keyEquivalent:@""].target=delegate;
                 [submenu addItemWithTitle:@"Install Mods…" action:@selector(installMods:) keyEquivalent:@""].target=delegate;
                 [submenu addItemWithTitle:@"Check for Updates…" action:@selector(checkUpdates:) keyEquivalent:@""].target=delegate;
                 [submenu addItem:[NSMenuItem separatorItem]];
@@ -8771,6 +10004,7 @@ int main(int argc,char** argv) {
             [submenu addItemWithTitle:@"Quit OpenBF42 Client" action:@selector(terminate:) keyEquivalent:@"q"];
             item.submenu=submenu; app.mainMenu=menu;
             delegate.window=[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,1200,820) styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskResizable|NSWindowStyleMaskMiniaturizable backing:NSBackingStoreBuffered defer:NO];
+            delegate.window.collectionBehavior|=NSWindowCollectionBehaviorFullScreenPrimary;
             delegate.window.delegate=delegate;
             delegate.window.title=@"OpenBF42 Client";
             auto view=[[TerrainView alloc] initWithFrame:NSMakeRect(0,0,1200,820) device:renderer->device];
@@ -8786,6 +10020,8 @@ int main(int argc,char** argv) {
                 delegate.window.title=@"OpenBF42 Client — Wake bot round";
                 delegate.window.subtitle=@"Choose a team, kit and spawn point, then click Done.";
             }
+            const BOOL existingProfile=[clientPreferences objectForKey:@"OpenBF42Profiles"]||
+                [clientPreferences objectForKey:@"OpenBF42Profile"]||[clientPreferences objectForKey:@"OpenBF42PlayerName"];
             [renderer updateStatus];if(argc==1)[view showStartupMenu];else if(!playEncounter)[view requestMouseCapture];
             renderer=nil;
             std::clog<<"Startup window ready in "<<std::chrono::duration<double>(std::chrono::steady_clock::now()-loadStarted).count()<<"s\n";
@@ -8801,7 +10037,10 @@ int main(int argc,char** argv) {
                 }];
                 [app run];return result;
             }
-            if(argc==1 && hasSetupHelper() && !std::getenv("OPENBF42_TEST_SILENT"))[delegate checkUpdates:nil];
+            if(argc==1 && !std::getenv("OPENBF42_TEST_SILENT")){
+                [view checkChangeLogForBuild:[NSBundle.mainBundle.infoDictionary[@"CFBundleVersion"] integerValue] existingProfile:existingProfile];
+                if(hasSetupHelper())[delegate checkUpdates:nil];
+            }
             [app run];
         } catch (const std::exception& e) {
             std::cerr << "Error: " << e.what() << '\n';

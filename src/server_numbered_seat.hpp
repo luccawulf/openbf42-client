@@ -8,16 +8,19 @@ inline bool originalServerVehicleToggleReady(double worldTime,float lastToggle){
 
 // checkPlayerTriggers, vehicle branch 0x3f6d34. BFPlayer and the actual
 // occupied PCO's root registration are established by the caller.
+inline const VehiclePosition* originalServerSeatForNumberedKey(unsigned channel,const VehiclePosition& current,
+        const std::vector<VehiclePosition>& positions,const std::function<bool(size_t)>& occupied){
+    if(channel<14||channel>22)return nullptr;
+    const int id=int(channel)-14;
+    if(id==current.id||!current.permits(id))return nullptr;
+    const auto seat=std::find_if(positions.begin(),positions.end(),[&](const auto& p){return p.id==id;});
+    if(seat==positions.end()||occupied(seat->owner))return nullptr;
+    return &*seat;
+}
 inline const VehiclePosition* originalServerBotSeatTarget(const AiPlayerInput& input,const VehiclePosition& current,
         const std::vector<VehiclePosition>& positions,const std::function<bool(size_t)>& occupied){
-    for(unsigned channel=14;channel<=22;++channel){
-        if(!input.test(channel))continue;
-        const int id=int(channel)-14;
-        if(id==current.id||!current.permits(id))return nullptr;
-        const auto seat=std::find_if(positions.begin(),positions.end(),[&](const auto& p){return p.id==id;});
-        if(seat==positions.end()||occupied(seat->owner))return nullptr;
-        return &*seat;
-    }
+    for(unsigned channel=14;channel<=22;++channel)
+        if(input.test(channel))return originalServerSeatForNumberedKey(channel,current,positions,occupied);
     return nullptr;
 }
 // Both server calls use the actual player, exit(false), enter(target,false,false).

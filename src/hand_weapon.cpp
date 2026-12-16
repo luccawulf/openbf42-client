@@ -238,7 +238,9 @@ bool HandWeaponState::alternateFire(bool held,bool messageForwarded,const Vehicl
     if(!firearms_.definition_.velocityDependentOnHeat)
         return zoom_.alternate(firearms_.reloadRemaining(),firearms_.overheatRemaining(),firearms_.fireRemaining());
     // 0xe76fc..0xe772c: this branch has no reload/ammo readiness gate.
-    firearms_.receivedFire_=true;firearms_.deferredLocalHuman_=context&&context->localHumanPlayer;return true;
+    firearms_.receivedFire_=true;firearms_.deferredLocalHuman_=context&&context->localHumanPlayer;
+    firearms_.deferredScoutPlayer_=context?context->scoutPlayer:std::nullopt;
+    return true;
 }
 bool HandWeaponState::consumeResource() {
     if(!enabled_||firearms_.definition_.magazineType!=1||firearms_.ammo()<=0)return false;

@@ -44,6 +44,14 @@ static void aPixelFindsItsPlaceOnTheMap(){ // through a camera at the eye, with 
         CHECK(near(found.x,expected.x,2e-3f));CHECK(near(found.y,expected.y,2e-3f));CHECK(near(found.z,expected.z,1e-3f));
     }
 }
+// On a map with a short view the scene is drawn into part of the depth range (a viewport from zn to 1, build 248),
+// so the water beyond it keeps its place. A pixel's depth read in a shader is then the squeezed one.
+static void aSqueezedDepthRangeIsUndone(){
+    for(const float zn:{0.f,.00025f,.4f}){
+        const auto m=bf::screenDepthWithin(zn);
+        for(const float z:{0.f,.001f,.5f,1.f}){const auto p=m*float4{.3f,-.6f,zn+z*(1-zn),1};CHECK(near(p.x,.3f)&&near(p.y,-.6f)&&near(p.z/p.w,z,1e-4f)&&p.w==1);}
+    }
+}
 static void shadowsAreAsDarkAsTheMapsShade(){
     CHECK(near(bf::shadowStrength({.2f,.2f,.2f},{.8f,.8f,.8f}),.35f));CHECK(near(bf::shadowStrength({.5f,.5f,.5f},{.5f,.5f,.5f}),.5f));
     CHECK(near(bf::shadowStrength({1,1,1},{0,0,0}),.75f));CHECK(near(bf::shadowStrength({0,0,0},{0,0,0}),.6f));
@@ -121,6 +129,7 @@ int main(){
     RUN(itMovesInWholeTexels);
     RUN(aLowOrMissingSunIsRaised);
     RUN(aPixelFindsItsPlaceOnTheMap);
+    RUN(aSqueezedDepthRangeIsUndone);
     RUN(shadowsAreAsDarkAsTheMapsShade);
     RUN(theLongMapReachesPlanesOverhead);
     RUN(aReachIsNeverNegative);

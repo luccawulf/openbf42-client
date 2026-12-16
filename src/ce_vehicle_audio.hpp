@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include "animation_state.hpp"
 #include "ce_vehicle_sound_state.hpp"
 #include "vehicle_audio.hpp"
 #include <algorithm>
@@ -31,10 +32,20 @@ class VehicleAudio {
         VehicleSoundSample state;
         simd::float3 position{},velocity{};
         std::vector<Channel> channels;
+        bool detached=false;
+        std::optional<uint64_t> previousSoundTick;
     };
     std::map<std::string,Profile> profiles;
     std::map<size_t,Emitter> emitters;
     std::map<size_t,std::string> initial;
+    size_t nextDetached=SIZE_MAX;
+    Profile water;
+    static void playSlot(Emitter& e,unsigned slot){
+        auto r=e.profile->slots.find(slot);
+        if(r==e.profile->slots.end())return;
+        if((r->second.flags&1)&&std::any_of(e.channels.begin(),e.channels.end(),[&](const auto& c){return c.recording==&r->second;}))return;
+        e.channels.push_back({&r->second,0,r->second.sample->rate,0,0});
+    }
     static float directSoundGain(int hundredthsOfDb) {
         return hundredthsOfDb<=-10000?0.f:float(std::pow(10.,double(hundredthsOfDb)/2000.));
     }
@@ -42,6 +53,8 @@ public:
     void load(Vfs& v) {
         const auto path=v.levelPrefix()+"/openbf42/cevehicleaudio.con";
         if(!v.contains(path))return;
+        if(const std::string splash="sound/ce/crjuwatl.wav";v.contains(splash))
+            water.slots[16]={splash,.8f,.5f,0,std::make_shared<SoundSample>(SoundSample::decode(v.read(splash)))};
         std::istringstream file(v.text(path));
         std::map<std::string,std::shared_ptr<const SoundSample>> cache;
         std::string line;Profile* profile=nullptr;
@@ -74,24 +87,42 @@ public:
             if(initialModel)initial[model]=name;
         }
     }
-    template<class Sample> void sample(Sample read) {
+    void hullSound(size_t model,unsigned slot,simd::float3 position){
+        auto it=emitters.find(model);
+        const auto* bank=slot==16?&water:it!=emitters.end()?it->second.profile:nullptr;
+        if(!bank||!bank->slots.count(slot))return;
+        if(slot==9||slot==16){
+            // 44b680 creates a stationary sound owner at the wreck position.
+            auto& source=emitters[nextDetached--];
+            source.profile=bank;source.position=position;source.detached=true;
+            playSlot(source,slot);
+        }else{
+            it->second.position=position;
+            playSlot(it->second,slot);
+        }
+    }
+    template<class Sample> void sample(Sample read,uint64_t worldTick=0,const AnimationRandom& random={}) {
         for(auto it=emitters.begin();it!=emitters.end();){
             auto& emitter=it->second;
+            if(emitter.detached){
+                if(emitter.channels.empty())it=emitters.erase(it);else ++it;
+                continue;
+            }
             const auto input=read(it->first,emitter.position,emitter.velocity);
             if(!input){it=emitters.erase(it);continue;}
             emitter.state=*input;
-            auto play=[&](unsigned slot){
-                auto r=emitter.profile->slots.find(slot);if(r==emitter.profile->slots.end())return;
-                auto& channels=emitter.channels;
-                if((r->second.flags&1)&&std::any_of(channels.begin(),channels.end(),[&](const Channel& c){return c.recording==&r->second;}))return;
-                channels.push_back({&r->second,0,r->second.sample->rate,0,0});
-            };
+            auto play=[&](unsigned slot){playSlot(emitter,slot);};
             auto stop=[&](unsigned slot){
                 auto item=emitter.profile->slots.find(slot);if(item==emitter.profile->slots.end())return;
                 auto& channels=emitter.channels;
                 channels.erase(std::remove_if(channels.begin(),channels.end(),[&](const Channel& c){return c.recording==&item->second;}),channels.end());
             };
             emitter.ignition.sample(*input,emitter.profile->delay,play,stop);
+            // 44b930: one coin toss at each 192nd global tick for a damaged running motor.
+            const bool crossing=emitter.previousSoundTick?worldTick/192>*emitter.previousSoundTick/192:worldTick%192==0;
+            if(crossing&&input->damage>=.5f&&emitter.ignition.engineRunning()&&
+               emitter.profile->slots.count(4)&&random&&(random()&1))play(4);
+            emitter.previousSoundTick=worldTick;
             if(emitter.profile->slots.count(13)){
                 // 44bbc0 compares squared speed in CE units per tick to 5.
                 constexpr float velocityUnit=3.64f;
@@ -154,6 +185,6 @@ public:
         }
         return result;
     }
-    void reset(){emitters.clear();for(const auto& [id,name]:initial)bind(id,name);}
+    void reset(){emitters.clear();nextDetached=SIZE_MAX;for(const auto& [id,name]:initial)bind(id,name);}
 };
 }

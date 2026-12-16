@@ -110,13 +110,27 @@ static void auditHandheld121(Renderer* r,NSString* prefix){
         bf::demand(fireMotion&&legChange>0.00001f,"Original BFV hand rig did not unfold on normal primary input");
     }
     bf::demand(world.weaponShots()>before,"Authored delayed primary input produced no shot");capture("after-fire");
-    if(projectile!=r->weaponCatalog.projectiles.end()&&!projectile->second.model.spawnChildren.empty()){
-        bf::demand(world.modelCount()>models,"Projectile ObjectSpawner produced no live child");
-        for(const auto& visual:world.weaponProjectiles().visuals())
+    const auto& firearm=item->firearms();
+    if(firearm.definition().singleBulletReloadTime>0){
+        const auto& gun=firearm.definition();
+        const int spent=gun.magazineSize-firearm.ammo(),total=firearm.totalAmmo();
+        bf::demand(spent==1,"A single shot used the wrong number of rounds");
+        input={};input.reload=true;tick(input);
+        const float duration=gun.reloadTime+gun.singleBulletReloadTime*spent;
+        bf::demand(std::abs(firearm.reloadRemaining()-duration)<.04f,"Reload input lost its authored per-round timer");
+        for(unsigned n=0;n<unsigned(std::ceil(duration*30))+2&&firearm.reloadRemaining()>0;++n)tick();
+        bf::demand(firearm.ammo()==gun.magazineSize&&firearm.totalAmmo()==total,
+            "Reload lost rounds while topping up the current magazine");
+        std::cout<<"HANDHELD_RELOAD rounds="<<spent<<" seconds="<<duration<<" total_ammo="<<total<<'\n';
+    }
+    const auto* direct=world.itemPlacement(wanted,item->firearms().definition().projectile);
+    const auto* placement=projectile!=r->weaponCatalog.projectiles.end()&&!projectile->second.model.spawnChildren.empty()?
+        projectile->second.model.spawnChildren.front().get():nullptr;
+    if(direct||placement){
+        bf::demand(world.modelCount()>models,"Carried equipment produced no live vehicle");
+        if(placement)for(const auto& visual:world.weaponProjectiles().visuals())
             bf::demand(visual.projectile!=projectile->first,"Expired carrier Projectile remains active");
-        const auto& placement=*projectile->second.model.spawnChildren.front();
-        const auto direct=world.itemDeploy?world.itemDeploy(wanted,projectile->first):std::nullopt;
-        const auto target=direct?bf::canonical(direct->vehicleTemplate):placement.definition.templates.at(placement.definition.team);
+        const auto target=direct?bf::canonical(direct->vehicleTemplate):placement->definition.templates.at(placement->definition.team);
         size_t deployed=models;while(deployed<world.modelCount()&&world.modelDefinition(deployed).name!=target)++deployed;
         bf::demand(deployed<world.modelCount()&&!world.modelRemoved(deployed),"Spawned PCO did not survive carrier expiry");
         auto& graph=world.dynamics(deployed).graph;const auto positions=bf::vehiclePositions(graph);
@@ -148,15 +162,33 @@ static void auditHandheld121(Renderer* r,NSString* prefix){
             }
         }
         if(direct)bf::demand(!spawned.spawnPlacement&&spawned.team==0,"Carried item acquired an unrelated map spawner");
-        else bf::demand(spawned.spawnPlacement&&spawned.spawnPlacement->teamOnVehicle==placement.definition.teamOnVehicle&&
-            (!placement.definition.teamOnVehicle||int(spawned.team)==placement.definition.team),"Spawned PCO team assignment differs from ObjectSpawner");
+        else bf::demand(spawned.spawnPlacement&&spawned.spawnPlacement->teamOnVehicle==placement->definition.teamOnVehicle&&
+            (!placement->definition.teamOnVehicle||int(spawned.team)==placement->definition.team),"Spawned PCO team assignment differs from ObjectSpawner");
         const bool enterable=std::any_of(spawned.nodes.begin(),spawned.nodes.end(),[](const auto& node){return node.type=="entrypoint";});
         if(enterable){
             bf::demand(!positions.empty(),"Deployed PCO has no authored control station");
             const auto entry=bf::vehicleEntryPoint(graph,positions.front().owner);bf::demand(bool(entry),"Deployed PCO has no authored entry point");
-            human.state().object.setPhysicsPosition(graph.nodes[*entry]->object.worldPosition());
+            const bool carriedPco=item->firearms().definition().magazineType==3;
+            if(!carriedPco)human.state().object.setPhysicsPosition(graph.nodes[*entry]->object.worldPosition());
             input={};input.use=true;tick(input);bf::demand(world.drivenModel()==deployed,"Ordinary Use did not enter deployed PCO");
             for(unsigned n=0;n<45;++n)tick();capture("deployed-gunner");
+            std::string mountedGun;
+            if(direct){
+                const auto gun=std::find_if(spawned.nodes.begin(),spawned.nodes.end(),[](const auto& node){return node.type=="firearms";});
+                bf::demand(gun!=spawned.nodes.end(),"Deployed vehicle lacks a mounted gun");
+                mountedGun=gun->name;
+                if(carriedPco){
+                    const auto node=size_t(gun-spawned.nodes.begin());
+                    auto direction=[&]{return bf::originalMatrixMultiply(world.modelWorld(deployed,node),
+                            bf::originalRigidInverse(world.modelWorld(deployed,0))).columns[2].xyz;};
+                    const auto initial=direction();input={};input.soldier.mouseX=.35f;
+                    for(unsigned i=0;i<12;++i)tick(input);
+                    const auto turned=direction();input={};input.soldier.mouseY=-.35f;
+                    for(unsigned i=0;i<12;++i)tick(input);
+                    bf::demand(simd_distance(turned,initial)>.001f&&std::abs(direction().y-turned.y)>.0001f,
+                        "Mounted mortar did not traverse and elevate on player input");
+                }
+            }
             struct DeployedImpact {std::optional<bf::V3> launch,hit;std::string name;};
             auto traced=std::make_shared<DeployedImpact>();auto& projectiles=world.weaponProjectiles();
             auto originalImpact=projectiles.impact;
@@ -178,14 +210,14 @@ static void auditHandheld121(Renderer* r,NSString* prefix){
                 std::cout<<"DEPLOYED_CONTACT projectile="<<traced->name<<" displacement="<<simd_length(offset)
                     <<" ground_error="<<traced->hit->y-r->terrain.heightAt(traced->hit->x,traced->hit->z)<<'\n';
                 if(direct->pickupRadius>0&&std::getenv("OPENBF42_AUDIT_ITEM_PICKUP")){
-                    const auto mountedAmmo=world.weaponAmmo(deployed,"mortar_fire");
+                    const auto mountedAmmo=world.weaponAmmo(deployed,mountedGun);
                     const auto& root=graph.nodes.front()->object;
                     input={};input.use=true;tick(input);
                     bf::demand(!world.driving(),"Could not leave equipment for pickup");
                     for(unsigned n=0;n<65;++n)tick();
                     auto& soldier=human.state().object;
                     const auto previous=graph.nodes.front()->object.worldPosition();
-                    soldier.setPhysicsPosition(previous+bf::V3{0,1,0});
+                    if(!carriedPco)soldier.setPhysicsPosition(previous+bf::V3{0,1,0});
                     const int beforePickup=item->firearms().ammo();
                     input={};input.pickup=true;tick(input);
                     bf::demand(item->firearms().ammo()==beforePickup+1&&world.modelRemoved(deployed),
@@ -222,7 +254,7 @@ static void auditHandheld121(Renderer* r,NSString* prefix){
                     input={};input.fire=true;tick(input);
                     for(unsigned n=0;n<100&&world.modelRemoved(deployed);++n)tick();
                     bf::demand(!world.modelRemoved(deployed)&&world.modelCount()==models+1&&
-                        &world.dynamics(deployed).graph.nodes.front()->object==&root&&world.weaponAmmo(deployed,"mortar_fire")==mountedAmmo,
+                        &world.dynamics(deployed).graph.nodes.front()->object==&root&&world.weaponAmmo(deployed,mountedGun)==mountedAmmo,
                         "Redeployed equipment lost its mounted ammunition or object identity");
                     std::cout<<"EQUIPMENT_PICKUP returned=1 roof_veto=1 retained_identity=1 mounted_ammo="<<mountedAmmo.value_or(-1)<<'\n';
                 }

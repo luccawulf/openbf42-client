@@ -14,6 +14,7 @@ class AiMainClock {
     uint64_t origin_=0,frequency_=0;
     AiPerformanceCounter performance_;
 public:
+    std::function<double(double)> replayBudgetSample;
     explicit AiMainClock(AiPerformanceCounter);
     void tick(float seconds);
     void resetGameTime(); // original leaves the last tick delta untouched

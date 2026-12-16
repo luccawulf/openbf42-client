@@ -91,6 +91,7 @@
 }
 - (void)cancelFrontServerWork {
     [self cancelFrontDiscovery];
+    if(self.renderer)self.renderer->prepareRemoteBriefing={};
     if(frontServerCancel)frontServerCancel->store(true);
     if(frontRemoteBridge)frontRemoteBridge->close(frontServerGeneration);
     ++frontServerGeneration;frontServerConnecting=false;
@@ -345,6 +346,7 @@
             report.clientGameVersion=options.gameVersion;
             report.compiledExecutableIdentity=identity.compiledExecutableChecksum;
             session=bf::net::GameSession::connect(target,options);
+            if(session->isOpen())bridge->setConnectionType(generation,session->connectionType());
             // InternetMenu joins team0 using login profile0. Its selected
             // connection speed is restored only after startJoinGame succeeds.
             // The name request must precede auth: the original server's auth
@@ -372,7 +374,9 @@
                     else session->submitClientEvent(std::move(std::get<bf::net::EncodedStartupReply>(command)));
                 }
                 if(selectedSpeed&&!postJoinSpeedApplied&&localPlayerCreated&&databaseCreated&&simulationAdvanced){
-                    session->setConnectionType(*selectedSpeed);postJoinSpeedApplied=true;
+                    session->setConnectionType(*selectedSpeed);
+                    bridge->setConnectionType(generation,session->connectionType());
+                    postJoinSpeedApplied=true;
                 }
                 try{session->poll(std::chrono::milliseconds(20),simulationAdvanced?1:0);}
                 catch(...){if(session->shouldWaitForMapChange(bool(nextRound),allowUnreservedRestart))break;throw;}
@@ -465,9 +469,12 @@
                 if(loaded&&loaded->done.load(std::memory_order_acquire)&&!levelAcknowledged){
                     if(!loaded->error.empty())throw std::runtime_error(loaded->error);
                     report.stage=Stage::MapLoaded;
+                    report.restartedMenu=loaded->menuRoute==bf::net::InternetJoinMenu::Restart;
+                    report.browserProblem=loaded->browserProblem;
                     if(loaded->contentChecksum){session->submitLevelLoaded(*loaded->contentChecksum);levelAcknowledged=true;}
                     else{
                         report.contentIncomplete=true;
+                        report.contentProblem=bf::net::ConnectionAttemptDiagnostic::classifyContentProblem(loaded->contentBoundary);
                         message="Authentication passed and the server's map loaded. The original content-integrity check is not complete, so deployment is unavailable.";
                         if(!loaded->contentBoundary.empty())message+=" "+loaded->contentBoundary;
                         session->disconnect();break;

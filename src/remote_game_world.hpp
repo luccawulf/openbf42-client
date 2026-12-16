@@ -27,6 +27,7 @@ struct SpawnMapProfile;
 struct KitMenuProfile;
 class ConquestCaptureMessages;
 class MenuLexicon;
+struct ObjectContact;
 struct RemoteInfantryView {
     ObjectNode* soldier=nullptr;
     ObjectNode* weapon=nullptr;
@@ -73,14 +74,18 @@ struct RemoteGameWorldSettings {
     std::function<void(uint8_t,int)> localScoutPlaced;
     std::function<float(float,float)> terrainHeight;
     const Terrain* infantryTerrain=nullptr;
+    std::function<void(const ObjectContact&)> vehicleSoldierImpact;
+    float vehicleSoldierImpactRange=std::numeric_limits<float>::infinity();
     std::function<double()> presentationTime;
     std::shared_ptr<OnlineMovementLog> movementLog;
+    bool captureTheFlag=false;
 };
 // One actual remote world/identity/network registry. Its templates and metadata
 // MUST be the original ordered level owners: renderer object IDs are unrelated.
 // Unsupported components remain explicit; this does not run a local server.
 class RemoteGameWorld {
     struct Impl;std::unique_ptr<Impl> impl_;
+    void predict(float worldMs,float peerMs,float carrierMs);
     PlayerScoreState receivedPlayerScores(std::array<ScoreboardTeam,3>*)const;
     void scoutMarker(ObjectNode&,uint16_t,bool);
     void toggleScoutCamera(const ScoutCamera*,const std::function<void(net::EncodedStartupReply)>&);
@@ -124,6 +129,7 @@ public:
     void updateControlledObjects(float seconds);
     void updateLocalFeedback(float seconds);
     void predictSimulationObjects();
+    void setConnectionType(int type);
     M4 displayTransform(ObjectNode&)const;
     void predict(float worldTimeMilliseconds);
     ObjectResponseRegistration* constructionResponse(ObjectNode&)const;
@@ -133,15 +139,15 @@ public:
     void destroyObjects();
     void visitObjects(const std::function<void(ObjectNode&,const ObjectTemplateDeclaration&)>&)const;
     uint64_t geometryRevision()const;
-    void visitMeshes(const std::function<void(ObjectNode&,const StandardMeshInstance&)>&,bool visibleOnly=false,bool allLodLevels=false)const;
-    void visitDisplayedMeshes(const std::function<void(ObjectNode&,const StandardMeshInstance&,const simd::float4x4&)>&)const;
+    void visitMeshes(const std::function<void(ObjectNode&,const StandardMeshInstance&)>&,bool visibleOnly=false,bool allLodLevels=false,const RenderLodFrame* frame=nullptr)const;
+    void visitDisplayedMeshes(const std::function<void(ObjectNode&,const StandardMeshInstance&,const simd::float4x4&)>&,bool detached=false,const simd::float4x4* recordedEye=nullptr)const;
     void bindDebriefingPlayers(SpawnMenuView&,const std::string& alliedFlag,const std::string& axisFlag)const;
     void bindScoreboard(SpawnMenuView&)const;
     std::array<int,5> kitClassCounts()const;
     void presentScore(const net::ServerScoreMessageEvent&,ConquestCaptureMessages&,const MenuLexicon&)const;
     void beginClientFrame(double seconds,int inputCount,double fractionalTick,const std::function<void()>& receivePackets);
     void advanceRenderTime(double seconds,int inputCount,double fractionalTick=0);
-    RemoteInfantryView updateLocalInfantryView(float seconds);
+    RemoteInfantryView updateLocalInfantryView(float seconds,bool replay=false);
     void filterLocalInfantryInput(AiPlayerInput&);
     void applyLocalInfantryInput(const AiPlayerInput&,float seconds);
     std::optional<bool> environmentSoundEnabled()const;
@@ -170,7 +176,8 @@ public:
     bool databaseReady()const;
     RemoteControlMap controlMap()const;
     std::optional<int> occupiedVehicleCategory()const;
-    GameplayMapPlayer localMapPlayer()const;
+    GameplayMapPlayer localMapPlayer(bool collectMarkers=true)const;
+    int observerKitType()const;
     std::vector<GameplayMapInfantry> friendlyMapInfantry()const;
     std::vector<PlayerNameTagSubject> nameTagSubjects()const;
     std::vector<GameplayMapVehicle> mapVehicles(const GameplayMapPlayer&)const;

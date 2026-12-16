@@ -46,10 +46,12 @@ public:
     AiRealPositions::Position& position(ObjectNode&)const;
     const AiCoverSelectionInformation* coverSelection(uint32_t,ObjectNode&);
     AiCoverInformation* coverInformation(ObjectNode&);
+    int activeFireSlot(uint32_t handle) const;
     std::optional<AiMountedAimWeapon> activeFirearm(uint32_t handle) const;
     V3 fireWeaponPosition(uint32_t,int slot) const;
     std::shared_ptr<AiFireWeapon> fireWeapon(uint32_t,int slot) const;
-    bool supportsOrdinaryMountedFire(ObjectNode& station) const;
+    bool hasOrdinaryMountedFire(ObjectNode& station) const;
+    static bool supportsOrdinaryMountedFire(const AiFireWeapon&);
     void rearm(uint32_t handle,float amount,int side);
     void selectFireWeapon(uint32_t,int slot,int side);
     V3 aimVelocity(const AiLiveInformation&);
@@ -74,6 +76,7 @@ public:
     GeometryBounds knownLocalBounds(uint32_t)const;
     V3 knownVelocity(uint32_t)const;
     V3 knownPositionEstimate(uint32_t)const;
+    V3 knownPositionEstimateAt(uint32_t,double targetTime)const;
     bool knownValidPosition(uint32_t,V3&)const;
     void releaseFromSpawner(const AiLiveInformation&);
     void setTransformation(const AiLiveInformation&,const M4&,int side);

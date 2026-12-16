@@ -20,8 +20,12 @@ struct FrontMatchSettings {
     std::array<float,3> teamRatio{0,1,1};
     int ticketLossPerDeath=1,cpuPercent=20;
     float ticketRatio=1,friendlyFire=1,spawnTime=20,spawnDelay=3,startDelay=0;
+    float soldierSplashRatio=1,vehicleSplashRatio=1;
     unsigned timeLimit=0;
+    unsigned scoreLimit=10;
     bool cooperative=false,versusAI=true;
+    bool captureTheFlag=false;
+    bool eagleCaptureTheFlag=false;
     std::string levelScript()const;
 };
 struct FrontSkirmishSettings {
@@ -44,7 +48,9 @@ struct FrontSkirmishSettings {
 // CreateGameMenu retains original binding names so the authored fields and
 // saved CON settings share one producer. Network-only fields stay read-only.
 struct FrontCreateSettings {
-    float spawnDelay=3;
+    struct Mode { int value;const char* label; };
+    inline static constexpr Mode modes[]={{2,"CONQUEST"},{4,"COOP"},{1,"CTF"}};
+    float spawnDelay=3,roundDelay=10,soldierSplashRatio=1,vehicleSplashRatio=1;
     std::map<std::string,float> numbers;
     std::map<std::string,std::string> strings;
     static FrontCreateSettings load(const std::filesystem::path& modSettingsDirectory);

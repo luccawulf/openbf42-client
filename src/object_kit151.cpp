@@ -80,23 +80,26 @@ bool applyOriginalKitProperty151(ObjectTemplateDeclaration& definition,const std
     };
     auto integer=[&](size_t i){int v;std::istringstream input(args.at(i));demand(bool(input>>v),"Unestablished Kit integer argument");return v;};
     auto word=[&](size_t i){return originalRetainedConsoleWord(retained,prop,args.at(i));};
-    if(definition.kit){
-        auto& kit=*definition.kit;
+    if(definition.kit||definition.flag){
+        ObjectItemTemplate151& item=definition.kit?static_cast<ObjectItemTemplate151&>(*definition.kit):*definition.flag;
         if(prop=="team"||prop=="setteam"||prop=="getteam"){
             if(args.empty())return true;
-            count(1);kit.itemTeam=integer(0);
+            count(1);item.itemTeam=integer(0);
         }else if(prop=="teamchange"||prop=="setteamchange"||prop=="getteamchange"){
             if(args.empty())return true;
-            count(1);kit.teamChange=teamChange.extract(args.front());
-        }else if(prop=="settype"){count(1);kit.type=originalAiKitType(word(0));}
-        else if(prop=="setkitteam"){count(1);kit.kitTeam=integer(0);}
-        else if(prop=="setitemtype"){count(1);kit.itemType=integer(0);}
-        else if(prop=="setitemindex"){count(1);kit.itemIndex=integer(0);}
-        else if(prop=="settimetoliveafterdeath"){count(1);kit.timeToLiveAfterDeath=originalConsoleReusedFloatComponents<1>(args[0],prop)[0];}
+            count(1);item.teamChange=teamChange.extract(args.front());
+        }else if(prop=="setitemtype"){count(1);item.itemType=integer(0);}
+        else if(prop=="setitemindex"){count(1);item.itemIndex=integer(0);}
+        else if(!definition.kit)return false;
+        else if(prop=="settype"){count(1);definition.kit->type=originalAiKitType(word(0));}
+        else if(prop=="setkitteam"){count(1);definition.kit->kitTeam=integer(0);}
+        else if(prop=="settimetoliveafterdeath"){count(1);definition.kit->timeToLiveAfterDeath=originalConsoleReusedFloatComponents<1>(args[0],prop)[0];}
         else if(prop=="sethealthbaricon"||prop=="sethealthbarfullicon"){
+            auto& kit=*definition.kit;
             count(1);(prop=="sethealthbaricon"?kit.healthBarIcon:kit.healthBarFullIcon)=word(0);
-        }else if(prop=="addweaponicon"){count(1);kit.weaponIcons.push_back(word(0));}
+        }else if(prop=="addweaponicon"){count(1);definition.kit->weaponIcons.push_back(word(0));}
         else if(prop=="setkiticon"||prop=="setkitname"||prop=="setkitactivename"){
+            auto& kit=*definition.kit;
             count(2);auto& entries=prop=="setkiticon"?kit.icons:prop=="setkitname"?kit.names:kit.activeNames;
             entries.emplace(integer(0),word(1));
         }else return false;

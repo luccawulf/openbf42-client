@@ -8,6 +8,18 @@
 #include <string>
 #include <vector>
 namespace bf {
+// addTransitionOne expands either endpoint independently (BF1942 0x615560,
+// BFV 0x72ebe0). addToLatestTransition stores its second condition literally.
+inline float animationPrimaryTransitionBound(float value){
+    if(value==-1.f)return -999999.f;
+    if(value==1.f)return 999999.f;
+    return value;
+}
+inline bool animationUsesVietnamSoldierPhysics(const std::string& command){
+    // The second spelling is present in existing imports.
+    return command=="animationstatemachine.usebattlefieldvietnamsoldierphysics"||
+        command=="animationstatemachine.useabsolutemovementspeeds";
+}
 // The original shake setters extract each float from a separate stringstream.
 // A trailing nonnumeric character leaves the successfully extracted value intact.
 inline float animationCameraShakeValue(const std::string& text){

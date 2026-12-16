@@ -51,6 +51,7 @@ struct Item {
     std::array<float,4> hit{};
     bool scoreboard=false,spawnPanel=true,eventOnly=false,fill=false,horizontal=false,fillOrder=false,variablePicture=false,bfText=false;
     int selectedKit=-1,selectedTeam=-1;
+    std::string appearanceBinding;int appearanceValue=0;
     TextValue fullPicture;
     Number amount,maximum,barSize;
     bool scroll=false,scrollFromBottom=false;
@@ -110,15 +111,15 @@ struct Menu: MemeRecords {
         for(size_t q=p+8;q<p+r.size;) {auto child=record(q);auto a=action(q);if(!a.empty())return a;q+=child.size;}
         return {};
     }
-    int selectedKitAction(size_t p) const {
+    int selectionAction(size_t p,const std::string& key) const {
         const auto n=record(p);const auto t=type(n);
         if(t=="SetVariableAction") {
             const auto target=record(p+8);const auto value=p+8+target.size;
-            if(binding(target)=="Kit/SelectedKit")return int(number(value).fallback);
+            if(binding(target)==key)return int(number(value).fallback);
             return -1;
         }
         if(t=="ActionListAction"||t=="SplitAction")for(size_t q=p+8;q<p+n.size;) {
-            const int result=selectedKitAction(q);if(result>=0)return result;q+=record(q).size;
+            const int result=selectionAction(q,key);if(result>=0)return result;q+=record(q).size;
         }
         return -1;
     }
@@ -278,11 +279,14 @@ struct Menu: MemeRecords {
             visit(next);return;
         }
         if(t=="CullEventActionNode") {
-            const auto selected=selectedKitAction(q);
-            if(selected>=0) {
+            const auto selected=selectionAction(q,"Kit/SelectedKit");
+            const int skin=selectionAction(q,"Kit/SelectedSkin"),head=selectionAction(q,"Kit/SelectedHead");
+            if(selected>=0||skin>=0||head>=0) {
                 const auto event=record(q+record(q).size);Reader e{b,event.at+8,event.at+event.size};
                 demand(type(event)=="ButtonEvent"&&e.u8()==0&&e.u32()==1&&e.u32()==1,"Unsupported original kit-select event");
-                Item i;i.eventOnly=true;i.action=action(q);i.selectedKit=selected;i.hit=rect;i.draw.rectangle=rect;i.conditions=conditions;i.offsets=offsets;out.push_back(std::move(i));
+                Item i;i.eventOnly=true;i.action=action(q);i.selectedKit=selected;
+                if(skin>=0||head>=0){i.appearanceBinding=skin>=0?"Kit/SelectedSkin":"Kit/SelectedHead";i.appearanceValue=skin>=0?skin:head;}
+                i.hit=rect;i.draw.rectangle=rect;i.conditions=conditions;i.offsets=offsets;out.push_back(std::move(i));
             }
             visit(next);return;
         }
@@ -334,7 +338,7 @@ struct Menu: MemeRecords {
             demand(r.p==p+n.size&&item.rowHeight>0,"Unexpected menu list payload");
             out.push_back(std::move(item));visit(next);return;
         }
-        if(t=="PictureNode"||t=="VariablePictureNode"||t=="BfVariablePictureNode"||t=="BfOccupiedVehicleNode"||t=="TextNode"||t=="BfTextNode"||t=="BfButtonNode"||t=="BfSelectButtonNode") {
+        if(t=="PictureNode"||t=="VariablePictureNode"||t=="BfVariablePictureNode"||t=="BfOccupiedVehicleNode"||t=="TextNode"||t=="BfTextNode"||t=="BfButtonNode"||t=="BfSelectButtonNode"||t=="BfLocalePictureButtonNode") {
             Item item;item.draw.rectangle=rect;item.draw.sourceOffset=p;item.conditions=conditions;item.color=color;item.scoreboard=scoreboard;item.offsets=offsets;item.rotations=rotations;
             if(t=="BfOccupiedVehicleNode") {
                 Reader r{b,q,p+n.size};item.occupiedIndex=int32_t(r.u32());(void)r.u8();
@@ -360,6 +364,15 @@ struct Menu: MemeRecords {
                 else if(style=="RightAlignedStyle")item.draw.alignment=SpawnMenuDraw::Alignment::Right;
                 else demand(style=="Style"||style=="BfStyle"||style=="BfStyle2"||style=="BfOutlineStyle"||style=="BfLeftOutlineStyle","Unsupported spawn-menu font style");
                 if(t=="BfTextNode"){item.bfText=true;item.outlineType=number(st.at+st.size);}
+            } else if(t=="BfLocalePictureButtonNode") {
+                const auto fields=localeButton(n);
+                item.draw.texture=text(fields.directory).fallback+"English/"+text(fields.file).fallback;
+                item.hover=item.draw.texture;item.hit={rect[0],rect[1],fields.width,fields.height};
+                item.action=action(fields.press);
+                if(item.action.empty()){
+                    item.clickActions=updateActions(fields.press);
+                    if(!item.clickActions.empty())item.action="@MenuButton/"+std::to_string(p);
+                }
             } else if(t=="BfSelectButtonNode") {
                 // onStream0x5ed4a4 is independent of BfButtonNode's payload.
                 size_t z=q;item.selectButton=true;item.draw.texture=shortString(z);item.hover=shortString(z);item.clicked=shortString(z);
@@ -458,6 +471,8 @@ void bindTeamScoreHud(SpawnMenuView& view,const std::array<int,3>& scores,const 
     s["AlliedTicket"]=std::to_string(scores[2]);s["AxisTicket"]=std::to_string(scores[1]);
     s["AlliedTicketFlag"]=alliedFlag;s["AxisTicketFlag"]=axisFlag;
     n["Radio/NumberOfControlPoints"]=float(row.size());
+    n["ControlPoint/TotalAlliedCPs"]=float(std::count(row.begin(),row.end(),2));
+    n["ControlPoint/TotalAxisCPs"]=float(std::count(row.begin(),row.end(),1));
     for(size_t i=0;i<7;++i)n["ControlPoint/ControlPoint"+std::to_string(i+1)]=i<row.size()?row[i]:0;
     // Score callbacks produce visibility; authored TimeoutActionNodes own
     // the independent one-second Axis/AlliedTicketBlink phase variables.
@@ -608,7 +623,7 @@ SpawnMenuProfile SpawnMenuProfile::vehiclePlayersFromMenu(const Bytes& bytes) {r
 SpawnMenuProfile SpawnMenuProfile::turretFromMenu(const Bytes& bytes) {return boundHudFromMenu(bytes,false,"Vehicle/ShowTurretIcon");}
 SpawnMenuProfile SpawnMenuProfile::supplyFromMenu(const Bytes& bytes) {
     SpawnMenuProfile out;auto combined=std::make_shared<Impl>();
-    for(const auto* binding:{"ShowRepairIcon","ShowHealIcon","ShowReloadIcon"}) {
+    for(const auto* binding:{"ShowRepairIcon","ShowHealIcon","ShowReloadIcon","ShowMineIcon"}) {
         auto part=boundHudFromMenu(bytes,false,binding);
         combined->items.insert(combined->items.end(),part.impl_->items.begin(),part.impl_->items.end());
     }
@@ -848,6 +863,7 @@ SpawnMenuFrame SpawnMenuProfile::paint(const SpawnMenuView& state) const {
         if(std::any_of(i.conditions.begin(),i.conditions.end(),[&](const Number& n){return n.value(vars)==0;}))continue;
         if(i.eventOnly){
             SpawnMenuButton button{i.action,i.hit,i.selectedKit,i.selectedTeam,{}};
+            if(!i.appearanceBinding.empty())button.numericWrites[i.appearanceBinding]=float(i.appearanceValue);
             if(i.selectedKit>=0)button.numericWrites["Kit/SelectedKit"]=float(i.selectedKit);
             out.buttons.push_back(std::move(button));continue;
         }

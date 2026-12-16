@@ -19,6 +19,13 @@ void JeepLiveWorld::configureConquest(ConquestCatalog catalog,bool networkMode,s
         auto object=std::make_unique<ConquestFlagObject>(vehicleCatalog,point,point.team);
         collisions.addInitialStatic(object->graph());conquestObjects.push_back(std::move(object));
     }
+    for(const auto& placement:conquest->catalog().modePlacements){
+        const auto model=vehicleCatalog.controlPoints.find(placement.name);
+        if(model==vehicleCatalog.controlPoints.end()||model->second.model.nodes.front().type!="flagbase")continue;
+        auto object=std::make_unique<ConquestFlagObject>(vehicleCatalog,placement.name,
+            placementTransform(placement.position,placement.rotation),0);
+        collisions.addInitialStatic(object->graph());conquestObjects.push_back(std::move(object));
+    }
     applyConquestControl(conquest->initialControlEvents());
 }
 std::vector<ConquestPlayer> JeepLiveWorld::conquestPlayers(SoldierPreview& soldier) {
@@ -70,7 +77,17 @@ void JeepLiveWorld::advanceConquestTickets(SoldierPreview& soldier,float seconds
     }
     // gameStatusFirstEndGame runs on the next game-logic dispatch after the
     // winning playing tick; world/player phases precede that dispatch.
-    if(!conquest->playing()){if(!conquestWorldCleared)clearConquestWorld(soldier);return;}
+    if(!conquest->playing()){
+        if(!conquestWorldCleared)clearConquestWorld(soldier);
+        else if(conquestNetworkMode){
+            // gameStatusEndGame 0x3f9ed4..0x3f9f38, 0x3fa288. Compare
+            // before subtracting the tick. The next map is loaded outside
+            // the simulation call so the current world stays alive here.
+            if(endRoundRemaining<0)endRoundRotationDue=true;
+            else endRoundRemaining-=seconds;
+        }
+        return;
+    }
     std::vector<ConquestSpawnGroupInput> groups;groups.reserve(spawns.groups.size());
     for(const auto& [id,group]:spawns.groups)
         groups.push_back({group.team,uint32_t(group.points.size()),group.teamCanChange});
@@ -112,7 +129,7 @@ void JeepLiveWorld::conquestPlayerDied() {
     if(conquest)conquest->playerDied(player.team,false,conquestNetworkMode);
 }
 std::array<bool,3> JeepLiveWorld::conquestMapBlinkRequests(bool spawnInterface) const {
-    if(!conquest)return {};
+    if(!conquest||conquest->catalog().captureTheFlag)return {};
     std::vector<ConquestSpawnGroupInput> groups;
     for(const auto& [id,group]:spawns.groups)groups.push_back({group.team,uint32_t(group.points.size()),group.teamCanChange});
     std::vector<ConquestPlayer> players;

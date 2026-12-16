@@ -635,6 +635,8 @@ bool AiServerPlacedSpawnWorld::transferControl(PlayerConstruction& player,const 
         control.player=nullptr;return false;
     }
     control.occupied=true;
+    if(tail&&tail->suspendHand&&control.player->soldier()&&control.previous==&control.player->soldier()->state().object)
+        tail->suspendHand(*control.player);
     const auto& root=graph.model.nodes.front();
     if(root.properties.count("aitemplate")){
         if(!vehicle.aiPositions)throw std::runtime_error("Placed vehicle requires its root AI side transition: "+root.name);

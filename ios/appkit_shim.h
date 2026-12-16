@@ -48,6 +48,7 @@
 @property(nonatomic) CGFloat deltaX,deltaY,scrollingDeltaY;
 @property(nonatomic) BOOL isDirectionInvertedFromDevice;
 @property(nonatomic) CGPoint locationInWindow;
++ (NSUInteger)modifierFlags; // none held: iOS tells only with each key
 @end
 
 // NSApp: the app is always running; the loading screen's event pump gives iOS a
@@ -57,6 +58,7 @@
 @property(class,readonly) OpenBF42App* shared;
 @property(nonatomic,readonly) BOOL running;
 @property(nonatomic,readonly) BOOL isActive;
+@property(nonatomic,readonly) UIWindow* keyWindow;
 @property(nonatomic,strong) OpenBF42Event* currentEvent;
 @property(nonatomic,copy) void (^pump)(void);
 - (OpenBF42Event*)nextEventMatchingMask:(NSUInteger)mask untilDate:(NSDate*)date inMode:(NSRunLoopMode)mode dequeue:(BOOL)dequeue;

@@ -50,8 +50,15 @@ void JeepLiveWorld::updateVehicleCameraFov(float& current){
     }
 }
 std::optional<size_t> JeepLiveWorld::occupiedControlNode() const {return driving()?std::optional<size_t>{occupiedPosition().definition.owner}:std::nullopt;}
+bool JeepLiveWorld::personalWeaponSeat() const {
+    const auto station=occupiedControlNode();
+    if(!station)return false;
+    const auto& nodes=occupiedDynamics().graph.model.nodes;
+    const auto& seat=occupiedPosition().definition;
+    return nodes[*station].usesSoldierWeapons||(!seat.seatless&&(nodes.at(seat.seat).seatFlags&0x40));
+}
 std::optional<VehicleControlMap> JeepLiveWorld::occupiedControlMap() const {
-    if(!driving())return {};
+    if(!driving()||personalWeaponSeat())return {};
     return vehicleControlMap(occupiedDynamics().graph.model.nodes[*occupiedControlNode()]);
 }
 std::optional<bool> JeepLiveWorld::environmentSoundEnabled() const {
@@ -89,6 +96,91 @@ void JeepLiveWorld::forcedExit(SoldierPreview& soldier,bool remember) {
     soldier.leaveVehicleSeat(world,body.body.linear.velocity);if(remember)soldier.rememberVehicleExit(body.graph.nodes.front()->object);
     clearOccupiedSeat();
 }
+float JeepLiveWorld::pilotClearance(PassiveVehiclePhysics& body){
+    const auto p=body.graph.nodes.front()->object.worldPosition();
+    return p.y-std::max(terrain.facetedCollisionSurfaceAt(p.x,p.z).height,terrain.waterLevelAt(p));
+}
+bool JeepLiveWorld::pilotAirborne(PassiveVehiclePhysics& body,float clearance){
+    auto& root=body.graph.nodes.front()->object;
+    // Sample the undercarriage too. Carrier decks are vehicle collision surfaces.
+    auto aboveSurface=[&](V3 point,float margin){
+        if(point.y-std::max(terrain.facetedCollisionSurfaceAt(point.x,point.z).height,terrain.waterLevelAt(point))<=margin)return false;
+        const V3 start=point+V3{0,.25f,0},end=point-V3{0,margin,0};
+        return !scenery.intersectsLine(start,end)&&!collisions.intersectsLine(start,end,root);
+    };
+    if(clearance<=1||!aboveSurface(root.worldPosition(),2.5f))return false;
+    for(const auto& wheel:body.springs)
+        if(!aboveSurface(body.graph.nodes[wheel.first]->object.worldPosition(),1.25f))return false;
+    return true;
+}
+bool JeepLiveWorld::pilotLowAltitudeWarning(){
+    if(!pilot||occupiedControlNode()!=0||!player.alive||isGuidedVehicle(planes[*pilot]->modelIndex))return lowAltitude=false;
+    auto& body=planes[*pilot]->physics;
+    const float threshold=body.pilotSystems.warningHeight;
+    if(threshold<=0||body.destroyed())return lowAltitude=false;
+    const auto clearance=pilotClearance(body);
+    return lowAltitude=clearance<(lowAltitude?threshold+5:threshold)&&pilotAirborne(body,clearance);
+}
+void JeepLiveWorld::handleVehicleUse(SoldierPreview& soldier,const JeepLiveInput& in,double time){
+    const bool press=in.usePressed||(in.use&&!previousUse);
+    previousUse=in.use;
+    if(in.cancelPilotUse&&pilot&&planes[*pilot]->physics.pilotSystems.ejectionSeat){
+        exitGestureModel.reset();waitUseRelease=in.use;return;
+    }
+    if(waitUseRelease){waitUseRelease=in.use;return;}
+    auto index=drivenModel();
+    if(exitGestureModel&&index!=exitGestureModel){exitGestureModel.reset();return;}
+    if(!in.use&&!press&&!exitGestureModel)return;
+    auto normalExit=[&]{
+        if(time-double(lastUse)>=1&&toggle(soldier))lastUse=float(time);
+    };
+    if(pilot&&occupiedControlNode()==0&&player.alive&&!soldier.dead()){
+        auto& body=planes[*pilot]->physics;
+        if(body.pilotSystems.ejectionSeat&&pilotAirborne(body,pilotClearance(body))){
+            if(!exitGestureModel){
+                if(!press||time-double(lastUse)<1)return;
+                exitGestureModel=index;exitGestureStart=ticks;
+            }
+            if(ticks-exitGestureStart>=18){
+                normalExit();exitGestureModel.reset();waitUseRelease=in.use;
+            }else if(!in.use){
+                auto& root=body.graph.nodes.front()->object;
+                auto position=root.worldPosition();
+                float top=position.y;
+                if(auto bounds=body.graph.physicsBounds(0)){
+                    const auto pose=root.worldTransform();
+                    for(int mask=0;mask<8;++mask){
+                        const V3 p{mask&1?bounds->maximum.x:bounds->minimum.x,mask&2?bounds->maximum.y:bounds->minimum.y,mask&4?bounds->maximum.z:bounds->minimum.z};
+                        top=std::max(top,(pose*simd::float4{p.x,p.y,p.z,1}).y);
+                    }
+                }
+                position.y=top+2.5f;
+                const auto seatPose=soldier.state().object.worldTransform();
+                auto exitPose=placementTransform(position,{});
+                auto forward=body.graph.nodes[*occupiedControlNode()]->object.worldTransform().columns[2].xyz;forward.y=0;
+                if(simd_length_squared(forward)>.0001f){
+                    forward=simd_normalize(forward);
+                    exitPose.columns[0].xyz=V3{forward.z,0,-forward.x};exitPose.columns[2].xyz=forward;
+                }
+                soldier.leaveVehicleSeat(exitPose,{});
+                soldier.rememberVehicleExit(root);clearOccupiedSeat();
+                if(modPresentation.launchAcceleration>0){
+                    soldier.beginSeatLaunch(modPresentation.launchAcceleration,modPresentation.burnSeconds,modPresentation.openBy);
+                    if(weaponEvent){
+                        VehicleWeaponEvent event;event.kind=VehicleWeaponEvent::Kind::EndEffect;
+                        event.effect=modPresentation.launchEffect;event.world=seatPose;
+                        weaponEvent(event);
+                    }
+                }else soldier.enterParatrooperSpawn();
+                if(auto* armor=soldier.obstacleArmor())damageSoldier(soldier,armor->maxHitpoints*(2.f/3.f),position,{});
+                lastUse=float(time);message.clear();
+            }
+            return;
+        }
+    }
+    if(exitGestureModel){exitGestureModel.reset();waitUseRelease=in.use;return;}
+    if(in.use)normalExit();
+}
 void JeepLiveWorld::togglePilotLandingGear(){
     if(!pilot||occupiedControlNode()!=0||!playerState().alive)return;
     auto& plane=*planes[*pilot];
@@ -100,7 +192,7 @@ void JeepLiveWorld::togglePilotLandingGear(){
 void JeepLiveWorld::clearOccupiedSeat(){
     auto& body=occupiedDynamics();const auto owner=*occupiedControlNode();
     if(pilot&&owner==0)planes[*pilot]->physics.releaseManualLandingGear();
-    gearNotice=nullptr;
+    gearNotice=nullptr;lowAltitude=false;exitGestureModel.reset();
     body.resetSubmarineFloaters(owner);body.graph.setStationOccupied(owner,false,currentSoldier&&currentSoldier->seated());
     if(hostedPlacements)hostedPlacements->setLocalSeat(body.graph,owner,false);
     else if(owner==0)localDriverExitTime[&body]=collisionWorldTime();
@@ -171,7 +263,8 @@ JeepLiveWorld::JeepLiveWorld(const VehicleModels& m,const Terrain& t,const Scene
     deathCameraObject.flags=ObjectNode::rootFlag;
     supplyPlacements=s.supplies;
     scenery.obstacleSound=[this](uint64_t id,M4 pose){if(obstacleSound)obstacleSound(id,pose);};
-    for(const auto& model:m.vehicles)addVehicle(model);
+    for(const auto& model:m.vehicles)try{addVehicle(model);}
+    catch(const std::exception& error){throw std::runtime_error("Vehicle "+model.name+": "+error.what());}
     spawnerHolds.bind(bodies);
 }
 void JeepLiveWorld::bindRootStepExtension(size_t index){
@@ -202,18 +295,34 @@ size_t JeepLiveWorld::addVehicle(const VehicleModel& declaration) {
             passive.push_back(std::make_unique<PassiveVehiclePhysics>(model,vehicleCatalog.meshes,terrain,contactMaterials));passive.back()->setPropellerFactory(propellerFactory);bodies.push_back(passive.back().get());
             if(auto rig=vehicleCatalog.importedHelicopters.find(model.name);rig!=vehicleCatalog.importedHelicopters.end())
                 passive.back()->configureImportedHelicopter(rig->second);
+            if(vehicleCatalog.importedAirships.count(model.name))
+                passive.back()->configureImportedAirship(ce::campaignRouteAt(vehicleCatalog.importedActorRoutes,model.name,model.world.columns[3].xyz));
             if(auto binding=vehicleCatalog.importedFighterParts.find(model.name);binding!=vehicleCatalog.importedFighterParts.end())
-                passive.back()->configureImportedFighter(binding->second);
+                passive.back()->configureImportedFighter(binding->second,
+                    ce::campaignRouteAt(vehicleCatalog.importedActorRoutes,model.name,model.world.columns[3].xyz));
             if(auto binding=vehicleCatalog.importedTruckWheels.find(model.name);binding!=vehicleCatalog.importedTruckWheels.end())
-                passive.back()->configureImportedTruck(binding->second,vehicleCatalog.importedWheelSettings.at(model.name));
+                passive.back()->configureImportedTruck(binding->second,vehicleCatalog.importedWheelSettings.at(model.name),
+                    ce::campaignRouteAt(vehicleCatalog.importedActorRoutes,model.name,passive.back()->graph.nodes.front()->object.worldPosition()));
             if(passive.back()->aircraft())planes.push_back(std::make_unique<Plane>(i,model,*passive.back()));
             else if(passive.back()->stationary()||passive.back()->tracked()||passive.back()->ship()||passive.back()->engineLessPlayerObject())mounts.push_back(std::make_unique<Mount>(i,model,*passive.back()));
-            auto* p=passive.back().get();p->criticalDamage=[p](size_t index){p->criticalMessage(index);};
+            auto* p=passive.back().get();
+            p->wreckStartsAirborne=[this,p]{return pilotAirborne(*p,pilotClearance(*p));};
+            p->criticalDamage=[p](size_t index){p->criticalMessage(index);};
         }
         auto* p=bodies.back();p->sharedScenery=&scenery;p->configureDamage(damageMaterials);
         if(rootStepExtension)bindRootStepExtension(i);
         collisions.add(p->graph,p);p->soldierContacts=[this,p](size_t index,float dt){collisions.gatherVehicle(*p,index,dt);};
+        if(auto it=vehicleCatalog.importedHulls.find(canonical(model.name));it!=vehicleCatalog.importedHulls.end()){
+            if(!it->second.outlets.empty())eagleDamageEmitters.emplace_back(i,&it->second);
+            if(auto* mobile=dynamic_cast<PassiveVehiclePhysics*>(p)){
+                mobile->eagleWaterDamageDepth=it->second.waterDamageDepth;
+                mobile->eagleHullImpactSound=[this,i](unsigned slot){
+                    if(eagleHullSound)eagleHullSound(i,slot,bodies[i]->graph.nodes.front()->object.worldPosition());
+                };
+            }
+        }
         p->destruction=[this,i](size_t index) {
+            if(index==0)eagleHullDestroyed(i);
             guidedVehicleDestroyed(i,index);
             const auto remote=hostedSoldiers?hostedSoldiers():std::vector<SoldierPreview*>{};
             for(auto* target:allSoldiers()) {
@@ -281,7 +390,7 @@ void JeepLiveWorld::updateStaticSupplies(const std::function<void(size_t,size_t)
             target.weapons=soldierSupplyWeapons();soldiers.push_back(std::move(target));
         }
         // WorldPref increments its uint32 tick before ordinary object work.
-        state.update(time,destroyed,object,soldiers,state.definition().workOnVehicles?vehicleSupplyTargets():std::vector<SupplyTarget>{});
+        state.update(time,destroyed,object,soldiers,state.definition().workOnVehicles?vehicleSupplyTargets(object,state.definition().radius):std::vector<SupplyTarget>{});
     };
     const auto active=drivenModel(),owner=occupiedControlNode();
     auto controlled=[&](size_t model,size_t node){return active==model&&owner&&bodies[model]->graph.modelIndex.controlOwner(node)==owner;};
@@ -353,7 +462,10 @@ void JeepLiveWorld::blast(const ExplosionParameters& explosion,uint32_t material
             sample.excludedArmor=armor==excludedArmor;
             sample.soldier=SoldierExplosionInputs{originalSoldierExplosionExposure(soldier.pose(),p,explosion.position,queries),soldier.state().underWater,
                 originalSoldierExplosionRadiusCut,originalSoldierExplosionUpForce};
-            auto effect=originalExplosionOnObject(explosion,sample,damageMaterials->damageMod(material,40),[](float v){return v;},
+            auto effect=originalExplosionOnObject(explosion,sample,damageMaterials->damageMod(material,40),[&](float v){
+                if(friendlyFire.soldierSplash==1||attribution.player<0)return v;
+                const auto* owner=damageVictim(soldier);
+                return applyFriendlyFire(v,attribution.player,owner?owner->player.team:0,friendlyFire.soldierSplash);},
                 [&](V3 pos){return terrain.facetedCollisionSurfaceAt(pos.x,pos.z).normal;});
             if(effect.applyAcceleration)soldier.addExplosionAcceleration(effect.acceleration,double(ticks)/30);
             if(effect.queueDamage)blastQueue.enqueue({reinterpret_cast<uintptr_t>(&soldier.state().object),effect.damage,effect.point,attribution.player,-1,-1,attribution.weaponKnown,attribution.weaponTemplate});
@@ -376,7 +488,10 @@ void JeepLiveWorld::blast(const ExplosionParameters& explosion,uint32_t material
         sample.rootHasPhysics=true;
         uint32_t targetMaterial=n.properties.count("material")?uint32_t(n.scalar("material")):UINT32_MAX;
         auto effect=originalExplosionOnObject(explosion,sample,damageMaterials->damageMod(material,targetMaterial),
-            [](float value){return value;},[&](V3 p){return terrain.facetedCollisionSurfaceAt(p.x,p.z).normal;});
+            [&](float v){
+                if(friendlyFire.vehicleSplash==1||attribution.player<0)return v;
+                return applyFriendlyFire(v,attribution.player,vehicleRootTeam(target),friendlyFire.vehicleSplash);},
+            [&](V3 p){return terrain.facetedCollisionSurfaceAt(p.x,p.z).normal;});
         if(effect.applyAcceleration&&target.graph.nodes.front()->mobile) {
             // setIsAwake is unconditional, including a previous negative value.
             target.body.sleepiness=target.parameters.framesBeforeSleep;
@@ -419,6 +534,14 @@ const SoldierPlayerOwner* JeepLiveWorld::damagePlayer(int id)const{
     for(const auto* owner:hostedDamagePlayers)if(owner->player.id==id)return owner;
     return nullptr;
 }
+float JeepLiveWorld::applyFriendlyFire(float amount,int playerId,int targetTeam,float ratio)const{
+    // GameServer::calcDamage 0x3f172c..0x3f19d4 compares the supplied
+    // attacker's team with the target PCO. A remembered killer does not turn
+    // environmental damage into a team hit. Splash is scaled before queuing.
+    if(ratio==1||playerId<0||(targetTeam!=1&&targetTeam!=2))return amount;
+    const auto* source=damagePlayer(playerId);
+    return source&&source->player.team==targetTeam?amount*ratio:amount;
+}
 const SoldierPlayerOwner* JeepLiveWorld::resolveDamagePlayer(ArmorState& armor,DamageAttribution& hit)const{
     // GameServer::giveDamage (0x3f13a0) substitutes exactly the player and
     // damage type for an anonymous hit. The current call supplies canTeamKill.
@@ -451,10 +574,13 @@ void JeepLiveWorld::creditKill(SoldierPreview& soldier,const RespawnPlayer& atta
 }
 void JeepLiveWorld::damageSoldier(SoldierPreview& soldier,float amount,V3 point,DamageAttribution attribution,bool fromCollision){
     if(serverGameStatus()!=1)return;
+    if(replayDamageFilter&&!replayDamageFilter(soldier,amount,point,attribution,fromCollision))return;
     demand(soldier.healthEnabled(),"Soldier health is not configured");
     const bool requestHitMarker=attribution.delivery==DamageAttribution::Delivery::Direct&&attribution.player!=-1&&attribution.weaponKnown;
-    const auto* attacker=resolveDamagePlayer(*soldier.obstacleArmor(),attribution);
     const auto* victim=damageVictim(soldier);
+    if(victim&&attribution.delivery==DamageAttribution::Delivery::Direct)
+        amount=applyFriendlyFire(amount,attribution.player,victim->player.team,friendlyFire.direct);
+    const auto* attacker=resolveDamagePlayer(*soldier.obstacleArmor(),attribution);
     if(victim&&!victim->player.alive)victim=nullptr;
     if(attacker&&victim&&victim->player.team&&requestHitMarker&&playerHitIndication)playerHitIndication(attacker->player.id);
     bindSoldierDamageFeedback(soldier);
@@ -511,6 +637,7 @@ DamageAttribution JeepLiveWorld::collisionAttacker(const CollisionDamage& impact
     return {id,false,true,{}};
 }
 int JeepLiveWorld::vehicleRootTeam(const VehicleDynamics& body)const{
+    if(hostedCollisionWorld)return hostedCollisionWorld->vehicleRootTeam(body);
     const auto& graph=body.graph;
     if(graph.model.nodes.front().type!="playercontrolobject")return 0;
     if(hostedPlacements)return hostedPlacements->rootTeam(graph);
@@ -523,6 +650,8 @@ void JeepLiveWorld::damageVehicle(VehicleDynamics& body,size_t hitNode,float amo
     auto* armor=body.armorFor(hitNode);if(!armor)return;
     auto& graph=body.graph;
     const bool requestHitMarker=attribution.delivery==DamageAttribution::Delivery::Direct&&attribution.player!=-1&&attribution.weaponKnown;
+    if(attribution.delivery==DamageAttribution::Delivery::Direct&&attribution.player>=0&&friendlyFire.direct!=1)
+        amount=applyFriendlyFire(amount,attribution.player,vehicleRootTeam(body),friendlyFire.direct);
     const auto* attacker=resolveDamagePlayer(*armor,attribution);
     if(attacker&&requestHitMarker&&playerHitIndication&&vehicleRootTeam(body))playerHitIndication(attacker->player.id);
     armor->lastHitPlace=point-graph.nodes.front()->object.worldPosition();
@@ -581,6 +710,17 @@ bool JeepLiveWorld::chooseSpawnGroup(int group) {
     auto i=spawns.groups.find(group);
     if(!lifecycle||player.alive||i==spawns.groups.end()||!i->second.active||i->second.team!=player.team)return false;
     player.requestedGroup=group;return true;
+}
+bool JeepLiveWorld::selectDeploymentTeam(SoldierPreview& soldier,int team) {
+    if(!lifecycle||!spawns.teamDeployment||!spawns.soldierTemplates.count(team))return false;
+    const bool firstSelection=!automaticTeamChosen;
+    if(team!=player.team&&!changeTeam(soldier,team))return false;
+    automaticTeamChosen=true;
+    if(firstSelection&&!player.alive){
+        player.remaining=0;
+        nextTeamSpawnTick=eagleWorldTick();
+    }
+    return true;
 }
 bool JeepLiveWorld::changeTeam(SoldierPreview& soldier,int team) {
     if(!lifecycle||!spawns.soldierTemplates.count(team)||team==player.team)return false;
@@ -649,6 +789,7 @@ void JeepLiveWorld::killed(SoldierPreview& soldier) {
     if(lifecycle&&player.alive) {
         dropSoldierKit(driving());
         respawnClock.killed(player);
+        if(spawns.teamDeployment)nextTeamSpawnTick=eagleWorldTick()+73;
         if(playerScored)playerScored(player.id,player.team,soldier.deathScoreEvent());
         auto w=driving()?occupiedDynamics().graph.nodes[*occupiedControlNode()]->object.worldTransform():soldier.state().object.worldTransform();
         auto v=driving()?occupiedDynamics().body.linear.velocity:soldier.state().physics.velocity;
@@ -674,14 +815,31 @@ void JeepLiveWorld::updateRespawns(SoldierPreview& soldier) {
     auto ordered=independentPlayers.empty()?std::vector<RespawnPlayer*>{&player}:playerOwners_.respawnRecords();
     auto attempt=[&](RespawnPlayer& p) {
         if(p.id!=player.id)return attemptIndependentSpawn(p);
-        auto choices=spawns.eligible(p.requestedGroup,p.team,[&](const auto& point){return spawnInputs(point);});
-        if(choices.empty())return false;
-        const auto& point=spawns.points.at(choices.at(originalSpawnRandom(spawnRandom)%choices.size()));
+        size_t index;
+        if(spawns.teamDeployment){
+            if(!automaticTeamChosen||eagleWorldTick()<nextTeamSpawnTick)return false;
+            const auto group=spawns.groups.find(p.team);
+            demand(group!=spawns.groups.end()&&!group->second.points.empty(),"Missing authored team spawn positions");
+            const auto& points=group->second.points;
+            index=points[eagleWorldTick()%points.size()]; // Local host is CE player slot zero.
+        }else{
+            auto choices=spawns.eligible(p.requestedGroup,p.team,[&](const auto& point){return spawnInputs(point);});
+            if(choices.empty())return false;
+            index=choices[originalSpawnRandom(spawnRandom)%choices.size()];
+        }
+        const auto& point=spawns.points.at(index);
         // The paratrooper branch precedes forced vehicle entry in spawnPlayer.
         if(point.enterOnSpawn&&!point.parachute)return false;
         auto world=spawnWorld(point);V3 velocity={0,0,0};
         if(point.vehicle>=0){auto& body=*bodies.at(latestVehicleForPlacement(size_t(point.vehicle)).value());velocity=rootTangentSpeed(world.columns[3].xyz,body.graph.nodes.front()->object.worldPosition(),body.body.linear.velocity,body.body.angular.velocity);}
-        if(!point.parachute)world.columns[3].xyz=originalSoldierSpawnPosition(world);
+        if(spawns.teamDeployment){
+            for(const auto& owner:playerOwners_.records()){
+                const auto* actor=owner->soldier();
+                if(!actor||(owner->player.id==p.id&&respawnCount==0))continue;
+                if(simd_distance_squared(world.columns[3].xyz,actor->state().object.worldPosition())<.01f)
+                    world.columns[3].x+=2.f;
+            }
+        }else if(!point.parachute)world.columns[3].xyz=originalSoldierSpawnPosition(world);
         auto previous=soldier.respawnRetaining(world,velocity);
         if(point.parachute)soldier.finishParatrooperSpawn();
         if(previous){
@@ -692,7 +850,14 @@ void JeepLiveWorld::updateRespawns(SoldierPreview& soldier) {
         p.alive=true;p.requestedGroup=0;p.remaining=-9999;
         if(soldierSpawned)soldierSpawned(soldier);return true;
     };
-    if(hostedSpawnPoll)hostedSpawnPoll(std::move(ordered),attempt);
+    if(spawns.teamDeployment){
+        if(!player.alive)attempt(player);
+        ordered.erase(std::remove(ordered.begin(),ordered.end(),&player),ordered.end());
+        if(!ordered.empty()){
+            if(hostedSpawnPoll)hostedSpawnPoll(std::move(ordered),attempt);
+            else respawnClock.update(1.f/30,ordered,attempt);
+        }
+    }else if(hostedSpawnPoll)hostedSpawnPoll(std::move(ordered),attempt);
     else respawnClock.update(1.f/30,ordered,attempt);
 }
 void JeepLiveWorld::updatePlayer(SoldierPreview& soldier,bool pollRespawns) {
@@ -744,6 +909,7 @@ M4 JeepLiveWorld::modelWorld(size_t model,size_t node) const {
 }
 M4 JeepLiveWorld::cameraObjectWorld() const {
     demand(driving(),"No live vehicle camera");auto& graph=occupiedDynamics().graph;
+    if(personalWeaponSeat()&&currentSoldier)return currentSoldier->cameraObjectWorld();
     auto index=occupiedPosition().definition.camera;
     return originalMatrixMultiply(occupiedCamera().relative(),graph.nodes[index]->object.parent->worldTransform());
 }
@@ -895,7 +1061,10 @@ bool JeepLiveWorld::toggle(SoldierPreview& soldier) {
 void JeepLiveWorld::configureParticleObjects(ParticleScene& scene){
     if(auto old=emittedObjects.lock())old->disconnectWorld();
     emittedObjects=scene.emittedObjectWorld();
-    if(auto owner=emittedObjects.lock())owner->configureWorld(terrain,contactMaterials,&scenery,&collisions);
+    if(auto owner=emittedObjects.lock()){
+        owner->configureWorld(terrain,contactMaterials,&scenery,&collisions);
+        owner->bindIdentities(objectIdentities);
+    }
 }
 void JeepLiveWorld::worldStep(SoldierPreview& soldier) {
     // World mobile registration is newest-first. Only the player-owned subtree
@@ -1036,8 +1205,13 @@ void JeepLiveWorld::step(SoldierPreview& soldier,const JeepLiveInput& requested)
     // Local Setup filters the chooser before server use/seat messages.
     filterArtilleryInput(in);
     // GameServer toggle gate uses double time minus last-success float >= 1.
-    if(in.use&&time-double(lastUse)>=1&&toggle(soldier))lastUse=float(time);
-    if(in.seat)selectSeat(soldier,in.seat);
+    handleVehicleUse(soldier,in,time);
+    if(in.seat&&driving()&&!personalWeaponSeat()){
+        selectSeat(soldier,in.seat);
+        // A vehicle position key has already been dispatched through the old
+        // station's input map. The new passenger must retain the equipped item.
+        if(personalWeaponSeat())in.seat=0;
+    }
     soldier.advanceVehicleMessages(1.f/30);
     // Both local client prediction and authoritative server dispatch fire
     // messages before performHandleUpdate's ordinary child walk.
@@ -1065,6 +1239,7 @@ void JeepLiveWorld::step(SoldierPreview& soldier,const JeepLiveInput& requested)
         normalInput={};
     }
     updateLocalVehicleInputs(soldier,normalInput);
+    updateWinches(normalInput);
     if(enginesUpdated)enginesUpdated();
     // Server input precedes performHandleUpdate. Sample the new throw's full
     // delay and previous once-latches before FireArms advances either clock.
@@ -1116,7 +1291,10 @@ void JeepLiveWorld::step(SoldierPreview& soldier,const JeepLiveInput& requested)
 void JeepLiveWorld::update(double dt,SoldierPreview& soldier,const std::function<JeepLiveInput(bool)>& sample) {
     demand(std::isfinite(dt)&&dt>=0&&bool(sample),"Invalid live vehicle clock");elapsed+=dt;
     auto poll=cadence.poll(elapsed,[&]{return elapsed;});
-    for(unsigned i=0;i<serverSimulationFrames(poll.samples);++i)step(soldier,sample(driving()));
+    for(unsigned i=0;i<serverSimulationFrames(poll.samples);++i){
+        step(soldier,sample(driving()));
+        if(replayTickFinished)replayTickFinished();
+    }
     soldier.visualUpdate(float(dt));
 }
 }

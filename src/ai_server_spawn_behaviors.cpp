@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "ai_server_spawn_behaviors.hpp"
 #include "ai_naval_fire.hpp"
+#include "ai_infantry_encounter_sight.hpp"
 #include "ai_plane_fire.hpp"
 #include "ai_live_information.hpp"
 #include "ai_server_bot_movement.hpp"
@@ -67,19 +68,32 @@ class FixedLargeBoreFire final:public AiDecisionBehavior {
     AiServerVehiclePositions& station_;
     AiFireTargetServices services_;
     AiChangeObjects targets_;
-    bool needsRanking_=false;
+    AiInfantryFireDecisionServices planServices_;
+    AiInfantryEncounterSight& sight_;
+    struct Candidate {uint32_t target=UINT32_MAX;int weapon=-1;float score=0;bool area=false;};
+    struct Scan {
+        Candidate priority,secondary;
+        unsigned orders=0;
+        bool unresolved=false,previousFound=false;
+        float previousScore=0,region=1;
+    };
+    Candidate selected_;
+    bool needsRanking_=false,initialized_=false;
 
-    bool potential(const AiLiveInformation& own,uint32_t handle,double now,const AiSpottedObject* seen)const{
-        const auto* t=targets_(handle);if(!t)return false;
+    bool orderApplies(uint32_t handle,unsigned count)const{
+        if(!services_.isOrderedBehavior(definition.id)||!services_.isTakingOrders())return false;
+        const auto& order=services_.orderList(definition.id);
+        return order.size()>count&&std::find(order.begin(),order.end(),handle)!=order.end();
+    }
+
+    void consider(const AiLiveInformation& own,uint32_t handle,double now,const AiSpottedObject* seen,Scan& scan)const{
+        const auto* t=targets_(handle);if(!t)return;
         const auto flags=t->real?t->real->flags:t->known->flags();
         const auto types=t->real?t->real->types:t->known->types();
         const auto side=t->real?t->real->side:t->known->side();
-        if(side==bot_.side||!(flags&1u)||(types&(0x40000u|0x200000u|0x1000000u))||!(t->health()>0))return false;
-        if(seen&&seen->field28){
-            if(!seen->field30)return true; // The original counter has no established value yet.
-            if(*seen->field30<0)return false;
-        }
-        if(float(now-double(services_.shared->feedbackFor(handle)))<20.f)return false;
+        if(side==bot_.side||!(flags&1u)||(types&(0x40000u|0x200000u|0x1000000u))||!(t->health()>0))return;
+        if(seen&&seen->field28&&seen->field30&&*seen->field30<0)return;
+        if(float(now-double(services_.shared->feedbackFor(handle)))<20.f)return;
         const auto position=t->real?t->real->position():t->known->position();
         const V3 point={position[0],position[1],position[2]};
         if(!seen&&!(own.flags&4u)){
@@ -91,7 +105,7 @@ class FixedLargeBoreFire final:public AiDecisionBehavior {
                 if(std::fabs(square)<0x1p-23f)direction={0,0,0};
                 else direction*=1.f/float(std::sqrt(double(square)));
             }
-            if(!control.validateDirection(own.handle,direction,true,false))return false;
+            if(!control.validateDirection(own.handle,direction,true,false))return;
         }
         const auto origin=own.position();
         const V3 aim=t->mobile?t->mobile->positionEstimate():(seen?seen->worldPoint:point);
@@ -99,27 +113,118 @@ class FixedLargeBoreFire final:public AiDecisionBehavior {
         const float square=std::fma(float(relative.z),float(relative.z),
             std::fma(float(relative.x),float(relative.x),float(relative.y*relative.y)));
         const float distance=std::max(float(std::sqrt(double(square))),.5f);
-        const int slot=originalAiLargeBoreWeapon(station_,own.handle,t->strengthType(),distance,seen);
-        if(slot<0)return false;
-        if(seen&&!seen->lost&&!(own.flags&4u)){
-            auto& control=station_.control(*own.object);
-            (void)control.cameraBasePosition(own.handle);
+        const auto choice=originalAiLargeBoreWeapon(station_,own.handle,t->strengthType(),distance,seen);
+        if(choice.slot<0)return;
+        const bool fixed=!(own.flags&4u);
+        std::optional<V3> personalAim;
+        if(seen&&fixed){
             const auto& pose=t->real?t->real->transformation():t->known->transformation();
-            const auto point=originalAiVisionWorldPoint(pose,seen->localPoint);
-            const auto direction=point-station_.fireWeaponPosition(own.handle,slot);
-            // The personal branch passes the offset directly to the yaw check.
-            if(!control.validateDirection(own.handle,direction,true,false))return false;
+            personalAim=originalAiVisionWorldPoint(pose,seen->localPoint);
+            if(!seen->lost){
+                auto& control=station_.control(*own.object);
+                (void)control.cameraBasePosition(own.handle);
+                const auto direction=*personalAim-station_.fireWeaponPosition(own.handle,choice.slot);
+                if(!control.validateDirection(own.handle,direction,true,false))return;
+            }
         }
-        return true;
+        const bool groundGunAgainstAircraft=!(own.types&0x10u)&&(types&0x10u);
+        const float speed=groundGunAgainstAircraft&&t->mobile?t->mobile->speedMagnitude():0.f;
+        if(!originalAiLargeBoreTargetInRange(choice,!fixed,groundGunAgainstAircraft,
+                groundGunAgainstAircraft&&station_.isAntiAircraft(own.handle),distance,speed))return;
+        if(personalAim){
+            if(t->mobile)*personalAim+=t->mobilePositionAt(float(now))-point;
+            auto* targetObject=t->real?t->real->object:&t->known->object();
+            if(services_.blockedFireLine(services_.cameraPosition(),*personalAim,
+                    {own.object,targetObject,nullptr},false,.7f,true))return;
+        }
+        if((!seen||!(types&0x20000000u))&&(!(flags&8u)||!t->occupied(bot_.side)))return;
+        if(!fixed||(seen&&(types&0x20000000u))||(seen&&seen->field28&&!seen->field30)){
+            scan.unresolved=true;
+            return;
+        }
+        const auto* self=targets_(own.handle);
+        demand(self&&self->unit&&t->unit,"Large-bore Fire requires the current and candidate Units");
+        const int targetClass=t->strengthType(),ownClass=self->strengthType();
+        const float offense=self->unit().battle.at(targetClass);
+        const float armour=services_.armourClassValues().at(targetClass);
+        float units=0,enemyStrength=0;
+        uint32_t cursor=t->childrenCursor(),childHandle=handle;
+        const auto* child=t;
+        while(child){
+            const float threat=child->unit().battle.at(ownClass);
+            enemyStrength+=threat;
+            const float temperature=child->real?child->real->temperature:child->known->temperature();
+            float multiplier=1;
+            if(orderApplies(childHandle,scan.orders)){++scan.orders;multiplier=services_.orderedMemoryFactor();}
+            const float rating=armour*(offense+(temperature+threat));
+            units=std::fma(scan.region,multiplier*rating,units);
+            childHandle=t->nextChild(cursor,bot_.side);child=targets_(childHandle);
+        }
+        const auto stamp=services_.attackingSince(handle);
+        std::optional<float> attackAge;
+        if(stamp)attackAge=float(now-double(*stamp));
+        float lostAge=0;
+        if(seen&&seen->lost){
+            if(!seen->lostTime){scan.unresolved=true;return;}
+            lostAge=float(now-double(*seen->lostTime));
+        }
+        const float targetSpeed=t->mobile?t->mobile->speedMagnitude():0;
+        const auto score=originalAiFixedLargeBoreScore(units,enemyStrength,services_.harmlessThreshold(),choice,
+            distance,targetSpeed,groundGunAgainstAircraft&&station_.isAntiAircraft(own.handle),seen,lostAge,attackAge);
+        if(score.priority&&selected_.target==handle){scan.previousFound=true;scan.previousScore=score.value;}
+        auto& winner=score.priority?scan.priority:scan.secondary;
+        if(score.value>winner.score)winner={handle,choice.slot,score.value,!seen};
     }
-    bool initiated()const override{return false;}
-    std::shared_ptr<AiPlanStatement> createPlan(AiBotPlanState&)override{throw std::logic_error("Large-bore Fire has no initialized target");}
+    bool initiated()const override{return initialized_;}
+    std::shared_ptr<AiPlanStatement> createPlan(AiBotPlanState& plan)override{
+        const auto* own=world_.information().lookup(bot_.currentEquipment);
+        demand(own,"Large-bore Fire lost its current equipment");
+        if(!initialized_){plan.plan.reset();bot_.clearScriptContext();return {};}
+        originalAiBotResetControls(bot_.input,own->types,[this]{
+            return originalAiBotIsDead(bot_.lifecycle,[this]{return bot_.player().getIsAlive();});},true,false,true);
+        const auto* target=targets_(selected_.target);if(!target)return {};
+        auto ownPosition=own->position();
+        const auto to=target->real?target->real->position():target->known->position();
+        const float x=to[0]-ownPosition[0],y=to[1]-ownPosition[1],z=to[2]-ownPosition[2];
+        const float distance=float(std::sqrt(double(std::fma(z,z,std::fma(x,x,float(y*y))))));
+        const int slot=originalAiChooseFireWeapon(originalAiFireSelectionWeapons(station_,own->handle),selected_.weapon,distance,target->strengthType(),false,false);
+        if(slot<0)return {};
+        auto weapon=station_.fireWeapon(own->handle,slot);
+        station_.selectFireWeapon(own->handle,slot,bot_.side);
+        auto* seen=bot_.vision.find(selected_.target);
+        const auto mode=originalAiFire2dMode(false,distance,weapon->definition().maximumRange,seen&&!seen->lost,[&]{
+            const auto end=seen?originalAiVisionWorldPoint(target->real?target->real->transformation():target->known->transformation(),seen->localPoint):V3{to[0],to[1],to[2]};
+            const auto start=station_.fireWeaponPosition(own->handle,slot);
+            return planServices_.selection->indirectLine(*weapon,start,end,{own->object,target->real?target->real->object:&target->known->object(),nullptr});
+        });
+        if(!plan.invalid&&plan.plan&&plan.plan->behaviorId==definition.id){
+            auto* existing=dynamic_cast<const AiInfantryFireInfoPlan*>(plan.plan.get());
+            if(existing&&existing->target==selected_.target&&existing->field28==int(mode))return plan.plan;
+        }
+        bot_.clearScriptContext();plan.plan.reset();
+        if(mode==AiFire2dMode::NoShot){
+            sight_.reportBlockedGunTarget(bot_.vision,bot_.side,selected_.target);
+            return {};
+        }
+        const auto& control=station_.control(*own->object).property(own->handle);
+        auto tree=originalAiFixedGunFiringTree(definition.id,selected_.target,slot,weapon,control,*planServices_.internal,distance);
+        auto result=std::make_shared<AiInfantryFireInfoPlan>(selected_.target,false,false,slot,tree,definition.id);
+        result->field28=int(mode);return result;
+    }
 public:
     FixedLargeBoreFire(const AiBehaviorDeclaration& d,AiBotMainOwner& bot,AiServerSoldierWorld& world,AiServerVehiclePositions& station,
-        AiFireTargetServices services,AiChangeObjects targets):
-        AiDecisionBehavior(d),bot_(bot),world_(world),station_(station),services_(std::move(services)),targets_(std::move(targets)){}
-    void calculate(bool full,float)override{
-        if(!full){urgency=0;changed=false;return;}
+        AiFireTargetServices services,AiChangeObjects targets,AiInfantryFireDecisionServices plan,AiInfantryEncounterSight& sight):
+        AiDecisionBehavior(d),bot_(bot),world_(world),station_(station),services_(std::move(services)),targets_(std::move(targets)),
+        planServices_(std::move(plan)),sight_(sight){}
+    void calculate(bool full,float weight)override{
+        if(!full){
+            changed=false;
+            if(!initialized_){urgency=0;return;}
+            if(!targets_(selected_.target)){
+                changed=true;services_.setFiringTarget(UINT32_MAX);resetGenerator();urgency=0;
+            }else services_.addFireInclination(urgency);
+            return;
+        }
         const auto* own=world_.information().lookup(bot_.currentEquipment);
         demand(own,"Large-bore Fire lost its current station");
         auto& feedback=*services_.shared;
@@ -130,24 +235,48 @@ public:
             }
             feedback.feedbackSweep=float(now);
         }
-        needsRanking_=false;
+        Scan scan;
+        const auto* area=services_.assignedArea();
+        const auto position=own->position();
+        if(area&&!originalAiStrategicAreaContains(*area,V3{position[0],position[1],position[2]}))scan.region=.75f;
         for(const auto* spotted:bot_.classifiedVision.enemies){
-            if(spotted&&potential(*own,spotted->information,now,spotted))needsRanking_=true;
+            if(spotted)consider(*own,spotted->information,now,spotted,scan);
         }
         if(!station_.isAntiAircraft(own->handle)){
-            const auto candidates=originalAiServerEnemyObjects(world_,bot_.side,own->position(),own->types,850.f,targets_);
-            for(auto h:candidates)if(potential(*own,h,now,nullptr))needsRanking_=true;
+            const auto candidates=originalAiServerEnemyObjects(world_,bot_.side,position,own->types,850.f,targets_);
+            for(auto h:candidates)consider(*own,h,now,nullptr,scan);
         }
-        changed=true;
-        if(!needsRanking_){
-            services_.setFiringTarget(UINT32_MAX);
-            urgency=0;
+        needsRanking_=scan.unresolved;
+        if(needsRanking_)return;
+        const bool priority=scan.priority.score>0;
+        const auto& winner=priority?scan.priority:scan.secondary;
+        if(!(winner.score>0)){
+            services_.setFiringTarget(UINT32_MAX);resetGenerator();urgency=0;changed=!scan.previousFound;selected_={};return;
         }
+        const bool retained=priority&&scan.previousFound&&1.2f*scan.previousScore>winner.score;
+        changed=!retained;
+        if(!retained)selected_=winner;
+        else selected_.weapon=winner.weapon;
+        initialized_=true;
+        services_.setFiringTarget(selected_.target);
+        float radio=1.f+services_.radioValue(0x25);radio*=1.f+services_.radioValue(0x2b);radio*=1.f-services_.radioValue(0x26);
+        const bool ordered=services_.isOrderedBehavior(definition.id)&&services_.isTakingOrders()&&services_.orderList(definition.id).empty();
+        if(priority){
+            // 0x6cc2a8 reads the previous slot for a new priority target.
+            // The plan subsequently chooses its own weapon from the station.
+            if(!retained)selected_.weapon=-1;
+            const float value=ordered?winner.score*services_.orderedMemoryFactor():winner.score;
+            urgency=(radio*weight)*originalAiFireDecliningCurve(2.f*value);
+        }else{
+            urgency=(radio*winner.score)*originalAiFireDecliningCurve(2.f*winner.score);
+        }
+        services_.addFireInclination(urgency);
+        if(!priority&&ordered)urgency*=services_.orderedMemoryFactor();
     }
-    const char* missingUrgencyProvider()const override{return needsRanking_?"Large-bore gun needs its spotted and area target ranking":nullptr;}
-    void resetGenerator()override{needsRanking_=false;}
-    void forceInitiated()override{throw std::logic_error("Large-bore Fire requires a selected target before forcing a plan");}
-    void reset()override{resetGenerator();urgency=0;activeUrgency=1e-4f;changed=true;}
+    const char* missingUrgencyProvider()const override{return needsRanking_?"Large-bore gun needs its mobile, predicted or special-target ranking":nullptr;}
+    void resetGenerator()override{needsRanking_=false;initialized_=false;}
+    void forceInitiated()override{initialized_=true;}
+    void reset()override{resetGenerator();selected_={};urgency=0;activeUrgency=1e-4f;changed=true;}
 };
 class Idle2D final:public AiDecisionBehavior {
     AiBotMainOwner& bot_;
@@ -185,7 +314,7 @@ bool AiServerSpawnBehaviorCatalog::supportsMountedChange(AiServerVehiclePosition
         settings_->hasFullEntry(type,"PlaneResetControls")&&settings_->hasFullEntry(type,"InfoWrapper");
     const bool firingStation=position.definition.plugins[4]&&position.definition.plugins[5]&&
         settings_&&settings_->hasFullEntry(type,"MouseTurretAimAt")&&settings_->hasFullEntry(type,"MouseTurretLookAt")&&
-        vehicle.supportsOrdinaryMountedFire(node);
+        vehicle.hasOrdinaryMountedFire(node);
     const bool fixedGunner=firingStation&&!position.definition.plugins[2];
     const bool trackedGunner=firingStation&&trackedDriver&&settings_->hasFullEntry(type,"TankTurnTo")&&
         position.definition.plugins[2]->mobile->isTurnable&&
@@ -281,11 +410,14 @@ std::unique_ptr<AiBotBehaviorSet> AiServerSpawnBehaviorCatalog::controlled(AiReg
         else if(d.urgencyGenerator=="BBIdle"&&d.planGenerator=="BBPIdle2d")behavior=std::make_shared<Idle2D>(d,bot);
         else if(d.urgencyGenerator=="BBIdle")behavior=originalAiInfantryIdleBehavior(d,{[&bot]{bot.clearScriptContext();},{}});
         else if(vehicle&&d.urgencyGenerator=="BBFireLargeBore"&&d.planGenerator=="BBPFire2d"){
-            auto fire=infantryServices().urgency;
+            const auto& common=infantryServices();
+            demand(coverSight_&&common.internal&&common.selection,"Mounted gun requires its live aim and sight services");
+            auto fire=common.urgency;
             fire.shared=activeFire_.at({equipment,d.id});
+            fire.addFireInclination=[&bot](float value){bot.inclinations.pendingFire+=value;};
             fire.time=[&soldiers]{return soldiers.time();};
             behavior=std::make_shared<FixedLargeBoreFire>(d,bot,soldiers,*vehicle,std::move(fire),
-                originalAiServerStationInformation(soldiers,*actors_,*placements_,resolve));
+                originalAiServerStationInformation(soldiers,*actors_,*placements_,resolve),common,*coverSight_);
         }
         else if(vehicle&&d.urgencyGenerator=="BBFire3d"&&d.planGenerator=="BBPFire3d"){
             demand(actorMain_&&actorTerrain_&&navigation_,"Plane Fire requires its actual AI world");

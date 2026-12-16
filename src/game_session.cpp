@@ -328,6 +328,7 @@ void GameSession::submitPlayerCreated(uint8_t playerId){
     s.acknowledgedPlayers.insert(playerId);
     if(s.result.startup.localPlayerId==playerId)s.actions.bindConstructedPlayer(true);
 }
+int GameSession::connectionType()const noexcept{return impl_->connectionType;}
 void GameSession::setConnectionType(int type){
     if(!impl_->open)throw std::logic_error("Connection speed requires an active session");
     impl_->setConnectionType(type);

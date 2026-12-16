@@ -30,6 +30,8 @@ struct SoldierNodeParameters {
     // Byte global mFramesBeforeSafeToSleep, NOT the 32-bit word at that address.
     uint8_t framesBeforeSleep;
     std::optional<GeometryBounds> dragBounds={};
+    simd::float3 inertiaModifier={1,1,1};
+    unsigned eagleCanopyTicks=0;
 };
 enum class SoldierFrameStage {Integrated,WorldCollision,ObjectContacts,TerrainContacts,Impulse,Friction};
 struct SoldierFrameCalls {
@@ -49,11 +51,9 @@ void applyRootSoldierSwimRequest(RootSoldierFrame&,simd::float3 requestedWorldSp
 // sampled BEFORE animation transitions; requested speed is computed AFTER them.
 // Caller owns the same angular reset/gravity write and later input tail.
 void applyRootSoldierJumpRequest(RootSoldierFrame&,simd::float3 requestedWorldSpeed,float simulationFps);
-// Complete connection of the recovered positional/contact stages for the
-// explicitly supported root, ZERO angular-motion/torque branch. The object flag
-// selects simple drag; otherwise resolved local geometry bounds are required.
-// Immersion is supplied by the terrain-water phase and consumed next tick.
-// No angular integration or geometry fallback is silently supplied.
+// The root node performs positional and rotational integration before the
+// collision pass. Geometry and the simple-body flag select drag and inertia.
+// Immersion comes from the preceding terrain-water phase.
 // The same existing phases exposed for independent world roots. The manager
 // gathers every awake root before solving; the player wrapper below retains
 // its single-object dispatch and world callback ordering.

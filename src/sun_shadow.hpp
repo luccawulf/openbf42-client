@@ -70,6 +70,12 @@ inline simd::float4x4 screenToShadow(const simd::float4x4& shadow,simd::float3 e
     view.columns[3]=simd::float4{0,0,0,1};
     return relative*simd::inverse(projection*view);
 }
+// Put after a screenToShadow matrix (on its right) when the scene fills only the depths from zn to 1, as build 248
+// draws maps whose view is shorter than the water's: the depth as the projection made it.
+inline simd::float4x4 screenDepthWithin(float zn){
+    simd::float4x4 m=matrix_identity_float4x4;const float share=1/(1-zn);
+    m.columns[2].z=share;m.columns[3].z=-zn*share;return m;
+}
 // What is left of the light in a shadow: the map's shade against its full light.
 inline float shadowStrength(simd::float3 ambient,simd::float3 diffuse){
     const float shade=ambient.x+ambient.y+ambient.z,light=shade+diffuse.x+diffuse.y+diffuse.z;

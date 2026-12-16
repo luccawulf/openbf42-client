@@ -13,6 +13,7 @@ struct VehicleProjectileWorld::Entry {
     const VehicleProjectileDefinition* definition=nullptr;
     uint64_t identity=0;
     std::optional<int> firingPlayer;
+    int team=0;
     const VehicleWeaponDefinition* firingWeapon=nullptr;
     std::optional<ModProjectileProfile> modProfile;
     VehicleDynamics* proximityTarget=nullptr;
@@ -25,6 +26,8 @@ struct VehicleProjectileWorld::Entry {
     GeometryBinding pointGeometry;
     PositionalPhysics pointBody;
     std::unique_ptr<ce::AirProjectile> eagleBallistic;
+    unsigned eagleTracerHiddenTicks=0;
+    uint64_t eagleBirth=0;
     std::optional<uint64_t> eagleSource;
     PointProjectileContacts contacts;
     VehicleModel model;
@@ -114,7 +117,8 @@ VehicleProjectileWorld::Entry& VehicleProjectileWorld::create(const VehicleProje
 size_t VehicleProjectileWorld::prepareWeaponPool(uint64_t owner,const VehicleWeaponDefinition& weapon){
     // initProjectilePool0xe58b4..0xe58c8 returns before allocation for a
     // null resolved projectile, including ordinary sound-only FireArms.
-    if(weapon.projectile.empty())return 0;
+    // BFV root-fired equipment creates a vehicle on the fire message.
+    if(weapon.projectile.empty()||weapon.magazineType==3)return 0;
     auto found=catalog.projectiles.find(canonical(weapon.projectile));
     demand(found!=catalog.projectiles.end(),"Weapon pool projectile is unresolved");
     const auto& d=found->second;
@@ -209,6 +213,16 @@ void VehicleProjectileWorld::detonateWeaponPool(uint64_t owner){
     auto slots=found->second.slots;
     for(auto* e:slots)detonate(*e);
 }
+unsigned VehicleProjectileWorld::liveOwnedProjectiles(uint64_t owner) const{
+    const auto pool=pools.find(owner);
+    if(pool==pools.end())return 0;
+    return unsigned(std::count_if(pool->second.slots.begin(),pool->second.slots.end(),[](const auto* e){return e->active&&!e->ended;}));
+}
+void VehicleProjectileWorld::queueEagleDetonation(uint64_t owner){
+    const auto pool=pools.find(owner);
+    if(pool==pools.end())return;
+    for(auto* e:pool->second.slots)if(e->active&&!e->ended)post(*e,18.f/36.4f,0x16);
+}
 std::optional<VehicleProjectileWorld::ProjectileObject> VehicleProjectileWorld::projectileForRoot(const ObjectNode& object){
     for(auto& e:entries)if(e->active && &root(*e)==&object)return e->observation(root(*e));
     return {};
@@ -221,6 +235,12 @@ std::vector<VehicleProjectileWorld::ProjectileObject> VehicleProjectileWorld::li
     std::vector<ProjectileObject> out;
     // Entries receive monotonically increasing IDs; erasure retains order.
     for(auto& e:entries)if(e->listed)out.push_back(e->observation(root(*e)));
+    return out;
+}
+std::vector<V3> VehicleProjectileWorld::friendlyMinePositions(int team)const {
+    std::vector<V3> out;
+    if(team>0)for(const auto& e:entries)if(e->listed&&e->team==team&&e->definition->projectileType==1)
+        out.push_back(root(*e).worldPosition());
     return out;
 }
 void VehicleProjectileWorld::releaseWeaponPool(uint64_t owner){
@@ -317,6 +337,7 @@ uint64_t VehicleProjectileWorld::spawn(const VehicleProjectileDefinition& d,cons
     const auto it=catalog.weapons.find(canonical(shot.weapon));
     e.firingWeapon=it==catalog.weapons.end()?nullptr:&it->second;
     e.damageTemplate=shot.damageTemplate.empty()&&e.firingWeapon?e.firingWeapon->authoredName:shot.damageTemplate;
+    e.team=d.addToProjectileList&&firingPlayer&&firingTeam?firingTeam(*firingPlayer):0;
     e.firingPlayer=firingPlayer;activate(e,shot.velocity,timer,worldTime.value_or(0));
     // createProjectile activates before fireBarrel sets pose and speeds.
     // These setters do not clear angular acceleration, contact state or Armor.
@@ -325,17 +346,27 @@ uint64_t VehicleProjectileWorld::spawn(const VehicleProjectileDefinition& d,cons
     if(e.full){e.full->body.linear.position=e.launchPosition;e.full->body.linear.velocity=shot.velocity;
         e.full->body.linear.acceleration={0,0,0};e.full->body.angular.velocity=d.pointPhysics?V3{0,0,0}:shot.angularVelocity;}
     else{e.pointBody.position=e.launchPosition;e.pointBody.velocity=shot.velocity;e.pointBody.acceleration={0,0,0};}
-    if(d.eagleWeapon){
+    using HandRound=VehicleProjectileDefinition::EagleHandRound;
+    if(d.eagleHand!=HandRound::Ordinary){
+        e.eagleBirth=eagleTotalTicks;
+        if(d.eagleHand==HandRound::Flame){
+            if(eagleHandEmitter)eagleHandEmitter(e.observation(root(e)),eagleTotalTicks,e.launchPosition,shot.velocity/3.64f);
+            if(eagleTotalTicks&1)e.eagleBallistic=std::make_unique<ce::AirProjectile>(shot.world,shot.velocity,.1f,false,.28f,true);
+            else root(e).flags&=~0x200u; // No FireColl project on even source ticks.
+        }
+    }else if(d.eagleWeapon){
         e.eagleSource=weaponOwner;
-        const auto kind=d.eagleWeapon->kind;
-        const bool bomb=kind==EagleMountKind::ScoutBomb||kind==EagleMountKind::BomberBomb;
-        if(bomb||kind==EagleMountKind::HeliRocket){
+        const bool bomb=d.eagleWeapon->bomb();
+        if(d.eagleWeapon->kind==EagleMountKind::Flame){
+            demand(!e.full&&d.invisible,"CE flame collision needs a hidden point");
+            e.eagleBallistic=std::make_unique<ce::AirProjectile>(shot.world,shot.velocity,.1f,false,.28f,true);
+        }else if(d.eagleWeapon->explosive()){
             demand(!e.full&&!d.model.nodes.front().mesh.empty(),"Imported ballistic requires a single mesh");
             const auto& mesh=catalog.meshes.at(d.model.nodes.front().mesh);
             float radius=0;
             for(const auto& part:mesh.parts)for(const auto& v:part.vertices)radius=std::max(radius,simd_length(v.position));
-            e.eagleBallistic=std::make_unique<ce::AirProjectile>(shot.world,shot.velocity,radius,bomb);
-        }
+            e.eagleBallistic=std::make_unique<ce::AirProjectile>(shot.world,shot.velocity,radius,bomb,d.gravityModifier);
+        }else e.eagleTracerHiddenTicks=2; // CE 44efd0 first draws at creation tick + 2.
     }
     if(aiFired)aiFired(e.observation(root(e)));
     return identity;
@@ -483,10 +514,10 @@ void followGameEngines(ObjectNode& gameObject,PositionalPhysics& motion,VehicleR
     const V3 forward=speed/length;
     const ModRunningEngine* selected=nullptr;float best=0;
     for(const auto& engine:engines){
-        if(&engine.component->root()==&gameObject)continue;
+        if(!engine.component||(profile.aircraftOnly&&!engine.aircraftTarget)||&engine.component->root()==&gameObject)continue;
         if(profile.shooterRoot&&engine.rootId==profile.shooterRoot)continue;
         if(profile.hostileOnly&&(!profile.shooterTeam||!engine.team||engine.team==profile.shooterTeam))continue;
-        if(profile.lockedActor){
+        if(profile.lockedActor||profile.targetId){
             if(profile.targetId&&engine.rootId==profile.targetId){selected=&engine;break;}
             continue;
         }
@@ -585,14 +616,19 @@ void VehicleProjectileWorld::integrate(){
     eagleTickFraction+=91;
     const unsigned eagleTicks=eagleTickFraction/75;
     eagleTickFraction%=75;
+    struct GasEmission {ProjectileObject shot;uint64_t tick;V3 position,direction;};
+    std::vector<GasEmission> emissions;
     // Physics managers insert newly registered objects at the head.
     for(auto p=entries.rbegin();p!=entries.rend();++p)if((*p)->active){auto& e=**p;
+        e.eagleTracerHiddenTicks-=std::min(e.eagleTracerHiddenTicks,eagleTicks);
         if(e.eagleBallistic){
             const auto* vehicle=e.eagleSource&&importedWeaponVehicle?importedWeaponVehicle(*e.eagleSource):nullptr;
             const auto* pilot=dynamic_cast<const PassiveVehiclePhysics*>(vehicle);
             const V3 axes=pilot?pilot->importedBombAngularInput():V3{0,0,0};
             e.eagleBallistic->advance(eagleTicks,axes,[&](unsigned tick,V3 p,V3 speed){
-                if(!e.ended&&importedRocketSmoke)importedRocketSmoke(tick,p,speed);
+                if(!e.ended&&importedRocketSmoke&&e.definition->eagleWeapon&&e.definition->eagleWeapon->kind!=EagleMountKind::TankGun&&
+                   e.definition->eagleWeapon->kind!=EagleMountKind::ShipGun)
+                    importedRocketSmoke(tick,p,speed);
             });
             const auto pose=e.eagleBallistic->world();
             e.pointBody.position=pose.columns[3].xyz;e.pointBody.velocity=e.eagleBallistic->velocity();
@@ -602,7 +638,19 @@ void VehicleProjectileWorld::integrate(){
             originalPointPhysicsStep(e.pointBody,1.f/30,-14.729999542236328f,e.definition->gravityModifier,
                 wind,e.definition->drag,e.definition->mass,e.pointRoot.boundingRadius(context),e.immersion);
             e.pointRoot.setPhysicsPosition(e.pointBody.position);}
+        if(e.definition->eagleHand==VehicleProjectileDefinition::EagleHandRound::Gas&&eagleHandEmitter&&!e.ended){
+            const auto matrix=pose(e);
+            for(unsigned i=1;i<=eagleTicks;++i){
+                const auto tick=eagleTotalTicks+i;
+                if(tick-e.eagleBirth>36&&tick-e.eagleBirth<163)
+                    emissions.push_back({e.observation(root(e)),tick,matrix.columns[3].xyz,matrix.columns[2].xyz});
+            }
+        }
     }
+    eagleTotalTicks+=eagleTicks;
+    // A lethal exposure can release a soldier's equipment and register new
+    // world objects. Dispatch after the projectile iterator is finished.
+    for(const auto& e:emissions)eagleHandEmitter(e.shot,e.tick,e.position,e.direction);
 }
 void VehicleProjectileWorld::gatherPoints(){
     // ResponsePhysicsManager0x3eb44..0x3eb60 uses the live object flag,
@@ -663,7 +711,7 @@ void VehicleProjectileWorld::clear(){for(auto& e:entries){removeChildSpawners(*e
 size_t VehicleProjectileWorld::activeCount()const{return size_t(std::count_if(entries.begin(),entries.end(),[](const auto& e){return e->active;}));}
 std::vector<VehicleProjectileVisual> VehicleProjectileWorld::visuals(bool inFlightOnly)const{
     std::vector<VehicleProjectileVisual> out;
-    for(auto& e:entries)if(e->active&&(inFlightOnly?!e->ended:!e->definition->invisible))out.push_back({e->identity,e->definition->name,pose(*e),e->scale});
+    for(auto& e:entries)if(e->active&&(inFlightOnly?!e->ended:!e->definition->invisible&&!e->eagleTracerHiddenTicks))out.push_back({e->identity,e->definition->name,pose(*e),e->scale});
     return out;
 }
 std::vector<VehicleProjectileWorld::EngineSound> VehicleProjectileWorld::engineSounds()const{

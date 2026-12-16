@@ -56,6 +56,7 @@ ConquestFeedbackOutput ConquestFeedback::mapPaint(const std::array<bool,3>& valu
 }
 ConquestFeedbackOutput ConquestFeedback::updateScore(const ConquestState& state,const ConquestFeedbackContext& c) {
     ConquestFeedbackOutput out;
+    if(state.catalog().captureTheFlag)return out;
     if(c.menuSuppressed){out.heartbeat=ConquestFeedbackOutput::Heartbeat::Stop;return out;}
     if(!c.playing||!c.localPlayer||(c.localTeam!=1&&c.localTeam!=2))return out;
     // Game::getNumberOfTickets returns the authored unsigned total, not the

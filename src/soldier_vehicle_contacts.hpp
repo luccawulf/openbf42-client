@@ -10,7 +10,10 @@ namespace bf {
 // Sources outlive this adapter. Vehicle damage callbacks are supplied by those
 // providers; soldier health and moving-platform attachment are separate paths.
 class SoldierVehicleContacts {
-    struct Target {
+    // Each private grid stores only its matching entry type, allocated at a
+    // stable address until its handle is removed. Query results already have
+    // the original traversal order and point directly to these entries.
+    struct Target : GridObject {
         VehicleCollisionGraph* graph;
         VehicleDynamics* live;
         const VehicleRootPhysics* placedBody=nullptr;
@@ -23,7 +26,6 @@ class SoldierVehicleContacts {
             // removed. Invalidate before destroying its captured node owners.
             for(auto& ladder:ladders)if(ladder){ladder->valid=false;ladder->queryWorld={};ladder->queryAvailable={};}
         }
-        GridObject grid;
         QuadSphereGrid::Handle handle=nullptr;
         BinSphereGrid::Handle binaryHandle=nullptr;
         bool initialStatic=false;
@@ -34,10 +36,9 @@ class SoldierVehicleContacts {
     BinSphereGrid initialStatic;
     bool optimizeInitialStatic=false;
     void addTarget(VehicleCollisionGraph&,VehicleDynamics*,bool initial,const VehicleRootPhysics* placed=nullptr);
-    struct SoldierTarget {
+    struct SoldierTarget : GridObject {
         SoldierPreview* preview=nullptr;
         ObjectNode* object=nullptr;
-        GridObject grid;
         QuadSphereGrid::Handle handle=nullptr;
         uint32_t checked=0;
         bool projectileOnly=false;

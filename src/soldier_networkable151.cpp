@@ -146,6 +146,13 @@ void SoldierNetworkable151::receive(net::NetworkBitReader& source,const std::arr
     const size_t slot=state_.baselineIndex;
     auto& r=*ring_;
     r.putFloat(slot,4,time);r.put(slot,0x84,u.onMovingObject,1);
+    if(awaitingDismountPosition_&&u.position&&!object_.parent){
+        // Keep the copied sparse baseline. The first position after exit is
+        // sample one for prediction, irrespective of how far the vehicle drove.
+        state_.field24=1;state_.field2c=uint32_t(slot);
+        currentInterpolation_=-1;state_.field44=-1;
+        awaitingDismountPosition_=false;
+    }
     const auto put=[&](size_t off,const auto& value){if(value)for(size_t i=0;i<value->size();++i)r.putFloat(slot,off+i*4,(*value)[i]);};
     put(8,u.position);put(0x14,u.velocity);put(0x20,u.acceleration);put(0x2c,u.friction);put(0x3c,u.rotation);
     if(u.verticalLook)r.putFloat(slot,0x68,*u.verticalLook);
@@ -162,7 +169,7 @@ void SoldierNetworkable151::receive(net::NetworkBitReader& source,const std::arr
     auto* body=linear(owner_);
     const auto animation=[&](size_t index,uint32_t id){soldier.stateMachines[index]->setCurrent(int(id));};
     if(initial||u.onMovingObject){
-        if(!object_.parent){
+        if(!object_.parent&&!awaitingDismountPosition_){
             const simd::float4 q{r.readFloat(slot,0x3c),r.readFloat(slot,0x40),r.readFloat(slot,0x44),r.readFloat(slot,0x48)};
             auto pose=skeletonQuaternionMatrix(q);pose.columns[3].xyz=vec(controlBaseline().position);
             object_.setRootAbsoluteTransformation(pose);if(body)body->position=pose.columns[3].xyz;
@@ -188,8 +195,9 @@ void SoldierNetworkable151::receive(net::NetworkBitReader& source,const std::arr
     owner_.setSoldierWornPartActive(u.itemFlag.value_or(false)); // 0x69154..69190.
     source=next;
 }
-void SoldierNetworkable151::predict(float time,uint32_t interpolation,uint32_t extrapolation,uint32_t globalMode){
-    if(state_.field1d)return;
+void SoldierNetworkable151::predict(float time,uint32_t interpolation,uint32_t extrapolation,uint32_t globalMode,
+        const Landing* landing){
+    if(state_.field1d||awaitingDismountPosition_)return;
     demand(std::isfinite(time),"Invalid soldier prediction clock");
     auto& r=*ring_;auto& soldier=*owner_.soldier();
     const size_t newest=state_.baselineIndex;
@@ -251,7 +259,16 @@ void SoldierNetworkable151::predict(float time,uint32_t interpolation,uint32_t e
             const float span=interval==0?float(extrapolation):interval;
             const V3 displacement=!moving&&mode==2?velocity:velocity*(span/1000.f);
             const float fraction=float(beyond/(!moving&&mode==2?double(extrapolation):double(span)));
-            place(xyz(newest,8)+displacement*fraction,rotation(newest));
+            const V3 from=xyz(newest,8);
+            V3 projected=from+displacement*fraction;
+            // The last two moving-support samples can both predate touchdown.
+            // Only constrain a downward extrapolation crossing the actual solved
+            // support plane. Never edit the ring, interpolation or a server pose.
+            if(moving&&landing&&projected.y<from.y&&
+               simd_dot(from-landing->position,landing->normal)>=0&&
+               simd_dot(projected-landing->position,landing->normal)<0)
+                projected=landing->position;
+            place(projected,rotation(newest));
             if(!moving&&mode==1){currentInterpolation_=-1;state_.field44=1;}
             return;
         }

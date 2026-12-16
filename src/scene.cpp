@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#include "game_mode_names.hpp"
 #include "scene.hpp"
 #include "bfv_forest.hpp"
 #include "tree_mesh_stream.hpp"
@@ -43,9 +42,31 @@ Mesh decodeStandardMesh(const Bytes& bytes,bool omitInvalidUvTriangles,Nonfinite
     }
     collisionTriangles(result);
     auto lods=r.count(32);demand(lods>0,"No StandardMesh LOD");auto materials=r.count(1024);
-    struct Header {std::string name;uint32_t type,stride,nv,ni;};std::vector<Header> headers;
-    for(uint32_t i=0;i<materials;++i){Header h;h.name=r.string();r.skip(12);h.type=r.u32();r.u32();h.stride=r.u32();h.nv=r.count(65536);h.ni=r.count(3000000);r.u32();
-        demand((h.type==4||h.type==5) && (h.stride==32||h.stride==40),"Unsupported mesh vertex layout");headers.push_back(h);}
+    struct Header {std::string name;uint32_t type,stride,nv,ni;size_t auxiliary=0;};std::vector<Header> headers;
+    for(uint32_t i=0;i<materials;++i){Header h;h.name=r.string();r.skip(12);h.type=r.u32();auto layout=r.u32();h.stride=r.u32();h.nv=r.count(65536);h.ni=r.count(3000000);r.u32();
+        const bool dual=h.type==4&&layout==1041&&h.stride==64;
+        demand((h.type==4||h.type==5) && (h.stride==32||h.stride==40||dual),"Unsupported mesh vertex layout");headers.push_back(h);}
+    // Imported meshes leave the old-client geometry and shadow stream intact.
+    // Their footer indexes original auxiliary streams for all visual LODs.
+    constexpr size_t footerSize=12;
+    if(bytes.size()>=footerSize&&!std::memcmp(bytes.data()+bytes.size()-8,"OB42BFV1",8)){
+        const size_t end=bytes.size()-footerSize;
+        Reader footer{bytes,end};
+        Reader table{bytes,footer.u32(),end};
+        demand(table.p>=r.p,"Invalid BFV vertex stream table");
+        r.limit=table.p;
+        const auto count=table.count(32*4096);
+        for(uint32_t i=0;i<count;++i){const auto lod=table.u32(),material=table.u32(),vertices=table.count(65536);
+            demand(lod<lods,"Invalid BFV vertex stream LOD");
+            if(!lod){
+                demand(material<headers.size(),"Invalid BFV vertex stream material");auto& h=headers[material];
+                demand(h.nv==vertices&&h.stride==32&&!h.auxiliary,"Invalid BFV material vertex stream");
+                h.auxiliary=table.p;
+            }
+            table.skip(size_t(vertices)*32);
+        }
+        demand(table.p==end,"Invalid BFV vertex stream table size");
+    }
     for(auto& h:headers) {
         MeshPart part;part.material=canonical(h.name);r.need(size_t(h.nv)*h.stride+size_t(h.ni)*2);
         for(uint32_t j=0;j<h.nv;++j){MeshVertex v;v.position=vec(r);v.normal=vec(r);
@@ -56,6 +77,16 @@ Mesh decodeStandardMesh(const Bytes& bytes,bool omitInvalidUvTriangles,Nonfinite
             // Only lightmapped meshes have the longer vertices.
             if(h.stride==40)for(unsigned axis=0;axis<2;++axis){uint32_t bits=r.u32();float value;std::memcpy(&value,&bits,4);v.lightmapUv[axis]=std::isfinite(value)?value:0;}
             part.vertices.push_back(v);}
+        if(h.stride==64||h.auxiliary){
+            Reader stream{bytes,h.auxiliary?h.auxiliary:r.p};
+            part.tangentFrame.reserve(h.nv);
+            for(uint32_t j=0;j<h.nv;++j){
+                stream.skip(8); // Auxiliary UV, followed by two independent directions.
+                const auto tangent=vec(stream),bitangent=vec(stream);
+                part.tangentFrame.push_back({tangent,bitangent});
+            }
+            if(h.stride==64)r.p=stream.p;
+        }
         std::vector<uint32_t> values;for(uint32_t j=0;j<h.ni;++j){auto ix=r.u16();demand(ix<h.nv,"Render index out of range");values.push_back(ix);}
         if(h.type==4){demand(h.ni%3==0,"Triangle list is incomplete");part.indices=std::move(values);}
         else for(size_t j=2;j<values.size();++j){auto a=values[j-2],b=values[j-1],c=values[j];if(a!=b&&b!=c&&a!=c){if(j&1)std::swap(a,b);part.indices.insert(part.indices.end(),{a,b,c});}}
@@ -70,7 +101,12 @@ Mesh decodeStandardMesh(const Bytes& bytes,bool omitInvalidUvTriangles,Nonfinite
                 for(unsigned k=0;k<3;++k){auto index=part.indices[j+k];kept.push_back(index);used[index]=true;}
             }
             std::vector<MeshVertex> vertices;std::vector<uint32_t> remap(part.vertices.size());
-            for(size_t j=0;j<part.vertices.size();++j)if(used[j]){remap[j]=uint32_t(vertices.size());vertices.push_back(part.vertices[j]);}
+            std::vector<MeshTangentFrame> tangentFrame;
+            for(size_t j=0;j<part.vertices.size();++j)if(used[j]){
+                remap[j]=uint32_t(vertices.size());vertices.push_back(part.vertices[j]);
+                if(!part.tangentFrame.empty())tangentFrame.push_back(part.tangentFrame[j]);
+            }
+            part.tangentFrame=std::move(tangentFrame);
             for(auto& index:kept)index=remap[index];part.indices=std::move(kept);part.vertices=std::move(vertices);
         }
         if(omitInvalidUvTriangles&&part.indices.empty())continue;
@@ -144,7 +180,7 @@ M4 placementTransform(V3 p,V3 angles,V3 scale) {
     for(unsigned i=0;i<3;++i)result.columns[i].xyz=r.columns[i]*scale[i];
     result.columns[3].xyz=p;return result;
 }
-Scene Scene::load(Vfs& assets,const std::string& prefix,const Terrain* terrain,const std::string& joinScript) {
+Scene Scene::load(Vfs& assets,const std::string& prefix,const Terrain* terrain) {
     struct Geometry {
         std::string type,file;V3 scale={1,1,1};
         TreeSwaySettings sway;
@@ -222,7 +258,13 @@ Scene Scene::load(Vfs& assets,const std::string& prefix,const Terrain* terrain,c
                 else invalidTemplates[activeObj.empty()?activeGeo:activeObj]=name+": "+e.what();
             }
     };
-    std::string levelGeometry,levelObject;
+    // Map Init.con can extend a mod's existing repair list. This projection
+    // reads the map first for local template precedence and discovers global
+    // definitions afterwards. Retain the evaluated arguments in script order
+    // until the depot exists. Never re-run includes or map conditions.
+    struct RepairAddition {std::string depot,args,source;size_t line;};
+    std::vector<RepairAddition> repairAdditions;
+    std::string levelGeometry,levelObject,pendingGlobal;
     AiStartupConsole console([&](const std::string& name)->std::optional<std::string>{
         if(!assets.contains(name))return {};
         return assets.text(name);
@@ -235,8 +277,15 @@ Scene Scene::load(Vfs& assets,const std::string& prefix,const Terrain* terrain,c
             if(command.args.size()==1)scene.environmentSoundScripts.push_back(canonical(
                 (std::filesystem::path(name).parent_path()/command.args.front()).lexically_normal().generic_string()));
         }else{
-            for(const auto& [cmd,args]:commands(key+" "+levelCommandArguments(command.args)))
+            for(const auto& [cmd,args]:commands(key+" "+levelCommandArguments(command.args))){
+                if(cmd=="objecttemplate.active"||cmd=="objecttemplate.create")pendingGlobal.clear();
+                if(cmd=="objecttemplate.addvehicletype"&&!pendingGlobal.empty()){
+                    repairAdditions.push_back({pendingGlobal,args,name,command.source.line});
+                    continue;
+                }
                 declaration(name,command.source.line,cmd,args,levelGeometry,levelObject);
+                if(cmd=="objecttemplate.active"&&levelObject.empty())pendingGlobal=canonical(args);
+            }
         }
         return AiStartupCommandResult{AiStartupCommandStatus::Applied,{}};
     });
@@ -275,6 +324,13 @@ Scene Scene::load(Vfs& assets,const std::string& prefix,const Terrain* terrain,c
         std::vector<size_t> lines;size_t i=0;
         for(const auto& [cmd,args]:commands(assets.text(name),&lines))declaration(name,lines[i++],cmd,args,activeGeo,activeObj);
     }
+    for(const auto& addition:repairAdditions){
+        auto it=objects.find(addition.depot);
+        // A later level-local create cannot satisfy an earlier failed lookup.
+        if(it==objects.end()||!it->second.supply||it->second.source.rfind("objects/",0)!=0)continue;
+        std::string active=addition.depot,geometryName;
+        declaration(addition.source,addition.line,"objecttemplate.addvehicletype",addition.args,geometryName,active);
+    }
     for(const auto& [name,object]:objects){
         auto& hierarchy=scene.aiHierarchy[name];hierarchy.type=object.type;
         const auto found=object.properties.find("aitemplate");
@@ -282,8 +338,6 @@ Scene Scene::load(Vfs& assets,const std::string& prefix,const Terrain* terrain,c
         for(const auto& child:object.children)hierarchy.children.push_back(child.name);
     }
     auto placements=parsePlacements(assets.text(prefix+"/staticobjects.con"));
-    if(!joinScript.empty()&&assets.contains(prefix+"/"+joinScript))
-        for(auto& placement:parsePlacements(levelScriptJoinBranch(assets.text(prefix+"/"+joinScript))))placements.push_back(std::move(placement));
     scene.placementCount=placements.size();
     std::set<std::string> failed;
     uint64_t nextObjectId=1;
@@ -323,7 +377,7 @@ Scene Scene::load(Vfs& assets,const std::string& prefix,const Terrain* terrain,c
                         // finite position/normal/bounds or index checks.
                         auto mesh=tree?decodeTreeMesh(assets.read(meshName)):
                             decodeStandardMesh(assets.read(meshName),false,NonfiniteMeshUv::PreserveOriginal);
-                        auto rsName=meshName.substr(0,meshName.size()-3)+".rs";
+                        auto rsName=standardMeshMaterialPath(assets,prefix,meshName.substr(0,meshName.size()-3)+".rs");
                         std::string rs=assets.contains(rsName)?assets.text(rsName):"";
                         if(tree)for(auto& part:mesh.parts)part.texture=levelTextures.resolve(assets,part.texture);
                         else applyStandardMeshMaterialScript(mesh,assets,levelTextures,rs);

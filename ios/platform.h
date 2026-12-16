@@ -59,6 +59,8 @@ bool openbf42CompressedTextures();           // the GPU samples DXT textures dir
 uint64_t openbf42MemoryLeft();               // bytes left before the iOS limit, for the safety net
 int openbf42LargestTextureSize();            // the largest Texture size choice allowed: 0 to 2 (1K, 2K, Full)
 void openbf42TextureSets(bool* original,bool* hd); // which texture sets are on the device
+void openbf42ShowMatchReplays();              // the list of recorded matches (0.23.0)
+std::string openbf42ReplayFolder();          // where they are kept: Documents/Replays
 void openbf42ApplyTextureSet();              // hands the saved Original/HD choice to the archive mounting
 
 // Vehicle radio playback, backed by AVAudioPlayer.
@@ -66,6 +68,8 @@ void openbf42ApplyTextureSet();              // hands the saved Original/HD choi
 - (instancetype)initWithContentsOfURL:(NSURL*)url byReference:(BOOL)byReference;
 - (BOOL)play;
 - (void)stop;
+- (BOOL)pause;
+- (BOOL)resume;
 @property(nonatomic) float volume;
 @property(nonatomic,readonly) BOOL playing;
 @property(nonatomic,readonly) NSTimeInterval currentTime;

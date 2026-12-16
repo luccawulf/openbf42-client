@@ -22,14 +22,15 @@ void originalSelectArmorDestroyedLod(ObjectNode& owner,const CollisionTraversalC
     if(first&&first->lod&&first->lod->selectorClass==distanceCompare2LodSelectorClass)
         first->lod->useDestroyedLod=destroyed;
 }
-void originalSelectCameraLod(ObjectNode& station,const CollisionTraversalContext& traversal,bool inside){
+ObjectLod* originalCameraLod(ObjectNode& station,const CollisionTraversalContext& traversal){
     for(auto* current=firstLod(station.child(traversal),traversal);current&&current->lod;
             current=firstLod(current->child(traversal),traversal)){
-        if(current->lod->selectorClass==distanceCompareLodSelectorClass){
-            current->lod->comparisonValue=inside?1.f:0.f;
-            return;
-        }
+        if(current->lod->selectorClass==distanceCompareLodSelectorClass)return current->lod;
     }
+    return nullptr;
+}
+void originalSelectCameraLod(ObjectNode& station,const CollisionTraversalContext& traversal,bool inside){
+    if(auto* lod=originalCameraLod(station,traversal))lod->comparisonValue=inside?1.f:0.f;
 }
 std::vector<ObjectLodPathStep> originalLodPath(const std::string& path){
     std::vector<ObjectLodPathStep> result;
@@ -103,7 +104,7 @@ static float scaledDistance(float squared,const ObjectDistanceLodServices& servi
     return value;
 }
 static float comparisonLodDistance(ObjectNode& object,const ObjectDistanceLodServices& services){
-    const auto position=object.worldPosition();
+    const auto position=services.frame?services.frame->position(object):object.worldPosition();
     demand(bool(services.cameraPosition),"Missing actual ObjectManager LOD camera");
     const auto delta=services.cameraPosition()-position;
     const float squared=std::fma(delta.z,delta.z,std::fma(delta.x,delta.x,delta.y*delta.y));
@@ -124,7 +125,7 @@ uint32_t originalDistCompare2LodLevel(ObjectNode& object,const std::vector<float
 }
 uint32_t originalDistanceLodLevel(ObjectNode& object,const std::vector<float>& thresholds,
     const ObjectDistanceLodServices& services,const CollisionTraversalContext& traversal) {
-    const auto position=object.worldPosition();
+    const auto position=services.frame?services.frame->position(object):object.worldPosition();
     demand(bool(services.cameraPosition),"Missing actual ObjectManager LOD camera");
     const auto camera=services.cameraPosition();
     float radius=0;

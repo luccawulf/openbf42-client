@@ -8,6 +8,8 @@ if(health.alive&&!health.spawnMenu&&modExtensions&&jeepWorld->piloting()&&modExt
     event.strings={{"root",graph.model.name},{"station",graph.model.nodes[station].name}};
     event.numbers={{"aircraft",1},{"pilot",station==0?1.:0.},{"guided",jeepWorld->isGuidedVehicle(model)?1.:0.},
         {"rightY",pose.columns[0].y},{"upY",pose.columns[1].y},{"forwardY",pose.columns[2].y}};
+    if(auto* plane=dynamic_cast<bf::PassiveVehiclePhysics*>(&jeepWorld->dynamics(model)))
+        event.numbers["hover"]=plane->hoverMode;
     if(const auto notice=jeepWorld->pilotGearNotice())event.strings["gearNotice"]=notice;
     for(const auto& [handle,texture]:modHudImages)if(texture)event.numbers["image_"+handle]=1;
     auto [band,firstView]=aircraftHudClearanceBands.try_emplace(std::make_pair(graph.model.name,graph.model.nodes[station].name));

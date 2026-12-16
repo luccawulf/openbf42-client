@@ -6,6 +6,12 @@
 #include <sstream>
 
 namespace bf {
+inline uint32_t originalTemplateMaskBits(const std::string& key,const std::string& value){
+    std::istringstream in(value);uint64_t number=0;std::string extra;
+    if(value.empty()||value.front()=='-'||!(in>>number)||(in>>extra)||number>UINT32_MAX)
+        throw std::runtime_error("Unresolved "+key+" numeric argument: "+value);
+    return uint32_t(number);
+}
 // The vehicle and scenery projections execute these setters in their source
 // scope so a mod can use either an engine constant or its own declared mask.
 class TemplateMaskConsole {
@@ -43,10 +49,7 @@ public:
         originalConsoleArgumentCount(arguments.size(),1,1);
         if(!hasSelection)return {};
         const auto& value=arguments.front();
-        std::istringstream in(value);uint64_t number=0;std::string extra;
-        if(value.empty()||value.front()=='-'||!(in>>number)||(in>>extra)||number>UINT32_MAX)
-            throw std::runtime_error("Unresolved "+key+" numeric argument: "+value);
-        return Mask{value,uint32_t(number)};
+        return Mask{value,originalTemplateMaskBits(key,value)};
     }
     class Scope {
         AiStartupConsole& console;

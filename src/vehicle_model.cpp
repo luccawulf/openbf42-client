@@ -31,8 +31,11 @@ bool vehicleDistanceInteriorLeaf(const VehicleDistanceRender& visual,size_t sele
 namespace {
 void demand(bool ok,const std::string& reason){if(!ok)throw std::runtime_error(reason);}
 using Commands=std::vector<std::pair<std::string,std::string>>;
-bool crosshairIconCommand(std::string_view key){
-    return key=="objecttemplate.crosshairicon"||key=="objecttemplate.setcrosshairicon"||key=="objecttemplate.getcrosshairicon";
+bool objectTemplateProperty(std::string_view key,std::string_view property){
+    if(key.rfind("objecttemplate.",0)!=0)return false;
+    key.remove_prefix(15);
+    if(key.rfind("set",0)==0||key.rfind("get",0)==0)key.remove_prefix(3);
+    return key==property;
 }
 Commands commands(const std::string& text,std::vector<size_t>* sourceLines=nullptr) {
     Commands out;std::istringstream in(text);std::string line;bool block=false;size_t lineNumber=0;
@@ -47,7 +50,9 @@ Commands commands(const std::string& text,std::vector<size_t>* sourceLines=nullp
         if(key=="objecttemplate.addtemplate"){
             auto words=originalConsoleArguments(args);if(words.size()!=1)continue;
             args=std::move(words.front());
-        }else if(key!="objecttemplate.setposition"&&key!="objecttemplate.setsoldierexitlocation"&&!crosshairIconCommand(key)&&args.size()>1&&args.front()=='"'&&args.back()=='"')args=args.substr(1,args.size()-2);
+        }else if(key!="objecttemplate.setposition"&&key!="objecttemplate.setsoldierexitlocation"&&
+            !objectTemplateProperty(key,"crosshairicon")&&!objectTemplateProperty(key,"altsoldierexitposition")&&
+            args.size()>1&&args.front()=='"'&&args.back()=='"')args=args.substr(1,args.size()-2);
         out.emplace_back(key,args);
         if(sourceLines)sourceLines->push_back(lineNumber);
     }return out;
@@ -204,7 +209,7 @@ struct Catalog {
                     if(!words.empty())o.properties["vehiclefov"]=words.front();
                     continue;
                 }
-                if(o.type=="playercontrolobject"&&crosshairIconCommand(key)){
+                if(o.type=="playercontrolobject"&&objectTemplateProperty(key,"crosshairicon")){
                     const auto words=originalConsoleArguments(args);
                     originalConsoleArgumentCount(words.size(),0,1);
                     if(!words.empty())o.properties["setcrosshairicon"]=originalRetainedConsoleWord(templateStringArguments,"pco.crosshairicon",words.front());
@@ -232,6 +237,12 @@ struct Catalog {
                     const auto words=originalConsoleArguments(args);
                     originalConsoleArgumentCount(words.size(),2,2);
                     o.properties[property]=words[0]+" "+words[1];continue;
+                }
+                if(o.type=="playercontrolobject"&&objectTemplateProperty(key,"altsoldierexitposition")){
+                    const auto words=originalConsoleArguments(args);
+                    originalConsoleArgumentCount(words.size(),0,1);
+                    if(!words.empty())o.properties["altsoldierexitposition"]=words.front();
+                    continue;
                 }
                 if(property=="loadsoundscript")o.soundScripts.push_back(originalSoundScriptPath(source,args));
                 if(property=="addpcoposid"){size_t end;int id=std::stoi(args,&end);demand(end==args.size(),"Invalid PCO position ID");o.pcoPositionIds.push_back(id);}
@@ -323,7 +334,8 @@ Mesh mesh(Vfs& v,const std::string& path,bool partial,const LevelTexturePaths& l
     // belongs to the shared decoder; the explicit partial projection may omit faces.
     const auto geometry=resolveLevelFile(v,v.levelPrefix(),path);
     auto result=decodeStandardMesh(v.read(geometry),partial,NonfiniteMeshUv::PreserveOriginal);
-    const auto rs=resolveLevelFile(v,v.levelPrefix(),path.substr(0,path.size()-3)+".rs");
+    const auto rs=standardMeshMaterialPath(v,v.levelPrefix(),
+        resolveLevelFile(v,v.levelPrefix(),path.substr(0,path.size()-3)+".rs"));
     demand(v.contains(rs),"Vehicle material script missing: "+rs);
     applyStandardMeshMaterialScript(result,v,levelTextures,v.text(rs));
     return result;
@@ -471,6 +483,41 @@ VehicleModels VehicleModels::load(Vfs& assets,const std::string& prefix,const st
         }
     }
     VehicleModels out;out.consoleWarnings=catalog.consoleWarnings;
+    const auto hullFile=prefix+"/openbf42/cehulls.con";
+    if(assets.contains(hullFile)){
+        out.eagleWaterMarks=assets.contains("texture/ce/ceripple.dds");
+        std::istringstream rows(assets.text(hullFile));std::string line;
+        while(std::getline(rows,line)){
+            std::istringstream row(line);VehicleModels::ImportedHull h{};std::string name,extra;
+            demand(bool(row>>name>>h.percent[0]>>h.percent[1]>>h.percent[2]>>h.surviveBullet>>h.breakApart)&&!(row>>extra)&&
+                std::all_of(h.percent.begin(),h.percent.end(),[](int n){return n>=0&&n<=10000;})&&
+                out.importedHulls.emplace(canonical(name),h).second,"Invalid CE hull damage table");
+        }
+    }
+    const auto emissionsFile=prefix+"/openbf42/cehullemissions.con";
+    if(assets.contains(emissionsFile)){
+        std::istringstream rows(assets.text(emissionsFile));
+        for(std::string line;std::getline(rows,line);){
+            std::istringstream row(line);VehicleModels::ImportedHullOutlet outlet{};std::string name,extra;
+            float x,y,z;
+            demand(bool(row>>name>>x>>y>>z>>outlet.life>>outlet.radius>>outlet.growth>>outlet.large)&&
+                   !(row>>extra)&&out.importedHulls.count(canonical(name))&&outlet.life>0&&outlet.life<=255&&
+                   outlet.radius>0&&outlet.growth>=1&&std::isfinite(x)&&std::isfinite(y)&&std::isfinite(z),
+                   "Invalid CE vehicle smoke outlet");
+            outlet.offset={x,y,z};
+            out.importedHulls.at(canonical(name)).outlets.push_back(outlet);
+        }
+    }
+    const auto waterDamageFile=prefix+"/openbf42/ce-water-damage";
+    if(assets.contains(waterDamageFile)){
+        std::istringstream in(assets.text(waterDamageFile));std::string name;
+        while(in>>name){
+            float depth=0;auto found=out.importedHulls.find(canonical(name));
+            demand(bool(in>>depth)&&std::isfinite(depth)&&found!=out.importedHulls.end()&&
+                !found->second.waterDamageDepth,"Invalid CE hull water depth");
+            found->second.waterDamageDepth=depth;
+        }
+    }
     const auto fighterFile=prefix+"/openbf42/cefighters.con";
     if(hosting&&assets.contains(fighterFile)){
         // The original sound-bank entry schedules both the motor and its
@@ -510,6 +557,10 @@ VehicleModels VehicleModels::load(Vfs& assets,const std::string& prefix,const st
         }
     }
     const auto helicopterFile=prefix+"/openbf42/cehelicopter.con";
+    if(const auto file=prefix+"/openbf42/ceairships.con";hosting&&assets.contains(file)){
+        std::istringstream names(assets.text(file));
+        for(std::string name;names>>name;)demand(out.importedAirships.insert(canonical(name)).second,"Duplicate airship controller");
+    }
     if(hosting&&assets.contains(helicopterFile)){
         std::istringstream rows(assets.text(helicopterFile));
         for(std::string line;std::getline(rows,line);){
@@ -528,7 +579,7 @@ VehicleModels VehicleModels::load(Vfs& assets,const std::string& prefix,const st
     if(hosting&&assets.contains(truckFile)){
         std::istringstream lines(assets.text(truckFile));
         for(std::string line;std::getline(lines,line);){
-            std::istringstream fields(line);std::string name,extra;std::array<std::string,4> wheels;
+            std::istringstream fields(line);std::string name,extra;std::vector<std::string> wheels(4);
             if(!(fields>>name))continue;
             for(auto& wheel:wheels){demand(bool(fields>>wheel),"Incomplete map truck wheel list");wheel=canonical(wheel);}
             ce::WheelSettings settings;
@@ -536,18 +587,135 @@ VehicleModels VehicleModels::load(Vfs& assets,const std::string& prefix,const st
                 demand(extra=="v2"&&bool(fields>>settings.thrustFactor>>settings.steeringNumerator>>settings.ignitionTicks)&&
                        std::isfinite(settings.thrustFactor)&&settings.thrustFactor>0&&std::isfinite(settings.steeringNumerator)&&
                        settings.steeringNumerator>0&&settings.ignitionTicks<=65535,"Invalid imported wheel controller settings");
-                for(auto& spring:settings.springs)
+                for(size_t i=0;i<wheels.size();++i){
+                    auto& spring=settings.springs[i];
                     demand(bool(fields>>spring.flags>>spring.stiffness>>spring.damping)&&(spring.flags==6||spring.flags==14)&&
                            std::isfinite(spring.stiffness)&&spring.stiffness>0&&std::isfinite(spring.damping)&&spring.damping>=0,
                            "Invalid imported wheel suspension");
+                }
                 if(fields>>extra){
-                    demand(extra=="independentSteering" && !(fields>>extra),"Unknown imported wheel steering mode");
-                    settings.independentSteering=true;
+                    if(extra=="independentSteering")settings.independentSteering=true;
+                    else if(extra=="driveLimits"){
+                        demand(bool(fields>>settings.steeringLimit>>settings.reverseLimit>>extra)&&
+                               settings.steeringLimit>0&&settings.steeringLimit<=1&&
+                               settings.reverseLimit<0&&settings.reverseLimit>=-1&&extra=="fuelBeforeInput",
+                               "Invalid imported wheel drive limits");
+                        settings.fuelBeforeInput=true;
+                    }else demand(false,"Unknown imported wheel steering mode");
+                    demand(!(fields>>extra),"Unexpected imported wheel setting");
                 }
             }
             demand(std::set<std::string>(wheels.begin(),wheels.end()).size()==4,"Invalid map truck wheels");
             out.importedWheelSettings.emplace(canonical(name),settings);
             demand(out.importedTruckWheels.emplace(canonical(name),wheels).second,"Duplicate map truck controller");
+        }
+    }
+    const auto trackFile=prefix+"/openbf42/cetracks.con";
+    std::set<std::string> passengerStations;
+    const auto passengerFile=prefix+"/openbf42/cepassengerseats.con";
+    if(hosting&&assets.contains(passengerFile)){
+        std::istringstream stations(assets.text(passengerFile));
+        for(std::string station;stations>>station;)passengerStations.insert(canonical(station));
+    }
+    const auto steeringFile=prefix+"/openbf42/cesteering.con";
+    if(hosting&&assets.contains(steeringFile)){
+        std::istringstream rows(assets.text(steeringFile));
+        for(std::string row;std::getline(rows,row);){
+            std::istringstream fields(row);std::string name,node,extra;unsigned count=0;
+            if(!(fields>>name))continue;
+            auto& settings=out.importedWheelSettings.at(canonical(name));
+            demand(settings.steeringFrames.empty()&&bool(fields>>node>>count)&&count>=2&&count<=256,
+                   "Invalid CE steering animation");
+            settings.steeringNode=canonical(node);
+            settings.steeringFrames.resize(count);
+            for(auto& frame:settings.steeringFrames)for(float& v:frame)
+                demand(bool(fields>>v)&&std::isfinite(v),"Invalid CE steering animation sample");
+            demand(!(fields>>extra),"Unexpected CE steering animation data");
+        }
+    }
+    if(hosting&&assets.contains(trackFile)){
+        std::istringstream rows(assets.text(trackFile));
+        for(std::string row;std::getline(rows,row);){
+            std::string name,left,right,extra;
+            std::istringstream fields(row);
+            if(!(fields>>name))continue;
+            ce::WheelSettings s;
+            auto& track=s.tracks.emplace();
+            demand(bool(fields>>left>>right>>s.thrustFactor>>track.axialDrag>>track.lateralDrag>>track.ratio>>s.ignitionTicks)&&
+                   canonical(left)!=canonical(right)&&s.thrustFactor>0&&track.axialDrag>0&&track.lateralDrag>0&&
+                   track.ratio>0&&std::isfinite(track.ratio)&&std::isfinite(track.axialDrag)&&std::isfinite(track.lateralDrag)&&
+                   std::isfinite(s.thrustFactor)&&s.ignitionTicks<=65535,"Invalid CE tracked vehicle definition");
+            if(fields>>extra)demand(extra=="beltDirection"&&bool(fields>>track.textureDirection)&&
+                std::abs(track.textureDirection)==1&&!(fields>>extra),"Invalid CE belt direction");
+            name=canonical(name);
+            demand(out.importedTruckWheels.emplace(name,std::vector<std::string>{canonical(left),canonical(right)}).second,
+                   "Duplicate imported tracked chassis");
+            out.importedWheelSettings.emplace(name,s);
+        }
+    }
+    const auto actorRouteFile=prefix+"/openbf42/ceactorroutes.con";
+    if(hosting&&assets.contains(actorRouteFile)){
+        std::istringstream rows(assets.text(actorRouteFile));
+        for(std::string row;std::getline(rows,row);){
+            std::istringstream fields(row);std::string name,extra;
+            if(!(fields>>name))continue;
+            ce::CampaignRoute route;unsigned count=0;
+            demand(bool(fields>>route.mode>>route.segmentSeconds>>count)&&count>=2&&count<=row.size()/5&&
+                   (route.mode=='g'||route.mode=='p'||route.mode=='f'||route.mode=='s')&&
+                   std::isfinite(route.segmentSeconds)&&route.segmentSeconds>=0,"Invalid CE campaign route");
+            for(unsigned i=0;i<count;++i){
+                float x=0,y=0,z=0;
+                demand(bool(fields>>x>>y>>z)&&std::isfinite(x)&&std::isfinite(y)&&std::isfinite(z),
+                       "Invalid CE campaign waypoint");
+                route.points.push_back(simd::float3{x,y,z});
+            }
+            demand(!(fields>>extra),"Unexpected CE campaign waypoint data");
+            out.importedActorRoutes[canonical(name)].push_back(std::move(route));
+        }
+    }
+    const auto boatFile=prefix+"/openbf42/ceboats.con";
+    if(hosting&&assets.contains(boatFile)){
+        std::istringstream rows(assets.text(boatFile));
+        for(std::string row;std::getline(rows,row);){
+            std::istringstream fields(row);std::string name,extra;
+            if(!(fields>>name))continue;
+            ce::WheelSettings s;
+            auto& b=s.boat.emplace();
+            demand(bool(fields>>b.count>>s.thrustFactor>>b.axialDrag>>b.ratio>>b.inertia>>b.waterHull>>s.ignitionTicks)&&
+                   (b.count==3||b.count==6)&&s.thrustFactor>0&&b.axialDrag>0&&b.ratio>0&&b.inertia>0&&s.ignitionTicks<=65535&&
+                   std::isfinite(s.thrustFactor)&&std::isfinite(b.axialDrag)&&std::isfinite(b.ratio)&&std::isfinite(b.inertia),
+                   "Invalid imported boat drive");
+            s.reverseLimit=-.25f;s.fuelBeforeInput=true;
+            b.clearanceLimit=b.count==3?10:12;b.clearanceReset=b.count==3?8:10;
+            s.steeringLimit=b.count==3?.01f:.005f;
+            std::vector<std::string> floats(b.count);
+            for(size_t i=0;i<floats.size();++i){
+                auto& joint=s.springs[i];
+                demand(bool(fields>>floats[i]>>joint.flags>>joint.stiffness>>joint.damping)&&
+                       (joint.flags==6||joint.flags==10||joint.flags==14)&&joint.stiffness>0&&joint.damping>=0&&
+                       std::isfinite(joint.stiffness)&&std::isfinite(joint.damping),"Invalid imported boat float");
+                floats[i]=canonical(floats[i]);
+            }
+            if(fields>>extra){
+                demand(extra=="surface"&&bool(fields>>b.clearanceLimit>>b.clearanceReset>>b.initialLift>>b.burnsFuel)&&
+                       b.clearanceLimit>=b.clearanceReset&&b.clearanceReset>=0&&b.initialLift>=0&&
+                       std::isfinite(b.clearanceLimit)&&std::isfinite(b.clearanceReset)&&std::isfinite(b.initialLift),
+                       "Invalid imported boat surface settings");
+                if(fields>>extra){
+                    demand(extra=="waterDrag"&&bool(fields>>b.lateralDrag>>b.floatDrag)&&
+                           std::isfinite(b.lateralDrag)&&std::isfinite(b.floatDrag)&&b.lateralDrag>0&&b.floatDrag>0,
+                           "Invalid imported boat water drag");
+                    if(fields>>extra){
+                        demand(extra=="subControls"&&bool(fields>>b.propeller>>b.divePlane),"Missing CE submarine controls");
+                        b.propeller=canonical(b.propeller);b.divePlane=canonical(b.divePlane);
+                        s.steeringLimit=.003f;s.reverseLimit=-.5f;
+                    }
+                }
+            }
+            name=canonical(name);
+            demand(!(fields>>extra)&&std::set<std::string>(floats.begin(),floats.end()).size()==floats.size()&&
+                   out.importedTruckWheels.emplace(name,floats).second,"Invalid imported boat assembly");
+            out.importedWheelSettings.emplace(name,s);
         }
     }
     out.spawnerEffectResources=initialMode.spawnerEffectResources;
@@ -694,6 +862,21 @@ VehicleModels VehicleModels::load(Vfs& assets,const std::string& prefix,const st
                 nested.push_back({name,originalMatrixMultiply(nodeModel,world),size_t(parent),relative});return;
             }
             VehicleNode node;node.authoredName=o.authoredName;node.name=name;node.type=o.type;node.source=o.source;node.sourceLine=o.sourceLine;node.parent=parent;node.relative=relative;node.model=nodeModel;node.properties=o.properties;node.soundScripts=o.soundScripts;node.pcoPositionIds=o.pcoPositionIds;node.collisionGroups=o.collisionGroups;node.seatFlags=o.seatFlags;node.supply=o.supply;node.skeletonIKDeclarations=o.skeletonIK;
+            if(o.type=="winch"&&o.properties.count("wirelinktemplatename")){
+                const auto link=catalog.objects.find(canonical(o.properties.at("wirelinktemplatename")));
+                if(link!=catalog.objects.end()&&link->second.type=="wirelink"){
+                    const auto& source=link->second;
+                    const auto geometry=catalog.geometries.find(source.geometry);
+                    if(geometry!=catalog.geometries.end()&&!geometry->second.file.empty()){
+                        const auto path=vehicleMeshPath(assets,prefix,geometry->second.file);
+                        if(!out.meshes.count(path))out.meshes.emplace(path,mesh(assets,path,false,levelTextures));
+                        node.winchLink=VehicleWinchLink{path,geometry->second.scale,
+                            std::stof(source.properties.at("length")),std::stof(source.properties.at("stiffness")),
+                            std::stof(source.properties.at("dampingconstant"))};
+                    }
+                }
+            }
+            node.usesSoldierWeapons=o.type=="playercontrolobject"&&passengerStations.count(name);
             if(o.properties.count("lodselector")){
                 const auto selector=canonical(o.properties.at("lodselector"));
                 demand(catalog.selectors.count(selector),o.source+":"+std::to_string(o.sourceLine)+": vehicle "+vehicleName+" node "+name+" references missing LOD selector "+selector);
@@ -1071,7 +1254,10 @@ VehicleModels VehicleModels::load(Vfs& assets,const std::string& prefix,const st
         if(object.type=="handfirearms")for(const auto* key:{"projectiletemplate","setprojectiletemplate"})
             if(auto target=object.properties.find(key);target!=object.properties.end()){
                 const auto id=canonical(target->second);auto p=catalog.objects.find(id);
-                if(p!=catalog.objects.end()&&p->second.type=="projectile")projectileChildren(id);
+                if(p!=catalog.objects.end()){
+                    if(p->second.type=="projectile")projectileChildren(id);
+                    else if(p->second.type=="playercontrolobject")pendingWeaponTargets.insert(id);
+                }
             }
         for(const auto& child:object.children)kitChildren(child.name);
     };
@@ -1100,10 +1286,21 @@ VehicleModels VehicleModels::load(Vfs& assets,const std::string& prefix,const st
         auto target=*pendingWeaponTargets.begin();pendingWeaponTargets.erase(pendingWeaponTargets.begin());
         if(!out.weaponTargets.count(target))spawn({},matrix_identity_float4x4,0,target,"",0);
     }
-    // Reuse this ordered declaration catalogue for ControlPoint render trees.
-    // Geometry replacements are metadata; they do not spawn vehicles or add a
-    // second object scanner. The selected game-mode placement remains Conquest.
-    for(const auto& [name,object]:catalog.objects)if(object.type=="controlpoint") {
+    // FlagBase constructs a separately movable Flag through its template name.
+    // Only follow references from the executed host branch. Some archives
+    // contain legacy FlagBase declarations whose Flag is specific to a map.
+    std::set<std::string> flagObjects;
+    for(const auto& placed:initialMode.modePlacements){
+        auto found=catalog.objects.find(placed.name);
+        if(found==catalog.objects.end()||found->second.type!="flagbase")continue;
+        const auto& properties=found->second.properties;
+        demand(properties.count("flagtemplate"),"Missing FlagBase.flagTemplate on "+placed.name);
+        auto target=canonical(properties.at("flagtemplate"));
+        demand(catalog.objects.count(target)&&catalog.objects.at(target).type=="flag",
+               "Unresolved Flag template "+target+" on "+placed.name);
+        flagObjects.insert(placed.name);flagObjects.insert(target);
+    }
+    for(const auto& [name,object]:catalog.objects)if(object.type=="controlpoint"||flagObjects.count(name)) {
         VehicleModels::ControlPointRender render;render.model.name=name;
         auto geometryNode=[&](VehicleNode& node,const std::string& key) {
             if(key.empty())return;
@@ -1127,7 +1324,8 @@ VehicleModels VehicleModels::load(Vfs& assets,const std::string& prefix,const st
         add=[&](const std::string& name,int parent,M4 relative,unsigned depth) {
             demand(depth<32,"Control-point template recursion");const auto& object=catalog.objects.at(name);
             if(catalog.invalid.count(name))throw std::runtime_error(catalog.invalid.at(name));
-            demand(object.type=="controlpoint"||object.type=="animatedbundle"||object.type=="simpleobject"||object.type=="bundle",("Unsupported control-point child: "+object.type).c_str());
+            demand(object.type=="controlpoint"||object.type=="animatedbundle"||object.type=="simpleobject"||object.type=="bundle"||
+                   (parent<0&&flagObjects.count(name)),("Unsupported control-point child: "+object.type).c_str());
             VehicleNode node;node.name=name;node.type=object.type;node.source=object.source;node.sourceLine=object.sourceLine;
             node.parent=parent;node.relative=relative;node.properties=object.properties;node.soundScripts=object.soundScripts;node.collisionGroups=object.collisionGroups;
             geometryNode(node,object.geometry);int index=int(render.model.nodes.size());render.model.nodes.push_back(std::move(node));
@@ -1144,16 +1342,39 @@ VehicleModels VehicleModels::load(Vfs& assets,const std::string& prefix,const st
         if(!object.properties.count("destroyed"))continue;
         try {
             if(std::stof(object.properties.at("destroyed"))==0)continue;
-            if(catalog.invalid.count(name))throw std::runtime_error(catalog.invalid.at(name));
-            demand(object.type=="simpleobject"||object.type=="bundle",("Unrecovered emitted object class "+object.type).c_str());
-            demand(object.children.empty(),"Emitted object descendants are not recovered");
-            demand(!object.geometry.empty(),"Emitted object has no authored geometry");
-            const auto& geometry=catalog.geometries.at(object.geometry);
-            demand(geometry.type=="standardmesh","Emitted object requires original StandardMesh");
-            VehicleModel model;model.name=name;VehicleNode node;node.name=name;node.type=object.type;node.source=object.source;node.sourceLine=object.sourceLine;
-            node.properties=object.properties;node.meshScale=geometry.scale;node.collisionGroups=object.collisionGroups;
-            const auto path=vehicleMeshPath(assets,prefix,geometry.file);
-            node.mesh=path;if(geometry.type=="standardmesh")node.standardGeometryFile=geometry.authoredFile;model.nodes.push_back(std::move(node));out.emittedObjects.emplace(name,std::move(model));
+            VehicleModel model;model.name=name;
+            std::set<std::string> ancestors;
+            auto add=[&](auto&& self,const std::string& childName,int parent,M4 relative)->void{
+                auto found=catalog.objects.find(childName);
+                demand(found!=catalog.objects.end(),"Missing emitted object child "+childName);
+                const auto& source=found->second;
+                if(auto error=catalog.invalid.find(childName);error!=catalog.invalid.end())throw std::runtime_error(error->second);
+                const bool effect=source.type=="effectbundle"||source.type=="emitter";
+                demand(source.type=="simpleobject"||source.type=="bundle"||(parent>=0&&effect),
+                    "Unsupported emitted object class "+source.type+" in "+childName);
+                VehicleNode node;node.name=childName;node.type=source.type;node.source=source.source;
+                node.sourceLine=source.sourceLine;node.properties=source.properties;node.collisionGroups=source.collisionGroups;
+                node.parent=parent;node.relative=relative;
+                if(!effect&&!source.geometry.empty()){
+                    auto g=catalog.geometries.find(source.geometry);
+                    demand(g!=catalog.geometries.end(),"Missing emitted object geometry "+source.geometry);
+                    demand(g->second.type=="standardmesh","Unsupported emitted geometry class "+g->second.type);
+                    node.mesh=vehicleMeshPath(assets,prefix,g->second.file);node.meshScale=g->second.scale;
+                    node.standardGeometryFile=g->second.authoredFile;
+                }
+                const int index=int(model.nodes.size());model.nodes.push_back(std::move(node));
+                if(effect)return; // ParticleEffects owns the effect subtree and its clocks.
+                demand(ancestors.insert(childName).second,"Recursive emitted object child "+childName);
+                demand(source.childVariants.empty(),"Emitted object has unresolved child variants in "+childName);
+                for(size_t i=0;i<source.children.size();++i){
+                    const auto& child=source.children[i];
+                    if(auto error=source.invalidChildren.find(i);error!=source.invalidChildren.end())throw std::runtime_error(error->second);
+                    self(self,child.name,index,placementTransform(child.position,child.rotation,child.scale));
+                }
+                ancestors.erase(childName);
+            };
+            add(add,name,-1,matrix_identity_float4x4);model.updateTransforms();
+            out.emittedObjects.emplace(name,std::move(model));
         }catch(const std::exception& e){out.emittedObjectIssues[name]=object.source+":"+std::to_string(object.sourceLine)+": "+name+": "+e.what();}
     }
     return out;

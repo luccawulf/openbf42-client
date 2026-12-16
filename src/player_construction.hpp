@@ -22,7 +22,7 @@ struct PlayerReplicatedState {
     uint32_t ping=0;
     bool callForMedic=false;
     double callForMedicTime=-1;
-    uint8_t field14c=0;
+    uint8_t field14c=0; // BFPlayer mask bit 2, carries the opposing flag in CTF.
     bool primaryFireHeld=false,alternateFireHeld=false;
     float outsideWorldElapsed=0; // BFPlayer +0x190, server-owned whole seconds on a network client.
     std::array<uint32_t,3> valuesF8{};

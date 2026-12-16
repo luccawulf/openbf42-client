@@ -2,6 +2,7 @@
 #include "vehicle_seat.hpp"
 #include "frame_share.hpp"
 #include "vehicle_turret.hpp"
+#include "console_reused_float.hpp"
 #include <sstream>
 #pragma STDC FP_CONTRACT OFF
 namespace bf {
@@ -281,7 +282,10 @@ VehicleExit VehicleExit::load(const VehicleNode& n) {
     }
     e.restricted=n.properties.count("hasrestrictedexit")&&n.scalar("hasrestrictedexit")==1;
     e.speedModifier=n.properties.count("exitspeedmod")?n.scalar("exitspeedmod"):1;
-    demand(!n.properties.count("altsoldierexitposition"),"Authored alternate exit not connected");
+    if(auto found=n.properties.find("altsoldierexitposition");found!=n.properties.end()){
+        const auto offset=originalConsoleReusedFloatComponents<3>(found->second,"altSoldierExitPosition");
+        e.alternatePosition={offset[0],offset[1],offset[2]};
+    }
     return e;
 }
 std::optional<M4> VehicleExit::resolve(M4 owner,const std::function<bool(V3,V3)>& blocked) const {
@@ -292,7 +296,10 @@ std::optional<M4> VehicleExit::resolve(M4 owner,const std::function<bool(V3,V3)>
     if(!blocked(owner.columns[3].xyz,exit(probe).columns[3].xyz))return exit(position);
     probe.x=-probe.x;
     if(blocked(owner.columns[3].xyz,exit(probe).columns[3].xyz))return {};
-    return exit(probe);
+    // 0x156244..0x1562a4 seeds an all-zero PCO offset from the mirrored
+    // probe but still tests that probe when the PCO already has an offset.
+    // PCO::exit 0x156e74..0x156ec8 consumes the cached local offset.
+    return exit(simd::any(alternatePosition!=V3{0,0,0})?alternatePosition:probe);
 }
 std::optional<float> vehicleOccupiedEntryDistance(V3 player,V3 entry,float radius,float search) {
     auto d=entry-player;

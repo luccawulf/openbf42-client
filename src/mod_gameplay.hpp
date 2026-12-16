@@ -22,6 +22,7 @@ inline std::optional<ModProjectileProfile> localModProjectileProfile(ModExtensio
             if(!std::isfinite(scale->second)||scale->second<=0||scale->second>16)continue;
             profile.lifetimeScale=float(scale->second);
         }
+        profile.aircraftOnly=command.numbers.count("aircraftOnly")&&command.numbers.at("aircraftOnly")==1;
         profile.lockedActor=command.numbers.count("lockedActor")&&command.numbers.at("lockedActor")==1;
         profile.hostileOnly=command.numbers.count("hostileOnly")&&command.numbers.at("hostileOnly")==1;
         profile.linearOnly=command.numbers.count("linearOnly")&&command.numbers.at("linearOnly")==1;
@@ -53,6 +54,7 @@ inline std::optional<ModWeaponLockRules> localModWeaponLockRules(ModExtensionRun
            radius==command.numbers.end()||range==command.numbers.end())continue;
         if(!(seconds->second>0&&seconds->second<=60&&radius->second>0&&radius->second<=1&&range->second>0&&range->second<=16))continue;
         ModWeaponLockRules rule{float(seconds->second),float(radius->second),float(range->second)};
+        rule.aircraftOnly=command.numbers.count("aircraftOnly")&&command.numbers.at("aircraftOnly")==1;
         rule.requireScope=command.numbers.count("requireScope")&&command.numbers.at("requireScope")==1;
         rule.requireLockToFire=command.numbers.count("requireLockToFire")&&command.numbers.at("requireLockToFire")==1;
         if(auto ref=command.strings.find("lifetimeProjectile");ref!=command.strings.end())

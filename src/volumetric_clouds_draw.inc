@@ -17,6 +17,12 @@
     mapCloudLayer=layer?layers.front():bf::defaultCloudLayer();
     const auto picture=layer||everyMap?bf::cloudPicturePath(mapCloudLayer,[&](const std::string& path){return assets.contains(path);}):std::string();
     const bool off=openbf42CloudsOff();
+    // Desert Combat Neo can give its clouds a base and a top (OpenBF42 248): Volumetric draws that layer in the round.
+    if(cloudTexture&&modSky.cloudAltitude&&volumetric&&!off&&!night&&[self loadModVolumetricClouds:level]){
+        mapCloudDrawing=bf::CloudDrawing::Volumetric;
+        std::cout<<"[clouds] "<<level<<": volumetric, the mod's own layer "<<std::lround(cloudField.bottom())<<"-"<<std::lround(cloudField.top())<<" m"<<std::endl;
+        return;
+    }
     mapCloudDrawing=bf::cloudDrawing(volumetric,everyMap,layer,!picture.empty(),night.has_value(),cloudTexture!=nil,off);
     if(off)cloudTexture=nil; // a mod's own layer too
     const char* why=off?"none (Clouds: Off)":cloudTexture?"the mod's own":night?"none (night map)":!layer&&!(volumetric&&everyMap)?"none (no cloud layer)":picture.empty()?"none (no cloud picture)":nullptr;
@@ -135,7 +141,12 @@
     [enc setVertexBytes:&frame length:sizeof(frame) atIndex:0];[enc setFragmentBytes:&frame length:sizeof(frame) atIndex:0];
     [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
 }
+// A mod's own clouds drawn as a volume, not as its flat layer.
+- (BOOL)modCloudsAreVolumetric { return cloudTexture!=nil&&mapCloudDrawing==bf::CloudDrawing::Volumetric; }
 - (simd::float3)cloudSunColour { return standardMeshLighting.diffuse*airLook.sunTint*(1.15f*bf::weatherLight(weatherLook).sun); } // less sun through rain and storm, warm at dawn
+static void cloudRows(int count,const std::function<void(int)>& work){
+    dispatch_apply(size_t(count),dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^(size_t z){work(int(z));});
+}
 // Volumetric: the field from the map's picture (hills and noise, made here once), as GPU textures.
 - (BOOL)loadVolumetricClouds:(bf::Vfs&)assets picture:(const std::string&)path level:(const std::string&)level
                       ceiling:(float)ceiling amount:(const bf::CloudAmount&)amount {
@@ -143,12 +154,31 @@
     try{
         const auto image=bf::decodeDDS(assets.read(path));
         if(image.width!=image.height||image.width==0){std::cout<<"[clouds] "<<level<<": none (the cloud picture isn't square)"<<std::endl;return NO;}
-        std::vector<float> alpha(size_t(image.width)*image.height);
-        for(size_t i=0;i<alpha.size();++i)alpha[i]=image.rgba[i*4+3]/255.f;
-        cloudField=bf::CloudField::make(alpha,int(image.width),mapCloudLayer,ceiling,amount,bf::VolumetricCloudLook::noiseSize,
-            [](int count,const std::function<void(int)>& work){
-                dispatch_apply(size_t(count),dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^(size_t z){work(int(z));});
-            });
+        cloudField=bf::CloudField::make([self cloudPictureAlpha:image],int(image.width),mapCloudLayer,ceiling,amount,bf::VolumetricCloudLook::noiseSize,cloudRows);
+        [self uploadCloudField];
+    }catch(const std::exception& e){std::cerr<<"[clouds] "<<level<<": "<<path<<": "<<e.what()<<std::endl;return NO;}
+    [self startCloudField:level since:started];return YES;
+}
+// The same from Desert Combat Neo's picture, between the base and top its sky names (0.23.0).
+- (BOOL)loadModVolumetricClouds:(const std::string&)level {
+    const auto started=std::chrono::steady_clock::now();
+    try{
+        const auto& art=modExtensions->hudImages();const auto found=art.find(modSky.cloudImage);if(found==art.end())return NO;
+        const auto image=bf::decodeDDS(found->second);if(image.width!=image.height||image.width==0)return NO;
+        cloudField=bf::CloudField::between([self cloudPictureAlpha:image],int(image.width),modSky.cloud.tiling,{modSky.cloud.speed.x,modSky.cloud.speed.y},
+            modSky.cloudAltitude->x,modSky.cloudAltitude->y,{},bf::VolumetricCloudLook::noiseSize,cloudRows);
+        if(cloudField.hills.empty())return NO;
+        cloudField.extinction*=modSky.opacity;
+        [self uploadCloudField];
+    }catch(const std::exception& e){std::cerr<<"[clouds] "<<level<<": the mod's layer: "<<e.what()<<std::endl;return NO;}
+    [self startCloudField:level since:started];return YES;
+}
+- (std::vector<float>)cloudPictureAlpha:(const bf::Image&)image {
+    std::vector<float> alpha(size_t(image.width)*image.height);
+    for(size_t i=0;i<alpha.size();++i)alpha[i]=image.rgba[i*4+3]/255.f;
+    return alpha;
+}
+- (void)uploadCloudField {
         const int size=cloudField.hillsSize,n=cloudField.noiseSize; // the picture laid out over several, so it doesn't repeat tile after tile
         auto hills=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR16Float width:size height:size mipmapped:NO];
         hills.storageMode=MTLStorageModeShared;hills.usage=MTLTextureUsageShaderRead;
@@ -162,12 +192,12 @@
         for(size_t i=0;i<bytes.size();++i)bytes[i]=uint8_t(std::lround(std::clamp(cloudField.noise[i],0.f,1.f)*255));
         [cloudNoiseTexture replaceRegion:MTLRegionMake3D(0,0,0,n,n,n) mipmapLevel:0 slice:0 withBytes:bytes.data() bytesPerRow:n bytesPerImage:size_t(n)*n];
         if(!cloudHillsTexture||!cloudNoiseTexture)throw std::runtime_error("cannot allocate the cloud textures");
-    }catch(const std::exception& e){std::cerr<<"[clouds] "<<level<<": "<<path<<": "<<e.what()<<std::endl;return NO;}
+}
+- (void)startCloudField:(const std::string&)level since:(std::chrono::steady_clock::time_point)started {
     cloudTargets[0]=cloudTargets[1]=nil;cloudHistoryValid=false;cloudInside=0;
     const double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();
     std::cout<<"[clouds] "<<level<<": volumetric field made in "<<std::lround(ms)<<" ms (scale "<<cloudField.scale<<", one picture covers "
              <<std::lround(cloudField.tile)<<" m)"<<std::endl;
-    return YES;
 }
 // Volumetric, each frame, after the solid world and the water: march the clouds into the reduced-size
 // buffers on their own command buffer (committed now, so the GPU runs it before this frame's), then
@@ -199,11 +229,12 @@
     frame[3]={eye.x,eye.y,eye.z,surfaceState.x};
     frame[4]=cloudPrevBasis[0];frame[5]=cloudPrevBasis[1];frame[6]=cloudPrevBasis[2];
     using Look=bf::VolumetricCloudLook;
-    const bool fresh=!cloudHistoryValid||bf::cloudCameraJumped(simd_distance(eye,cloudPrevEye)); // a reset, or a respawn
+    const float elapsed=surfaceState.x-cloudPrevTime;cloudPrevTime=surfaceState.x; // how far the wind has carried them since (OpenBF42 248)
+    const bool fresh=!cloudHistoryValid||elapsed<0||elapsed>1||bf::cloudCameraJumped(simd_distance(eye,cloudPrevEye)); // a reset, a rewind, or a respawn
     frame[6].w=fresh?1.f:Look::historyShare; // all of this frame when fresh
-    frame[15]={cloudPrevEye.x,cloudPrevEye.y,cloudPrevEye.z,0};cloudPrevEye=eye;
+    frame[15]={cloudPrevEye.x,cloudPrevEye.y,cloudPrevEye.z,fresh?0.f:elapsed};cloudPrevEye=eye;
     float ownFarSide=0; // the player's vehicle, from its cockpit or from behind: the clouds stay behind all of it
-    if(jeepWorld&&jeepWorld->driving())if(const auto model=jeepWorld->drivenModel()){
+    if(!snapshotCamera&&demoTarget.empty()&&jeepWorld&&jeepWorld->driving())if(const auto model=jeepWorld->drivenModel()){
         auto& graph=jeepWorld->dynamics(*model).graph;auto& root=graph.nodes.front()->object;
         ownFarSide=simd_distance(eye,root.worldPosition())+root.boundingRadius(graph.context)+2; // + 2 m, as for the player's ride
     }
@@ -216,7 +247,8 @@
     frame[11]={cloudField.hillsPeriod,cloudField.driftX,cloudField.driftZ,cloudField.clearShare};
     frame[12]={cloudField.shapePeriod,cloudField.detailPeriod,cloudField.clearPeriod,cloudField.thickness()};
     frame[13]={cloudField.fill,cloudField.fillPeriod,cloudInside,bf::cloudClearAround(ownFarSide)};
-    frame[14]={proj.columns[2].z,proj.columns[2].w,proj.columns[3].z,proj.columns[3].w};
+    const float n=sceneDepthNear,m=1-n; // the clouds' depth goes straight into the buffer, past the viewport's range
+    frame[14]={n*proj.columns[2].w+m*proj.columns[2].z,proj.columns[2].w,n*proj.columns[3].w+m*proj.columns[3].z,proj.columns[3].w};
     cloudPrevBasis[0]=camera.columns[0]*proj.columns[0].x;cloudPrevBasis[1]=camera.columns[1]*proj.columns[1].y;cloudPrevBasis[2]=camera.columns[2];
     const int write=cloudTarget^1; // the other buffer holds last frame's clouds
     auto into=[](id<MTLTexture> light,id<MTLTexture> distance){
@@ -255,6 +287,7 @@
     [resolve drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];[resolve endEncoding];
     const auto passMs=cloudPassMs;const int steps=cloudSteps;
     [command addCompletedHandler:^(id<MTLCommandBuffer> done){const double s=done.GPUEndTime-done.GPUStartTime;passMs->store(float(s*1000));openbf42CloudGpu(s,steps);}];
+    cloudFrameCommand=command;
     [command commit];
     cloudTarget=write;cloudHistoryValid=true;
     [enc setRenderPipelineState:cloudCompositePipeline];[enc setDepthStencilState:transparentDepthState];[enc setCullMode:MTLCullModeNone];

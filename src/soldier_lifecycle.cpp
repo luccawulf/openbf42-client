@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "team_skin.hpp"
 #include "soldier_lifecycle.hpp"
 #include "collision_transform.hpp"
 #include <algorithm>
@@ -154,6 +155,10 @@ SoldierSpawnCatalog SoldierSpawnCatalog::load(Vfs& v,const std::string& levelPre
 }
 SoldierSpawnCatalog SoldierSpawnCatalog::load(Vfs& v,const std::string& levelPrefix,const VehicleModels& models,const std::string& modeDirectory){
     SoldierSpawnCatalog c;std::string prefix=canonical(levelPrefix);if(!prefix.empty()&&prefix.back()!='/')prefix+='/';
+    if(v.contains(prefix+"openbf42/deployment")){
+        demand(strip(v.text(prefix+"openbf42/deployment"))=="ce-team-v1","Unsupported local team deployment profile");
+        c.teamDeployment=true;
+    }
     const auto directory=prefix+canonical(modeDirectory)+"/";
     auto groups=[&](const std::string& path){if(!v.contains(path))return;int current=0;std::string label;lines(v.text(path),[&](auto cmd,auto args){
         if(cmd=="rem"&&args.rfind("*** ",0)==0){label=strip(args.substr(4));auto a=label.find("***");if(a!=std::string::npos)label=strip(label.substr(0,a));}
@@ -167,7 +172,9 @@ SoldierSpawnCatalog SoldierSpawnCatalog::load(Vfs& v,const std::string& levelPre
     for(size_t vi=0;vi<models.vehicles.size();++vi)c.registerVehicle(vi,models.vehicles[vi],false);
     auto controls=v.contains(directory+"controlpointtemplates.con")?templates(v.text(directory+"controlpointtemplates.con")):std::map<std::string,Fields>{};
     if(v.contains(directory+"controlpoints.con"))for(const auto& p:parsePlacements(v.text(directory+"controlpoints.con"))){auto found=controls.find(canonical(p.name));if(found==controls.end())continue;const auto&f=found->second;int group=integer(f,"spawngroupid",-1);if(group<0)continue;auto&g=c.groups[group];g.id=group;g.team=integer(f,"team",0);auto name=f.find("setcontrolpointname");if(name!=f.end())g.name=name->second;}
-    if(v.contains(prefix+"init.con"))lines(v.text(prefix+"init.con"),[&](auto cmd,auto args){std::istringstream in(args);int team=0,kit=0;std::string value;if(cmd=="game.setbeforespawncameraposition"){if(in>>team>>value)c.preSpawnCameras[team]=vector(value);}else if(cmd=="game.setteamskin"){if(in>>team>>value)c.soldierTemplates[team]=value;}else if(cmd=="game.setkit"){if(in>>team>>kit>>value)c.kits[{team,kit}]=value;}});
+    if(v.contains(prefix+"init.con"))lines(v.text(prefix+"init.con"),[&](auto cmd,auto args){std::istringstream in(args);int team=0,kit=0;std::string value;if(cmd=="game.setbeforespawncameraposition"){if(in>>team>>value)c.preSpawnCameras[team]=vector(value);}else if(cmd=="game.setteamskin"){const auto skin=TeamSkin::read(in);
+        if(skin.slot==1)c.soldierTemplates[skin.team]=skin.name;
+        if(skin.indexed)c.appearances[{skin.team,skin.slot}]=skin.name;}else if(cmd=="game.setkit"){if(in>>team>>kit>>value)c.kits[{team,kit}]=value;}});
     for(auto i=c.groups.begin();i!=c.groups.end();){
         if(i->second.name.empty())i->second.name="Group "+std::to_string(i->first);
         if(i->second.points.empty())c.emptyGroups.insert(c.groups.extract(i++));else ++i;

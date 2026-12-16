@@ -2,6 +2,8 @@
 #include "vehicle_audio.hpp"
 #include "gameplay_audio.hpp"
 #include "sound_panning.hpp"
+#include "sound_listener.hpp"
+#include "sound_script_path.hpp"
 #include "binary.hpp"
 #include <algorithm>
 #include <cmath>
@@ -33,18 +35,32 @@ SoundSample SoundSample::decode(const std::vector<uint8_t>& b) {
     auto tag=[&](size_t p,const char* s){return p+4<=b.size()&&std::equal(b.begin()+p,b.begin()+p+4,s);};
     demand(tag(0,"RIFF")&&tag(8,"WAVE"),"Unsupported sound container");
     size_t end=size_t(u32(4))+8;demand(end<=b.size()&&end>=12,"Invalid WAV size");
-    SoundSample out;size_t data=0,length=0;bool format=false;unsigned channels=0;
+    SoundSample out;size_t data=0,length=0;unsigned channels=0,bytesPerSample=0;
     for(size_t p=12;p+8<=end;) {
         size_t n=u32(p+4),q=p+8;demand(n<=end-q,"Truncated WAV chunk");
-        if(tag(p,"fmt ")){demand(n>=16,"Truncated PCM format");channels=u16(q+2);
-            demand(u16(q)==1&&(channels==1||channels==2)&&u16(q+12)==channels*2&&u16(q+14)==16,"Expected original mono/stereo PCM16 WAV");out.rate=u32(q+4);format=true;}
+        if(tag(p,"fmt ")){
+            demand(n>=16,"Truncated PCM format");
+            channels=u16(q+2);
+            const auto bits=u16(q+14);
+            demand(u16(q)==1&&(channels==1||channels==2)&&(bits==8||bits==16),"Unsupported PCM WAV format");
+            bytesPerSample=bits/8;
+            demand(u16(q+12)==channels*bytesPerSample,"Invalid PCM frame alignment");
+            out.rate=u32(q+4);
+        }
         if(tag(p,"data")){data=q;length=n;}
         p=q+n+(n&1);
     }
-    demand(format&&out.rate>0&&data&&length>0&&length%(channels*2)==0,"Missing WAV format/data");out.mono.reserve(length/(channels*2));
-    if(channels==2)out.right.reserve(length/4);
-    for(size_t i=0;i<length;i+=channels*2){out.mono.push_back(float(int16_t(u16(data+i)))/32768.f);
-        if(channels==2)out.right.push_back(float(int16_t(u16(data+i+2)))/32768.f);}
+    const unsigned stride=channels*bytesPerSample;
+    demand(stride&&out.rate&&data&&length&&length%stride==0,"Missing WAV format/data");
+    out.mono.reserve(length/stride);
+    if(channels==2)out.right.reserve(length/stride);
+    auto sample=[&](size_t p){
+        return bytesPerSample==1?(int(b[p])-128)/128.f:float(int16_t(u16(p)))/32768.f;
+    };
+    for(size_t i=0;i<length;i+=stride){
+        out.mono.push_back(sample(data+i));
+        if(channels==2)out.right.push_back(sample(data+i+bytesPerSample));
+    }
     return out;
 }
 float SoundLayer::gain(const SoundControls& c,float groupVolume) const {
@@ -66,7 +82,7 @@ VehicleSoundScript VehicleSoundScript::parse(const std::string& text) {
         tokens>>args;auto arg=canonical(args);
         auto number=[&]{size_t n=0;float f=std::stof(args,&n);demand(n==args.size()&&std::isfinite(f),"Invalid sound scalar");return f;};
         if(key=="newpatch"){demand(out.layers.empty(),"Expected one engine patch");continue;}
-        if(key=="load"){demand(!effect&&!args.empty(),"Invalid sound load");out.layers.emplace_back();layer=&out.layers.back();layer->path=arg;continue;}
+        if(key=="load"){demand(!effect&&!args.empty(),"Invalid sound load");out.layers.emplace_back();layer=&out.layers.back();layer->path=canonical(soundRecordingName(args,tokens));continue;}
         demand(layer,"Sound command before load");
         if(key=="begineffect"){demand(!effect,"Nested sound effect");layer->effects.emplace_back();effect=&layer->effects.back();}
         else if(key=="endeffect"){demand(effect,"Unmatched sound effect");effect=nullptr;}
@@ -115,26 +131,21 @@ VehicleSoundScript VehicleSoundScript::load(Vfs& v,const std::string& path) {
     return fromPerformance(bank.performances.at(canonical(path)));
 }
 std::array<float,3> retailMacSoundSpatial(simd::float3 delta,simd::float3 local,float minimum) {
-    // 0x1139c..0x11870; cardinal special cases deliberately precede listener
-    // transform. Preserve this old Mac branch, including its unusual rear gain.
+    // MacApplyPosition 0x1139c..0x11870, table 0x8f15b8. Native listener
+    // coordinates already have +X right and +Z ahead. Both the axis cases
+    // and the interpolation must address the table in that same frame.
     constexpr float pan[4][2]={{.4f,1},{1,1},{1,.4f},{.3f,.3f}};
-    float left=0,right=0;
-    if(delta.x==0&&delta.z==0){left=right=1;}
-    else if(delta.x==0){unsigned i=delta.z<0?3:1;left=pan[i][0];right=pan[i][1];}
-    else if(delta.z==0){unsigned i=delta.x<0?2:0;left=pan[i][0];right=pan[i][1];}
-    if(left==0&&right==0) {
-        // GetXZQuadrant/GetXZAngle use -x/-z, add a quadrant, then +pi/2.
-        constexpr double pi=3.14159265358979323846;
-        float x=-local.x,z=-local.z;unsigned quadrant=x<0?(z<0?3:2):(z<0?4:1);
-        float length=float(std::sqrt(double(std::fma(z,z,std::fma(x,x,local.y*local.y)))));
-        float inverseLength=length>0?1.f/length:0;x*=inverseLength;z*=inverseLength;
-        float angle=0;
-        if(x!=0&&z!=0){angle=float(std::atan(double(z/x)));if(quadrant==2||quadrant==3)angle=float(double(angle)+pi);else if(quadrant==4)angle=float(double(angle)+2*pi);}
-        angle=float(double(angle)+pi*.5);while(double(angle)>2*pi)angle=float(double(angle)-2*pi);
-        unsigned next=quadrant==4?1:quadrant+1;float start=float(double(next-1)*pi*.5);
-        float part=float(double(angle-start)/(pi*.5));auto i=next-1,j=next%4;
-        left=std::clamp(std::fma(part,pan[j][0]-pan[i][0],pan[i][0]),.4f,1.f);
-        right=std::clamp(std::fma(part,pan[j][1]-pan[i][1],pan[i][1]),.4f,1.f);
+    const auto& side=pan[local.x<0?2:0];
+    const auto& center=pan[local.z<0?3:1];
+    float left=center[0],right=center[1];
+    if(local.x!=0) {
+        // Angle from the nearer side toward the front or rear. Applying
+        // GetXZAngle's additional axis conversion to view space shifted
+        // every off-axis sound by one quadrant.
+        constexpr double quadrant=1.570796327;
+        const float part=float(std::atan2(std::abs(double(local.z)),std::abs(double(local.x)))/quadrant);
+        left=std::clamp(std::fma(part,center[0]-side[0],side[0]),.4f,1.f);
+        right=std::clamp(std::fma(part,center[1]-side[1],side[1]),.4f,1.f);
     }
     float squared=std::fma(delta.z,delta.z,std::fma(delta.x,delta.x,delta.y*delta.y));float distance=float(std::sqrt(double(squared)));
     float gain=distance<=minimum?1.f:float(1.0/double(distance/minimum));return {left,right,std::clamp(gain,0.f,1.f)};
@@ -215,7 +226,7 @@ void VehicleSoundScene::sampleEngines(const std::vector<EngineSoundInput>& input
 void VehicleSoundScene::updateAudio(float seconds,const std::vector<EngineSoundInput>& inputs,const simd::float4x4& listener) {
     demand(inputs.size()==patches.size()&&std::isfinite(seconds)&&seconds>=0,"Invalid sound scene update");
     clock+=seconds;if(clock<1.f/15)return;float dt=clock;clock=0;
-    auto inverse=originalRigidInverse(listener);
+    const HorizontalSoundListener heading(listener);
     for(size_t i=0;i<patches.size();++i) {
         auto& p=patches[i];const auto& in=inputs[i];
         if(in.removed){p.active=p.running=false;for(auto& v:p.voices)v={};continue;}
@@ -259,7 +270,7 @@ void VehicleSoundScene::updateAudio(float seconds,const std::vector<EngineSoundI
             if(!waiting)voice.played=true;
             if(voice.active&&volume>0) {
                 voice.pitchTime+=dt;if(voice.pitchTime>1.f/15){voice.pitch=layer.pitch(controls)+voice.randomPitch;voice.pitchTime=0;}
-                const auto local=originalTransformPoint(inverse,position);
+                const auto local=heading.local(layerDelta);
                 auto spatial=(p.attachToListener||!layer.spatial)?std::array<float,3>{1,1,1}:soundSpatial(local.x,local.y,local.z,layer.minDistance);
                 voice.left=soundGain(volume*volumes.global,spatial[2],spatial[0]);voice.right=soundGain(volume*volumes.global,spatial[2],spatial[1]);
             }

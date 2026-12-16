@@ -49,6 +49,7 @@ void openbf42ApplyTextureSet();
     UISegmentedControl* gyroSpeed;      // Slow, Normal or Fast
     UISegmentedControl* gyroWhen;       // Always or While aiming
     UISegmentedControl* metalHud;       // Apple's Metal Performance HUD over the game
+    UISegmentedControl* recordMatches;  // the next matches to the Replays folder (0.23.0)
 }
 static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alpha:1];}
 
@@ -180,6 +181,7 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
     gyroSpeed=[self choice:@[@"Slow",@"Normal",@"Fast"] key:@"iosGyroSpeed" fallback:1];
     gyroWhen=[self choice:@[@"Always",@"While aiming"] key:@"iosGyroWhen" fallback:0];
     metalHud=[self choice:@[@"Off",@"On"] key:@"iosMetalHud" fallback:0];
+    recordMatches=[self choice:@[@"Off",@"On"] key:@"OpenBF42RecordMatches" fallback:0]; // the Mac client's own key
     touchControls=[self choice:@[@"Automatic",@"On",@"Off"] key:@"iosTouchControls" fallback:0];
     spatialAudio=[self choice:@[@"Off",@"On"] key:@"iosSpatialAudio" fallback:0];
     NSString* version=[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"]?:@"";
@@ -189,6 +191,7 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
         [self buttonWithTitle:@"Play" action:SetupActionPlay],
         [self buttonWithTitle:@"Add game files or a mod…" action:SetupActionAdd],
         [self buttonWithTitle:@"Installed mods…" action:SetupActionMods],
+        [self buttonWithTitle:@"Match replays…" action:SetupActionMatchReplays],
         [self buttonWithTitle:@"Controller buttons…" action:SetupActionControllerButtons],
         [self buttonWithTitle:@"Multiplayer CD keys…" action:SetupActionKeys],
         [self buttonWithTitle:@"Master server address…" action:SetupActionMaster],
@@ -216,7 +219,7 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
     [settings addObject:[self setting:@"Texture size (from the next map)" control:textureSize]];
     [self refreshTextureChoices];[self refreshCloudChoices];[self refreshShadowChoices];
     [settings addObjectsFromArray:@[
-        [self setting:@"Touch controls" control:touchControls],[self setting:@"AirPods spatial audio (turns with your head)" control:spatialAudio],[self setting:@"Rumble" control:rumble],
+        [self setting:@"Record matches (from the next match)" control:recordMatches],[self setting:@"Touch controls" control:touchControls],[self setting:@"AirPods spatial audio (turns with your head)" control:spatialAudio],[self setting:@"Rumble" control:rumble],
         [self setting:@"Gyro aiming" control:gyro],[self setting:@"Gyro speed" control:gyroSpeed],[self setting:@"Gyro" control:gyroWhen],
         [self setting:@"Controller look speed" control:speeds],[self setting:@"Controller look up and down" control:inversion],
         [self setting:@"Battery saver (30 fps; also in Low Power Mode)" control:batterySaver],[self setting:@"Performance numbers" control:stats],[self setting:@"Metal HUD" control:metalHud],devicesLabel,

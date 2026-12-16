@@ -9,7 +9,15 @@ trap 'rm -rf "$stage"' EXIT
 bundle="$stage/OpenBF42 Client.app"
 contents="$bundle/Contents"
 mkdir -p "$contents/MacOS" "$contents/Frameworks" "$contents/Resources/FFmpeg"
-cp -X build/bfview build/OpenBF42Setup "$contents/MacOS/"
+cp -X build/bfview build/OpenBF42Setup build/OpenBF42Import "$contents/MacOS/"
+cp -X build/rfa-import-reader "$contents/MacOS/OpenBF42Archive"
+mkdir -p "$contents/Resources/Python" "$contents/Resources/Import"
+cp -X build/Python/LICENSE.txt build/Python/stdlib.zip "$contents/Resources/Python/"
+for name in $(python3 tools/import_inventory.py); do
+    cp -X "tools/$name" "$contents/Resources/Import/"
+done
+codesign --force --sign - --timestamp=none "$contents/MacOS/OpenBF42Import"
+codesign --force --sign - --timestamp=none "$contents/MacOS/OpenBF42Archive"
 codesign --force --sign - --timestamp=none "$contents/MacOS/OpenBF42Setup"
 licenses="$contents/Resources/Licenses"
 mkdir -p "$licenses"

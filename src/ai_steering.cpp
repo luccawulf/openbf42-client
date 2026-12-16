@@ -10,10 +10,16 @@ float sign(float v){return v>0?1.f:(v<0?-1.f:0.f);}
 float clampUnit(float v){return v<-1.f?-1.f:(v>1.f?1.f:v);}
 float dot(const AiDirection& a,const AiDirection& b){return std::fma(a[2],b[2],std::fma(a[0],b[0],a[1]*b[1]));}
 void set(AiPlayerInput& in,unsigned id,float v){if(in.admits(id))in.values[id]=v;}
-void finite(float v){if(!std::isfinite(v))throw std::invalid_argument("Non-finite AI steering input");}
+void requireFinite(float value,const char* diagnostic){
+    if(!std::isfinite(value))throw std::invalid_argument(diagnostic);
+}
 void validate(const AiDirection& d,const AiCameraBasis& b,const AiInfantryControl& c,float yaw){
-    for(auto v:d)finite(v);for(auto a:{b.right,b.up,b.forward})for(auto v:a)finite(v);
-    for(float v:{c.throttleSensitivity,c.pitchSensitivity,c.rollSensitivity,c.pitchScale,c.rollScale,c.cameraMinYaw,c.cameraMaxYaw,yaw})finite(v);
+    for(float v:d)requireFinite(v,"Non-finite AI steering direction");
+    for(const auto& axis:{b.right,b.up,b.forward})
+        for(float v:axis)requireFinite(v,"Non-finite AI steering camera basis");
+    for(float v:{c.throttleSensitivity,c.pitchSensitivity,c.rollSensitivity,c.pitchScale,c.rollScale,c.cameraMinYaw,c.cameraMaxYaw})
+        requireFinite(v,"Non-finite AI steering control parameter");
+    requireFinite(yaw,"Non-finite AI steering camera yaw");
 }
 void normalizeXZ(float& x,float& z){
     const float length2=std::fma(x,x,z*z);
@@ -36,7 +42,13 @@ std::array<float,101> originalAiSCurveValues(){
     return retailGameplayTables().steering;
 }
 float originalAiSCurve(float magnitude){
-    finite(magnitude);if(magnitude>=1.f)return 1.f;if(magnitude<0.f)return 0.f;
+    // The PPC endpoint branches precede the table lookup, including for signed infinity.
+    if(magnitude>=1.f)return 1.f;
+    if(magnitude<0.f)return 0.f;
+    // With an unordered input, PPC fctiwz writes INT_MIN. Scaling that word
+    // by four at 0x60aa90 wraps to byte offset zero. Both table accesses are
+    // valid, and the floating-point interpolation returns a quiet NaN.
+    if(std::isnan(magnitude))return magnitude+magnitude;
     const float scaled=100.f*magnitude;const unsigned i=unsigned(scaled);
     const float fraction=scaled-float(i);
     const auto& curve=retailGameplayTables().steering;
@@ -44,7 +56,7 @@ float originalAiSCurve(float magnitude){
 }
 void originalAiMouseLookForMovement(const AiDirection& direction,const AiCameraBasis& camera,
     float relativeYaw,const AiInfantryControl& c,float tolerance,AiMouseLookErrors& errors,AiPlayerInput& in){
-    validate(direction,camera,c,relativeYaw);finite(tolerance);errors.cameraLimitBlocked=false;
+    validate(direction,camera,c,relativeYaw);requireFinite(tolerance,"Non-finite AI look tolerance");errors.cameraLimitBlocked=false;
     const float vertical=clampUnit(dot(camera.up,direction));
     float horizontal=clampUnit(dot(camera.right,direction));
     const float forward=clampUnit(dot(direction,camera.forward));
@@ -72,7 +84,7 @@ void originalAiMouseLookForMovement(const AiDirection& direction,const AiCameraB
 }
 AiInfantrySteering originalAiInfantryControlTowardsDirection(const AiDirection& direction,
     const AiCameraBasis& camera,float relativeYaw,const AiInfantryControl& c,float speed,AiPlayerInput& in){
-    validate(direction,camera,c,relativeYaw);finite(speed);
+    validate(direction,camera,c,relativeYaw);requireFinite(speed,"Non-finite AI movement speed");
     float x=direction[0],z=direction[2];normalizeXZ(x,z);
     float rightX=camera.forward[2],rightZ=-camera.forward[0];normalizeXZ(rightX,rightZ);
     const bool zero=std::fma(x,x,z*z)==0.f;
@@ -89,7 +101,10 @@ AiInfantrySteering originalAiInfantryControlTowardsDirection(const AiDirection& 
 }
 AiInfantryMoveToPointResult originalAiInfantryMoveToPoint(std::array<float,2> position,std::array<float,2> point,
     float stopDistance,float speed,const AiCameraBasis& camera,float relativeYaw,const AiInfantryControl& c,AiPlayerInput& in){
-    for(float v:{position[0],position[1],point[0],point[1],stopDistance,speed})finite(v);
+    for(float v:position)requireFinite(v,"Non-finite AI MoveTo current position");
+    for(float v:point)requireFinite(v,"Non-finite AI MoveTo destination");
+    requireFinite(stopDistance,"Non-finite AI MoveTo stopping distance");
+    requireFinite(speed,"Non-finite AI movement speed");
     float x=point[0]-position[0],z=point[1]-position[1];
     AiInfantryMoveToPointResult out;out.distance=float(std::sqrt(double(std::fma(x,x,z*z))));
     if(out.distance<stopDistance){out.withinStopDistance=true;originalAiInfantryResetControls(in,true,false,false);return out;}

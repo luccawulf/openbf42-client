@@ -54,6 +54,7 @@ public:
     QuadSphereGrid& collisionQuadGrid(){return quad;}
     void beginFrame();
     void beginVehicle(){reuse.reset();}
+    GridResults nearbyMeshes(V3 center,float radius);
     bool intersectsLine(V3 start,V3 end);
     bool explosionBlocked(V3 start,V3 direction);
     void pointSegmentQuad(V3 start,V3 direction,GridSegmentResults&);

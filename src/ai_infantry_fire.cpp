@@ -43,14 +43,15 @@ bool prepareWeaponTrigger(const AiInfantryFireServices& s){
 }
 AiChangeWeaponPlan::AiChangeWeaponPlan(AiInfantryFireServices s,int slot,int behavior)
     :AiPlanStatement(behavior),services_(std::move(s)),weaponSlot(slot){
-    const auto* info=own(services_);demand(info,"ChangeWeapon construction requires actual Information");
-    weapon_=services_.armament->weapon(info->handle,slot);demand(bool(weapon_),"ChangeWeapon requested absent actual IWeapon");
+    const auto* info=services_.station?services_.information->lookup(services_.currentHandle()):own(services_);demand(info,"ChangeWeapon construction requires actual Information");
+    weapon_=services_.station?services_.station->fireWeapon(info->handle,slot):services_.armament->weapon(info->handle,slot);demand(bool(weapon_),"ChangeWeapon requested absent actual IWeapon");
     const auto key=weapon_->definition().activationInput;demand(key&&*key<64,"Unsupported original ChangeWeapon control shift");controls_=uint64_t(1)<<*key;
 }
 bool AiChangeWeaponPlan::executeDefault(AiPlanContext& c,AiPlanFlow& f){
-    const auto* info=own(services_);if(!info){f={false,true};return true;}
+    const auto* info=services_.station?services_.information->lookup(services_.currentHandle()):own(services_);if(!info){f={false,true};return true;}
     const auto key=weapon_->definition().activationInput;demand(key.has_value(),"Lost original weapon activation input");
-    if(services_.armament->activeWeapon(info->handle)==weaponSlot){
+    const int active=services_.station?services_.station->activeFireSlot(info->handle):services_.armament->activeWeapon(info->handle);
+    if(active==weaponSlot){
         set(c.input,*key,0);set(c.input,8,0);set(c.input,23,0);set(c.input,24,0);
         f={true,weapon_->ready()};
         if(!f.done&&!weapon_->magazineRounds().empty()&&weapon_->magazineRounds().front()==0)set(c.input,24,1);
@@ -85,7 +86,7 @@ void originalAiRegisterInfantryTriggerEntries(AiPlanInterpreter& interpreter,uns
     for(unsigned id:{10u,11u})demand(interpreter.addEntry(id,lod,[s](AiPlanStatement& p,AiPlanContext& c,AiPlanFlow& f){return originalAiInfantryTriggerEntry(p,c,f,s);}),"Could not register original Trigger entry");
 }
 std::shared_ptr<AiFireTriggerPlan> originalAiOrdinaryFireTrigger(const AiFireWeapon& weapon,AiFireCondition precision,AiFireCondition stop,int behavior){
-    const auto& d=weapon.definition();demand(d.initialized&&(d.fireInput==8||d.fireInput==23)&&!d.healing&&(!d.indirect||d.isThrown)&&!d.useAimerOnly&&!weapon.firearm().definition().projectile.empty(),
+    const auto& d=weapon.definition();demand(d.initialized&&(d.fireInput==8||d.fireInput==23)&&!d.healing&&(!d.indirect||d.isThrown)&&!weapon.firearm().definition().projectile.empty(),
         "Infantry fire leaf requires an initialized direct firearm or thrown projectile");
     const uint32_t mask=uint32_t(1)<<*d.fireInput;
     return std::make_shared<AiFireTriggerPlan>(*d.fireInput,d.burst,std::move(precision),std::move(stop),AiFireCondition{},uint64_t(int64_t(int32_t(mask))),behavior);

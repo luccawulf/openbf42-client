@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "ai_infantry_fire_target.hpp"
+#include "ai_plane_control.hpp"
 #include "ai_move_to_object.hpp"
 #include "ai_bot_runtime.hpp"
 #include "ai_control_runtime.hpp"
@@ -14,6 +15,7 @@ struct AiChangeInformation:AiFireTargetInformation {
     std::function<bool()> isPrimary,unitIsOccupied;
     std::function<uint32_t(int)> primaryInformation;
     std::function<float()> radius;
+    std::function<V3(float)> mobilePositionAt;
     std::function<int()> mobileSearchType; // Controlled vehicle Mobile template.
     std::function<const AiUnitProperty&()> unitProperty;
 };
@@ -71,6 +73,7 @@ struct AiInfantryChangePlanServices {
     std::function<int()> side;
     AiSoldierControl* control=nullptr;
     std::function<const AiControlProperty&(uint32_t)> vehicleControls;
+    std::optional<AiPlaneMotionServices> flight;
     AiSoldierMobile* mobile=nullptr;
     AiPlayerInput* input=nullptr;
     std::function<bool()> isDead;

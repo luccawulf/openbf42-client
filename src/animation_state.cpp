@@ -78,6 +78,14 @@ bool AnimationInstance::canSample(unsigned selector) const {
 }
 const AnimationClip* AnimationInstance::activeClip() const {return active&&clip(*active).present?&clip(*active):nullptr;}
 const AnimationClip* AnimationInstance::previousAnimationClip() const {return previousClip&&clip(*previousClip).present?&clip(*previousClip):nullptr;}
+AnimationInstance AnimationInstance::thirdPersonPose() const {
+    auto pose=*this;
+    // First- and third-person tracks share the state clock. Leave the live
+    // references untouched while sampling the body for a replay spectator.
+    if(pose.active)pose.active->index=0;
+    if(pose.previousClip)pose.previousClip->index=0;
+    return pose;
+}
 std::optional<std::array<float,3>> AnimationInstance::checkTransitions(const AnimationInput& input,const AnimationRandom& next) {
     std::optional<std::array<float,3>> movement;
     for(size_t depth=0;depth<=definitions->states.size();++depth) {

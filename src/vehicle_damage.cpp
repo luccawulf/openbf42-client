@@ -220,6 +220,7 @@ bool ArmorState::damage(float amount,bool fromCollision,const std::function<void
     if(beforeDamage)beforeDamage(amount);
     // A destroy-on-exit continuation can synchronously destroy this Armor.
     if(destroyed)return false;
+    if(filterDamage){amount=filterDamage(amount);if(amount<=0)return false;}
     bool before=destroyed;setHitpoints(hitpoints-amount);
     if(fromCollision&&destroyed)deathObserved_=true;
     if(destroyed&&onDestroyed)onDestroyed();
@@ -272,6 +273,7 @@ void ArmorState::update(float dt,ArmorUpdateInputs input) {
     }
     if(!destroyed||parameters.noDeath)return;
     if(!deathObserved_){deathObserved_=true;return;}
+    if(input.retainWreck)return;
     if(deathRemaining<0){removed=true;return;}
     deathRemaining-=dt;
     if(deathRemaining<0){removed=true;return;}

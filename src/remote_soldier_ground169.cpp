@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "remote_actor_world143.hpp"
+#include "remote_aircraft_prediction175.hpp"
+#include "collision_transform.hpp"
 #include "remote_vehicle_body175.hpp"
 #include "object_kit151.hpp"
 #include "soldier_kit_world.hpp"
@@ -19,6 +21,20 @@
 
 namespace bf {
 #include "remote_soldier_ladder178.inc"
+void RemoteActorWorld143::presentVehicleSoldierContact(ObjectNode& node,ObjectNode& other,const ObjectContact& contact){
+    if(!vehicleSoldierImpact||node.parent||contact.firstMaterial==37||contact.secondMaterial==37||contact.secondMaterial==99)return;
+    auto* vehicle=groundCollisionOwner(other.root());
+    if(!vehicle||!vehicle->definition()->pco||vehicle->soldier())return;
+    auto* actor=owner(node);
+    auto* life=actor->soldier();
+    auto* armor=actor->directArmorState();
+    const auto id=reinterpret_cast<uintptr_t>(&other);
+    if(!armor||life->exitCollisionWindow.matches(other)||armor->collisions.contains(id))return;
+    auto c=contact;
+    if(life->stateBits&0x10)c.velocity={};
+    vehicleSoldierImpact(c);
+    armor->collisions.add(id);
+}
 RemoteActorWorld143::GroundInput RemoteActorWorld143::groundInput(ObjectNode& node,const AiPlayerInput& input,std::optional<uint32_t> priorFlags)const{
     const auto& life=*soldierLife(node);
     const auto& lower=life.stateMachines[0];const auto& upper=life.stateMachines[1];
@@ -32,7 +48,7 @@ RemoteActorWorld143::GroundInput RemoteActorWorld143::groundInput(ObjectNode& no
 }
 bool RemoteActorWorld143::advanceGroundInfantry(ObjectNode& node,const Terrain& terrain,const AiPlayerInput& input,GroundInput before,
         const std::array<float,3>& scales,const std::function<ObjectSimpleOwner136*(ObjectNode&)>& placedOwner,bool presentContacts,
-        const std::function<void()>& updateSoldier,bool networkPosition){
+        const std::function<void()>& updateSoldier,bool networkPosition,const RemoteFlightPose175* exitAircraft){
     auto* held=owner(node);
     auto* life=held?held->soldier():nullptr;
     auto* physical=held?held->dynamicPhysics():nullptr;
@@ -56,14 +72,18 @@ bool RemoteActorWorld143::advanceGroundInfantry(ObjectNode& node,const Terrain& 
     const float forward=open?0.f:input.get(3),strafe=open?0.f:input.get(0),fire=input.get(8);
     SoldierLook look{life->verticalLook,life->horizontalLook};
     AnimationInput lookInput;
-    const auto turn=look.beforeTransitions(sanitizeSoldierLookAxis(input.get(4)),forward,strafe,fire,dt,fps,limits,lookInput);
+    const auto turn=look.beforeTransitions(sanitizeSoldierLookAxis(input.get(4))*before.lookScale,forward,strafe,fire,dt,fps,limits,lookInput);
     const V3 cachedForward=before.ladderForward.value_or(basis.columns[2]);
-    basis=look.afterTransitions(basis,turn*scales[1],sanitizeSoldierLookAxis(input.get(5)),
-        forward*scales[0],strafe*scales[2],fire,dt,fps,limits);
-    SoldierMotion motion{int(int8_t(life->motionBytes>>8)),int(int8_t(life->motionBytes&255))};
-    motion.advance(forward*scales[0],strafe*scales[2]);
+    const bool vietnam=skeleton.animations&&skeleton.animations->vietnamSoldierPhysics;
+    const bool scaleMovement=!vietnam||(before.priorPoseFlags&0x18);
+    const float forwardInput=scaleMovement?forward*scales[0]:forward,strafeInput=scaleMovement?strafe*scales[2]:strafe;
+    basis=look.afterTransitions(basis,turn*scales[1],sanitizeSoldierLookAxis(input.get(5))*before.lookScale,
+        forwardInput,strafeInput,fire,dt,fps,limits);
+    SoldierMotion motion{int(int8_t(life->motionBytes>>8)),int(int8_t(life->motionBytes&255)),life->stanceBlend};
+    motion.advance(forwardInput,strafeInput,vietnam);
     const float movementScale=life->groundSupport.obstacleContact?skeleton.slowDownMod:1.f;
-    const V3 request=motion.worldVelocity(cachedForward,basis.columns[0],soldierPose(lower.flags()),input.test(12),1,scales[0],movementScale);
+    const V3 request=vietnam?motion.vietnamWorldVelocity(cachedForward,basis.columns[0],soldierPose(lower.flags()),input.test(12),before.priorPoseFlags,movementScale,dt):
+        motion.worldVelocity(cachedForward,basis.columns[0],soldierPose(lower.flags()),input.test(12),1,scales[0],movementScale);
     RootSoldierFrame frame(node,response->permanentGrip(),physical->sleepiness);
     frame.physics=physical->linear;frame.response=response->contacts;frame.support=life->groundSupport;
     // getStateBits/setStateBits and the input/collision paths share +0x3f6.
@@ -132,6 +152,7 @@ bool RemoteActorWorld143::advanceGroundInfantry(ObjectNode& node,const Terrain& 
         response->contacts=frame.response;
         life->groundSupport=frame.support;life->stateBits=frame.support.flags;
         life->motionBytes=(uint16_t(uint8_t(motion.forwardState))<<8)|uint8_t(motion.strafeState);
+        life->stanceBlend=motion.stance;
         life->verticalLook=look.pitch;life->horizontalLook=look.yaw;
     };
     // updatePlayers runs input and handleUpdate before the +0x1e4 tests in
@@ -170,6 +191,20 @@ bool RemoteActorWorld143::advanceGroundInfantry(ObjectNode& node,const Terrain& 
         const auto sphere=collisionCandidateRequest(node.worldPosition(),radius,frame.physics.velocity,step,false);
         CandidateScratch candidates;
         queryCollisionSphereGrid(world_->collisionBinary().root(),world_->collisionQuad(),*sphere,candidates.objects);
+        // On exit the aircraft switches to ghost updates. During correction
+        // the soldier may still be replaying inputs from the pilot's history.
+        // A single received pose cannot stand in for every one of those ticks.
+        // Look up the displaced candidate without moving the actual grid node.
+        if(exitAircraft&&life->exitCollisionWindow.matches(*exitAircraft->root)){
+            auto& plane=*exitAircraft->root;
+            auto query=*sphere;
+            query.origin+=plane.worldPosition()-exitAircraft->pose.columns[3].xyz;
+            GridResults moved;
+            queryCollisionSphereGrid(world_->collisionBinary().root(),world_->collisionQuad(),query,moved);
+            for(auto* item:moved)if(&item->owner->root()==&plane&&
+                std::find(candidates.objects.begin(),candidates.objects.end(),item)==candidates.objects.end())
+                candidates.objects.push_back(item);
+        }else exitAircraft=nullptr;
         const auto id=reinterpret_cast<uintptr_t>(&node);
         CollisionObjectState source{id,{id,radius,true,true,true,frame.sleeping(),frame.physics.velocity},
             node.worldPosition(),radius,node.flags,response->collisionGroups(),frame.checkedStamp,false};
@@ -185,10 +220,17 @@ bool RemoteActorWorld143::advanceGroundInfantry(ObjectNode& node,const Terrain& 
             // template. A projectile can carry a separate collidable child.
             if(object.templateClass==0x9495&&!rootOwner->soldier())return;
             if(!fixed&&!dynamic){unsupported=true;return;}
+            const auto* flight=exitAircraft&&exitAircraft->root==&root?exitAircraft:nullptr;
+            auto targetPose=object.worldTransform();
+            if(flight){
+                targetPose=&root==&object?flight->pose:originalMatrixMultiply(
+                    originalMatrixMultiply(targetPose,originalRigidInverse(root.worldTransform())),flight->pose);
+            }
+            const auto otherVelocity=flight?flight->velocity:rootPhysics?rootPhysics->linear.velocity:V3{};
             CollisionObjectState target{reinterpret_cast<uintptr_t>(&object),
                 {reinterpret_cast<uintptr_t>(&root),root.boundingRadius(traversal_),bool(rootOwner->soldier()),true,
-                    bool(rootPhysics),rootPhysics&&rootPhysics->sleepiness<=0,rootPhysics?rootPhysics->linear.velocity:V3{}},
-                object.worldPosition(),object.boundingRadius(traversal_),object.flags,
+                    bool(rootPhysics),rootPhysics&&rootPhysics->sleepiness<=0,otherVelocity},
+                targetPose.columns[3].xyz,object.boundingRadius(traversal_),object.flags,
                 fixed?fixed->collisionGroups():dynamic->collisionGroups(),dynamic?dynamic->collisionChecked:0,bool(fixed)};
             ObjectPairCalls pair;
             pair.selectVertices=[&](PairSide side,uint8_t lod){
@@ -217,13 +259,13 @@ bool RemoteActorWorld143::advanceGroundInfantry(ObjectNode& node,const Terrain& 
                 if(!faces)return;
                 SoldierObjectCalls hit;
                 hit.query=[&](V3 from,V3 direction,uint32_t filter)->std::optional<ObjectGeometryHit>{
-                    const auto found=faces->query(object.worldTransform(),from,direction,filter);if(!found)return {};
+                    const auto found=faces->query(targetPose,from,direction,filter);if(!found)return {};
                     return ObjectGeometryHit{found->point,found->normal,found->normalDistance,found->segmentDistance,found->material};
                 };
-                hit.firstPosition=[&]{return node.worldPosition();};hit.secondPosition=[&]{return object.worldPosition();};
+                hit.firstPosition=[&]{return node.worldPosition();};hit.secondPosition=[&]()->V3{return targetPose.columns[3].xyz;};
                 hit.firstTangentSpeed=tangent;
-                const auto otherVelocity=rootPhysics?rootPhysics->linear.velocity:V3{};
                 hit.secondTangentSpeed=[&](V3 point){
+                    if(flight)return rootTangentSpeed(point,flight->pose.columns[3].xyz,otherVelocity,flight->spin);
                     return rootPhysics?rootTangentSpeed(point,root.worldPosition(),otherVelocity,rootPhysics->rotationalSpeed):V3{};
                 };
                 hit.firstCollision=[&](const ObjectContact& c){
@@ -234,6 +276,7 @@ bool RemoteActorWorld143::advanceGroundInfantry(ObjectNode& node,const Terrain& 
                         other->startEffect(); // Message 0 to the contacted obstacle's bundle, including on replay.
                         return false;
                     }
+                    if(presentContacts)presentVehicleSoldierContact(node,object,c);
                     if(target.groups&4)contactLadder(node,*other,c.secondMaterial);
                     frame.support.collision(frame.response,c.normal,false,c.secondMaterial);
                     return true;

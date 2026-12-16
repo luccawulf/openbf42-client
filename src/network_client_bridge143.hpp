@@ -4,6 +4,7 @@
 #include "network_read_error.hpp"
 #include "player_action.hpp"
 #include <deque>
+#include <functional>
 #include <mutex>
 
 namespace bf { class RemoteGameWorld; }
@@ -14,6 +15,7 @@ using RemoteClientCommand143=std::variant<RemotePlayerConstructed143,RemoteDatab
 struct RemoteClientBatch143 {
     std::vector<StartupReceiveResult> packets;
     uint32_t serverTimeMilliseconds=0;
+    std::optional<int> connectionType;
 };
 // Native thread handoff only: the worker owns UDP/reliable state and the
 // rendering thread owns actual world objects. A generation never gets reused.
@@ -25,11 +27,15 @@ class NetworkClientBridge143 {
     std::vector<RemoteClientCommand143> outgoing_;
     size_t incomingBytes_=0;
     uint32_t serverTime_=0;
+    std::optional<int> pendingConnectionType_;
     bool open_=true,databaseReady_=false,simulationAdvanced_=false;
     std::string error_;
     std::optional<NetworkReadFault> readFault_;
 public:
+    // Main-thread observation after reliable delivery, before applying events.
+    std::function<void(const RemoteClientBatch143&)> recordDelivery;
     explicit NetworkClientBridge143(uint64_t generation):generation_(generation){}
+    void setConnectionType(uint64_t generation,int type);
     bool receive(uint64_t,std::vector<StartupReceiveResult>,uint32_t serverTime);
     RemoteClientBatch143 takeReceived(uint64_t);
     std::vector<RemoteClientCommand143> takeCommands(uint64_t,bool* simulationAdvanced=nullptr);

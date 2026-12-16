@@ -39,6 +39,7 @@ std::optional<std::string> originalAiStartupConstant(const std::string& name){
         {"c_nighostalways","-1"},
         {"c_seatshowhalfbodysoldier","1"},{"c_seatshowfullbodysoldier","2"},
         {"c_seatshowheadofsoldier","4"},{"c_seatshowstandingsoldier","16"},{"c_seatisoutside","8"},
+        {"c_seatforcesittingsoldier","32"},{"c_seatshowweapons","64"},{"c_onlyai","128"},
         {"c_cglandscape","1"},{"c_cgstaticobjects","2"},{"c_cgladders","4"},{"c_cgprojectiles","8"}};
     const auto key=lower(name);
     if(key.rfind("c_pi",0)==0)if(auto id=VehicleTurretInput::namedChannel(key))return std::to_string(*id);

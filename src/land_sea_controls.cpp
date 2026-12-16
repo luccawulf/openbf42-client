@@ -11,12 +11,15 @@ int vehicleCategory(const VehicleNode& pco) {
     if(found==pco.properties.end())return 0;
     return originalVehicleCategoryValue(found->second);
 }
-VehicleControlMap vehicleControlMap(const VehicleNode& pco) {
+std::optional<VehicleControlMap> vehicleControlMap(const VehicleNode& pco) {
     const int category=vehicleCategory(pco);
     if(category<=1)return VehicleControlMap::LandSea;
     if(category==2)return VehicleControlMap::Air;
-    // Retail category3 requests an empty control-map name. Its lookup failure
-    // behavior is not connected: report it rather than silently using Air.
+    // BFV 0x617158..0x61718e accepts Passenger with or without VC.
+    // 0x4f59a6..0x4f59b7 selects defaultPlayerInputControlMap for this seat.
+    static constexpr std::string_view passengers[]={"Passenger"};
+    if(originalVehicleEnumValue(pco.properties.at("setvehiclecategory"),"VC",passengers)==0)return {};
+    // Unrecognized BF1942 tokens also yield 3, but have no map name.
     throw std::runtime_error("Unsupported original vehicle category: "+pco.properties.at("setvehiclecategory"));
 }
 VehicleTurretInput sampleLandSeaControls(const LandSeaControlKeys& keys,float dx,float dy,

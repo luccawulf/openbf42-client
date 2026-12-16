@@ -60,10 +60,10 @@ void SoldierVehicleContacts::addTarget(VehicleCollisionGraph& graph,VehicleDynam
         ladder->queryAvailable=[&graph,i,live]{return (!live||!live->removed())&&!(graph.nodes[i]->object.flags&1);};
         t->ladders[i]=std::move(ladder);
     }
-    t->grid={&root.object,[&graph]{return graph.nodes.front()->object.boundingRadius(graph.context);}};
+    t->owner=&root.object;t->radius=[&graph]{return graph.nodes.front()->object.boundingRadius(graph.context);};
     t->initialStatic=initial;
-    if(initial){t->binaryHandle=initialStatic.create(t->grid,root.object.worldPosition(),t->grid.radius());optimizeInitialStatic=true;}
-    else t->handle=vehicles.create(t->grid,root.object.worldPosition(),t->grid.radius());
+    if(initial){t->binaryHandle=initialStatic.create(*t,root.object.worldPosition(),t->radius());optimizeInitialStatic=true;}
+    else t->handle=vehicles.create(*t,root.object.worldPosition(),t->radius());
     targets.push_back(std::move(t));
 }
 void SoldierVehicleContacts::beginFrame(SoldierPreview& soldier,const std::vector<SoldierPreview*>& retained,const std::vector<SoldierPreview*>* orderedCohort) {
@@ -107,31 +107,31 @@ void SoldierVehicleContacts::updateFrameGrids(SoldierPreview* primary,const std:
         auto& object=p->collisionFrame().object;
         auto found=std::find_if(soldierTargets.begin(),soldierTargets.end(),[&](const auto& t){return t->object==&object;});
         if(found==soldierTargets.end()) {
-            auto t=std::make_unique<SoldierTarget>();t->preview=p;t->object=&object;t->grid={&object,[]{return 1.f;}};
+            auto t=std::make_unique<SoldierTarget>();t->preview=p;t->object=&object;t->owner=&object;t->radius=[]{return 1.f;};
             soldierTargets.push_back(std::move(t));found=std::prev(soldierTargets.end());
         }
         auto& t=**found;t.projectileOnly=false;
         if(p->seated()||p->removed()) {if(t.handle){soldiers.destroy(t.handle);t.handle=nullptr;}}
-        else if(!t.handle)t.handle=soldiers.create(t.grid,object.worldPosition(),1);
+        else if(!t.handle)t.handle=soldiers.create(t,object.worldPosition(),1);
         else {auto r=soldiers.update(t.handle,object.worldPosition(),1);if(!r.unchanged)t.handle=r.handle;}
     }
     for(auto& t:targets) {
         if(t->initialStatic) {
-            auto& object=*t->grid.owner;
+            auto& object=*t->owner;
             if(object.flags&1){if(t->binaryHandle){initialStatic.destroy(t->binaryHandle);t->binaryHandle=nullptr;}continue;}
             if(!t->binaryHandle||object.flags&0x00600000) {
                 object.updateCollisionFlags(0,0x00600000);
-                const auto position=object.worldPosition();const auto radius=t->grid.radius();
+                const auto position=object.worldPosition();const auto radius=t->radius();
                 if(t->binaryHandle)t->binaryHandle=initialStatic.update(t->binaryHandle,position,radius);
-                else t->binaryHandle=initialStatic.create(t->grid,position,radius);
+                else t->binaryHandle=initialStatic.create(*t,position,radius);
             }
             continue;
         }
         if(t->live&&t->live->removed()){if(t->handle){vehicles.destroy(t->handle);t->handle=nullptr;}continue;}
         // Original grid insertion can decline a position (notably y==0).
         // Pooled projectiles start there and become spatial objects at launch.
-        if(!t->handle)t->handle=vehicles.create(t->grid,t->grid.owner->worldPosition(),t->grid.radius());
-        else {auto r=vehicles.update(t->handle,t->grid.owner->worldPosition(),t->grid.radius());if(!r.unchanged)t->handle=r.handle;}
+        if(!t->handle)t->handle=vehicles.create(*t,t->owner->worldPosition(),t->radius());
+        else {auto r=vehicles.update(t->handle,t->owner->worldPosition(),t->radius());if(!r.unchanged)t->handle=r.handle;}
     }
     if(optimizeInitialStatic){initialStatic.optimize();optimizeInitialStatic=false;}
 }
@@ -161,20 +161,23 @@ std::vector<SoldierPreview*> SoldierVehicleContacts::soldierRootsInSphere(V3 pos
     GridResults roots;
     queryCollisionSphereGrid(nullptr,soldiers,{CollisionCandidateRequest::Kind::Sphere,position,{},radius,ObjectNode::rootFlag},roots);
     std::vector<SoldierPreview*> result;
-    for(auto* root:roots){
-        auto it=std::find_if(soldierTargets.begin(),soldierTargets.end(),[root](const auto& entry){return &entry->grid==root;});
-        demand(it!=soldierTargets.end(),"Soldier sphere returned an unregistered root");
-        result.push_back((*it)->preview);
-    }
+    result.reserve(roots.size());
+    for(auto* root:roots)result.push_back(static_cast<SoldierTarget*>(root)->preview);
     return result;
 }
 void SoldierVehicleContacts::explosionCandidates(const ExplosionParameters& explosion,const std::function<void(VehicleDynamics&)>& visit) {
     GridResults result;queryCollisionSphereGrid(initialStatic.root(),vehicles,explosionSphereRequest(explosion),result);
-    for(auto* entry:result)for(auto& t:targets)if(entry==&t->grid&&t->live&&!t->live->removed())visit(*t->live);
+    for(auto* entry:result){
+        auto* body=static_cast<Target*>(entry)->live;
+        if(body&&!body->removed())visit(*body);
+    }
 }
 bool SoldierVehicleContacts::anyRootCandidate(const CollisionCandidateRequest& request,const std::function<bool(VehicleDynamics&)>& accept) {
     GridResults result;queryCollisionSphereGrid(initialStatic.root(),vehicles,request,result);
-    for(auto* entry:result)for(auto& t:targets)if(entry==&t->grid&&t->live&&accept(*t->live))return true;
+    for(auto* entry:result){
+        auto* body=static_cast<Target*>(entry)->live;
+        if(body&&accept(*body))return true;
+    }
     return false;
 }
 CollisionObjectState SoldierVehicleContacts::state(Target& t,size_t index) {
@@ -203,10 +206,14 @@ void SoldierVehicleContacts::gatherVehicle(VehicleDynamics& physics,size_t index
         // checkObjectVsObjects stamps only an awake source, before enumerating
         // candidates (0x3f364..0x3f380). Sleeping nodes remain eligible targets.
         t->checked[index]=stamp;
-        for(auto* entry:sourceVehicles)for(auto& target:targets)if(entry==&target->grid)
+        for(auto* entry:sourceVehicles){
+            auto* target=static_cast<Target*>(entry);
             for(auto other:target->order)vehiclePair(*t,index,*target,other,dt);
-        for(auto* entry:sourceSoldiers)for(auto& target:soldierTargets)if(entry==&target->grid&&!target->projectileOnly&&!target->preview->seated())
-            pair(*t,index,*target->preview,true,dt);
+        }
+        for(auto* entry:sourceSoldiers){
+            auto* target=static_cast<SoldierTarget*>(entry);
+            if(!target->projectileOnly&&!target->preview->seated())pair(*t,index,*target->preview,true,dt);
+        }
         return;
     }
 }
@@ -233,7 +240,8 @@ void SoldierVehicleContacts::gatherSoldier(SoldierPreview& soldier,float dt) {
         dispatchObjectPair(soldier.collisionState(),other,dt,stamp,calls);
     };
     GridResults result;queryCollisionSphereGrid(initialStatic.root(),vehicles,*request,result);
-    for(auto* entry:result)for(auto& t:targets)if(entry==&t->grid){
+    for(auto* entry:result){
+        auto* t=static_cast<Target*>(entry);
         const auto attachedHere=[&](const auto& actor){return actor->object->parent && &actor->object->root()==entry->owner;};
         if(std::none_of(soldierTargets.begin(),soldierTargets.end(),attachedHere)){
             for(auto index:t->order)pair(*t,index,soldier,false,dt);
@@ -247,11 +255,7 @@ void SoldierVehicleContacts::gatherSoldier(SoldierPreview& soldier,float dt) {
         }
     }
     queryCollisionSphereGrid(nullptr,soldiers,*request,result);
-    for(auto* entry:result){
-        auto found=std::find_if(soldierTargets.begin(),soldierTargets.end(),[&](const auto& target){return entry==&target->grid;});
-        demand(found!=soldierTargets.end(),"Soldier collision candidate lost its registration");
-        soldierPair(**found,nullptr);
-    }
+    for(auto* entry:result)soldierPair(*static_cast<SoldierTarget*>(entry),nullptr);
 }
 std::optional<std::pair<VehicleDynamics*,size_t>> SoldierVehicleContacts::resolve(uint64_t identity) const {
     for(auto& t:targets)for(size_t i=0;i<t->graph->nodes.size();++i)
@@ -276,12 +280,12 @@ bool SoldierVehicleContacts::considerPointCandidate(GridObject& candidate,const 
                 auto* faces=cache->getFaces(lod,context);return faces?faces->query(target.worldTransform(),p,d,material):std::optional<CollisionMeshHit>{};},
             [&](V3 p){return rootTangentSpeed(p,rootPosition,linear,angular);});
     };
-    for(auto& t:soldierTargets)if(&candidate==&t->grid){
+    for(auto& t:soldierTargets)if(&candidate==t.get()){
         auto& soldier=*t->preview;
         if(!soldier.seated())soldierTarget(soldier,*candidate.owner,candidate.owner->worldPosition(),soldier.state().physics.velocity,soldier.state().angularVelocity);
         return true;
     }
-    for(auto& t:targets)if(&t->grid==&candidate){auto& graph=*t->graph;auto& root=graph.nodes.front()->object;
+    for(auto& t:targets)if(t.get()==&candidate){auto& graph=*t->graph;auto& root=graph.nodes.front()->object;
         if(&root==&source||(t->live&&t->live->removed()))return true;
         const V3 linear=t->live?t->live->body.linear.velocity:V3{0,0,0};
         const V3 angular=t->live?t->live->body.angular.velocity:V3{0,0,0};
@@ -352,7 +356,7 @@ void SoldierVehicleContacts::pair(Target& t,size_t index,SoldierPreview& soldier
             return true;
         };
         c.secondCollision=[&](const ObjectContact& c){
-            auto* a=soldier.obstacleArmor();return !t.live||t.live->collision(index,c,reinterpret_cast<uintptr_t>(&frame.object),a?&a->parameters:nullptr,{nullptr,&soldier,frame.physics.velocity});
+            auto* a=soldier.obstacleArmor();return !t.live||t.live->collision(index,c,reinterpret_cast<uintptr_t>(&frame.object),a?&a->parameters:nullptr,{nullptr,&soldier,frame.physics.velocity},true);
         };
         c.firstImpulse=[&](const ObjectContact& contact){frame.response.accumulate(contact.relativePoint,contact.velocity,contact.normal,
             materials.lookup(contact.firstMaterial).values,materials.lookup(contact.secondMaterial).values,contact.penetration);};
@@ -411,7 +415,7 @@ void SoldierVehicleContacts::vehiclePair(Target& source,size_t sourceIndex,Targe
         c.firstCollision=[&](const ObjectContact& c){if(second.graph->model.nodes[secondIndex].type=="projectile")return true;auto* a=second.live?second.live->armorFor(secondIndex):nullptr;
             return !first.live||first.live->collision(firstIndex,c,reinterpret_cast<uintptr_t>(&secondNode.object),a?&a->parameters:nullptr,{second.live,nullptr,secondOwn?secondVelocity:V3{0,0,0}});};
         c.secondCollision=[&](const ObjectContact& c){if(first.graph->model.nodes[firstIndex].type=="projectile")return true;auto* a=first.live?first.live->armorFor(firstIndex):nullptr;
-            return !second.live||second.live->collision(secondIndex,c,reinterpret_cast<uintptr_t>(&firstNode.object),a?&a->parameters:nullptr,{first.live,nullptr,firstOwn?firstVelocity:V3{0,0,0}});};
+            return !second.live||second.live->collision(secondIndex,c,reinterpret_cast<uintptr_t>(&firstNode.object),a?&a->parameters:nullptr,{first.live,nullptr,firstOwn?firstVelocity:V3{0,0,0}},true);};
         auto impulse=[&](Target& t,size_t i,const ObjectContact& contact){
             demand(t.live,"Missing mobile vehicle impulse provider");
             t.live->responses.at(i).accumulate(contact.relativePoint,contact.velocity,contact.normal,

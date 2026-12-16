@@ -13,6 +13,26 @@ struct NightLight {
     simd::float4 roomAxes[3]{}; // Unit room coordinates relative to the lamp.
 };
 constexpr unsigned nightTileSize=96;
+constexpr unsigned goggleExposureBands=5;
+// Input is a source in eye space. An omnidirectional bulb lifts the black
+// level. Only a sufficiently bright beam aimed into the tube can saturate it.
+inline float nightGoggleExposure(const NightLight& light,V3 emission){
+    const V3 p=light.positionRadius.xyz;
+    const float distance=simd_length(p);
+    if(distance<=.65f||p.z<=0)return 0;
+    const V3 eyeToLight=p/distance;
+    const float luminance=simd_dot(emission,V3{.25f,.56f,.19f});
+    const float reach=light.positionRadius.w;
+    const float spill=(1-simd_smoothstep(reach*.4f,std::max(32.f,reach*2),distance))*
+        (.08f+.32f*simd_smoothstep(.08f,1.8f,luminance))*eyeToLight.z;
+    if(light.colorCone.w<=0)return spill;
+    const float facing=simd_dot(light.directionGlow.xyz,-eyeToLight);
+    const float cone=simd_smoothstep(std::max(.94f,light.colorCone.w),.997f,facing);
+    const float direct=cone*simd_smoothstep(.90f,.985f,eyeToLight.z)*
+        (1-simd_smoothstep(reach*.22f,reach,distance))*simd_smoothstep(.50f,.82f,luminance);
+    const float wash=spill*simd_smoothstep(-.1f,.82f,facing);
+    return wash+(1-wash)*direct;
+}
 struct NightLightFrame {
     simd::float4 screen{},ambientCount{};
     simd::uint4 tiles{}; // tile width, columns, rows, number of lights
@@ -226,7 +246,8 @@ struct NightLighting {
             // down the approach; a turret's beam follows both yaw and pitch.
             const auto& axis=beam.gear?pose:*part;
             V3 dir=simd_normalize(axis.columns[2].xyz-(beam.gear?.16f:.045f)*axis.columns[1].xyz);
-            lights.push_back({{p.x,p.y,p.z,beam.gear?144.f:168.f},{3.0f,2.82f,2.37f,beam.gear?.92f:.965f},{dir.x,dir.y,dir.z,.15f}});
+            const auto tint=beam.gear?V3{3.0f,2.82f,2.37f}:V3{1.04f,.94f,.76f};
+            lights.push_back({{p.x,p.y,p.z,beam.gear?144.f:88.f},{tint.x,tint.y,tint.z,beam.gear?.92f:.965f},{dir.x,dir.y,dir.z,beam.gear?.15f:.082f}});
         }
         const float pulse=std::fmod(time,1.35)<.16f?1.f:.06f;
         if(!mount.lenses.empty()){

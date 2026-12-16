@@ -33,6 +33,12 @@ fragment float4 nightGlowFragment(GlowOut in [[stage_in]]){
     if(d>=1)discard_fragment();
     return float4(in.color,.80f*exp(-d*13.f)+.18f*(1-d)*(1-d));
 }
+fragment float4 bubbleFragment(GlowOut in [[stage_in]]){
+    float radius=length(in.uv);
+    float rim=1.f-smoothstep(.03f,.24f,abs(radius-.75f));
+    float highlight=1.f-smoothstep(.08f,.31f,length(in.uv-float2(-.38f,.46f)));
+    return float4(.68f,.84f,.82f,in.color.r*(rim*.58f+highlight));
+}
 struct GoggleOut {float4 position [[position]];};
 vertex GoggleOut goggleVertex(uint id [[vertex_id]]){
     const float2 p[3]={float2(-1,-1),float2(3,-1),float2(-1,3)};
@@ -47,7 +53,10 @@ fragment float4 goggleFragment(GoggleOut in [[stage_in]],float4 scene [[color(0)
     float signal=1-exp(-max(0.f,luma)*12);
     float grain=fract(sin(dot(floor(in.position.xy)+frame.w,float2(12.9898,78.233)))*43758.5453f)-.5f;
     float3 phosphor=float3(.19,.94,.36)*(signal+.022f+.026f*grain);
-    return float4(mix(phosphor,float3(.94,1,.95),frame.z*.975f)*tube,1);
+    // Reflected light bleaches the brightest surfaces while leaving shadows
+    // readable. The depth-tested direct beam controls whole-tube exposure.
+    phosphor=mix(phosphor,float3(.73,.94,.76),.38f*smoothstep(.18f,.65f,luma));
+    return float4(mix(phosphor,float3(.99,1,.99),frame.z*.985f)*tube,1);
 }
 fragment float4 cockpitNightFragment(Out in [[stage_in]],texture2d<float> tex [[texture(0)]],sampler samp [[sampler(0)]],constant float4* setup [[buffer(14)]]){
     float4 paint=tex.sample(samp,in.uv.xy);if(paint.a<setup[1].w)discard_fragment();

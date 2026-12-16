@@ -16,6 +16,10 @@ const ModWeaponLockRules* lockRules(const std::string& round,ModWeaponStation st
 }
 bool modShotAllowed(const SoldierPlayerOwner& owner,const void* item,const VehicleWeaponDefinition& gun,ModWeaponStation station){
     if(hostedKitWorld)return hostedKitWorld->modShotAllowed(owner,item,gun,station);
+    if(station==ModWeaponStation::Hand&&owner.hand.inventory&&owner.hand.inventory->hasEagleDetonatorSelected()){
+        auto source=owner.hand.weaponOwners.find(owner.hand.inventory->selectedIndex());
+        if(source!=owner.hand.weaponOwners.end()&&projectiles.liveOwnedProjectiles(source->second)>=4)return false;
+    }
     auto rule=lockRules(gun.projectile,station);
     if(!rule)return true;
     if(rule->requireScope){

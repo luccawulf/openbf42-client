@@ -56,6 +56,12 @@ public:
     bool executeDefault(AiPlanContext&,AiPlanFlow& f)override{f={false,true};return true;}
 };
 }
+std::shared_ptr<AiPlanStatement> originalAiWeaponMagazineSnapshot(std::shared_ptr<AiFireWeapon> w,std::shared_ptr<int> value,int behavior){
+    return std::make_shared<MagazineSnapshot>(std::move(w),std::move(value),behavior);
+}
+std::shared_ptr<AiPlanStatement> originalAiFiringNotification(uint32_t target,std::function<void(uint32_t,int)> notify,int behavior){
+    return std::make_shared<Notify>(target,std::move(notify),behavior);
+}
 void originalAiInfantryFireInitialize(AiInfantryFireGeneratorState& state,uint32_t target,int weapon){
     state.requestedTarget=target;state.requestedWeapon=weapon;
     if(!state.initiated){state.history04=0;state.history14=0;state.history18=0;state.history1c=10;state.firing.target=0xffffffffu;}
@@ -130,7 +136,7 @@ std::shared_ptr<AiPlanStatement> originalAiInfantryCreateFirePlan(const AiInfant
     demand(look&&look->id()==19,"Fire plan requires original LookAtObject statement");reload->append(look);
     auto shoot=std::make_shared<AiSerialPlan>(behavior);
     auto firstMagazine=std::make_shared<int>(0);
-    shoot->append(std::make_shared<MagazineSnapshot>(weapon,firstMagazine,behavior));
+    shoot->append(originalAiWeaponMagazineSnapshot(weapon,firstMagazine,behavior));
     auto firing=std::make_shared<AiParallelPlan>(behavior,false);
     if(reloadable)firing->append(std::make_shared<Finished>(std::make_shared<AiResetControlsPlan>(24u,behavior),behavior));
     auto aim=call(s.createAim,state.target,mask(originalAiFireAimControls(controls)),behavior,
@@ -150,7 +156,7 @@ std::shared_ptr<AiPlanStatement> originalAiInfantryCreateFirePlan(const AiInfant
     firing->append(originalAiOrdinaryFireTrigger(*weapon,std::move(precision),std::move(stop),behavior));shoot->append(firing);
     auto after=std::make_shared<AiParallelPlan>(behavior,false);
     auto notify=std::make_shared<AiParallelPlan>(behavior);
-    notify->append(std::make_shared<Notify>(state.target,s.notifyTarget,behavior));
+    notify->append(originalAiFiringNotification(state.target,s.notifyTarget,behavior));
     if(state.count>=0)notify->append(std::make_shared<Increment>(counter,behavior));
     after->append(std::make_shared<AiIfPlan>(originalAiNotCondition(empty),notify,nullptr,behavior,true));
     after->append(std::make_shared<AiResetControlsPlan>(false,true,true,behavior));shoot->append(after);

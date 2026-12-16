@@ -3,6 +3,7 @@
 #include "rfa.hpp"
 #include <map>
 #include <memory>
+#include <limits>
 #include "vfs.hpp"
 #include "dds.hpp"
 #include <simd/simd.h>
@@ -19,13 +20,14 @@ struct Terrain {
     std::vector<float> heights;
     std::vector<uint16_t> heightSamples; // Original samples for collision arithmetic.
     float seaFloorLevel=5; // PatchTerrainTemplate constructor, 0x2efd08.
+    float waterBelowLevel=-std::numeric_limits<float>::infinity();
     Bytes packedMaterials;
     uint32_t materialSide=0;
     float materialScale=0;
     void loadMaterialMap(const Bytes& raw,uint32_t size);
     std::shared_ptr<const FiniteWaterSurface> finiteWater;
     float waterLevelAt(float x,float z) const;
-    float waterLevelAt(simd::float3 point) const {return waterLevelAt(point.x,point.z);}
+    float waterLevelAt(simd::float3 point) const;
     unsigned materialAt(float x,float z) const;
     static Terrain load(Archive& archive);
     static Terrain load(Vfs& assets, const std::string& level);

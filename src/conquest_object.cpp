@@ -2,9 +2,13 @@
 #include "conquest_object.hpp"
 namespace bf {
 ConquestFlagObject::ConquestFlagObject(const VehicleModels& c,const ConquestControlPointDefinition& point,int team):
-    catalog(c),definition(c.controlPoints.at(canonical(point.name))),model_(definition.model) {
-    model_.world=placementTransform(point.position,V3{0,0,0});
-    demand(!model_.nodes.empty()&&model_.nodes.front().type=="controlpoint","Invalid ControlPoint hierarchy");
+    ConquestFlagObject(c,point.name,placementTransform(point.position,V3{0,0,0}),team){}
+ConquestFlagObject::ConquestFlagObject(const VehicleModels& c,const std::string& name,M4 pose,int team):
+    catalog(c),definition(c.controlPoints.at(canonical(name))),model_(definition.model) {
+    model_.world=pose;
+    demand(!model_.nodes.empty(),"Missing flag pole hierarchy");
+    const auto base=model_.nodes.front().type=="flagbase";
+    demand(base||model_.nodes.front().type=="controlpoint","Invalid flag pole hierarchy");
     for(const auto& node:model_.nodes) {
         const auto enabled=[&](const char* key){return node.properties.count(key)&&node.scalar(key)!=0;};
         demand(!enabled("hasmobilephysics")&&!enabled("hasrotationalphysics"),"Unrecovered mobile ControlPoint hierarchy");
@@ -12,7 +16,8 @@ ConquestFlagObject::ConquestFlagObject(const VehicleModels& c,const ConquestCont
     graph_=std::make_unique<VehicleCollisionGraph>(model_,catalog.meshes);
     // Class getter0x81d5fc reads CID0x94a5; registration and collision bits
     // are distinct from the constructor's hidden-root render bit2.
-    auto& root=graph_->nodes.front()->object;root.templateClass=0x94a5;root.flags|=0x800;
+    auto& root=graph_->nodes.front()->object;
+    if(!base){root.templateClass=0x94a5;root.flags|=0x800;}
     selectTeam(team);
 }
 void ConquestFlagObject::selectTeam(int team) {

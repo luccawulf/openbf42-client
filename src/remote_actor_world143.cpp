@@ -70,7 +70,7 @@ ObjectNode& RemoteActorWorld143::create(const net::ServerCreateObjectEvent& even
     object.world=placementTransform(position,rotation);object.updatePoseFlags(0x00500020);
     object.updateFlags(0x40000);created.initialize();resetTree(object);
     if(auto* life=owner(object)->soldier())life->selectReplicatedItem=[this,&object](int slot){selectItem(object,slot,true);};
-    demand(components_.simple(object)||components_.soldier(object)||components_.projectile(object)||((definition->kit||definition->controlPoint||definition->objective||definition->templateClass==0x949a||definition->templateClass==0x9492)&&components_.vehiclePart(object)),
+    demand(components_.simple(object)||components_.soldier(object)||components_.projectile(object)||((definition->kit||definition->flag||definition->controlPoint||definition->objective)&&components_.vehiclePart(object)),
         "Remote object requires its implemented original network receive class");
     return object;
 }
@@ -111,19 +111,30 @@ ObjectNetworkRegistrationServices RemoteActorWorld143::registration(){
     s.soldierComponent=[this](ObjectNode& object){return components_.soldier(object);};
     s.simpleComponent=[this](ObjectNode& object){return components_.simple(object);};return s;
 }
-void RemoteActorWorld143::visit(const std::function<void(ObjectNode&,const ObjectSimpleOwner136&)>& callback,Traversal mode)const{
+void RemoteActorWorld143::visit(const std::function<void(ObjectNode&,const ObjectSimpleOwner136&)>& callback,Traversal mode,const RenderLodFrame* frame)const{
     demand(bool(callback),"Missing remote render visitor");
     // RenderSetup::renderWorld 5c6ce8..5c6d2c selects render comparisons only
     // during world drawing. The same graph is walked by network prediction.
-    struct RestoreComparison{int& value;int previous;~RestoreComparison(){value=previous;}};
-    RestoreComparison restore{traversal_.comparisonLodValue,traversal_.comparisonLodValue};
+    struct RestoreTraversal {
+        CollisionTraversalContext& context;
+        int previousComparison;
+        const RenderLodFrame* previousFrame;
+        ~RestoreTraversal(){context.comparisonLodValue=previousComparison;context.renderFrame=previousFrame;}
+    } restore{traversal_,traversal_.comparisonLodValue,traversal_.renderFrame};
+    traversal_.renderFrame=frame;
     if(mode==Traversal::Render)traversal_.comparisonLodValue=1;
     const auto visit=[&](const auto& self,ObjectNode& object)->void{
         // SeatObject::enter can attach the previous PCO while a player still
         // controls a FreeCamera. Its separate factory owns a meshless leaf.
         if(object.templateClass==0x948b)return;
         auto* owner=resources_->simpleOwner(object);demand(owner,"Remote rendering needs the actual object owner");
-        if(owner->released()||object.destroyed)return;callback(object,*owner);
+        if(owner->released()||object.destroyed)return;
+        // Deactivation disables the root, leaving its meshes and LODs intact
+        // for the next update. Cull the whole tree before selecting a child.
+        // An attached flag also owns an independently animated subtree.
+        // The local driver can be enabled without an active peer snapshot.
+        if(mode==Traversal::Render&&(object.flags&1)&&(!object.parent||object.templateClass==0x949a))return;
+        callback(object,*owner);
         if(mode==Traversal::AllLodLevels&&object.lod){
             for(auto* level:object.lod->children)if(level)self(self,*level);
         }else for(auto* child=object.child(traversal_);child;child=child->sibling)self(self,*child);

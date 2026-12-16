@@ -12,7 +12,102 @@ if(const char* check=std::getenv("OPENBF42_AUDIT_NIGHT_WATER")){
         active->surfaceState.x+=1.f/30;
         world.step(soldier,input);world.finishCameraFrame(1.f/30);soldier.finishAnimationFrame();
     };
-    if(mode=="cockpits"){
+    if(mode=="light-range"){
+        active->spawnMenu.visible=false;
+        bf::demand(bool(active->night),"Night lighting is missing");
+        const float oldRange=active->fog.viewDistance;
+        const float range=active->modSky.displayFog(active->fog).viewDistance;
+        bf::demand(range>oldRange,"Expected an extended night view distance");
+        auto& lamps=active->night->buildingLights;
+        const auto bulb=std::find_if(lamps.begin(),lamps.end(),[](const auto& l){return l.colorCone.w==-3.f;});
+        bf::demand(bulb!=lamps.end(),"Expected a runway edge light");
+        const auto runwayLamp=*bulb;
+        auto saved=std::move(lamps);
+        const auto at=runwayLamp.positionRadius.xyz;
+        const auto above=simd_normalize(bf::V3{0,4,-1});
+        auto compare=[&](float distance,NSString* label){
+            aim(at+above*distance,at);
+            lamps={runwayLamp};
+            auto lit=picture([label stringByAppendingString:@"-lit.png"]);
+            lamps.clear();
+            auto off=picture([label stringByAppendingString:@"-off.png"]);
+            auto pixels=presentationPixelDifference(lit,off,2);
+            std::cout<<"Runway light at "<<distance<<" m: "<<pixels<<" changed pixels"<<std::endl;
+            return pixels;
+        };
+        const float extended=(oldRange+range)*.5f;
+        bf::demand(compare(extended,@"-extended")>2,"Visible runway lost its lights outside the old fog distance");
+        bf::demand(compare(range*1.05f,@"-beyond")==0,"Runway light visible past the scene distance");
+        lamps=std::move(saved);
+        size_t vehicle=0;
+        while(vehicle<world.modelCount()&&bf::canonical(world.modelDefinition(vehicle).name)!="humvee")++vehicle;
+        bf::demand(vehicle<world.modelCount(),"Expected a Humvee on the airfield");
+        const auto pose=world.modelWorld(vehicle,0);
+        const auto center=pose.columns[3].xyz;
+        aim(center+simd_normalize(pose.columns[2].xyz+bf::V3{0,.2f,0})*extended,center);
+        auto& state=world.dynamics(vehicle).graph.nodes.front()->object.vehicleLamps;
+        auto previous=state;
+        state=true;auto lit=picture(@"-vehicle-lit.png");
+        state=false;auto off=picture(@"-vehicle-off.png");state=previous;
+        const auto pixels=presentationPixelDifference(lit,off,2);
+        std::cout<<"Vehicle lamps at "<<extended<<" m: "<<pixels<<" changed pixels"<<std::endl;
+        bf::demand(pixels>1,"Vehicle lights disappeared before the extended view distance");
+    }else if(mode=="rhib"){
+        size_t index=0;
+        while(index<world.modelCount()&&(world.modelRemoved(index)||world.modelDefinition(index).name!="lcvp"))++index;
+        bf::demand(index<world.modelCount(),"Expected a placed RHIB");
+        const auto& boat=world.modelDefinition(index);
+        const bool airborne=std::getenv("OPENBF42_AUDIT_RHIB_AIR")!=nullptr;
+        const bool stowed=std::getenv("OPENBF42_AUDIT_RHIB_STOWED")!=nullptr;
+        if(!stowed)world.dropVehicleFromSpawner(index);
+        auto& body=world.dynamics(index);
+        auto pose=world.modelWorld(index,0);
+        pose.columns[3].x-=145.f;pose.columns[3].z-=160.f;
+        pose.columns[3].y=terrain.waterLevel+.55f;
+        if(!stowed){
+            body.graph.nodes.front()->object.setRootAbsoluteTransformation(pose);
+            body.body.sleepiness=body.parameters.framesBeforeSleep;
+        }
+        for(int i=0;i<210;++i)tick({});
+
+        auto center=world.modelWorld(index,0).columns[3].xyz;
+        bf::AiTemplateRegistry ai;
+        bf::loadAiObjectDeclarations(*active->modelAssets,ai);
+        const auto* mobile=ai.plugin("RHIBMobile");
+        bf::demand(mobile&&mobile->mobile&&(stowed||std::abs(center.y-terrain.waterLevel-mobile->mobile->lodHeight)<.05f),
+            "Simplified RHIB waterline differs from the settled empty hull");
+        const auto originalFog=active->fog,display=active->modSky.displayFog(originalFog);
+        bf::demand(std::abs(display.viewDistance/originalFog.viewDistance-5.f/3)<.0001f &&
+            std::abs(display.end/originalFog.end-5.f/3)<.0001f,"Neo draw distance or fog was not extended");
+        std::cout<<"View distance "<<originalFog.viewDistance<<" -> "<<display.viewDistance<<"; RHIB AI waterline "<<mobile->mobile->lodHeight<<std::endl;
+        std::cout<<"RHIB origin "<<center.x<<'/'<<center.y<<'/'<<center.z<<" sea "<<terrain.waterLevel<<std::endl;
+        std::string hull;
+        for(const auto& node:boat.nodes)if(node.mesh.find("rhib_hull")!=std::string::npos){hull=node.mesh;break;}
+        bf::demand(!hull.empty(),"RHIB hull geometry unavailable");
+        const auto side=world.modelWorld(index,0).columns[0].xyz;
+        for(int metres:{15,65,115,200,340,525}){
+            const auto eye=center+side*float(metres)+bf::V3{0,airborne?float(metres)*.4f:.9f,0};
+            aim(eye,center);
+            auto snap=[&](NSString* suffix){return picture([NSString stringWithFormat:@"-boat-%d%@",metres,suffix]);};
+            auto normal=snap(@"-water.png");
+            auto profile=active->underwater;active->underwater.reset();
+            auto aboveOnly=snap(@"-above-only.png");active->underwater=profile;
+            bf::demand(!presentationPixelDifference(normal,aboveOnly,0),"An above-water eye drew the underside of distant water");
+            auto batches=std::move(active->vehicleBatches.at(hull));
+            auto without=snap(@"-water-control.png");
+            active->vehicleBatches.at(hull)=std::move(batches);
+            std::vector<bool> saved;
+            for(auto& cell:active->waterSurface.cells){saved.push_back(cell.visible);cell.visible=false;}
+            auto dry=snap(@"-dry.png");
+            batches=std::move(active->vehicleBatches.at(hull));
+            auto noHull=snap(@"-dry-control.png");
+            active->vehicleBatches.at(hull)=std::move(batches);
+            for(size_t i=0;i<saved.size();++i)active->waterSurface.cells[i].visible=saved[i];
+            const auto wetPixels=presentationPixelDifference(normal,without,2),dryPixels=presentationPixelDifference(dry,noHull,2);
+            bf::demand(dryPixels>2&&wetPixels>dryPixels*.3,"Empty RHIB disappeared behind the water");
+            std::cout<<"PASS RHIB "<<metres<<"m hull pixels wet="<<wetPixels<<" dry="<<dryPixels<<std::endl;
+        }
+    }else if(mode=="cockpits"){
         const auto* roster=std::getenv("OPENBF42_AUDIT_AIRFRAME_ROSTER");
         bf::demand(roster&&active->night,"Missing night aircraft test roster");
         std::ifstream input(roster);bf::demand(bool(input),"Cannot read aircraft roster");
@@ -318,15 +413,39 @@ if(const char* check=std::getenv("OPENBF42_AUDIT_NIGHT_WATER")){
         tap();tap();bf::demand(!body->shoulderTorch&&[active gogglesActive],"Double T briefly exposed the torch or failed to activate goggles");
         auto eye=ground(strip.start-axis*12,1.75f);
         aim(eye,eye+bf::V3{0,20,2});picture(@"-goggles-dark.png");auto dark=picture(@"-goggles-sky.png");
-        aim(eye,ground(strip.end,.3f));picture(@"-goggles-adjust.png");auto white=picture(@"-goggles-dazzled.png");
+        aim(eye,ground(strip.end,.3f));picture(@"-goggles-adjust.png");auto runway=picture(@"-goggles-runway.png");
         auto centerBrightness=[](NSString* path){
             auto img=[[NSBitmapImageRep alloc] initWithData:[NSData dataWithContentsOfFile:path]];
             double value=0;for(int x=380;x<580;x+=4)for(int y=240;y<400;y+=4){
                 NSUInteger rgba[4]{};[img getPixel:rgba atX:x y:y];value+=rgba[0]+rgba[1]+rgba[2];
             }return value/(50*40*3);
         };
-        std::cout<<"NVG dark "<<centerBrightness(dark)<<" lit "<<centerBrightness(white)<<" probes "<<active->nightProbes.size()<<std::endl;
-        bf::demand(centerBrightness(dark)<105&&centerBrightness(white)>218,"Visible runway lights did not dazzle the night vision tubes");
+        // Render the installed turret lamp at the same position, changing only
+        // its aim. Keep the actual runway lights on in all three frames.
+        bf::NightLighting::Mount mount;mount.beams=profile.mounts.at("m1a1").beams;
+        std::vector<bf::NightLight> beams;
+        profile.lamps(mount,matrix_identity_float4x4,0,beams,[](const auto&){return std::optional<bf::M4>{matrix_identity_float4x4};});
+        bf::demand(beams.size()==1&&std::abs(mount.beams.front().position.z)<.1f,"Turret spotlight is forward of the gun hinge");
+        const bf::V3 forward={axis.x,0,axis.y};
+        const auto source=eye+forward*9;auto lamp=beams.front();lamp.positionRadius.xyz=source;
+        aim(eye,source);
+        auto sample=[&](NSString* file){picture(@"-goggles-adapting.png");return centerBrightness(picture(file));};
+        lamp.directionGlow.xyz=simd_normalize(-forward+bf::V3{0,.45f,0});
+        profile.buildingLights.push_back(lamp);
+        const auto oblique=sample(@"-goggles-oblique.png");
+        profile.buildingLights.back().directionGlow.xyz=-forward;
+        const auto direct=sample(@"-goggles-head-on.png");
+        // The ground occludes the same head-on beam. Aim so that dim runway
+        // bulbs remain in the field of view beside the hidden strong light.
+        const auto below=ground(strip.start+axis*15,-2.f);
+        profile.buildingLights.back().positionRadius.xyz=below;
+        profile.buildingLights.back().directionGlow.xyz=simd_normalize(eye-below);aim(eye,below);
+        const auto occluded=sample(@"-goggles-occluded.png");
+        profile.buildingLights.pop_back();
+        const auto open=centerBrightness(runway),sky=centerBrightness(dark);
+        std::cout<<"NVG mean levels: dark "<<sky<<", runway "<<open<<", oblique "<<oblique<<", head-on "<<direct<<", blocked "<<occluded<<std::endl;
+        bf::demand(sky<105&&open>sky+8&&open<180&&oblique>sky+12&&oblique<190&&direct>235&&occluded<180,
+            "Night vision did not distinguish background, off-axis, direct and hidden lights");
         tap();tap();bf::demand(![active gogglesActive],"Double T did not remove goggles");
         world.chooseSoldierKit(world.playerState().team==1?"Iraq_Assault":"US_Assault");
         tap();tap();bf::demand(![active gogglesActive]&&!body->shoulderTorch,"Ordinary rifleman acquired goggles");

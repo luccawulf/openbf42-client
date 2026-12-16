@@ -63,7 +63,21 @@ if(modExtensions&&health.alive&&!health.spawnMenu&&modExtensions->handles("hudDr
     event.numbers={{"onFoot",local.onFoot?1.:0.},{"team",double(health.team)},{"kit",double(health.kit)},
         {"soldierHitPoints",health.soldierHitPoints},{"soldierMaxHitPoints",health.soldierMaxHitPoints},
         {"designWidth",800},{"designHeight",600},{"rightGutter",ui.rightGutter()}};
-    if(!gameplayMap.fullscreen)bf::writeModLockHud(jeepWorld->modWeaponLock(),event);
+    if(!gameplayMap.fullscreen){
+        const auto& lock=jeepWorld->modWeaponLock();
+        bf::writeModLockHud(lock,event);
+        if(lock.targetId){
+            auto p=lock.targetPosition;
+            const auto clip=modHudWorldToClip*float4{p.x-extent*.5f,p.y,p.z-extent*.5f,1};
+            // The seeker owns its acquisition range. A distant target can project
+            // into the HUD beyond the far plane used to draw world geometry.
+            if(clip.w>0&&std::abs(clip.x)<=clip.w&&std::abs(clip.y)<=clip.w){
+                const auto hudPoint=ui.unproject({(.5f+.5f*clip.x/clip.w)*width,(.5f-.5f*clip.y/clip.w)*height});
+                event.numbers["lockX"]=hudPoint.x;
+                event.numbers["lockY"]=hudPoint.y;
+            }
+        }
+    }
     for(const auto& [handle,texture]:modHudImages)if(texture)event.numbers["image_"+handle]=1;
     paintModCommands(modExtensions->dispatch("hudDraw",event));
 }

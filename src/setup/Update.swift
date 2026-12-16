@@ -14,8 +14,12 @@ func availableUpdate(_ releases: [Release], after current: Int) -> ClientUpdate?
         guard release.tag_name.range(of: #"^v[0-9]+(\.[0-9]+){2}$"#, options: .regularExpression) != nil else { continue }
         for asset in release.assets {
             let fields = asset.name.components(separatedBy: "-")
-            guard fields.count == 4, let n = Int(fields[2]), asset.name == "OpenBF42-Client-\(n)-arm64.zip",
-                  n > (best?.build ?? current), asset.size > 0, asset.size <= 512 << 20,
+            guard fields.count >= 4, let n = Int(fields[2]), n > current else { continue }
+            let platformName = "OpenBF42-Client-\(n)-macOS-arm64.zip"
+            let legacyName = "OpenBF42-Client-\(n)-arm64.zip"
+            guard asset.name == platformName || asset.name == legacyName,
+                  n > (best?.build ?? current) || (n == best?.build && best?.asset.name == legacyName && asset.name == platformName),
+                  asset.size > 0, asset.size <= 512 << 20,
                   let digest = asset.digest, digest.range(of: #"^sha256:[a-f0-9]{64}$"#, options: .regularExpression) != nil,
                   asset.browser_download_url == "\(releasesURL)/download/\(release.tag_name)/\(asset.name)",
                   let url = URL(string: asset.browser_download_url) else { continue }

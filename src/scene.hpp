@@ -11,6 +11,7 @@ namespace bf {
 struct Terrain;
 using V3=simd::float3;using V2=simd::float2;using M4=simd::float4x4;
 struct MeshVertex {V3 position,normal;V2 uv;V2 spriteOffset={0,0};V2 lightmapUv={0,0};};
+struct MeshTangentFrame { V3 tangent,bitangent; };
 struct MeshPart {
     std::string material,texture;std::vector<MeshVertex> vertices;std::vector<uint32_t> indices;
     // Authored StandardMesh/Default states. Existing scenery keeps its prior
@@ -28,6 +29,13 @@ struct MeshPart {
     // ShaderManager::load fallback for an absent subshader, not a substituted
     // texture. The renderer uses its authored DefaultShader solid color.
     bool defaultShader=false;
+    std::string normalMap,glossMap;
+    std::vector<MeshTangentFrame> tangentFrame;
+    // A skin may be posed before its renderer is created. The normal map's
+    // authored axes still refer to this original geometry.
+    std::vector<V3> skinBindPositions;
+    bool worldSpaceNormal=false;
+    float normalMapXSign=1;
 };
 struct Triangle {V3 a,b,c;uint16_t material=0;};
 struct Mesh {
@@ -117,9 +125,7 @@ struct Scene {
     std::vector<std::string> environmentSoundScripts; // Executed loads; last replaces earlier.
     std::vector<std::string> scriptDiagnostics;
     const M4& objectWorld(uint64_t objectId) const;
-    // joinScript: a level mode script whose join branch also places objects (an
-    // online client's Ctf.con creates the FlagPole bases, 0.20.1). Empty: none.
-    static Scene load(Vfs& assets,const std::string& prefix,const Terrain* terrain=nullptr,const std::string& joinScript={});
+    static Scene load(Vfs& assets,const std::string& prefix,const Terrain* terrain=nullptr);
     // Conservative upright capsule against static collision triangles; no full game physics.
     V3 moveCapsule(V3 feet,V3 delta,float radius=0.35f,float height=1.8f) const;
     bool canOccupy(V3 feet,float radius,float height) const;

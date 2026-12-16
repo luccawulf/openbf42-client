@@ -61,10 +61,12 @@ struct SpawnPointInputs {
 };
 bool originalSpawnPointActive(const SoldierSpawnPoint&,const SpawnPointInputs&,bool bot=false);
 struct SoldierSpawnCatalog {
+    bool teamDeployment=false;
     std::vector<SoldierSpawnPoint> points;
     std::map<int,SoldierSpawnGroup> groups;
     std::map<int,V3> preSpawnCameras;
     std::map<int,std::string> soldierTemplates;
+    std::map<std::pair<int,int>,std::string> appearances; // Team and one-based BFV skin slot.
     std::map<std::pair<int,int>,std::string> kits;
     // Literal mode script projection, retaining vehicle-node references.
     static SoldierSpawnCatalog load(Vfs&,const std::string& levelPrefix,const VehicleModels&);

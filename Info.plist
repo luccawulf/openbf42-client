@@ -7,8 +7,10 @@
 <key>CFBundleDisplayName</key><string>OpenBF42 Client</string>
 <key>CFBundleIconFile</key><string>OpenBF42.icns</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.50.67</string>
-<key>CFBundleVersion</key><string>215</string>
+<key>CFBundleShortVersionString</key><string>0.50.100</string>
+<key>CFBundleVersion</key><string>248</string>
+<key>LSApplicationCategoryType</key><string>public.app-category.action-games</string>
+<key>LSSupportsGameMode</key><true/>
 <key>NSHighResolutionCapable</key><true/>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 </dict></plist>

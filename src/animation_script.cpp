@@ -33,7 +33,8 @@ std::optional<int> originalAnimationConsoleConstant(const std::string& name){
         {"c_sstcrawlmove",11},{"c_ssttoswim",12},{"c_sstswim",13},{"c_sstswimstand",14},{"c_sstfromswim",15},
         {"c_sstopenparachute",16},{"c_sstfallinghigh",17},{"c_sstparachuteland",18},{"c_sstkilled",21},{"c_sstclimbladder",23},
         {"c_asmislying",64},{"c_asmiscrouching",32},{"c_asmhideweapon",2},{"c_asmisswimming",8},
-        {"c_asmisclimbing",16},{"c_asmlockfreelook",4},{"c_asmfacestate",0},{"c_asmweaponstate",1},
+        {"c_asmisclimbing",16},{"c_asmtocrouching",128},{"c_asmtolying",256},
+        {"c_asmlockfreelook",4},{"c_asmfacestate",0},{"c_asmweaponstate",1},
         {"c_asmplaylooping",1},{"c_asmlooping",1},{"c_asmplayonce",0}};
     const auto found=values.find(canonical(name));
     if(found==values.end())return {};return found->second;
@@ -55,6 +56,9 @@ void AnimationScriptBuilder::execute(const std::vector<std::string>& w,const std
         out.diagnostics.push_back(where+": "+error);return;
     }
     auto count=[&](size_t n){demand(w.size()==n,"Unsupported animation command arguments");};
+    if(animationUsesVietnamSoldierPhysics(key)){
+        count(1);out.definitions.vietnamSoldierPhysics=true;return;
+    }
     if(key=="animationstatemachine.init"){
         count(1);demand(!initialized&&out.definitions.states.empty(),"Repeated animation initialization");
         initialized=true;active=-1;return;
@@ -126,7 +130,10 @@ void AnimationScriptBuilder::execute(const std::vector<std::string>& w,const std
     }else if(key=="animationstatemachine.setspeed"){count(4);s.movement={number(w[1]),number(w[2]),number(w[3])};}
     else if(key=="animationstatemachine.setmorphfactor"){count(2);s.morph=number(w[1]);}
     else if(key=="animationstatemachine.addtransitionone"){
-        count(5);s.transitions.push_back({{{unsigned(integerArgument(w[1])),number(w[2]),number(w[3])}},-1});p.transitions.push_back(w[4]);
+        count(5);
+        s.transitions.push_back({{{unsigned(integerArgument(w[1])),animationPrimaryTransitionBound(number(w[2])),
+            animationPrimaryTransitionBound(number(w[3]))}},-1});
+        p.transitions.push_back(w[4]);
     }else if(key=="animationstatemachine.addtolatesttransition"){
         count(4);demand(!s.transitions.empty()&&s.transitions.back().conditions.size()==1,"Invalid second animation condition");
         s.transitions.back().conditions.push_back({unsigned(integerArgument(w[1])),number(w[2]),number(w[3])});

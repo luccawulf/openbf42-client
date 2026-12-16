@@ -11,7 +11,7 @@ R"METAL(
 // noise (puff period, wisp period, clear period, thickness); extra (fill, fill period, how far
 // inside a cloud the camera is from 0 to 1, the room kept clear around the camera);
 // depthTerms: the projection's columns 2 and 3, z and w (c2z, c2w, c3z, c3w); prevEye: where last
-// frame's camera was; jitter: this frame's move of the rays within their pixel, in the screen's -1 to 1
+// frame's camera was, w the seconds of wind since; jitter: this frame's move of the rays within their pixel, in the screen's -1 to 1
 // units (x, y, 0, 0).
 struct CloudMarchFrame {float4 right,up,forward,eye,prevRight,prevUp,prevForward,sun,sunColour,ambient,slab,coverage,noise,extra,depthTerms,prevEye,jitter;};
 // The march writes the clouds' light and transmittance, and how far along the ray they start.
@@ -104,7 +104,8 @@ fragment CloudMarchOut cloudResolveFragment(CloudScreenOut in [[stage_in]],const
     CloudMarchOut out={current.read(uint2(at)),currentDistance.read(uint2(at)).r};
     if(f.prevForward.w>=1)return out; // a fresh start
     const float3 ray=normalize(in.ray); // the pixel's centre, which the saved picture stands for (not this frame's moved ray)
-    const float3 v=out.distance>0?f.eye.xyz+ray*out.distance-f.prevEye.xyz:ray; // a ray with no cloud: as if endlessly far
+    const float3 wind=float3(f.coverage.y,0,f.coverage.z)*f.prevEye.w; // the clouds have drifted this far since the last frame
+    const float3 v=out.distance>0?f.eye.xyz+ray*out.distance-wind-f.prevEye.xyz:ray; // a ray with no cloud: as if endlessly far
     const float2 uv=cloudPreviousScreen(v,f.prevRight.xyz,f.prevUp.xyz,f.prevForward.xyz);
     if(any(uv<0)||any(uv>1))return out; // off the last frame's screen
     const float before=historyDistance.sample(cloudClamp,uv).r; // how far the cloud the last frame saw there was

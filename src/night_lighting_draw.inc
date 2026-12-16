@@ -37,30 +37,42 @@ struct NightGlowDraw {float4 clip,color,size;};
     auto* soldier=[self nightSoldier];if(!soldier)return NO;
     if(![self canUseNightGoggles:soldier]){soldier->shoulderTorch=!soldier->shoulderTorch;return YES;}
     if(pendingTorchOwner==soldier){
-        pendingTorchOwner=nullptr;soldier->nightGoggles=!soldier->nightGoggles;goggleGlare=false;
+        pendingTorchOwner=nullptr;soldier->nightGoggles=!soldier->nightGoggles;goggleGlare=0;completedSunSequence=sunSequence;
     }else{pendingTorchOwner=soldier;torchDeadline=time+.30;}
     return YES;
 }
 - (void)probeNightLights:(id<MTLRenderCommandEncoder>)enc camera:(const bf::M4&)camera width:(float)width height:(float)height {
-    if(goggleGlare&&(simd_dot(camera.columns[2].xyz,glareForward)<.96f||simd_distance_squared(camera.columns[3].xyz,lastSunEye)>16))goggleGlare=false;
+    if(goggleGlare&&(simd_dot(camera.columns[2].xyz,glareForward)<.96f||simd_distance_squared(camera.columns[3].xyz,lastSunEye)>16))goggleGlare=0;
     if(activeSunQuery<0)return;
     auto& slot=sunQueries[activeSunQuery];slot.eye=camera.columns[3].xyz;slot.forward=camera.columns[2].xyz;
     slot.issued=true;slot.goggles=true;
-    if(nightProbes.empty())return;
-    // Depth-test all visible lamp centres in one GPU query before the weapon
-    // pass clears depth. Roofs, the landscape and foliage can shield the tubes.
-    std::vector<HudVertex> tri;tri.reserve(nightProbes.size()*3);
-    for(auto p:nightProbes){
-        tri.push_back({{p.x-2/width,p.y-2/height,p.z,1},{}});tri.push_back({{p.x+2/width,p.y-2/height,p.z,1},{}});
-        tri.push_back({{p.x,p.y+2/height,p.z,1},{}});
+    slot.exposure=nightExposure;
+    // Group nearby exposure strengths into a few depth-tested draws. A
+    // hidden searchlight must not borrow visibility from a dim runway lamp.
+    std::vector<HudVertex> tri;
+    std::array<NSUInteger,bf::goggleExposureBands> ends{};
+    for(size_t band=0;band<nightProbes.size();++band){
+        for(const auto& p:nightProbes[band]){
+            tri.push_back({{p.x-2/width,p.y-2/height,p.z,1},{}});
+            tri.push_back({{p.x+2/width,p.y-2/height,p.z,1},{}});
+            tri.push_back({{p.x,p.y+2/height,p.z,1},{}});
+        }
+        ends[band]=tri.size();
     }
+    if(tri.empty())return;
     auto buf=[device newBufferWithBytes:tri.data() length:tri.size()*sizeof(HudVertex) options:MTLResourceStorageModeShared];
     [enc setRenderPipelineState:clearDepthPipeline];[enc setDepthStencilState:transparentDepthState];[enc setCullMode:MTLCullModeNone];
-    [enc setVertexBuffer:buf offset:0 atIndex:0];[enc setVisibilityResultMode:MTLVisibilityResultModeBoolean offset:0];
-    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:tri.size()];[enc setVisibilityResultMode:MTLVisibilityResultModeDisabled offset:0];
+    [enc setVertexBuffer:buf offset:0 atIndex:0];
+    NSUInteger start=0;
+    for(size_t band=0;band<ends.size();++band){
+        if(ends[band]==start)continue;
+        [enc setVisibilityResultMode:MTLVisibilityResultModeBoolean offset:band*sizeof(uint64_t)];
+        [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:start vertexCount:ends[band]-start];start=ends[band];
+    }
+    [enc setVisibilityResultMode:MTLVisibilityResultModeDisabled offset:0];
 }
 - (void)drawGoggles:(id<MTLRenderCommandEncoder>)enc width:(float)width height:(float)height {
-    float4 frame={width,height,!nightProbes.empty()&&goggleGlare?1.f:0.f,std::fmod(surfaceState.x*25.f,11.f)};
+    float4 frame={width,height,std::min(goggleGlare,*std::max_element(nightExposure.begin(),nightExposure.end())),std::fmod(surfaceState.x*25.f,11.f)};
     [enc setDepthStencilState:skyDepthState];[enc setCullMode:MTLCullModeNone];[enc setRenderPipelineState:nightGogglePipeline];
     [enc setFragmentBytes:&frame length:sizeof(frame) atIndex:14];[enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
 }
@@ -90,11 +102,15 @@ struct NightGlowDraw {float4 clip,color,size;};
     return YES;
 }
 - (void)bindNightLighting:(id<MTLRenderCommandEncoder>)enc view:(const bf::M4&)view projection:(const bf::M4&)proj
-                      eye:(bf::V3)eye width:(float)width height:(float)height glows:(std::vector<NightGlowDraw>&)glows {
+                      eye:(bf::V3)eye viewDistance:(float)viewDistance width:(float)width height:(float)height
+                    glows:(std::vector<NightGlowDraw>&)glows {
     bf::NightLightFrame frame{};
     if(night){
+        const float viewDistanceSquared=viewDistance*viewDistance;
+        const float exposureRange=std::min(viewDistance,325.f);
         std::vector<bf::NightLight> lights;
-        nightProbes.clear();const bool intensifying=[self gogglesActive];
+        for(auto& band:nightProbes)band.clear();
+        nightExposure.fill(0);const bool intensifying=[self gogglesActive];
         night->collectFlashes(surfaceState.x,lights);
         auto fire=[&](const bf::M4& pose,uint64_t id){
             const auto p=pose.columns[3].xyz+pose.columns[1].xyz*1.1f;
@@ -130,7 +146,21 @@ struct NightGlowDraw {float4 clip,color,size;};
             if(remoteLevel->remoteWorld()->cameraTransform(camera,0,true))torch(*o,camera,life?life->visual.get():nullptr);
         }
         for(const auto& lamp:night->buildingLights)
-            if(simd_distance_squared(lamp.positionRadius.xyz,eye)<=fog.viewDistance*fog.viewDistance)lights.push_back(lamp);
+            if(simd_distance_squared(lamp.positionRadius.xyz,eye)<=viewDistanceSquared)lights.push_back(lamp);
+        if(jeepWorld&&!remoteWorld)for(const auto& item:engineParticleOwners){
+            const auto& outlet=item.second;
+            auto* plane=dynamic_cast<bf::PassiveVehiclePhysics*>(&jeepWorld->dynamics(outlet.model));
+            if(!plane||plane->removed()||plane->destroyed()||plane->pilotSystems.exhaustEffect.empty())continue;
+            const auto& state=plane->engineVisuals.engines.at(outlet.visual);
+            if(state.selected!=outlet.level||!plane->engineState(state.engineNode).running)continue;
+            const auto& lod=plane->graph.model.engineRender.at(outlet.visual);
+            if(lod.levels[outlet.level][outlet.node].name!=plane->pilotSystems.exhaustEffect)continue;
+            const auto root=plane->graph.nodes.at(lod.lodNode)->object.worldTransform();
+            if(simd_distance_squared(root.columns[3].xyz,eye)>viewDistanceSquared)continue;
+            const auto outlets=bf::vehicleEngineLevelWorld(lod,state,outlet.level,root);
+            const auto p=outlets[outlet.node].columns[3].xyz;
+            lights.push_back({{p.x,p.y,p.z,11.f},{1.85f,.57f,.24f,-1},{0,0,0,1.05f}});
+        }
         auto flights=[&](const auto& shots){
             for(const auto& shot:shots)night->flightLight(shot.projectile,shot.world,lights);
         };
@@ -155,7 +185,7 @@ struct NightGlowDraw {float4 clip,color,size;};
                 if(entry==night->mounts.end())continue;
                 auto* rootObject=object;
                 const auto pose=world->displayTransform(*rootObject);
-                if(simd_distance_squared(pose.columns[3].xyz,eye)>fog.viewDistance*fog.viewDistance)continue;
+                if(simd_distance_squared(pose.columns[3].xyz,eye)>viewDistanceSquared)continue;
                 std::map<std::string,bf::M4> parts;bool braking=false;
                 if(!entry->second.lenses.empty()||!entry->second.leftPart.empty()||!entry->second.beams.empty()){
                     std::vector<bf::ObjectNode*> pending{rootObject};
@@ -182,7 +212,7 @@ struct NightGlowDraw {float4 clip,color,size;};
             const auto it=night->mounts.find(name);
             if(it==night->mounts.end())continue;
             const auto root=jeepWorld->modelWorld(i,0);
-            if(simd_distance_squared(root.columns[3].xyz,eye)>fog.viewDistance*fog.viewDistance)continue;
+            if(simd_distance_squared(root.columns[3].xyz,eye)>viewDistanceSquared)continue;
             night->lamps(it->second,root,surfaceState.x+.37*double(i),lights,[&](const std::string& part)->std::optional<bf::M4>{
                 for(size_t n=0;n<model.nodes.size();++n)if(bf::canonical(model.nodes[n].name)==part){
                     auto* vehicle=dynamic_cast<bf::PassiveVehiclePhysics*>(&jeepWorld->dynamics(i));
@@ -217,9 +247,16 @@ struct NightGlowDraw {float4 clip,color,size;};
                 facing=simd_smoothstep(-.1f,.82f,simd_dot(-simd_normalize(lamp.positionRadius.xyz),lamp.directionGlow.xyz));
             if(facing<=0)continue;
             if(intensifying&&simd_length_squared(lamp.positionRadius.xyz)>.65f*.65f&&
-                simd_length_squared(lamp.positionRadius.xyz)<std::min(fog.viewDistance,325.f)*std::min(fog.viewDistance,325.f)){
+                simd_length_squared(lamp.positionRadius.xyz)<exposureRange*exposureRange){
                 auto ndc=clip.xyz/clip.w;
-                if(std::hypot(ndc.x*width/height,ndc.y)<.90f)nightProbes.push_back(ndc);
+                if(std::hypot(ndc.x*width/height,ndc.y)<.90f){
+                    const float strength=bf::nightGoggleExposure(lamp,emission);
+                    if(strength>.015f){
+                        // Reserve the top band for genuinely head-on whiteout.
+                        const size_t band=strength>=.965f?4:std::min(size_t(strength/.24f),size_t(3));
+                        nightProbes[band].push_back(ndc);nightExposure[band]=std::max(nightExposure[band],strength);
+                    }
+                }
             }
             if(radius<=0)continue;
             const float rad=std::max(radius*proj.columns[1].y/clip.w,(lamp.colorCone.w==-3.f?5.5f:2.4f)/height);

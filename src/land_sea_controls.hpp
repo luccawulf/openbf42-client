@@ -7,7 +7,8 @@ enum class VehicleControlMap {LandSea,Air};
 int vehicleCategory(const VehicleNode& occupiedPco);
 // menu::Vehicle::enterVehicle selects the map from the occupied PCO template,
 // including a nested gunner PCO; physical propulsion type does not select it.
-VehicleControlMap vehicleControlMap(const VehicleNode& occupiedPco);
+// An empty result selects the default infantry input map.
+std::optional<VehicleControlMap> vehicleControlMap(const VehicleNode& occupiedPco);
 struct LandSeaControlKeys {
     bool forward=false,back=false,right=false,left=false,arrowUp=false,arrowDown=false;
 };

@@ -57,6 +57,11 @@ struct GameplayMapPlayer {
     // still track the player's current PCO, which may be a passenger station.
     std::optional<M4> vehicleIconPose;
     int vehicleIconPlayer=-1;
+    int carriedFlagTeam=0;
+    int kitType=-1;
+    std::vector<V3> friendlyMines;
+    std::vector<std::pair<int,V3>> requests; // Qualified sender ID and current station position.
+    bool nearFriendlyMine() const;
 };
 struct GameplayMapVehicle {
     M4 pose=matrix_identity_float4x4;
@@ -72,13 +77,16 @@ struct GameplayMapInfantry {
     int team;
     M4 pose;
     int playerId=-1;
+    int carriedFlagTeam=0;
 };
 // PCO template ctor0x159250..0x159274 supplies this even without an authored
 // setter. Explicitly empty/transparent icons remain authored choices.
 std::string originalVehicleMinimapIcon(const VehicleNode&);
 bool originalEmptyVehicleMapAdmission(const GameplayMapPlayer&,const GameplayMapVehicle&);
 struct GameplayMapProfile {
-    std::string border,soldier,localRing,scoutCamera,sonarSweep,sonarDot;
+    std::string border,soldier,localRing,scoutCamera,sonarSweep,sonarDot,mine,medic,engineer;
+    struct Diamond {V2 position;float side,textureSide;std::string frame;};
+    std::optional<Diamond> diamond;
     // Set by Game.setCameraBlink; the constructor does not invent defaults.
     std::optional<std::array<float,2>> cameraBlink;
     std::optional<float> sonarRotationSpeed;

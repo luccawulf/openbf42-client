@@ -17,7 +17,8 @@ double AiMainClock::updateTime()const{
     const uint64_t now=performance_.counter();
     // Retail subfc/subfe is a 64-bit subtraction before separate conversions
     // of the elapsed ticks and frequency to double, followed by fdiv.
-    return double(now-origin_)/double(frequency_);
+    const double elapsed=double(now-origin_)/double(frequency_);
+    return replayBudgetSample?replayBudgetSample(elapsed):elapsed;
 }
 AiPerformanceCounter nativeAiPerformanceCounter(){
     mach_timebase_info_data_t base{};

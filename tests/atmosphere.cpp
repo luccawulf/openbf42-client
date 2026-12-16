@@ -78,6 +78,13 @@ static void theSlopesHaveAHalvingForEachDistance(){
     const size_t inside=(2*4+2)*4; // away from the edges, which wrap
     CHECK(levels[2][inside+2]<100&&levels[2][inside]>=127&&levels[2][inside]<=128); // still leaning back from the rise, at a quarter size
 }
+// A very fine map (8192 samples a side came with build 248) starts at a halving that fits a phone's memory.
+static void aFineMapStartsAtAHalving(){
+    const uint32_t side=16;std::vector<float> ramp(side*side);for(uint32_t z=0;z<side;++z)for(uint32_t x=0;x<side;++x)ramp[z*side+x]=float(z)*4;
+    const auto all=groundNormalLevels(ramp,side,64),small=groundNormalLevels(ramp,side,64,4);
+    CHECK(groundNormalSide(side,4)==4&&groundNormalSide(side)==side&&groundNormalSide(8192)==2048&&groundNormalSide(6,4)==3);
+    CHECK(small.size()==3);for(size_t k=0;k<small.size();++k)CHECK(small[k]==all[k+2]); // the same slopes, without the two finest
+}
 // Dusk (0.18.0, setting 3: the earlier values keep their meaning): warmer and redder than dawn, a red
 // horizon, little mist. Random gives dawn or dusk a map in six each.
 static void duskIsRedderThanDawn(){
@@ -105,6 +112,7 @@ int main(){
     RUN(theMistLiesOnTheWaterOrTheLowestGround);
     RUN(theGroundsSlopesComeFromItsHeights);
     RUN(theSlopesHaveAHalvingForEachDistance);
+    RUN(aFineMapStartsAtAHalving);
     RUN(duskIsRedderThanDawn);
     RUN(stormsLayGroundFog);
     std::cout<<"atmosphere tests passed"<<std::endl;

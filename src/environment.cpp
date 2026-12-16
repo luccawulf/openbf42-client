@@ -8,6 +8,8 @@
 #include <string_view>
 #include "ai_startup.hpp"
 #include "menu_font.hpp"
+#include "standard_mesh_material.hpp"
+#include <cstdio>
 #include <sstream>
 #include <regex>
 #include <cmath>
@@ -117,11 +119,12 @@ simd::float4 standardMeshEnvironmentColor(simd::float4 previous,simd::float3 env
 namespace {
 using ColorField=simd::float3 StandardMeshLighting::*;
 struct LightingProperty {std::string_view name;ColorField field;};
-constexpr std::array<LightingProperty,4> mapLighting{{
+constexpr std::array<LightingProperty,5> mapLighting{{
     {"globalambientcolor",&StandardMeshLighting::globalAmbient},
     {"ambientcolor",&StandardMeshLighting::ambient},
     {"diffusecolor",&StandardMeshLighting::diffuse},
-    {"specularcolor",&StandardMeshLighting::specular}
+    {"specularcolor",&StandardMeshLighting::specular},
+    {"secondarydiffusecolor",&StandardMeshLighting::secondaryDiffuse}
 }};
 simd::float3 mapColorArgument(const std::string& argument){
     const auto rgb=originalConsoleReusedFloatComponents<3>(argument,"Renderer color");
@@ -221,6 +224,7 @@ StandardMeshLighting StandardMeshLighting::load(Vfs& assets,const std::string& p
     const auto length=simd::length_squared(result.sunDirection);
     if(std::fabs(length-1.f)>=1.1920928955078125e-7f)
         result.sunDirection=std::fabs(length)<1.1920928955078125e-7f?simd::float3{0,0,0}:result.sunDirection/float(std::sqrt(double(length)));
+    result.secondaryDirection=result.sunDirection*simd::float3{-1,1,-1};
     return result;
 }
 simd::float3 StandardMeshLighting::vertexColor(const MeshPart& part,simd::float3 normal,simd::float3 eye,simd::float3 light) const {
@@ -232,23 +236,81 @@ simd::float3 StandardMeshLighting::vertexColor(const MeshPart& part,simd::float3
         color+=part.materialSpecular*specular*specularFactor;}
     for(unsigned i=0;i<3;++i)color[i]=std::clamp(color[i],0.f,1.f);return color;
 }
+static WaterAppearance waterDepthSettings(const std::map<std::string,std::string>& c) {
+    WaterAppearance w{};
+    auto v=[&](const char* name){return vector(c.at(std::string("water.")+name));};
+    auto s=[&](const char* name){return scalar(c.at(std::string("water.")+name));};
+    w.shallow=c.count("water.shallowcolor")?v("shallowcolor"):simd::float3{1,1,1};
+    w.deep=c.count("water.deepcolor")?v("deepcolor"):simd::float3{.3f,.3f,.3f};
+    w.alphaDepth=c.count("water.wateralphadepth")?s("wateralphadepth"):1.7f;
+    w.colorDepth=c.count("water.watercolordepth")?s("watercolordepth"):5.f;
+    w.shallowAlpha=c.count("water.watershallowalpha")?s("watershallowalpha"):0.f;
+    demand(w.alphaDepth>=0&&w.colorDepth>0,"Invalid water depth settings");
+    return w;
+}
 WaterAppearance WaterAppearance::load(const std::string& script) {
-    auto c=commands(script);WaterAppearance w;
+    auto c=commands(script);auto w=waterDepthSettings(c);
     auto s=[&](const char* name){return scalar(c.at(std::string("water.")+name));};
     auto v=[&](const char* name){return vector(c.at(std::string("water.")+name));};
     auto d=[&](const char* name){return direction(c.at(std::string("water.")+name));};
     w.layer1=canonical(c.at("water.texlayer1"))+".dds";w.layer2=canonical(c.at("water.texlayer2"))+".dds";w.normalMap=canonical(c.at("water.normalmap"))+".dds";
-    w.shallow=c.count("water.shallowcolor")?v("shallowcolor"):simd::float3{1,1,1};
-    w.deep=c.count("water.deepcolor")?v("deepcolor"):simd::float3{.3f,.3f,.3f};w.specular=v("specularcolor");
+    w.specular=v("specularcolor");
     const auto& light=c.at("water.lightdirection");
     w.light=light.find('/')==light.npos?vector(light):originalConsoleVector3(light);
     w.direction1=d("scrolldirection1");w.direction2=d("scrolldirection2");w.normalDirection=d("scrolldirectionnormalmap");
     w.tile1=s("tilelayer1");w.tile2=s("tilelayer2");w.normalTile=s("tilenormalmap");w.scroll1=s("scrolllayer1");w.scroll2=s("scrolllayer2");w.normalScroll=s("scrollnormalmap");
-    // WaterPatch constructor 0x2f0d50 and its vertex reader 0x2f2e04.
-    w.alphaDepth=c.count("water.wateralphadepth")?s("wateralphadepth"):1.7f;
-    w.colorDepth=c.count("water.watercolordepth")?s("watercolordepth"):5.f;
-    w.shallowAlpha=c.count("water.watershallowalpha")?s("watershallowalpha"):0.f;w.streak=s("specularstreakfactor");w.specularEnabled=s("specularenable")!=0;
-    demand(w.alphaDepth>=0&&w.colorDepth>0,"Invalid water depth settings");return w;
+    w.streak=s("specularstreakfactor");w.specularEnabled=s("specularenable")!=0;
+    return w;
+}
+size_t BfvWaterMaterial::frameAt(double seconds) const {
+    demand(!frames.empty()&&std::isfinite(seconds)&&seconds>=0&&cycle>0,"Invalid BFV water animation clock");
+    return std::min(frames.size()-1,size_t(std::fmod(seconds,double(cycle))*frames.size()/cycle));
+}
+static BfvWaterMaterial readBfvWaterMaterial(Vfs& assets,const std::string& prefix,const std::vector<ShaderScriptToken>& tokens,
+        size_t& i,const char* name){
+    auto take=[&](){demand(i<tokens.size(),"Incomplete BFV water material");return canonical(tokens[i++].text);};
+    auto expect=[&](const std::string& token){if(take()!=token)throw std::runtime_error("Invalid BFV water material, expected "+token);};
+    expect("subshader");expect(name);expect("standardmesh/default");expect("{");
+    BfvWaterMaterial m;
+    std::string sequence,cube;unsigned count=0;
+    while(i<tokens.size()&&tokens[i].text!="}") {
+        const auto name=take();
+        auto num=[&](){return scalar(take());};
+        if(name=="sequence")sequence=take();
+        else if(name=="cubemap")cube=take();
+        else if(name=="sequencecycletime")m.cycle=num();
+        else if(name=="sequenceframecnt"){const float n=num();demand(n>=1&&n<=1024&&n==std::floor(n),"Invalid water frame count");count=unsigned(n);}
+        else if(name=="opacity")m.opacity=num();
+        else if(name=="reflectivity")m.reflectivity=num();
+        else if(name=="waterscale")m.scale=num();
+        else if(name=="waterfade")m.fade=num();
+        else if(name=="materialdiffuse")m.diffuse={num(),num(),num()};
+        else if(name=="uvspeed")m.uvSpeed={num(),num(),num()};
+        else {while(i<tokens.size()&&tokens[i].text!=";"&&tokens[i].text!="}")++i;}
+        expect(";");
+    }
+    expect("}");
+    demand(count&&!sequence.empty()&&!cube.empty()&&m.scale>0&&m.cycle>0&&m.fade>=0,"Incomplete BFV water settings");
+    auto local=[&](const std::string& path){return assets.contains(prefix+"/"+path)?prefix+"/"+path:path;};
+    for(unsigned frame=0;frame<count;++frame){
+        char suffix[16];std::snprintf(suffix,sizeof(suffix),"%04u.dds",frame);
+        auto path=local(sequence+suffix);if(!assets.contains(path))throw std::runtime_error("Missing BFV water frame "+path);
+        m.frames.push_back(std::move(path));
+    }
+    m.cubeFaces=AuthoredEnvironmentMap::readFaces(assets.text(local(cube)));
+    for(auto& face:m.cubeFaces){
+        face=local(canonical(face));if(!assets.contains(face))throw std::runtime_error("Missing BFV water reflection face "+face);
+    }
+    return m;
+}
+WaterAppearance WaterAppearance::load(Vfs& assets,const std::string& prefix) {
+    const auto script=assets.text(prefix+"/init.con"),material=prefix+"/standardmesh/levelwater.rs";
+    if(!assets.contains(material))return load(script);
+    const auto tokens=originalShaderScriptTokens(assets.text(material));
+    size_t i=0;auto w=waterDepthSettings(commands(script));
+    w.bfv=readBfvWaterMaterial(assets,prefix,tokens,i,"watersetting");
+    if(i<tokens.size())w.bfvBelow=readBfvWaterMaterial(assets,prefix,tokens,i,"watersettingbelowterrain");
+    return w;
 }
 void WaterAppearance::resolveTextures(Vfs& assets,const std::string& levelPrefix) {
     // PatchShaderBuilder setters 0x2ee4bc / 0x2ee730 / 0x2ee9a0 dispatch
@@ -267,7 +329,10 @@ simd::float4 WaterAppearance::vertexColor(float water,float ground) const {
     else {float depth=water-ground;
         // 2f2e14..38: positive/zero is capped at 255; at equality, PPC's
         // invalid float-to-word result for 0/0 contributes a zero low byte.
-        alpha=alphaDepth==0?(depth>0?255.f:0.f):std::min((depth/alphaDepth)*255.0f,255.0f);
+        const float fraction=alphaDepth==0?(depth>0?1.f:0.f):std::min(depth/alphaDepth,1.f);
+        // BFV's vertex builder 0x7512fe..0x751358 interpolates from the
+        // map's quantized shallow alpha. BF1942 starts at zero.
+        alpha=fraction*255.f+(bfv?(1.f-fraction)*float(uint8_t(originalPpcFctiwz(shallowAlpha*255.f))):0.f);
         float blend=std::min(depth/colorDepth,1.0f);rgb=shallow+(deep-shallow)*blend;}
     for(unsigned i=0;i<3;++i)rgb[i]=float(uint8_t(std::clamp(rgb[i]*255.0f,0.0f,255.0f)))/255.0f;
     return {rgb.x,rgb.y,rgb.z,float(uint8_t(alpha))/255.0f};
@@ -393,12 +458,13 @@ bool WaterSurface::hasVisibleCells(const Terrain& terrain){
             if(terrain.facetedCollisionSurfaceAt(128.f+float(x*256+vx*16),128.f+float(z*256+vz*16)).height<=terrain.waterLevel)return true;
     return false;
 }
-WaterSurface WaterSurface::load(const Terrain& terrain,const WaterAppearance& appearance,bool shorelineDetail) {
+WaterSurface WaterSurface::load(const Terrain& terrain,const WaterAppearance& appearance,bool shorelineDetail,bool belowTerrain) {
     WaterSurface out;
     float count=terrain.worldSize*(1.f/256.f);
     demand(std::isfinite(count)&&count>=1&&count<=256&&count==std::floor(count),"Unsupported original water grid");
     out.side_=unsigned(count);demand(!(out.side_&(out.side_-1)),"Water grid must be a power of two");
-    out.level_=terrain.waterLevel;out.cells.resize(size_t(out.side_)*out.side_);
+    out.level_=belowTerrain?terrain.waterBelowLevel:terrain.waterLevel;out.cells.resize(size_t(out.side_)*out.side_);
+    demand(std::isfinite(out.level_),"Missing lower water level");
     if(out.level_==0)return out; // PatchTerrain::drawWater original gate.
     // Each detailed cell searches a shared halo. Adjacent and wrapped cells
     // therefore agree on the distance to land, even across the map seam.
@@ -438,7 +504,9 @@ WaterSurface WaterSurface::load(const Terrain& terrain,const WaterAppearance& ap
             if(n==fine)for(const auto& offset:search)if(heights[int(index)+offset.index]>out.level_){
                 shore=offset.distance;break;
             }
-            cell.visible|=ground<=out.level_;
+            // BFV's underground patch uses the complementary cell test
+            // (0x750a83..0x750ab9), including the terrain's zero sentinel.
+            cell.visible|=belowTerrain?(ground<=0||ground>=out.level_):ground<=out.level_;
             cell.vertices.push_back({{localX,0,localZ},appearance.vertexColor(out.level_,ground),
                 {localX/16,localZ/16},shore,out.level_-ground});
         }

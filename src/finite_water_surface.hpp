@@ -21,6 +21,8 @@ struct FiniteWaterSurface {
     void setWaveTime(double seconds) const;
     unsigned waveTick() const {return unsigned(std::max(0,tick.load(std::memory_order_relaxed)));}
     std::optional<float> height(float x,float z) const;
+    struct Contact {float fraction;simd::float3 normal;};
+    std::optional<Contact> intersect(simd::float3 from,simd::float3 to) const;
     std::optional<float> entryFraction(simd::float3 from,simd::float3 to) const;
 private:
     struct Triangle {uint32_t part,first;};

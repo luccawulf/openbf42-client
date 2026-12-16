@@ -152,6 +152,8 @@ ConquestCatalog ConquestCatalogBuilder::finish(bool requireTicketSettings){
 static ConquestCatalog loadModeCatalog(Vfs& v,const std::string& levelPrefix,const std::string& modeScript,bool hosting=true){
     ConquestCatalogBuilder builder;auto prefix=canonical(levelPrefix);if(!prefix.empty()&&prefix.back()!='/')prefix+='/';
     std::optional<size_t> object;
+    bool placingFlags=false;
+    std::vector<ConquestCatalog::Placement> placements;
     AiStartupConsole console([&](const std::string& name)->std::optional<std::string>{
         const auto path=originalArchivePath(name);
         // AI startup owns the map's AI entry. It cannot place Conquest control points.
@@ -159,7 +161,17 @@ static ConquestCatalog loadModeCatalog(Vfs& v,const std::string& levelPrefix,con
         if(!v.contains(path))return {};
         return v.text(path);
     },[&](const AiStartupCommand& command){
-        builder.observe(originalArchivePath(command.source.file),command.source.line,canonical(command.name),command.args,object);
+        const auto key=canonical(command.name);
+        if(placingFlags&&!command.args.empty()){
+            if(key=="object.create"){
+                placements.push_back({canonical(command.args.front())});
+                if(command.args.size()>1)placements.back().position=originalConsoleVector3(command.args[1]);
+            }else if(!placements.empty()){
+                if(key=="object.absoluteposition")placements.back().position=originalConsoleVector3(command.args.front());
+                else if(key=="object.rotation")placements.back().rotation=originalConsoleVector3(command.args.front());
+            }
+        }
+        builder.observe(originalArchivePath(command.source.file),command.source.line,key,command.args,object);
         return AiStartupCommandResult{AiStartupCommandStatus::Applied,{}};
     });
     console.relativePaths=true;
@@ -168,19 +180,22 @@ static ConquestCatalog loadModeCatalog(Vfs& v,const std::string& levelPrefix,con
     console.projectCommand=[&](const std::string& key){
         if(key.rfind("game.",0)==0)return key.find("ticket")!=std::string::npos||key=="game.setminorvictory"||
             key=="game.setmajorvictory"||key=="game.settimelimit";
-        if(key=="object.create"||key=="object.absoluteposition"||key=="objecttemplate.create"||
+        if((placingFlags&&key=="object.rotation")||key=="object.create"||key=="object.absoluteposition"||key=="objecttemplate.create"||
            key=="objecttemplate.active"||key=="objecttemplate.effectonspawn"||key=="objecttemplate.seteffectonspawn")return true;
         return key.rfind("objecttemplate.",0)==0&&builder.hasActiveControlPoint();
     };
     console.run({"bf1942/game/init.con"});
     console.run({prefix+"init.con"});
+    placingFlags=hosting&&canonical(modeScript)=="ctf.con";
     console.run({prefix+modeScript,{hosting?"host":"client"}});
     for(const auto& diagnostic:console.diagnostics){
         const auto message=diagnostic.source.file+":"+std::to_string(diagnostic.source.line)+": "+diagnostic.message;
         if(!diagnostic.originalError)throw std::runtime_error(message);
         std::clog<<"Conquest console: "<<message<<'\n';
     }
-    return builder.finish(hosting);
+    auto result=builder.finish(hosting&&!placingFlags);
+    result.captureTheFlag=placingFlags;result.modePlacements=std::move(placements);
+    return result;
 }
 ConquestCatalog ConquestCatalog::load(Vfs& assets,const std::string& prefix){return loadModeCatalog(assets,prefix,"conquest.con");}
 ConquestCatalog ConquestCatalog::loadCoop(Vfs& assets,const std::string& prefix){return loadModeCatalog(assets,prefix,"coop.con");}
@@ -212,6 +227,7 @@ ConquestState::ConquestState(ConquestCatalog c):catalog_(std::move(c)){
         tickets_[t]=truncatedTickets(initialTotal_[t]);
         rate_[t]=float(s.ticketLossPerMinute[t]*scale);countdown_[t]=60.f/rate_[t];
     }
+    if(catalog_.captureTheFlag)tickets_={};
     endRate_=s.scaleEndTicketLoss?float(s.endTicketLossPerMinute*scale):s.endTicketLossPerMinute;
     demand(endRate_>0&&std::isfinite(endRate_),"Invalid Conquest end-loss rate");
     for(const auto& d:catalog_.points){ConquestControlPointState p;p.team=d.team;p.getRemaining=d.getTime;p.loseRemaining=d.loseTime;p.enabled=d.team!=0;p.state=p.enabled?4:1;points_.push_back(p);}
@@ -222,7 +238,7 @@ std::vector<ConquestControlEvent> ConquestState::initialControlEvents() const{
     return result;
 }
 std::vector<ConquestControlEvent> ConquestState::advanceFrame(float dt,const std::vector<ConquestPlayer>& players){
-    demand(std::isfinite(dt)&&dt>=0,"Invalid Conquest frame delta");std::vector<ConquestControlEvent> out;if(!playing())return out;
+    demand(std::isfinite(dt)&&dt>=0,"Invalid Conquest frame delta");std::vector<ConquestControlEvent> out;if(!playing()||externalObjective_)return out;
     for(size_t n=0;n<points_.size();++n){auto& p=points_[n];const auto& d=catalog_.points[n];auto before=p;
         bool friendly=false,mixed=false;int enemyTeam=0;uint32_t enemyCount=0;
         for(const auto& player:players)if(player.alive&&closeTo(d,player)){
@@ -262,12 +278,32 @@ std::vector<ConquestControlEvent> ConquestState::advanceFrame(float dt,const std
     }return out;
 }
 unsigned ConquestState::playerDied(int team,bool ai,bool network){
-    demand(team==1||team==2,"Invalid Conquest death team");if(!playing())return 0;
+    demand(team==1||team==2,"Invalid Conquest death team");if(!playing()||externalObjective_)return 0;
+    if(catalog_.captureTheFlag)return 0;
     unsigned loss=ai||network?1:catalog_.settings.ticketLossPerDeath;
     unsigned deducted=std::min(uint32_t(tickets_[team]),loss);tickets_[team]-=int(deducted);return deducted;
 }
+void ConquestState::finishExternalObjective(int team){
+    demand(externalObjective_&&team>=0&&team<=2,"Invalid external round result");
+    if(playing()){winner_=team;victory_=team?1:0;}
+}
+void ConquestState::updateCaptureScore(const std::array<int,3>& captures,const std::array<int,3>& points,
+                                       unsigned scoreLimit,double worldTime){
+    if(!catalog_.captureTheFlag||!playing())return;
+    tickets_=captures;
+    // GameServer::handleScore compares TeamScore+8 to a nonzero score
+    // limit. At timeout gameStatusPlaying compares signed +0x20 totals.
+    if(scoreLimit)for(int team:{1,2})if(captures[team]>=0&&unsigned(captures[team])>=scoreLimit){
+        winner_=team;victory_=1;return;
+    }
+    if(catalog_.settings.timeLimitSeconds&&worldTime>catalog_.settings.timeLimitSeconds){
+        winner_=points[1]==points[2]?0:points[1]>points[2]?1:2;
+        victory_=winner_?1:0;
+    }
+}
 void ConquestState::advanceTickets(float dt,double worldTime,const std::array<ConquestTeamAvailability,3>& availability){
-    demand(std::isfinite(dt)&&dt>=0&&std::isfinite(worldTime),"Invalid Conquest ticket time");if(!playing())return;
+    if(catalog_.captureTheFlag)return;
+    demand(std::isfinite(dt)&&dt>=0&&std::isfinite(worldTime),"Invalid Conquest ticket time");if(!playing()||externalObjective_)return;
     std::array<uint32_t,3> area={0,0,0};for(size_t i=0;i<points_.size();++i){const auto& p=points_[i];if(p.enabled&&(p.team==1||p.team==2))area[p.team]+=catalog_.points[i].areaValue[p.team];}
     // The original skips its player scan when BOTH teams have groups, leaving
     // both noAlive booleans true. Preserve that even for mod areaValue>100.

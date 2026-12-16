@@ -8,12 +8,18 @@ BOOL openbf42PointerCaptured=NO;
 void (^openbf42PointerCaptureChanged)(void)=nil;
 
 @implementation OpenBF42Event
++ (NSUInteger)modifierFlags { return 0; }
 @end
 
 @implementation OpenBF42App
 + (OpenBF42App*)shared { static OpenBF42App* app=[OpenBF42App new];return app; }
 - (BOOL)running { return YES; }
 - (BOOL)isActive { return UIApplication.sharedApplication.applicationState!=UIApplicationStateBackground; }
+- (UIWindow*)keyWindow {
+    for(UIScene* scene in UIApplication.sharedApplication.connectedScenes)if([scene isKindOfClass:UIWindowScene.class])
+        for(UIWindow* window in ((UIWindowScene*)scene).windows)if(window.isKeyWindow)return window;
+    return nil;
+}
 - (OpenBF42Event*)nextEventMatchingMask:(NSUInteger)mask untilDate:(NSDate*)date inMode:(NSRunLoopMode)mode dequeue:(BOOL)dequeue {
     (void)mask;(void)date;(void)dequeue;
     [NSRunLoop.currentRunLoop runMode:mode beforeDate:NSDate.distantPast];

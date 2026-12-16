@@ -3,6 +3,7 @@
 #include "animation_state.hpp"
 #include <simd/simd.h>
 #include <cmath>
+#include <optional>
 #include <string>
 namespace bf {
 struct SoldierLookLimits {
@@ -14,6 +15,7 @@ struct SoldierLookLimits {
 // The non-SeatObject parent branch uses these same fixed multipliers.
 struct SoldierSeatLook {
     float left=.6f,right=.6f,head=.6f,up=.4f,down=.4f;
+    std::optional<float> passengerLeft,passengerRight,passengerUp,passengerDown;
     static SoldierSeatLook load(const std::map<std::string,std::string>&);
     SoldierLookLimits limits(const SoldierLookLimits&) const;
     float headLimit() const {return 30.f*head;}

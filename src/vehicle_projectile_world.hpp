@@ -15,12 +15,14 @@ struct ModProjectileProfile {
     int shooterTeam=0;
     std::optional<uint32_t> shooterRoot,targetId;
     std::string impactProfile;
+    bool aircraftOnly=false;
 };
 enum class ModWeaponStation { Hand, Aircraft, Other };
 struct ModWeaponLockRules {
     float seconds=0,screenRadius=0,rangeScale=1;
     bool requireScope=false,requireLockToFire=false;
     std::string lifetimeProjectile;
+    bool aircraftOnly=false;
 };
 struct ModWeaponLock {
     bool equipped=false,acquired=false;
@@ -34,6 +36,7 @@ struct ModRunningEngine {
     bool usesAirSetting=false;
     std::optional<uint32_t> rootId;
     int team=0;
+    bool aircraftTarget=false;
 };
 class VehicleProjectileWorld {
     struct Entry;
@@ -57,13 +60,14 @@ class VehicleProjectileWorld {
     std::vector<MessageTarget> canceledMessages;
     std::vector<Destruction> pendingDestruction;
     unsigned eagleTickFraction=0;
+    uint64_t eagleTotalTicks=0;
     uint64_t nextMessage=0;
     ParticleRandom constantRandom;
     ParticleRandom* sharedRandom=nullptr;
     float messageClock=0;
     uint64_t nextIdentity=uint64_t(1)<<63;
     GridSegmentSortState segmentSort;
-    ObjectNode& root(Entry&);
+    static ObjectNode& root(Entry&);
     M4 pose(const Entry&) const;
     V3 velocity(const Entry&) const;
     Entry& create(const VehicleProjectileDefinition&,const M4&,bool pooled);
@@ -121,6 +125,8 @@ public:
     // order. Selection/readiness and the soldier's cached template checks are
     // performed by the caller before this original FireArms operation.
     void detonateWeaponPool(uint64_t weaponOwner);
+    void queueEagleDetonation(uint64_t weaponOwner);
+    unsigned liveOwnedProjectiles(uint64_t weaponOwner) const;
     // Local authoritative FireArms::placeScoutCamera. The caller has already
     // passed original non-null-player/hand input gates. The fire-matrix getter
     // runs AFTER projectile activation, matching the original virtual call.
@@ -227,9 +233,13 @@ public:
     // PointResponse resolves the firing player's CURRENT controlled-object
     // root for soldier exclusion at query time, never the launch soldier.
     // Null means that player no longer exists. Remote history is separate.
+    // Capture affiliation on activation, before the owner can leave or switch teams.
+    std::function<int(int player)> firingTeam;
+    std::vector<V3> friendlyMinePositions(int team)const;
     std::function<ObjectNode*(int player)> controlledObjectForPlayer;
     std::function<const VehicleDynamics*(uint64_t weaponOwner)> importedWeaponVehicle;
     std::function<void(unsigned,V3,V3)> importedRocketSmoke;
+    std::function<void(const ProjectileObject&,uint64_t,V3,V3)> eagleHandEmitter;
     // Optional fixture/custom-world override. By default configureWorld's
     // adapters provide recovered segment culling, sorting and pair gates.
     std::function<void(const PointProjectileFrame&,ObjectNode& sourceRoot,ObjectNode* controlledObject,

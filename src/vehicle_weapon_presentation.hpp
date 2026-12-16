@@ -47,5 +47,6 @@ struct VehicleWeaponDummyVisual {
     uint64_t owner=0;size_t node=0;
     const VehicleModel* model=nullptr;
     M4 world=matrix_identity_float4x4;
+    bool additive=false;
 };
 }

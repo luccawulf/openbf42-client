@@ -29,6 +29,7 @@ public:
     // request. Initial Internet join uses team0, independently of menu speed.
     void requestPlayer(std::string_view originalNameBytes,uint8_t team);
     void setConnectionType(int type);
+    int connectionType()const noexcept;
     // Requires a received challenge and explicit, fully established fields.
     // Base selector -1 precedes the server-selected extra product, if any.
     // No stored keys, synthetic values or authentication success are inferred.

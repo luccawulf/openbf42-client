@@ -84,17 +84,22 @@ inline std::vector<uint8_t> groundNormals(const std::vector<float>& heights,uint
     return out;
 }
 // The same for each halving down to one sample (mipmaps): heights averaged in squares of four, the
-// cells twice as far apart. A side that doesn't halve evenly stops there.
-inline std::vector<std::vector<uint8_t>> groundNormalLevels(std::vector<float> heights,uint32_t side,float worldSize){
-    std::vector<std::vector<uint8_t>> levels;
-    while(side>=1){
-        levels.push_back(groundNormals(heights,side,worldSize));
+// cells twice as far apart. A side that doesn't halve evenly stops there. A map finer than `largest`
+// samples a side starts at its first halving within that (8192 samples would take 700 MB, 2048 take 40).
+// Each level's samples sit in the middle of the squares they cover, so a place on the map has the same
+// coordinate in all of them: half a sample of the full map past its corner.
+inline uint32_t groundNormalSide(uint32_t side,uint32_t largest=2048){while(side>largest&&side%2==0)side/=2;return side;}
+inline std::vector<std::vector<uint8_t>> groundNormalLevels(const std::vector<float>& heights,uint32_t side,float worldSize,uint32_t largest=2048){
+    std::vector<std::vector<uint8_t>> levels;const uint32_t first=groundNormalSide(side,largest);
+    const std::vector<float>* from=&heights;std::vector<float> halved;
+    while(side>=1&&from->size()>=size_t(side)*side){
+        if(side<=first)levels.push_back(groundNormals(*from,side,worldSize));
         if(side==1||side%2)break;
         const uint32_t half=side/2;std::vector<float> next(size_t(half)*half);
         for(uint32_t z=0;z<half;++z)for(uint32_t x=0;x<half;++x){
-            const size_t i=size_t(2*z)*side+2*x;next[size_t(z)*half+x]=.25f*(heights[i]+heights[i+1]+heights[i+side]+heights[i+side+1]);
+            const size_t i=size_t(2*z)*side+2*x;const auto& h=*from;next[size_t(z)*half+x]=.25f*(h[i]+h[i+1]+h[i+side]+h[i+side+1]);
         }
-        heights.swap(next);side=half;
+        halved.swap(next);from=&halved;side=half;
     }
     return levels;
 }

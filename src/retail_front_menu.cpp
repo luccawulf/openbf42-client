@@ -59,7 +59,7 @@ struct Page {
         if(type=="PointerXData")return view.mouseX;
         if(type=="PointerYData")return view.mouseY;
         if(type.empty())return 0;
-        if(type!="NotData"&&type!="AndData"&&type!="OrData"&&type!="EqualData"&&type!="NotEqualData"&&type!="LessData"&&type!="LessEqualData"&&type!="AddData"&&type!="SubData"&&type!="MultData"&&type!="DivData")
+        if(type!="NotData"&&type!="AndData"&&type!="OrData"&&type!="EqualData"&&type!="NotEqualData"&&type!="LessData"&&type!="LessEqualData"&&type!="AddData"&&type!="SubData"&&type!="MulData"&&type!="MultData"&&type!="DivData")
             throw std::runtime_error("Unsupported front-end numeric expression "+type+" binding "+key+" at "+std::to_string(p));
         const auto a=number(m,p+8);
         if(type=="NotData")return a==0;
@@ -72,7 +72,7 @@ struct Page {
         if(type=="LessEqualData")return a<=b;
         if(type=="AddData")return a+b;
         if(type=="SubData")return a-b;
-        if(type=="MultData")return a*b;
+        if(type=="MulData"||type=="MultData")return a*b;
         if(type=="DivData")return b!=0?a/b:0;
         throw std::runtime_error("Unsupported front-end numeric value "+type+" at "+std::to_string(p));
     }
@@ -111,6 +111,7 @@ struct Page {
     }
     std::string action(const MemeRecords& m,size_t p)const{
         Actions a;actions(m,p,a);
+        for(const auto& f:a.functions)if(f=="Host/Create/SelectGameType")return f;
         for(const auto* layer:{"MenuLayer","MainNavigationLayer","ButtonNavigationLayer","SecondNavigationLayer","CreateGameMenuPageLayer","ControlsLayer","ControlsPageLayer","SoundOptionsPageLayer"})
             for(auto& value:a.paths){const auto at=value.find('=');const auto dest=value.substr(at+1);
                 if(value.substr(0,at)==layer&&dest!="MainMenu"&&dest!="ButtonNavigationMenu"&&dest!="SecondNavigationMenu")return dest;}
@@ -259,7 +260,7 @@ struct Page {
                 if(active||!value.empty())out.pictureRequests.push_back({value,active?
                     RetailMenuPictureRequest::Kind::Movie:RetailMenuPictureRequest::Kind::MovieFallback});
             }
-            if(!fallback.empty()&&state.color[3]>0){
+            if((!fallback.empty()||(active&&!movie.empty()))&&state.color[3]>0){
                 if(!movie.empty()&&active)out.movies.emplace(out.draws.size(),movie);
                 draw(p,state,fallback);
             }
@@ -286,6 +287,18 @@ struct Page {
             if(d.style=="CenterAlignedStyle")d.alignment=SpawnMenuDraw::Alignment::Center;
             if(d.style=="RightAlignedStyle")d.alignment=SpawnMenuDraw::Alignment::Right;
             if(!d.text.empty()&&d.rgba[3]>0)out.draws.push_back(std::move(d));
+        }else if(type=="BfLocalePictureButtonNode"){
+            const auto fields=m.localeButton(r);
+            bool local=false;
+            const auto picture=string(m,fields.directory,local)+"English/"+string(m,fields.file,local);
+            auto hit=state.rect;hit[2]=fields.width;hit[3]=fields.height;
+            SpawnMenuButton b{action(m,fields.press),hit,-1,-1,{}};
+            auto face=state;
+            face.rect[0]+=(b.contains(view.mouseX,view.mouseY)||number(m,fields.selected)?fields.over:number(m,fields.offset))-fields.start;
+            draw(p,face,picture);
+            selectedValue(m,fields.press,b);
+            soundEvents(m,fields.press,hit,AudioEvent::Kind::Press);
+            if(!b.action.empty()&&hit[2]>0&&hit[3]>0)out.buttons.push_back(std::move(b));
         }else if(type=="BfButtonNode"||type=="BfNavigationButtonNode"){
             size_t z=q;const auto normal=m.shortString(z),over=m.shortString(z);
             const bool nav=type=="BfNavigationButtonNode";std::string selected;if(nav)selected=m.shortString(z);
@@ -425,7 +438,10 @@ RetailFrontFrame RetailFrontMenu::frame(RetailFrontPage page,const SpawnMenuView
     demand(bool(impl_),"Unloaded front-end graph");
     Page state{impl_->assets,v,{},{},{},0,{}};
     const bool single=page==RetailFrontPage::SinglePlayer||page==RetailFrontPage::InstantBattle;
-    const bool options=page==RetailFrontPage::Options||page==RetailFrontPage::GeneralOptions||page==RetailFrontPage::Controls||
+    const auto optionsGraph=impl_->assets.find("optionsnavigation");
+    const bool customInOptions=page==RetailFrontPage::CustomGame&&optionsGraph!=impl_->assets.end()&&
+        std::count(optionsGraph->second->mem.names.begin(),optionsGraph->second->mem.names.end(),"CustomGameMenu");
+    const bool options=customInOptions||page==RetailFrontPage::Options||page==RetailFrontPage::GeneralOptions||page==RetailFrontPage::Controls||
         page==RetailFrontPage::Sound||page==RetailFrontPage::Video;
     const bool multi=page==RetailFrontPage::Multiplayer||page==RetailFrontPage::Internet||page==RetailFrontPage::Local||page==RetailFrontPage::CreateGame;
     const bool custom=page==RetailFrontPage::CustomGame;
@@ -481,7 +497,8 @@ RetailFrontFrame RetailFrontMenu::frame(RetailFrontPage page,const SpawnMenuView
     if(page==RetailFrontPage::Internet){state.paths["ButtonNavigationLayer"]="InternetNavigation";state.paths["MenuLayer"]="InternetMenu";}
     if(page==RetailFrontPage::Local){state.paths["ButtonNavigationLayer"]="LocalNavigation";state.paths["MenuLayer"]="LocalMenu";}
     if(page==RetailFrontPage::CreateGame){state.paths["ButtonNavigationLayer"]="CreateGameNavigation";state.paths["MenuLayer"]="CreateGameMenu";}
-    if(custom){state.paths["MainNavigationLayer"]="MainNavigationCustomGame";state.paths["ButtonNavigationLayer"]="CustomGameNavigation";state.paths["MenuLayer"]="CustomGameMenu";}
+    if(customInOptions){state.paths["MenuLayer"]="CustomGameMenu";state.values["Navigation/Menu"]=6;}
+    else if(custom){state.paths["MainNavigationLayer"]="MainNavigationCustomGame";state.paths["ButtonNavigationLayer"]="CustomGameNavigation";state.paths["MenuLayer"]="CustomGameMenu";}
     state.visitAsset(page==RetailFrontPage::Loading?"LoadMenu":"BattlefieldMenu",Paint{},0);
     if(credits&&state.creditDraws.second>state.creditDraws.first){
         const auto distance=v.numbers.find("OpenBF42/CreditsScroll");
@@ -494,9 +511,15 @@ RetailFrontFrame RetailFrontMenu::frame(RetailFrontPage page,const SpawnMenuView
     // An embedding client can expose its current capabilities without changing
     // the installed menu graph. Use the authored art and its existing opacity.
     if(actionEnabled){
+        auto enabled=[&](const SpawnMenuButton& b){
+            const auto mode=b.numericWrites.find("Host/Create/SelectedGameMode");
+            if(b.action=="Host/Create/SelectGameType"&&mode!=b.numericWrites.end())
+                return actionEnabled(b.action+"/"+std::to_string(int(mode->second)));
+            return actionEnabled(b.action);
+        };
         for(auto& d:state.out.draws)
             for(const auto& b:state.out.buttons)
-                if(!actionEnabled(b.action)&&b.contains(d.rectangle[0],d.rectangle[1])){
+                if(!enabled(b)&&b.contains(d.rectangle[0],d.rectangle[1])){
                     d.rgba[3]*=.6f;break;
                 }
         for(auto& w:state.out.widgets){
@@ -510,10 +533,10 @@ RetailFrontFrame RetailFrontMenu::frame(RetailFrontPage page,const SpawnMenuView
         sounds.erase(std::remove_if(sounds.begin(),sounds.end(),[&](const auto& event){
             const auto& r=event.rectangle;
             return std::any_of(buttons.begin(),buttons.end(),[&](const auto& b){
-                return !actionEnabled(b.action)&&b.contains(r[0]+.5f*r[2],r[1]+.5f*r[3]);
+                return !enabled(b)&&b.contains(r[0]+.5f*r[2],r[1]+.5f*r[3]);
             });
         }),sounds.end());
-        buttons.erase(std::remove_if(buttons.begin(),buttons.end(),[&](const auto& b){return !actionEnabled(b.action);}),buttons.end());
+        buttons.erase(std::remove_if(buttons.begin(),buttons.end(),[&](const auto& b){return !enabled(b);}),buttons.end());
     }
     if(page==RetailFrontPage::Loading){
         for(const auto& draw:state.out.draws){

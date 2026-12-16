@@ -5,7 +5,7 @@ namespace bf {
 struct WeaponZoomParameters {
     float fieldOfView=-1,soldierFieldOfView=-1,unZoomBetweenFireTime=0;
     V3 cameraPosition={0,0,0},zoomPosition={0,0,0};
-    bool useScope=false,sniperSight=false;
+    bool useScope=false,sniperSight=false,eagleSniper=false;
     std::string scopeIcon="sniper.tga",sightIcon="scout_ring_128x128.tga";
 };
 // A shared local render view, explicitly supplied by the owning world. This
@@ -21,6 +21,7 @@ class WeaponZoomState {
     WeaponZoomView* view_=nullptr;
     float countdown_=-1,savedFieldOfView_=-1,targetFieldOfView_=-1;
     bool zoomed_=false;
+    unsigned eagleStep_=0;
 public:
     explicit WeaponZoomState(WeaponZoomParameters p={}):parameters_(std::move(p)){}
     void bind(WeaponZoomView* view){view_=view;}

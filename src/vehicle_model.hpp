@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "ce_wheel_settings.hpp"
+#include "ce_campaign_route.hpp"
 #include "scene.hpp"
 #include "object_spawner.hpp"
 #include <memory>
@@ -20,6 +21,11 @@ struct SkeletonIKDeclaration {
 };
 // The model catalogue retains the original child hierarchy and declarations.
 // This is an initial-spawn/rendering projection, not a running CON interpreter.
+struct VehicleWinchLink {
+    std::string mesh;
+    V3 scale;
+    float length,stiffness,damping;
+};
 struct VehicleNode {
     std::string name,type,source,mesh;
     // Authored internal cockpit is a rendering alternative, never collision geometry.
@@ -37,6 +43,7 @@ struct VehicleNode {
     std::map<std::string,std::string> properties;
     // Resolved relative to each declaring CON file, preserving repeated loads.
     std::vector<std::string> soundScripts;
+    std::optional<VehicleWinchLink> winchLink;
     std::string animatedSkin;
     // Resolved model nodes in authored ObjectTemplate.useAsBone order.
     std::vector<size_t> animationBoneNodes;
@@ -47,6 +54,7 @@ struct VehicleNode {
     // property overwrite. Shared bits exclude a response pair.
     uint32_t collisionGroups=0;
     uint32_t seatFlags=0; // SeatObjectTemplate::setSeatFlags ORs repeated commands.
+    bool usesSoldierWeapons=false;
     std::optional<SupplyDepotDefinition> supply;
     // Declaration ordinal under the parent before renderer-only omissions.
     // Required by AnimatedBundleTemplate IK's getNoTemplates()-1 scope.
@@ -178,6 +186,19 @@ struct VehicleModels {
     std::map<std::string,ControlPointRender> controlPoints;
     // Initial Conquest placements including carrier/destroyer child spawners.
     // Optional hosted controller bindings from the selected map's import.
+    struct ImportedHullOutlet {V3 offset;unsigned life;float radius,growth;bool large;};
+    struct ImportedHull {
+        std::vector<ImportedHullOutlet> outlets;
+        std::array<int,3> percent; // Bullet, shell, gas, in the selected armor column.
+        bool surviveBullet,breakApart;
+        std::optional<float> waterDamageDepth;
+        float hit(int classIndex,float strength,float hp)const {
+            const float amount=std::trunc(std::trunc(strength)*percent[classIndex]/100.f);
+            return classIndex==0&&surviveBullet&&amount>=hp?0.f:amount;
+        }
+    };
+    std::map<std::string,ImportedHull> importedHulls;
+    bool eagleWaterMarks=false;
     struct ImportedFighterRig {
         std::array<std::string,7> parts;
         unsigned ignitionTicks;
@@ -186,8 +207,10 @@ struct VehicleModels {
     std::map<std::string,ImportedFighterRig> importedFighterParts;
     struct ImportedHelicopterRig {std::array<std::string,6> parts;unsigned delay;};
     std::map<std::string,ImportedHelicopterRig> importedHelicopters;
-    std::map<std::string,std::array<std::string,4>> importedTruckWheels;
+    std::set<std::string> importedAirships;
+    std::map<std::string,std::vector<std::string>> importedTruckWheels;
     std::map<std::string,ce::WheelSettings> importedWheelSettings;
+    ce::CampaignRoutes importedActorRoutes;
     static VehicleModels load(Vfs&,const std::string& levelPrefix);
     static VehicleModels load(Vfs&,const std::string& levelPrefix,const std::string& modeDirectory);
     static VehicleModels load(Vfs&,const std::string& levelPrefix,const std::string& modeDirectory,const ConquestCatalog& initialMode,bool hosting=true);

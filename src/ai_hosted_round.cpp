@@ -20,6 +20,7 @@ struct AiHostedRound::Impl {
     ServerSoldierActors* actors=nullptr;
     AiHostedBotLives* lives=nullptr;
     AiRadioRuntime* radio=nullptr;
+    AiMainClock* clock=nullptr;
     std::optional<AiRadioRecipients> radioRecipients;
     JeepLiveWorld* serverWeapons=nullptr;
     unsigned frames=0;
@@ -64,6 +65,7 @@ struct AiHostedRound::Impl {
         return std::make_unique<AiServerPlacedSpawnWorld>(v,terrain,local);
     }
     void ready(auto& s){
+        clock=&s.clock;
         setupObservation=[&s]{return SetupObservation{s.actualSettings.turn.botSkill,
             s.main.actionState().systemQuotient,s.server.maximumPlayers(),s.teamRatios,s.levelScript,
             {s.hostLevel.conquestCatalog().settings.ticketLossPerMinute[1],s.hostLevel.conquestCatalog().settings.ticketLossPerMinute[2]}};};
@@ -138,6 +140,8 @@ struct AiHostedRound::Impl {
         s.infantryFrame.useClientActionSequences();
         s.infantryFrame.bindLocalProjectileTargets(humanTargets);
         serverWeapons=&s.actorWorld.inventoryWorld();
+        serverWeapons->friendlyFire=local.friendlyFire;
+        serverWeapons->replayDamageFilter=local.replayDamageFilter;
         local.hostedCollisionTime=[&s]{return s.clock.gameTime();};
         local.hostedDamagePlayers={&local.localPlayerOwner()};
         for(auto* p:bots)local.hostedDamagePlayers.push_back(p->nativeOwner());
@@ -202,6 +206,7 @@ AiBotMainOwner& AiHostedRound::auditBotController(size_t bot){return impl_->cont
 bool AiHostedRound::auditBotVehicleEntry(size_t bot,size_t model,size_t station){return impl_->auditEntry(bot,model,station);}
 AiHostedRound::Observation AiHostedRound::botObservation(size_t i)const{return impl_->observation(i);}
 void AiHostedRound::step(){impl_->simulate();}
+void AiHostedRound::setBudgetSampler(std::function<double(double)> sample){impl_->clock->replayBudgetSample=std::move(sample);}
 std::vector<AiHostedRound::SoldierLife> AiHostedRound::soldierLives()const{
     std::vector<SoldierLife> result;
     for(auto* p:impl_->bots){
@@ -214,6 +219,11 @@ std::vector<AiHostedRound::SoldierLife> AiHostedRound::soldierLives()const{
 }
 void AiHostedRound::updateDisplayFrame(float seconds){
     if(seconds>0)for(const auto& life:soldierLives())life.actor->visualUpdate(seconds);
+}
+void AiHostedRound::refreshWeaponVisualPoses(){
+    // A hosted bot's flash was created by the server weapon world. Its pose
+    // update must pass through the same owner-ID translation as its creation.
+    for(auto* bot:impl_->bots)impl_->serverWeapons->refreshSoldierWeaponVisualPose(*bot->nativeOwner());
 }
 void AiHostedRound::finishDisplayFrame(float seconds){
     if(seconds<=0)return;

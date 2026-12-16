@@ -22,7 +22,7 @@ class FreeCameraNetworkMemory {
     friend class EngineNetworkable150;
     friend class SpringNetworkable151;
     friend class FirearmNetworkable151;
-    friend class KitNetworkable152;
+    friend class ItemNetworkable237;
     friend class ControlPointNetworkable;
     friend class ObjectiveNetworkable161;
     friend class RotationalNetworkable150;

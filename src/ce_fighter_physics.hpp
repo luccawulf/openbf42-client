@@ -2,16 +2,18 @@
 #pragma once
 #include "ce_rigid_body.hpp"
 #include "ce_vehicle_sound_state.hpp"
+#include "ce_campaign_route.hpp"
 #include <algorithm>
 
 namespace bf::ce {
 // PC 1.43 fixed-wing controllers for the SE5 (0/57) and twin-engine bomber (40/58).
 class FighterPhysics : private RigidBodySolver {
 public:
+    using RigidBodySolver::hullContact;
     static constexpr double frequency=36.4;
     struct Input {
         float throttle=0, pitch=0, roll=0, yaw=0, damageFraction=0;
-        bool occupied=false;
+        bool occupied=false, autonomous=false;
     };
 private:
     struct Airframe {
@@ -101,7 +103,7 @@ private:
         const auto silent=[](unsigned){};
         ignition.sample({input.occupied,tick++,engine,soundSpeedContribution(),remainingFuel,input.damageFraction},
                         starterDelay,silent,silent);
-        if(ignition.engineRunning()&&remainingFuel>0&&input.damageFraction<.8f) {
+        if((ignition.engineRunning()||input.autonomous)&&remainingFuel>0&&input.damageFraction<.8f) {
             if((command<1&&input.throttle>0)||(command>-.5f&&input.throttle<0))
                 command+=input.throttle*.006868132f;
         }else if(input.occupied&&remainingFuel>0&&!ignition.engineRunning()) {
@@ -141,7 +143,45 @@ public:
         }
         publish();
     }
+    void startCampaignFlight() {
+        // 42a5fb seeds the fuselage alone. Its sprung wheels catch up on
+        // the first constraint update. Speed is in source units per tick.
+        command=engine=1;
+        parts[0].speed=parts[0].basis.columns[2]*10.f;
+    }
+    Input campaignInput(const CampaignRoute& route,size_t& segment,const GroundQuery& ground) const {
+        // 428d50 selects the path even for an aircraft guard. 4270f0
+        // gives the guard zero throttle and couples rudder to bank at altitude.
+        const auto position=root.columns[3].xyz;
+        auto target=campaignPathTarget(route,segment,position);
+        const auto surface=ground(position.x,position.z);
+        if(surface&&target.y>surface->height)target.y=std::max(target.y,surface->height+10.f);
+        const float clearance=surface?position.y-surface->height:INFINITY;
+        const auto forward=root.columns[2].xyz,right=root.columns[0].xyz;
+        const auto delta=position-target;
+        Input axis;axis.autonomous=axis.occupied=true;
+        if(simd_length_squared(delta)>0){
+            const auto away=simd_normalize(delta);
+            axis.pitch=std::clamp(simd_dot(away,root.columns[1].xyz),-1.f,1.f);
+            float side=simd_dot(away,right);
+            const bool clockwise=forward.z*away.x-forward.x*away.z>=0;
+            if(clockwise?side<=0:side>=0)side=side==0?1.f:-side;
+            axis.yaw=side*(clearance>=20.f?.8f:1.f);
+            axis.roll=std::clamp(side*(clearance>=20.f?1.f:.1f)-
+                .6f*(right.y+simd_dot(parts[0].angular,forward)),-1.f,1.f);
+        }
+        if(route.mode=='g')return axis;
+        axis.throttle=1.f;
+        const auto& next=route.points[(segment+1)%route.points.size()];
+        if(position.y+parts[0].radius*scale>next.y){
+            if(clearance>=20.f&&engine>.8f)axis.throttle=-.5f;
+            if(clearance>=5.f&&clearance<20.f&&route.points[segment].y>next.y)axis.throttle=-1.f;
+            if(clearance<5.f&&simd_length(parts[0].speed)>2.5f-std::abs(axis.yaw)&&engine>.1f)axis.throttle=-1.f;
+        }
+        return axis;
+    }
     void step(const Input& input,const GroundQuery& ground,const GroundRay& ray={}) {
+        if(!activatePlacedAircraft(input.occupied))return;
         auto& body=parts[0];
         pitch=input.occupied?input.pitch:0;
         roll=input.damageFraction>=.8f?airframe.damagedRoll:(input.occupied?input.roll:0.f);
@@ -165,7 +205,7 @@ public:
             parts[i+1].basis=body.basis;
             applyBumperSpring(body,parts[i+1],airframe.anchors[i],i==0?.04f:.15f,1.f);
         }
-        for(auto& p:parts)gather(p,ground,ray);
+        for(auto& p:parts)gather(p,ground,ray,&p==&parts.front());
         publish();
     }
     const M& rootPose() const {return root;}
@@ -185,6 +225,7 @@ public:
     float elevatorAngle() const {return -pitch*.5494506f;}
     float engineDrive() const {return engine;}
     float soundSpeedContribution() const {return std::min(1.f,simd_length(parts[0].speed)/power*axial);}
+    float& fuelLevel(){return remainingFuel;}
     float fuel() const {return remainingFuel;}
 };
 }

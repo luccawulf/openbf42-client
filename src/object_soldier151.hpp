@@ -5,7 +5,9 @@
 #include "object_pco_owner143.hpp"
 #include "scenery_geometry.hpp"
 #include "soldier_action.hpp"
+#include "soldier_motion.hpp"
 #include "soldier_recovery.hpp"
+#include "vehicle_seat.hpp"
 namespace bf {
 bool applyOriginalSoldierProperty151(ObjectTemplateDeclaration&,const std::string&,const AiStartupCommand&,
     std::map<std::string,std::string>&,const std::function<std::shared_ptr<const AnimationStates>()>&);
@@ -44,7 +46,9 @@ struct ObjectSoldierLife151 {
     float verticalLook=0,horizontalLook=0;
     float movementTwist=0;
     uint16_t stateBits=0,motionBytes=0;
+    SoldierStanceBlend stanceBlend{};
     SoldierSupport groundSupport;
+    VehicleExitCollisionWindow exitCollisionWindow;
     uint32_t field3c8=UINT32_MAX;
     bool onMovingObject=false;
     void construct(ObjectNode&,const ObjectTemplateDeclaration&,ObjectPcoConstruction143&,

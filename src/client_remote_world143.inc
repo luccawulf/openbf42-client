@@ -46,7 +46,10 @@
         const auto output=bf::originalLocalRadioMessage(event.message,input,local->team(),controlled==soldier,
             remoteLevel->runtime().game().teamSkin(sender->team()),lexicon);
         if(!output)return;
-        if(output->blinkPlayer)gameplayMap.radio.receive(gameplayMapProfile,*output->blinkPlayer);
+        if(output->blinkPlayer){
+            gameplayMap.radio.receive(gameplayMapProfile,*output->blinkPlayer);
+            nameTags.request(*output->blinkPlayer,event.message,world->observerKitType(),local->team()==sender->team());
+        }
         if(output->text)conquestMessages.radio(*output->text,output->team);
         if(output->voicePatch&&soldier)world->playSoldierVoice(*soldier,*output->voicePatch);
         return;
@@ -244,6 +247,16 @@
         if(auto fragment=remoteChatOutbox.next(now))remoteBridge->submit(remoteGeneration,bf::net::serializeChatFragment(*fragment));
     }
     bf::V2 mouseAxes{};
+    std::optional<int> replayTicks;
+    if(demoApplying){
+        const auto* world=remoteLevel->remoteWorld();
+        if(demoFrame.remoteTicks)replayTicks=*demoFrame.remoteTicks;
+        else if(!demoFrame.online.empty()||(world&&world->simulationActive()&&world->localPlayer()&&
+            world->controlMap()!=bf::RemoteControlMap::None&&!remoteResultsActive)){
+            // Older recordings saved the input polls but could re-enter the update from the loading screen.
+            replayTicks=int(std::max(demoFrame.online.size(),size_t(!demoFrame.inFramePackets.empty())));
+        }
+    }
     const int simulationFrames=remoteLevel?remoteLevel->updateObjectLifetime(elapsed,[&](bf::RemoteGameWorld& world,float step,float deviceInterval){
         if(remoteResultsActive||!remoteBridge||!remoteBridge->ready(remoteGeneration))return;
         auto* player=world.localPlayer();if(!player)return;
@@ -268,6 +281,12 @@
             world.filterArtilleryInput(input,[&](bf::net::EncodedStartupReply reply){remoteBridge->submit(remoteGeneration,std::move(reply));});
         }
         world.filterLocalInfantryInput(input);
+        if(demoApplying){
+            if(!demoFrame.remoteTicks&&demoFrame.online.empty())return;
+            bf::demand(demoInput<demoFrame.online.size(),"Replay remote action count differs from recorded match");
+            input=demoFrame.online[demoInput++];
+        }
+        if(demoWriter)demoFrame.online.push_back(input);
         if(remoteBridge->storePlayerInput(remoteGeneration,player->identity().actions(),input)){
             if(mode==bf::RemoteControlMap::Infantry)
                 world.applyLocalInfantryInput(bf::originalServerActionInput(player->identity().actions().queuedActions().back().payload),step);
@@ -277,11 +296,12 @@
                 world.applyLocalCameraInput(bf::originalServerActionInput(player->identity().actions().queuedActions().back().payload),step);
             devicePresses.clear();remoteMouseDelta={};
         }
-    }):0;
+    },replayTicks):0;
+    if(demoWriter)demoFrame.remoteTicks=uint8_t(simulationFrames);
     if(movementLog)movementLog->draw(elapsed,simulationFrames,focused);
     if(remoteBridge)remoteBridge->noteSimulationFrames(remoteGeneration,simulationFrames);
     if(remoteLevel&&remoteLevel->remoteWorld())
-        remoteInfantryView=remoteLevel->remoteWorld()->updateLocalInfantryView(dt);
+        remoteInfantryView=remoteLevel->remoteWorld()->updateLocalInfantryView(dt,bool(demoReader));
     auto* remoteCameraWorld=remoteLevel?remoteLevel->remoteWorld():nullptr;
     bf::M4 listener;
     const bool hasCamera=remoteCameraWorld&&remoteCameraWorld->cameraTransform(listener,dt,true);
@@ -289,6 +309,7 @@
         auto* remoteManagerCamera=remoteLevel->cachedManagerCamera();
         if(hasCamera||remoteManagerCamera){
             if(!hasCamera)listener=remoteManagerCamera->worldTransform();
+            if(demoReader&&demoHaveCamera)listener=[self replayCameraPose];
             remoteSounds->update(dt,listener,remoteManagerCamera?std::optional<bf::V3>(remoteManagerCamera->worldPosition()):std::nullopt,
                 [&](bf::ObjectNode& root)->bf::V3{return remoteCameraWorld?remoteCameraWorld->soundRootVelocity(root):bf::V3{0,0,0};},
                 [&](bf::ObjectNode& source){return remoteCameraWorld?remoteCameraWorld->displayTransform(source):source.worldTransform();});
@@ -324,7 +345,7 @@
         if(bf::updateRemoteSubmarineHud(*world,*remoteLevel,submarineHud,listener.columns[2].xyz,terrain))gameplayMap.fullscreen=false;
     }else submarineHud.hide();
     [self updateSubmarineMenu:dt crosshair:(p.alive&&remoteHud.occupied&&world->localCameraShowsCrosshair())];
-    const auto local=world?world->localMapPlayer():bf::GameplayMapPlayer{};
+    const auto local=world?world->localMapPlayer(false):bf::GameplayMapPlayer{};
     if(local.hasControlObject)gameplayMap.update(spawnMap,dt,local.pose.columns[3].xyz,local.pose.columns[2].xyz,p.alive,spawnMenu.visible,staticMinimap);
     else spawnMap.updateExpansion(dt,gameplayMap.expanded(spawnMenu.visible));
     radioControls.updateSpawnMenuVisibility(spawnMenu.visible,spawnMap.expansion);

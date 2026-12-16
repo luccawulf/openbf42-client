@@ -37,6 +37,9 @@ std::vector<FrontLevel> readLevels(const std::vector<std::filesystem::path>& arc
         Vfs files;mount(files,archive);
         bf::FrontLevel level;level.archive=archive;level.name=archive.stem().string();
         auto prefix="bf1942/levels/"+canonical(level.name)+"/";
+        // CE uses the inherited game archives for engine assets. Its map
+        // loader only lists levels carrying a locally imported CE profile.
+        if(sharedFiles&&sharedFiles->contains("menu/ce/chat-font.dds")&&!files.contains(prefix+"openbf42/deployment"))continue;
         std::replace(level.name.begin(),level.name.end(),'_',' ');
         level.available[1]=files.contains(prefix+"SinglePlayerAxis.con");
         level.available[2]=files.contains(prefix+"SinglePlayerAllied.con");

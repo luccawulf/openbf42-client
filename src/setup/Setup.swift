@@ -22,18 +22,45 @@ import UniformTypeIdentifiers
     for button in buttons { alert.addButton(withTitle: button) }
     return alert.runModal().rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
 }
-@MainActor final class OperationWindow {
+@MainActor final class OperationWindow: NSObject {
     let panel: NSPanel, label: NSTextField
-    init(_ title: String) {
+    let bar: NSProgressIndicator
+    let task: Process?
+    let cancel = NSButton(title: "Cancel",target:nil,action:nil)
+    init(_ title: String, conversion: Process? = nil) {
+        task = conversion
         panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 440, height: 100), styleMask: [.titled], backing: .buffered, defer: false)
         panel.title = title
         label = NSTextField(wrappingLabelWithString: title)
         label.frame = NSRect(x: 20, y: 40, width: 400, height: 44)
         panel.contentView?.addSubview(label)
-        let bar = NSProgressIndicator(frame: NSRect(x: 20,y: 16,width: 400,height: 14))
+        bar = NSProgressIndicator(frame: NSRect(x: 20,y: 16,width: conversion == nil ? 400 : 310,height: 14))
+        super.init()
+        if conversion != nil {
+            cancel.frame = NSRect(x: 337, y: 8, width: 86, height: 31)
+            cancel.target = self
+            cancel.action = #selector(stopImport(_:))
+            panel.contentView?.addSubview(cancel)
+        }
         bar.style = .bar; bar.isIndeterminate = true; bar.startAnimation(nil)
         panel.contentView?.addSubview(bar)
         panel.center(); panel.makeKeyAndOrderFront(nil)
+    }
+    @objc private func stopImport(_ sender: NSButton) {
+        if let task, task.isRunning {
+            sender.isEnabled = false
+            label.stringValue = "Cancelling import…"
+            task.terminate()
+        }
+    }
+    func show(_ state: GameImportProgress) {
+        guard cancel.isEnabled else { return }
+        label.stringValue = state.title
+        if state.completed > 0 {
+            bar.isIndeterminate = false
+            bar.maxValue = Double(state.total)
+            bar.doubleValue = Double(state.completed)
+        }
     }
     func close() { panel.orderOut(nil) }
 }
@@ -71,7 +98,10 @@ import UniformTypeIdentifiers
             let repair = files.fileExists(atPath: data.path)
             if repair && ask("Replace incomplete game data?", "The existing Data folder will be kept alongside the new installation under a Data-backup name, including any mods it contains.", ["Keep Backup and Install", "Cancel"]) != 0 { continue }
             try await copyOperation("Installing Battlefield 1942") { update in try installGame(source, to: data, client: client, repair: repair, progress: update) }
-            if ask("Battlefield 1942 is installed", "You can add optional mods now or later from the OpenBF42 application menu.", ["Play", "Install Mods…"]) == 1 {
+            let next = ask("Battlefield 1942 is installed", "You can import Battlefield Vietnam or Codename Eagle, or install mods now or later from the OpenBF42 application menu.", ["Play", "Import Games…", "Install Mods…"])
+            if next == 1 {
+                await importGames(data: data, bin: client.deletingLastPathComponent(), atStartup: true)
+            } else if next == 2 {
                 do { try await modSetup(data: data) } catch { _ = ask("Mod installation stopped", error.localizedDescription, ["OK"]) }
             }
             return true
@@ -145,7 +175,7 @@ import UniformTypeIdentifiers
 enum Setup {
     @MainActor static func main() {
         let args = Array(CommandLine.arguments.dropFirst())
-        if ["setup", "mods", "updates"].contains(args.first ?? "") {
+        if ["setup", "mods", "updates", "games"].contains(args.first ?? "") {
             runSetupInterface { await run(args) }
         }
         Task { exit(await run(args)) }
@@ -157,6 +187,8 @@ enum Setup {
         do {
             switch (args.first, args.count) {
             case ("setup", 3): return await gameSetup(data: path(1), client: path(2)) ? 0 : 2
+            case ("games", 2):
+                await importGames(data: path(1), bin: Bundle.main.executableURL!.deletingLastPathComponent())
             case ("mods", 2): try await modSetup(data: path(1))
             case ("updates", 4): try await checkUpdates(app: path(1), pid: Int32(args[2]) ?? 0, manual: args[3] == "manual")
             case ("import-game", 4): try installGame(path(1), to: path(2), client: path(3), progress: { _ in })

@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "vehicle_weapons.hpp"
+#include <charconv>
 #include "collision_transform.hpp"
 #include "level_object_scripts.hpp"
 #include "console_arguments.hpp"
 #include "console_vector.hpp"
 #include "sound_script_path.hpp"
 #include "template_child_transform.hpp"
+#include "template_mask_console.hpp"
 #include "geometry_scale.hpp"
 #include "ai_startup.hpp"
 #include <algorithm>
@@ -24,6 +26,7 @@ std::string text(const Properties& p,const std::string& key){auto i=p.find(key);
 V3 vector(std::string s){std::replace(s.begin(),s.end(),'/',' ');std::istringstream in(s);float x,y,z;std::string extra;require(bool(in>>x>>y>>z)&&!(in>>extra),"Invalid weapon vector: "+s);return V3{x,y,z};}
 V3 vector(const Properties& p,const std::string& key){auto i=p.find(key);return i==p.end()?V3{0,0,0}:vector(i->second);}
 struct Definition {std::string name,authoredName,type,source,geometry;Properties properties;std::vector<Placement> children;std::vector<VehicleWeaponDefinition::Muzzle> muzzles;V3 projectilePosition{};std::vector<std::string> sounds;
+    uint32_t additionalCollisionGroups=0;
     std::vector<VehicleWeaponDefinition::SkeletonIKDeclaration> skeletonIK;
     std::vector<VehicleWeaponDefinition::IgnoredLegacyCommand> ignoredLegacy;std::optional<ObjectSpawnerDefinition> spawner;};
 struct Geometry {std::string type,file;V3 scale={1,1,1};};
@@ -72,8 +75,17 @@ VehicleWeaponDefinition weapon(const Definition& source,const std::function<bool
     // it does not change the separate magazine construction/reload fields.
     const auto hasMag=number(p,"hasmag",1);require(hasMag==0||hasMag==1,"Unported weapon hasMag bool value");
     w.hasMag=hasMag!=0;p.erase("hasmag");
-    w.magazineType=int(number(p,"magtype",0));require(w.magazineType>=0&&w.magazineType<=2,"Unported firearm magazine type");
+    w.magazineType=int(number(p,"magtype",0));require(w.magazineType>=0&&(w.magazineType<=2||(w.magazineType==3&&w.handheld)),"Unported firearm magazine type");
     require(w.handheld||w.magazineType!=1,"Mounted resource magazine action is not integrated");p.erase("magtype");
+    if(w.magazineType==3){
+        // BFV's root-fired equipment consumes a round and places a retained PCO.
+        // Ground-snapped alternate ammunition (e.g. the shovel) uses a different producer.
+        require(number(p,"fireinrootdof",0)==1&&number(p,"deployonground",0)==0&&
+                !text(p,"projectiletemplate").empty(),"Unsupported non-root or alternate deployable");
+        w.noFireCloseToVehicle=number(p,"nofireclosetovehicle",0)!=0;
+        require(number(p,"createprojectilesondemand",1)==1,"Unsupported pooled deployable");
+        for(const auto* key:{"fireinrootdof","deployonground","nofireclosetovehicle","createprojectilesondemand"})p.erase(key);
+    }
     const auto once=number(p,"fireonce",0),altOnce=number(p,"altfireonce",0);
     require((once==0||once==1)&&(altOnce==0||altOnce==1),"Unported firearm once bool value");
     w.fireOnce=once!=0;w.altFireOnce=altOnce!=0;p.erase("fireonce");p.erase("altfireonce");
@@ -81,7 +93,15 @@ VehicleWeaponDefinition weapon(const Definition& source,const std::function<bool
     // authored mounted scout callers. Preserve the GUI value separately.
     w.guiIndex=int(number(p,"guiindex",0));p.erase("guiindex");
     if(w.handheld) {
-        for(const auto& key:{"addrootspeed","networkableinfo","fireonce","altfireonce","soldiercameraposition","soldierzoomposition","allowreloadonemptycliponly"})
+        w.singleBulletReloadTime=number(p,"singlebulletreloadtime",0);
+        require(std::isfinite(w.singleBulletReloadTime)&&w.singleBulletReloadTime>=0,"Invalid per-round reload time");
+        p.erase("singlebulletreloadtime");
+        if(p.count("dropcliponreload")){
+            w.discardPartialMagazine=number(p,"dropcliponreload",1)!=0;
+            w.topUpPartialMagazine=!w.discardPartialMagazine;
+            p.erase("dropcliponreload");
+        }
+        for(const auto& key:{"networkableinfo","fireonce","altfireonce","soldiercameraposition","soldierzoomposition","allowreloadonemptycliponly"})
             if(p.count(key)){p["set"+std::string(key)]=p.at(key);p.erase(key);}
         // Retained in HandWeaponDefinition/Kit and consumed there or by the
         // skeletal/HUD path. They are not mounted FireArms physics properties.
@@ -161,6 +181,7 @@ VehicleWeaponDefinition weapon(const Definition& source,const std::function<bool
     return w;
 }
 VehicleProjectileDefinition projectile(const Definition& source){const auto& p=source.properties;VehicleProjectileDefinition d;d.name=source.name;d.source=source.source;
+    d.collisionGroups|=source.additionalCollisionGroups;
     for(const auto& [key,value]:p){(void)value;require(key.find("collisiongroup")==std::string::npos,"Authored projectile collision-group override is not recovered");}
     if(p.count("timetolive"))d.lifetime=ParticleDistribution::parse(p.at("timetolive"));
     d.startEffect=text(p,"starteffecttemplate");d.endEffect=text(p,"endeffecttemplate");d.networkableInfo=text(p,p.count("setnetworkableinfo")?"setnetworkableinfo":"networkableinfo");
@@ -196,6 +217,7 @@ bool supportsLocalPooledProjectileBody(const VehicleProjectileDefinition& d){
 VehicleWeaponCatalog VehicleWeaponCatalog::load(Vfs& assets,const VehicleModels& models,const std::function<bool(const std::string&)>& cameraShakeSupported,SceneAiHierarchies* missingHierarchy,bool remoteStations){VehicleWeaponCatalog out;std::map<std::string,Definition> objects;std::map<std::string,Geometry> geometries;std::map<std::string,std::string> invalid;
     std::set<std::string> geometryOnlyMeshes,networkableDeclarations;
     std::string active,geometry;
+    OriginalConsoleBoolArgument addRootSpeedArgument;
     auto read=[&](const AiStartupCommand& command){
             const auto& file=command.source.file;const auto line=command.source.line;
             const auto key=canonical(command.name);const auto& args=command.args;
@@ -219,6 +241,17 @@ VehicleWeaponCatalog VehicleWeaponCatalog::load(Vfs& assets,const VehicleModels&
             else if(key=="geometrytemplate.file"&&!geometry.empty()&&!args.empty()){require(args.size()==1,"GeometryTemplate.file requires a path");geometries.at(geometry).file=canonical(value);}
             else if(key=="geometrytemplate.scale"&&!geometry.empty()){require(args.size()==1,"GeometryTemplate.scale requires a vector");geometries.at(geometry).scale=originalGeometryTemplateScale(value);}
             else if(!active.empty()&&key.rfind("objecttemplate.",0)==0){auto& o=objects.at(active);std::string prop=key.substr(15);
+                if(prop=="addtocollisiongroup"&&o.type=="projectile"){
+                    originalConsoleArgumentCount(args.size(),1,1);
+                    o.additionalCollisionGroups|=originalTemplateMaskBits(key,args.front());
+                    return;
+                }
+                if(prop=="addrootspeed"||prop=="setaddrootspeed"||prop=="getaddrootspeed"){
+                    if(o.type!="firearms"&&o.type!="handfirearms")throw OriginalConsoleRejectedCommand("Method is not active!");
+                    originalConsoleArgumentCount(args.size(),0,1);
+                    if(!args.empty())o.properties["setaddrootspeed"]=addRootSpeedArgument.extract(args[0])?"1":"0";
+                    return;
+                }
                 if(prop=="weaponlink"||prop=="setweaponlink"||prop=="getweaponlink"){
                     if(o.type!="firearms"&&o.type!="handfirearms")throw OriginalConsoleRejectedCommand("Method is not active!");
                     originalConsoleArgumentCount(args.size(),0,1);
@@ -425,6 +458,7 @@ VehicleWeaponCatalog VehicleWeaponCatalog::load(Vfs& assets,const VehicleModels&
         std::function<void(const std::string&,int,M4,unsigned)> add=[&](const std::string& name,int parent,M4 relative,unsigned depth){require(depth<32,"Recursive projectile model");if(invalid.count(name))throw std::runtime_error(invalid.at(name));const auto& source=objects.at(name);VehicleNode node;node.name=name;node.type=source.type;node.source=source.source;node.parent=parent;node.relative=relative;node.properties=source.properties;node.soundScripts=source.sounds;
             if(source.type=="effectbundle"||source.type=="emitter"){require(parent==0,"Projectile visual child on an articulated component is not recovered");return;}
             if(source.type=="projectile"){
+                node.collisionGroups=source.additionalCollisionGroups;
                 // ProjectileTemplate constructor0x15cfb4..15cfc4 enables
                 // collision, response, mobile and point physics. The shared graph consumes
                 // resolved template fields, including these inherited defaults.
@@ -551,12 +585,16 @@ VehicleWeaponCatalog VehicleWeaponCatalog::load(Vfs& assets,const VehicleModels&
             out.consoleWarnings.push_back(objects.at(name).source+": "+name+": unresolved projectile "+*target);
             target->clear();
         }
+        if(w.magazineType==3)
+            require(!w.projectile.empty()&&objects.at(w.projectile).type=="playercontrolobject",
+                "Carried equipment requires a resolved PlayerControlObject");
         for(const auto& target:{w.projectile,w.tracer,w.projectile2})if(!target.empty()&&!out.projectiles.count(target)){const auto& source=objects.at(target);
             if(source.type=="playercontrolobject"){
-                require(target==w.projectile&&!w.handheld,"Unconnected secondary/handheld PCO weapon target "+target);
+                require(target==w.projectile&&(!w.handheld||w.magazineType==3),"Unconnected secondary/handheld PCO weapon target "+target);
                 const auto found=models.weaponTargets.find(target);
                 require(found!=models.weaponTargets.end(),"Missing shared vehicle graph for PCO weapon target "+target);
-                out.guidedTargets.emplace(target,found->second);w.guidedControlTarget=true;continue;
+                if(!w.handheld){out.guidedTargets.emplace(target,found->second);w.guidedControlTarget=true;}
+                continue;
             }
             loadProjectile(target,source,w.magazineType);
         }
@@ -586,20 +624,60 @@ VehicleWeaponCatalog VehicleWeaponCatalog::load(Vfs& assets,const VehicleModels&
             catch(const std::exception& e){out.issues.push_back(target+": "+e.what());}
         }
     }
+    const std::string handhelds="objects/handweapons/common/ce-rounds.cfg";
+    if(assets.contains(handhelds)){
+        std::istringstream rows(assets.text(handhelds));
+        using Round=VehicleProjectileDefinition::EagleHandRound;
+        const std::map<std::string,Round> roles{{"flame",Round::Flame},{"gas",Round::Gas},{"grenade",Round::Grenade},{"charge",Round::Charge}};
+        for(std::string line;std::getline(rows,line);){
+            std::istringstream row(line);std::string projectile,kind,extra;
+            if(!(row>>projectile))continue;
+            require(bool(row>>kind)&&roles.count(kind),"Invalid CE projectile behavior in "+handhelds);
+            const auto role=roles.at(kind);int damage=0;
+            if(row>>extra){
+                const auto parsed=std::from_chars(extra.data(),extra.data()+extra.size(),damage);
+                require((role==Round::Grenade||role==Round::Charge)&&parsed.ec==std::errc{}&&
+                    parsed.ptr==extra.data()+extra.size()&&damage>0&&damage<=32767&&!(row>>extra),"Invalid CE handheld blast strength");
+            }
+            const auto found=out.projectiles.find(canonical(projectile));
+            if(found!=out.projectiles.end()){
+                found->second.eagleHand=role;found->second.eagleBlastDamage=damage;
+            }
+        }
+        out.eagleBlastPresentation=assets.contains("texture/ce/ceblast_flash.dds")&&assets.contains("texture/ce/ceblast_smoke.dds");
+    }
+    const std::string directFile="objects/handweapons/common/ce-direct.cfg";
+    if(assets.contains(directFile)){
+        std::istringstream lines(assets.text(directFile));std::string line;
+        while(std::getline(lines,line)){
+            std::istringstream row(line);std::string name,extra;int damage;
+            require(bool(row>>name>>damage)&&damage>=0&&damage<=32767&&!(row>>extra),"Invalid CE bullet strength");
+            auto it=out.projectiles.find(canonical(name));
+            if(it!=out.projectiles.end())it->second.eagleBulletDamage=damage;
+        }
+    }
     const auto mountFile=assets.levelPrefix()+"/openbf42/ceweaponmounts.con";
     if(assets.contains(mountFile)){
         out.eagleRocketSmoke=assets.contains(assets.levelPrefix()+"/openbf42/cetrail_smoke.dds");
-        out.eagleBlastPresentation=assets.contains(assets.levelPrefix()+"/openbf42/ceblast_smoke.dds")&&
-            assets.contains(assets.levelPrefix()+"/openbf42/ceblast_flash.dds");
-        const std::map<std::string,EagleMountKind> kinds{{"cargun",EagleMountKind::CarGun},{"stationaryaa",EagleMountKind::StationaryAA},{"scoutgun",EagleMountKind::ScoutGun},
-            {"scoutbomb",EagleMountKind::ScoutBomb},{"bombergun",EagleMountKind::BomberGun},{"bomberbomb",EagleMountKind::BomberBomb},{"planegun",EagleMountKind::RearGun},{"helirocket",EagleMountKind::HeliRocket}};
+        out.eagleBlastPresentation=out.eagleBlastPresentation||(assets.contains(assets.levelPrefix()+"/openbf42/ceblast_smoke.dds")&&
+            assets.contains(assets.levelPrefix()+"/openbf42/ceblast_flash.dds"));
+        const std::map<std::string,EagleMountKind> kinds{{"cargun",EagleMountKind::CarGun},{"bunkergun",EagleMountKind::BunkerGun},{"stationaryaa",EagleMountKind::StationaryAA},{"scoutgun",EagleMountKind::ScoutGun},
+            {"airshipgun",EagleMountKind::AirshipGun},{"airshipbomb",EagleMountKind::AirshipBomb},
+            {"scoutbomb",EagleMountKind::ScoutBomb},{"bombergun",EagleMountKind::BomberGun},{"bomberbomb",EagleMountKind::BomberBomb},{"planegun",EagleMountKind::RearGun},{"helirocket",EagleMountKind::HeliRocket},{"fieldgun",EagleMountKind::FieldGun},{"tankgun",EagleMountKind::TankGun},{"shipgun",EagleMountKind::ShipGun},{"flame",EagleMountKind::Flame}};
         std::istringstream lines(assets.text(mountFile));
         for(std::string row;std::getline(lines,row);){
             std::istringstream fields(row);std::string root,mount,type,extra;EagleWeaponMount profile{};
             if(!(fields>>root))continue;
-            require(bool(fields>>mount>>type>>profile.speed>>profile.interval>>profile.damage)&&!(fields>>extra)&&
+            require(bool(fields>>mount>>type>>profile.speed>>profile.interval>>profile.damage)&&
                     kinds.count(type)&&std::isfinite(profile.speed)&&profile.speed>0&&profile.interval>0&&profile.damage>=0,
                     "Invalid imported mounted weapon in "+mountFile);
+            if(type=="tankgun"||type=="shipgun"||type=="flame"){
+                require(bool(fields>>profile.muzzleOffset)&&std::isfinite(profile.muzzleOffset)&&profile.muzzleOffset>0,"Missing CE cannon muzzle");
+                fields>>std::ws;
+                if(!fields.eof())require(bool(fields>>profile.barrelRecoil)&&std::isfinite(profile.barrelRecoil)&&profile.barrelRecoil>=0,
+                                         "Invalid CE cannon recoil");
+            }
+            require(!(fields>>extra),"Unexpected CE mounted weapon setting in "+mountFile);
             auto found=out.weapons.find(canonical(mount));
             if(found==out.weapons.end())continue; // This catalog can be the soldier-only projection.
             require(!found->second.eagleMount,"Duplicate imported mounted weapon");
@@ -660,20 +738,25 @@ void VehicleWeaponState::setAiDeviation(float value,const std::function<void()>&
     require(std::isfinite(value),"Nonfinite original AI weapon deviation");aiDeviation_=value;
     if(updateDeviation)updateDeviation();else updateInputDeviation();aiDeviation_=value;
 }
+void VehicleWeaponState::bindLooseAmmo(int& amount,unsigned cost){
+    require(magazines_.size()==1&&definition_.magazines==1&&amount>=0&&amount<=32767&&cost>0&&cost<=32767,"Invalid shared weapon ammunition");
+    sharedLooseAmmo_=&amount;sharedShotCost_=cost;refillSoundAmmo_=amount;
+}
 int VehicleWeaponState::totalAmmo() const {
+    if(sharedLooseAmmo_)return *sharedLooseAmmo_;
     if(definition_.magazines==-1||ammo()==-1)return -1;
     int total=0;for(int rounds:magazines_)total+=rounds;return total;
 }
 bool VehicleWeaponState::spendLooseRound(){
-    if(magazines_.empty()||magazines_.front()<=0)return false;
-    --magazines_.front();return true;
+    if(magazines_.empty()||ammo()<=0)return false;
+    --currentRounds();return true;
 }
 bool VehicleWeaponState::giveLooseRounds(unsigned amount,unsigned maximum){
     if(!amount||magazines_.size()!=1||definition_.magazines!=1||ammo()<0)return false;
     const unsigned limit=std::min(maximum,unsigned(definition_.magazineSize));
     const unsigned current=unsigned(ammo());
     if(current>=limit)return false;
-    magazines_.front()+=int(std::min(amount,limit-current));
+    currentRounds()+=int(std::min(amount,limit-current));
     return true;
 }
 unsigned VehicleWeaponState::reloadAmmo(unsigned amount,const std::function<void()>& forwardReloadMessage,const std::function<void()>& refillSound) {
@@ -688,8 +771,8 @@ unsigned VehicleWeaponState::reloadAmmo(unsigned amount,const std::function<void
     if(amount) {
         if(count==1) {
             if(magazines_.empty())magazines_.push_back(0);
-            magazines_.front()=add(magazines_.front(),amount);
-            if(magazines_.front()>size){amount=unsigned(magazines_.front()-size);magazines_.front()=size;}
+            currentRounds()=add(currentRounds(),amount);
+            if(currentRounds()>size){amount=unsigned(currentRounds()-size);currentRounds()=size;}
             else amount=0;
         } else if(definition_.discardPartialMagazine) {
             if(magazines_.size()<unsigned(count)) {
@@ -728,7 +811,14 @@ bool VehicleWeaponState::reload(bool localHumanPlayer,const std::function<void()
     if(reloadRemaining_>0||ejectRemaining_>0||fireRemaining_>0||definition_.magazineType==1)return false;
     if(ammo()==definition_.magazineSize||(magazines_.size()<2&&definition_.magazines!=-1)||totalAmmo()==0)return false;
     if(definition_.reloadOnlyWhenEmpty&&ammo()>0)return false;
-    reloadRemaining_=definition_.reloadTime;++reloadSerial_;if(reloadStarted)reloadStarted();return true;
+    reloadRemaining_=definition_.reloadTime;
+    if(definition_.singleBulletReloadTime>0&&definition_.magazineSize>0){
+        // BFV 0x678613..0x67867c caps loading time by both free space and reserve.
+        const int missing=definition_.magazineSize-ammo();
+        const int available=definition_.magazines==-1?missing:std::max(0,totalAmmo()-ammo());
+        reloadRemaining_+=definition_.singleBulletReloadTime*std::min(missing,available);
+    }
+    ++reloadSerial_;if(reloadStarted)reloadStarted();return true;
 }
 bool VehicleWeaponState::ejectClip(){
     localHumanMessage_=false; // Normal update forwards message8 with no player.
@@ -736,8 +826,8 @@ bool VehicleWeaponState::ejectClip(){
     ejectRemaining_=definition_.ejectClipTime;clipCanEject_=false;return true;
 }
 void VehicleWeaponState::finishFiring(const std::function<void()>& destroyVehicle){
-    const bool consumedPositiveAmmo=ammo()>0;
-    if(consumedPositiveAmmo){unsigned count=!definition_.asynchronous&&!definition_.blastAmmoCount?std::max<size_t>(definition_.muzzles.size(),1):1;magazines_.front()=std::max(0,ammo()-int(count));refillSoundAmmo_=std::max(0,refillSoundAmmo_-int(count));}
+    const bool consumedPositiveAmmo=!sharedLooseAmmo_&&ammo()>0;
+    if(consumedPositiveAmmo){unsigned count=!definition_.asynchronous&&!definition_.blastAmmoCount?std::max<size_t>(definition_.muzzles.size(),1):1;currentRounds()=std::max(0,ammo()-int(count));refillSoundAmmo_=std::max(0,refillSoundAmmo_-int(count));}
     // FireFinished0xe6228..e6390: after positive-ammo subtraction, the
     // retained total0x2a0 reaching zero requests lethal root-PCO damage.
     if(consumedPositiveAmmo&&definition_.destroyVehicleWhenNoAmmo&&refillSoundAmmo_==0&&destroyVehicle)destroyVehicle();
@@ -766,14 +856,24 @@ bool VehicleWeaponState::updateMessageLatches(){
 void VehicleWeaponState::update(float dt,float fps,const std::function<void()>& forwardEjectMessage,const VehicleWeaponUpdateCallbacks* callbacks){require(std::isfinite(dt)&&dt>=0&&std::isfinite(fps)&&fps>0,"Invalid vehicle weapon timestep");
     if(updateMessageLatches()&&callbacks&&callbacks->primaryReleased)callbacks->primaryReleased();
     // Reload expiry precedes firing expiry and leaves its negative remainder.
-    // ReloadFinished discards (default) or rotates the existing magazine;
-    // it never pools rounds from multiple clips.
+    // BF1942 discards or rotates its current magazine. BFV can instead
+    // preserve the current rounds and fill the same magazine from reserve.
     if(reloadRemaining_>0){reloadRemaining_-=dt;if(reloadRemaining_<=0){
         // ReloadFinished0xe7da0..e7e0c restores every dummy before clip changes.
         std::fill(dummyVisible_.begin(),dummyVisible_.end(),true);
         if(definition_.disableWhenFired)std::fill(dummyDisabled_.begin(),dummyDisabled_.end(),false);
         if(definition_.magazines==-1)magazines_.front()=definition_.magazineSize;
-        else if(magazines_.size()>1){int old=magazines_.front();magazines_.pop_front();if(!definition_.discardPartialMagazine&&old!=0)magazines_.push_back(old);}
+        else if(definition_.topUpPartialMagazine&&magazines_.size()>1){
+            // BFV 0x67de18..0x67df39. An empty leading clip is erased. A
+            // partially loaded gun draws just the missing rounds from the back.
+            if(!ammo())magazines_.pop_front();
+            else while(magazines_.size()>1&&ammo()<definition_.magazineSize){
+                const int moved=std::min(definition_.magazineSize-ammo(),magazines_.back());
+                magazines_.front()+=moved;
+                magazines_.back()-=moved;
+                if(magazines_.back()==0)magazines_.pop_back();
+            }
+        }else if(magazines_.size()>1){int old=magazines_.front();magazines_.pop_front();if(!definition_.discardPartialMagazine&&old!=0)magazines_.push_back(old);}
         if(ammo()>0)clipCanEject_=true; // ReloadFinished0xe7f28..e7f44.
     }}
     // Eject countdown precedes firing expiry, and clamps to exactly zero.
@@ -846,18 +946,24 @@ std::vector<VehicleWeaponShot> VehicleWeaponState::triggerMessage(bool alternate
 std::vector<VehicleWeaponShot> VehicleWeaponState::fireFromUpdate(const M4& world,V3 speed,float gravity,float fps,const VehicleWeaponFireContext* context){
     require(fakeFire_||deviation_<=.009999999776482582f||context,"Weapon dispersion requires the current original input index");
     VehicleWeaponFireContext retained=context?*context:VehicleWeaponFireContext{};retained.localHumanPlayer=deferredLocalHuman_;
+    retained.scoutPlayer=deferredScoutPlayer_;
     return fire(world,speed,gravity,fps,&retained);
 }
 std::vector<VehicleWeaponShot> VehicleWeaponState::fire(const M4& world,V3 rootSpeed,float gravity,float fps,const VehicleWeaponFireContext* context){std::vector<VehicleWeaponShot> out;
     localHumanMessage_=context&&context->localHumanPlayer;receivedFire_=false;
     if(heat_>=1&&!definition_.velocityDependentOnHeat){if(overheatRemaining_<=0)overheatRemaining_=definition_.overheatDelay;return out;}
-    if(fireDelayRemaining_>0){delayedFire_=true;deferredLocalHuman_=context&&context->localHumanPlayer;return out;}
-    fireDelayRemaining_=definition_.fireDelay;deferredLocalHuman_=false;
+    if(fireDelayRemaining_>0){
+        delayedFire_=true;deferredLocalHuman_=context&&context->localHumanPlayer;
+        deferredScoutPlayer_=context?context->scoutPlayer:std::nullopt;
+        return out;
+    }
+    fireDelayRemaining_=definition_.fireDelay;deferredLocalHuman_=false;deferredScoutPlayer_.reset();
+    if(sharedLooseAmmo_&&unsigned(ammo())<sharedShotCost_)return out;
     if(ammo()>0||ammo()==-1)++fireSerial_;
     if(definition_.magazineType==2){
-        if(context&&context->localHumanPlayer){
+        if(context&&context->scoutPlayer){
             require(bool(context->placeScoutCamera),"Original spotting fire requires the player's query/lifecycle context");
-            context->placeScoutCamera();
+            context->placeScoutCamera(*context->scoutPlayer);
         }
         return out;
     }
@@ -924,6 +1030,9 @@ std::vector<VehicleWeaponShot> VehicleWeaponState::fire(const M4& world,V3 rootS
     }
     if(definition_.asynchronous&&!definition_.muzzles.empty())activeBarrel_=(activeBarrel_+1)%definition_.muzzles.size();
     }
+    // CE's on-foot attack controller charges the shared resource at the
+    // trigger (e.g. 41522f, 415749), before another weapon may use it.
+    if(sharedLooseAmmo_)*sharedLooseAmmo_-=int(sharedShotCost_);
     fireRemaining_=1.f/definition_.roundsPerSecond;firedPending_=true;
     if(!definition_.asynchronous&&context&&context->fireChildren)context->fireChildren();
     // Fire0xe883c..e8870 follows fireBarrel and child muzzle dispatch. The

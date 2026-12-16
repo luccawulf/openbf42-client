@@ -1,0 +1,8 @@
+{
+  "title": "OpenBF42 Client",
+  "description": "An open-source Battlefield 1942 client for Apple Silicon Macs with Metal rendering. Play co-op with bots, join community Conquest servers, and load classic mods such as Desert Combat.",
+  "art": "resources/OpenBF42.png",
+  "install_notes": "Move OpenBF42 Client.app to Applications and open it. Select your Battlefield 1942 Mac disc image (ISO or DMG) or an installed Mac or Windows game folder. Setup copies your game data to ~/Library/Application Support/OpenBF42/Data. Have your CD key ready for online play.",
+  "discord": "https://discord.gg/dhwYZenQ3",
+  "video": "https://www.youtube.com/watch?v=CeTeKBq6C7E"
+}

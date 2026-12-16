@@ -5,9 +5,12 @@
 namespace bf {
 // Exact SimpleObjectTemplate::setArmorComponent construction boundary. The
 // already recovered Armor status machine remains shared with live gameplay.
+struct ArmorParticleMotion {
+    simd::float3 center{},velocity{},angularVelocity{};
+};
 struct ArmorParticleOutput {
     std::function<uint64_t(const std::string&,const simd::float4x4&,simd::float3,float)> start;
-    std::function<void(uint64_t,const simd::float4x4&,simd::float3,float)> move;
+    std::function<void(uint64_t,const simd::float4x4&,const ArmorParticleMotion&,float)> move;
     std::function<void(uint64_t)> stop;
 };
 struct ObjectArmorConstruction141 {
@@ -20,7 +23,7 @@ struct ObjectArmorConstruction141 {
     std::vector<std::pair<uint64_t,simd::float3>> playingParticles;
     bool finalStage=false;
     ObjectArmorConstruction141();
-    void updateParticles(const ArmorParticleOutput&,simd::float3 velocity);
+    void updateParticles(const ArmorParticleOutput&,const ArmorParticleMotion&);
     void stopParticles(const ArmorParticleOutput&);
 };
 struct ObjectArmorConstructionServices141 {

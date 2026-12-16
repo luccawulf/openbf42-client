@@ -65,6 +65,14 @@ static Terrain loadTerrain(const std::string& configName,const std::function<Byt
     if(heightPath.size()<4||canonical(heightPath.substr(heightPath.size()-4))!=".raw")heightPath+=".raw";
     const auto raw=read(heightPath);
     auto format=originalHeightmapFormat(raw.size());
+    // Opt in only for a level with a matching extension. Keep the network
+    // format test and all retail map sizes unchanged.
+    if(raw.size()==8192ull*8192*2){
+        const auto dir=configName.substr(0,configName.size()-std::string("Init/Terrain.con").size());
+        const auto marker=readOptional(dir+"openbf42/terrain-grid");
+        if(marker&&std::string(marker->begin(),marker->end())=="grid-v1 8192\n")
+            format=HeightmapFormat{8192,16};
+    }
     if(!format){
         // Keep the standalone importer's earlier 16-bit square format. The
         // network's PatchTerrain constructor uses the retail size check.
@@ -86,6 +94,8 @@ static Terrain loadTerrain(const std::string& configName,const std::function<Byt
     terrain.worldSize=number("geometrytemplate.worldsize");
     terrain.yScale=number("geometrytemplate.yscale");
     terrain.waterLevel=number("geometrytemplate.waterlevel");
+    if(properties.count("geometrytemplate.drawwaterbelowterrain")&&number("geometrytemplate.drawwaterbelowterrain")!=0)
+        terrain.waterBelowLevel=number("geometrytemplate.waterbelowlevel");
     if(properties.count("geometrytemplate.seafloorlevel"))terrain.seaFloorLevel=number("geometrytemplate.seafloorlevel");
     if (terrain.worldSize<=0 || terrain.worldSize>100000 || terrain.yScale<=0 || terrain.yScale>1000)
         throw std::runtime_error("Terrain dimensions outside supported range");
@@ -108,7 +118,7 @@ static Terrain loadTerrain(const std::string& configName,const std::function<Byt
     auto material=properties.find("geometrytemplate.materialmap");
     if(material!=properties.end()) {
         float size=number("geometrytemplate.materialsize");
-        if(size<2||size>4096||size!=std::floor(size))throw std::runtime_error("Invalid material map size");
+        if(size<2||(size>4096&&(size!=8192||side!=8192))||size!=std::floor(size))throw std::runtime_error("Invalid material map size");
         auto path=material->second;if(canonical(path).size()<4||canonical(path).substr(path.size()-4)!=".raw")path+=".raw";
         terrain.loadMaterialMap(read(path),uint32_t(size));
     }
@@ -140,7 +150,7 @@ Terrain Terrain::load(Vfs& assets,const std::string& level) {
         [&](const std::string& n){return assets.readOriginal(n,false);});
 }
 void Terrain::loadMaterialMap(const Bytes& raw,uint32_t size) {
-    if(size<2||size>4096||size%2||raw.size()!=size_t(size)*size||!std::isfinite(worldSize)||worldSize<size||worldSize>100000||worldSize!=std::floor(worldSize))
+    if(size<2||(size>4096&&(size!=8192||side!=8192))||size%2||raw.size()!=size_t(size)*size||!std::isfinite(worldSize)||worldSize<size||worldSize>100000||worldSize!=std::floor(worldSize))
         throw std::runtime_error("Unsupported terrain material dimensions");
     // PatchTerrain::init, 0x2e49ac..0x2e4b50: two low-nibble IDs per byte.
     Bytes packed(raw.size()/2);
@@ -174,26 +184,73 @@ std::string Terrain::detailTextureAsset(Vfs& assets) const {
     // authored name to TextureManager::load, including its missing-file fallback.
     return LevelTexturePaths(assets,prefix).resolveWithFallback(assets,detailTextureName);
 }
+// BC1's RGB565 endpoints are very coarse in shadow: one red/blue step
+// is eight byte values. Estimate low-light chroma from nearby similar
+// texels, keeping each correction inside half an endpoint step. Preserve
+// YCoCg luma exactly, including at the ends of the byte range.
+static void filterDarkBC1Patch(Image& tile){
+    const auto original=tile.rgba;
+    const int side=int(tile.width);
+    for(int y=0;y<side;++y)for(int x=0;x<side;++x){
+        auto* p=&tile.rgba[(y*side+x)*4];
+        const int peak=std::max({p[0],p[1],p[2]});
+        if(peak>=64||p[3]!=255)continue;
+        int co=0,cg=0,n=0;
+        for(int j=std::max(y-2,0);j<=std::min(y+2,side-1);++j){
+            const auto* q=&original[(j*side+std::max(x-2,0))*4];
+            for(int i=std::max(x-2,0);i<=std::min(x+2,side-1);++i,q+=4){
+                const int r=q[0]-p[0],g=q[1]-p[1],b=q[2]-p[2];
+                if(q[3]!=255||std::abs(r)>16||std::abs(g)>8||std::abs(b)>16)continue;
+                co+=r-b;cg+=2*g-r-b;++n;
+            }
+        }
+        // Centre always contributes. Fade out between four and eight
+        // endpoint steps, without changing the base colour of brighter maps.
+        const float gain=float(std::min(32,64-peak))/(32*n);
+        const int g=std::clamp(int(std::round(cg*gain*.25f)),-std::min(2,int(p[1])),2);
+        const int limit=4-std::abs(g);
+        const int lo=std::max(-limit,g-int(p[0])),hi=std::min(limit,int(p[2])-g);
+        if(lo>hi)continue;
+        const int c=std::clamp(int(std::round(co*gain*.5f)),lo,hi);
+        p[0]+=c-g;p[1]+=g;p[2]-=c+g;
+    }
+}
 Image Terrain::textureAtlas(Vfs& assets) const {
     // PatchTerrain::init divides the height map sample count by 64. World
     // size only determines the width in metres of the resulting patches.
     const uint32_t cells=side/64;
-    if(cells<1||cells>32)throw std::runtime_error("Unsupported terrain texture grid");
-    const uint32_t tileSide=256; // Downsample tile mip 0 for a bounded 2048-square atlas on Wake.
+    if(cells<1||(cells>32&&cells!=128))throw std::runtime_error("Unsupported terrain texture grid");
+    // Extended maps only use this bounded atlas for offline previews.
+    // The live renderer binds the original DDS pages to individual blocks.
+    const uint32_t tileSide=cells==128?64:256;
     uint32_t size=cells*tileSide;Image atlas{size,size,Bytes(size_t(size)*size*4)};
     for(size_t i=0;i<atlas.rgba.size();i+=4){atlas.rgba[i]=93;atlas.rgba[i+1]=108;atlas.rgba[i+2]=74;atlas.rgba[i+3]=255;}
-    const auto integer=[](float offset){
-        if(!std::isfinite(offset)||offset!=std::trunc(offset)||double(offset)<INT32_MIN||double(offset)>INT32_MAX)
-            throw std::runtime_error("Invalid integer terrain texture offset");
-        return int32_t(offset);
-    };
-    visitTerrainPatchTextures(cells,integer(texOffsetX),integer(texOffsetY),textureBase,[&](auto dx,auto dz,const auto& name){
+    visitTerrainPatchTextures(cells,terrainTextureOffset(texOffsetX),terrainTextureOffset(texOffsetY),textureBase,[&](auto dx,auto dz,const auto& name){
         const auto path=name+".dds";if(!assets.contains(path))return;
-        auto image=decodeDDS(assets.read(path));
-        for(uint32_t py=0;py<tileSide;++py)for(uint32_t px=0;px<tileSide;++px) {
-            size_t src=(size_t(py*image.height/tileSide)*image.width+px*image.width/tileSide)*4;
-            size_t dst=(size_t(dz*tileSide+py)*size+dx*tileSide+px)*4;
-            std::copy_n(image.rgba.data()+src,4,atlas.rgba.data()+dst);
+        const auto data=assets.read(path);
+        const auto image=decodeDDS(data);
+        Image tile{tileSide,tileSide,Bytes(size_t(tileSide)*tileSide*4)};
+        // Filter before packing the atlas. Taking just the first texel of
+        // every 4x4 BC1 block aliases the endpoint colours onto dark ground.
+        for(uint32_t py=0;py<tileSide;++py){
+            const auto y0=py*image.height/tileSide,y1=std::max(y0+1,(py+1)*image.height/tileSide);
+            for(uint32_t px=0;px<tileSide;++px){
+                const auto x0=px*image.width/tileSide,x1=std::max(x0+1,(px+1)*image.width/tileSide);
+                auto* dst=tile.rgba.data()+(size_t(py)*tileSide+px)*4;
+                const uint32_t count=(x1-x0)*(y1-y0);
+                uint32_t sum[4]={};
+                for(auto y=y0;y<y1;++y){
+                    const auto* src=image.rgba.data()+(size_t(y)*image.width+x0)*4;
+                    for(auto x=x0;x<x1;++x,src+=4)
+                        for(unsigned c=0;c<4;++c)sum[c]+=src[c];
+                }
+                for(unsigned c=0;c<4;++c)dst[c]=uint8_t((sum[c]+count/2)/count);
+            }
+        }
+        if(!std::memcmp(data.data()+84,"DXT1",4))filterDarkBC1Patch(tile);
+        for(uint32_t y=0;y<tileSide;++y){
+            const auto dest=(size_t(dz*tileSide+y)*size+dx*tileSide)*4;
+            std::copy_n(tile.rgba.data()+size_t(y)*tileSide*4,tileSide*4,atlas.rgba.data()+dest);
         }
     });
     return atlas;

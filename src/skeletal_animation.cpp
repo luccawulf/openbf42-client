@@ -196,6 +196,10 @@ void BoneAnimation::apply(SkeletalPose& pose,float phase,float weight,bool loop,
     }
 }
 SkinnedMesh::SkinnedMesh(const Mesh& source,TrackSkin definition,const SkeletalPose& pose):skin(std::move(definition)),mesh(source) {
+    for(auto& part:mesh.parts)if(!part.normalMap.empty()&&part.skinBindPositions.empty()){
+        part.skinBindPositions.reserve(part.vertices.size());
+        for(const auto& vertex:part.vertices)part.skinBindPositions.push_back(vertex.position);
+    }
     matches=matchTrackSkin(mesh,skin);
     for(auto& v:skin.vertices)for(auto& influence:v.influences) {
         int mapped=pose.find(skin.boneNames.at(influence.bone));demand(mapped>=0,"Skin bone missing from skeleton");influence.bone=uint16_t(mapped);

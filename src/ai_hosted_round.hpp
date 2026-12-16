@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -35,6 +36,7 @@ public:
     ~AiHostedRound();
     AiHostedRound(const AiHostedRound&)=delete;
     void step();
+    void setBudgetSampler(std::function<double(double)>);
     struct SoldierLife {
         SoldierPreview* actor;
         const SoldierBodyVisualModel* body;
@@ -43,6 +45,7 @@ public:
     std::vector<SoldierLife> soldierLives() const;
     void updateDisplayFrame(float seconds);
     void finishDisplayFrame(float seconds);
+    void refreshWeaponVisualPoses();
     void sendPlayerRadio(unsigned message,bool broadcast);
     float botRadioStrength(size_t bot,unsigned message) const;
     void applyControlEvent(const ConquestControlEvent&);

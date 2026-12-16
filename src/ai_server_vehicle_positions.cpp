@@ -491,7 +491,7 @@ const AiCoverSelectionInformation* AiServerVehiclePositions::coverSelection(uint
     return &view;
 }
 AiCoverInformation* AiServerVehiclePositions::coverInformation(ObjectNode& o){return impl_->plugins.at(&o).coverInfo.get();}
-std::optional<AiMountedAimWeapon> AiServerVehiclePositions::activeFirearm(uint32_t h) const {
+int AiServerVehiclePositions::activeFireSlot(uint32_t h) const {
     auto* own=impl_->live.lookup(h);demand(own&&own->object,"Armament requires the current real station");
     auto& p=impl_->plugins.at(own->object);
     demand(p.armament&&p.armedRecords.at(h)==own,"Mounted weapon belongs to another Armament generation");
@@ -500,9 +500,14 @@ std::optional<AiMountedAimWeapon> AiServerVehiclePositions::activeFirearm(uint32
     int slot=p.activeSlot;
     if(!p.slots.at(slot)){
         const auto first=std::find_if(p.slots.begin(),p.slots.end(),[](auto* w){return w;});
-        if(first==p.slots.end())return {};
+        if(first==p.slots.end())return -1;
         slot=int(first-p.slots.begin());
     }
+    return slot;
+}
+std::optional<AiMountedAimWeapon> AiServerVehiclePositions::activeFirearm(uint32_t h) const {
+    const int slot=activeFireSlot(h);if(slot<0)return {};
+    const auto& p=impl_->plugins.at(impl_->live.lookup(h)->object);
     const auto& [node,gun]=impl_->registeredWeapon(p.slots[slot]);
     return AiMountedAimWeapon{gun->gun,*gun->declaration,
         impl_->firePose(gun->gun.definition(),impl_->graph.nodes[node]->object),unsigned(slot)};
@@ -521,17 +526,18 @@ std::shared_ptr<AiFireWeapon> AiServerVehiclePositions::fireWeapon(uint32_t h,in
     if(slot<0||slot>=int(p.slots.size())||!p.slots[slot])return {};
     return impl_->registeredWeapon(p.slots[slot]).second;
 }
-bool AiServerVehiclePositions::supportsOrdinaryMountedFire(ObjectNode& node) const{
-    const auto& p=impl_->plugins.at(&node);bool found=false;
-    for(auto* slot:p.slots)if(slot){
-        const auto& gun=*impl_->registeredWeapon(slot).second;const auto& ai=gun.definition();const auto& object=gun.firearm().definition();
-        const bool matchingInput=(ai.fireInput==8&&object.input=="c_pifire")||
-            (ai.fireInput==23&&object.input=="c_pialtfire");
-        if(!ai.initialized||ai.activationInput!=55||!matchingInput||ai.isThrown||ai.healing||ai.indirect||ai.useAimerOnly||
-            object.projectile.empty()||object.magazineType!=0)return false;
-        found=true;
-    }
-    return found;
+bool AiServerVehiclePositions::supportsOrdinaryMountedFire(const AiFireWeapon& weapon){
+    const auto& ai=weapon.definition();const auto& object=weapon.firearm().definition();
+    const bool matchingInput=(ai.fireInput==8&&object.input=="c_pifire")||
+        (ai.fireInput==23&&object.input=="c_pialtfire");
+    return ai.initialized&&ai.activationInput==55&&matchingInput&&!ai.isThrown&&!ai.healing&&!ai.indirect&&
+        !object.projectile.empty()&&object.magazineType==0;
+}
+bool AiServerVehiclePositions::hasOrdinaryMountedFire(ObjectNode& node) const{
+    const auto& slots=impl_->plugins.at(&node).slots;
+    return std::any_of(slots.begin(),slots.end(),[&](const auto* slot){
+        return slot&&supportsOrdinaryMountedFire(*impl_->registeredWeapon(slot).second);
+    });
 }
 void AiServerVehiclePositions::rearm(uint32_t h,float amount,int side){
     auto* own=impl_->live.lookup(h);demand(own,"Mounted refill requires its real station");
@@ -657,10 +663,11 @@ bool AiServerVehiclePositions::knownValidPosition(uint32_t h,V3& p)const{
     p=observed.validPoint;return true;
 }
 V3 AiServerVehiclePositions::knownVelocity(uint32_t h)const{return impl_->observation(h).linear;}
-V3 AiServerVehiclePositions::knownPositionEstimate(uint32_t h)const{
+V3 AiServerVehiclePositions::knownPositionEstimate(uint32_t h)const{return knownPositionEstimateAt(h,impl_->time());}
+V3 AiServerVehiclePositions::knownPositionEstimateAt(uint32_t h,double targetTime)const{
     const auto& seen=impl_->observation(h);
     demand(seen.mobileTime.has_value(),"Vehicle position estimate preceded the first Mobile observation");
-    return originalAiKnownMobileEstimate(*seen.info,seen.linear,*seen.mobileTime,impl_->time());
+    return originalAiKnownMobileEstimate(*seen.info,seen.linear,*seen.mobileTime,targetTime);
 }
 void AiServerVehiclePositions::releaseFromSpawner(const AiLiveInformation& info){
     demand(impl_->live.lookup(info.handle)==&info&&info.object,"Spawner release lost its vehicle generation");

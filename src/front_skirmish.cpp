@@ -16,6 +16,7 @@ namespace bf {
 std::string FrontMatchSettings::levelScript()const {
     // Setup::startSinglePlayerGame 0x5dac5c..0x5dacc0 chooses the original team script.
     // Multiplayer Create chooses its selected mode instead.
+    if(captureTheFlag)return "Ctf.con";
     if(cooperative)return "Coop.con";
     if(versusAI)return team==1?"SinglePlayerAxis.con":"SinglePlayerAllied.con";
     return "Conquest.con";
@@ -198,11 +199,18 @@ static FrontCreateSettings loadCreate(const std::function<std::optional<std::str
         {"game.objectiveattackerticketsmod","AttackerTicketsModifier"}};
     AiStartupConsole console(read,
         [&](const AiStartupCommand& cmd)->AiStartupCommandResult{
-            if(canonical(cmd.name)=="game.serverspawndelay"){
-                if(auto value=integer(cmd)){out.spawnDelay=*value;return {AiStartupCommandStatus::Applied,{}};}
-                return {};
+            const auto name=canonical(cmd.name);
+            const auto found=keys.find(name);
+            if(found==keys.end()){
+                const auto value=integer(cmd);if(!value)return {};
+                if(name=="game.serverspawndelay")out.spawnDelay=*value;
+                else if(name=="game.servergameroundstartdelay")out.roundDelay=*value;
+                else if(name=="game.serversoldierfriendlyfireonsplash")out.soldierSplashRatio=*value/100.f;
+                else if(name=="game.servervehiclefriendlyfireonsplash")out.vehicleSplashRatio=*value/100.f;
+                else return {};
+                return {AiStartupCommandStatus::Applied,{}};
             }
-            const auto found=keys.find(canonical(cmd.name));if(found==keys.end()||cmd.args.size()!=1)return {};
+            if(cmd.args.size()!=1)return {};
             const auto key="Host/Create/"+found->second;
             if(out.strings.count(key))out.strings[key]=cmd.args.front();
             else if(auto value=integer(cmd))out.numbers[key]=*value;
@@ -223,7 +231,8 @@ void FrontCreateSettings::bind(SpawnMenuView& state)const{
 }
 bool FrontCreateSettings::editable(const std::string& key){
     static const std::set<std::string> supported={"Host/Create/ServerName","Host/Create/MaxPlayers",
-        "Host/Create/GameTime","Host/Create/SpawnTime",
+        "Host/Create/GameTime","Host/Create/SpawnTime","Host/Create/GameStartDelay",
+        "Host/Create/ScoreLimit","Host/Create/NrOfRounds","Host/Create/FriendlyFire",
         "Host/Create/Tickets","Host/Create/AlliedTeamRatio","Host/Create/AxisTeamRatio",
         "Host/Create/Coop/CoopAiSkill","Host/Create/Coop/CoopCpu"};
     return supported.count(key)!=0;
@@ -231,6 +240,9 @@ bool FrontCreateSettings::editable(const std::string& key){
 FrontMatchSettings FrontCreateSettings::match(int team)const{
     FrontMatchSettings out;out.team=team;
     out.players=unsigned(numbers.at("Host/Create/MaxPlayers"));out.cooperative=numbers.at("Host/Create/GameType")==4;out.versusAI=out.cooperative;
+    out.captureTheFlag=numbers.at("Host/Create/GameType")==1;
+    out.scoreLimit=unsigned(numbers.at("Host/Create/ScoreLimit"));
+    out.soldierSplashRatio=soldierSplashRatio;out.vehicleSplashRatio=vehicleSplashRatio;
     out.botSkill=numbers.at("Host/Create/Coop/CoopAiSkill")/100.f;
     out.cpuPercent=int(numbers.at("Host/Create/Coop/CoopCpu"));
     out.teamRatio={0,numbers.at("Host/Create/AxisTeamRatio"),numbers.at("Host/Create/AlliedTeamRatio")};

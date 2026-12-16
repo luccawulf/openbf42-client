@@ -20,7 +20,7 @@ namespace bf {
 namespace {
 namespace fs=std::filesystem;
 constexpr size_t maxModules=8,maxCommands=256,maxFields=48;
-const std::set<std::string> hooks={"botAircraftRoute","skyEffects","waterSurface","aircraftWash","aircraftAction","hudDraw","weaponLockCues","aircraftHud","vehicleForces","vehicleStep","itemDeploy","projectileSpawn","projectileImpact","equipmentTemplates","weaponLock"};
+const std::set<std::string> hooks={"botAircraftRoute","skyEffects","waterSurface","aircraftWash","aircraftAction","hudDraw","weaponLockCues","aircraftHud","vehicleForces","vehiclePresentation","vehicleStep","itemDeploy","projectileSpawn","projectileImpact","equipmentTemplates","weaponLock"};
 
 struct JsString {
     JSStringRef value;
@@ -188,6 +188,38 @@ std::unique_ptr<ModExtensionRuntime> ModExtensionRuntime::load(const fs::path& m
     while(std::getline(input,line)){
         ++number;std::istringstream fields(line);std::string key,value,extra;
         if(!(fields>>key)||key[0]=='#')continue;
+        // A local album is an explicitly declared, flat directory. Use only
+        // real audio files beside the manifest, never links or playlist URLs.
+        if(version&&key=="optional-local-album"){
+            if(playlistDeclared||!(fields>>value)||fields>>extra||value.size()>64||
+               value.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")!=value.npos)
+                throw std::runtime_error("invalid optional album declaration");
+            playlistDeclared=true;
+            try{
+                auto folder=directory/value;
+                if(!fs::is_directory(fs::symlink_status(folder)))continue;
+                auto& tracks=result->impl_->vehiclePlaylist;
+                for(const auto& entry:fs::directory_iterator(folder)){
+                    const auto& path=entry.path();
+                    if(!fs::is_regular_file(entry.symlink_status()))continue;
+                    auto ext=path.extension().string();
+                    std::transform(ext.begin(),ext.end(),ext.begin(),[](unsigned char c){return std::tolower(c);});
+                    if(ext!=".mp3"&&ext!=".wav")continue;
+                    auto title=path.stem().string();
+                    if(title.empty()||title[0]=='.'||title.size()>140||
+                       std::any_of(title.begin(),title.end(),[](unsigned char c){return c<32||c==127;}))continue;
+                    auto label=JSStringCreateWithUTF8CString(title.c_str());
+                    if(!label)continue;
+                    JSStringRelease(label);
+                    tracks.push_back({title,path});
+                }
+                std::sort(tracks.begin(),tracks.end(),[](const auto& a,const auto& b){return a.file<b.file;});
+                if(tracks.size()>26)tracks.resize(26);
+            }catch(const std::exception& error){
+                result->impl_->diagnostics.push_back("Optional album: "+std::string(error.what()));
+            }
+            continue;
+        }
         if(version&&key=="optional-local-playlist"){
             if(playlistDeclared||!(fields>>value)||fields>>extra)
                 throw std::runtime_error("invalid optional playlist declaration in "+manifest.string());

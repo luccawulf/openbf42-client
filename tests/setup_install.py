@@ -74,8 +74,8 @@ def main():
         assert not (fresh / "Mods/Mine").exists()
 
         feed = tmp / "releases.json"
-        def release(n):
-            name = f"OpenBF42-Client-{n}-arm64.zip"
+        def release(n, platform=""):
+            name = f"OpenBF42-Client-{n}{platform}-arm64.zip"
             return {"tag_name":"v0.50.46", "draft":False, "prerelease":True, "assets":[{
                 "name":name, "digest":"sha256:"+"0"*64, "size":1024,
                 "browser_download_url":f"https://github.com/Toresu45/openbf42-client/releases/download/v0.50.46/{name}"}]}
@@ -84,6 +84,10 @@ def main():
         feed.write_text(json.dumps([release(191), release(194), hidden, foreign]))
         assert check([helper, "release-check", feed, "193"]) == "194"
         assert check([helper, "release-check", feed, "194"]) == "current"
+        feed.write_text(json.dumps([release(215), release(248, "-macOS"), release(250, "-iOS"),
+                                    release(251, "-macOS-x86_64"), hidden, foreign]))
+        assert check([helper, "release-check", feed, "215"]) == "248"
+        assert check([helper, "release-check", feed, "248"]) == "current"
         for n, source in enumerate(filter(None, [args.retail, args.mac_image])):
             target = tmp / f"imported-{n}/Data"
             check([helper, "import-game", source, target, client])

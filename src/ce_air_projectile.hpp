@@ -7,13 +7,13 @@ namespace bf::ce {
 // rotational response using the owning vehicle; 46c352 advances position.
 class AirProjectile : private RigidBodySolver {
     Part body;
-    bool aircraftOwner;
+    bool aircraftOwner,flamePoint;
     float gravityMultiplier;
     static constexpr float frequency=36.4f, axial=.0001f, lateral=.001f;
 public:
     V sweepVelocity{};
-    AirProjectile(const M& world,V velocity,float radiusMetres,bool bomb)
-        :aircraftOwner(bomb),gravityMultiplier(bomb?1.f:.5f){
+    AirProjectile(const M& world,V velocity,float radiusMetres,bool bomb,float gravityScale,bool flame=false)
+        :aircraftOwner(bomb),flamePoint(flame),gravityMultiplier(gravityScale){
         if(!(radiusMetres>0))throw std::runtime_error("Missing CE aircraft projectile geometry radius");
         origin=world.columns[3].xyz;
         for(size_t i=0;i<3;++i)body.basis.columns[i]=world.columns[i].xyz;
@@ -24,6 +24,11 @@ public:
         const V previous=body.position;
         for(unsigned i=0;i<ticks;++i){
             body.acceleration.y-=gravity*gravityMultiplier;
+            if(flamePoint){
+                drag(body,.006f,.006f);
+                integrateBody(body,0);
+                continue;
+            }
             drag(body,axial,lateral);
             const V forward=body.basis.columns[2],align=simd_cross(forward,body.speed);
             const float radius2=body.radius*body.radius;

@@ -13,7 +13,12 @@
                 const auto* samples=static_cast<const uint64_t*>(slot.buffer.contents);
                 unsigned visible=0;
                 for(unsigned j=0;j<5;++j)visible+=samples[j]!=0;
-                if(slot.goggles){goggleGlare=samples[0]!=0;glareForward=slot.forward;}
+                if(slot.goggles){
+                    goggleGlare=0;
+                    for(unsigned j=0;j<slot.exposure.size();++j)
+                        if(samples[j])goggleGlare=std::max(goggleGlare,slot.exposure[j]);
+                    glareForward=slot.forward;
+                }
                 else sunVisible=float(visible)/5;
                 lastSunEye=slot.eye;completedSunSequence=slot.sequence;
             }
@@ -23,9 +28,9 @@
     for(int i=0;i<3;++i){
         auto& slot=sunQueries[i];
         if(slot.command)continue;
-        if(!slot.buffer)slot.buffer=[device newBufferWithLength:5*sizeof(uint64_t) options:MTLResourceStorageModeShared];
+        if(!slot.buffer)slot.buffer=[device newBufferWithLength:std::max<size_t>(5,bf::goggleExposureBands)*sizeof(uint64_t) options:MTLResourceStorageModeShared];
         if(!slot.buffer)return;
-        memset(slot.buffer.contents,0,5*sizeof(uint64_t));
+        memset(slot.buffer.contents,0,std::max<size_t>(5,bf::goggleExposureBands)*sizeof(uint64_t));
         slot.sequence=++sunSequence;slot.command=command;slot.issued=false;slot.goggles=false;
         activeSunQuery=i;pass.visibilityResultBuffer=slot.buffer;return;
     }
@@ -78,7 +83,7 @@
     if(sunVisible<=0||!completedSunSequence||simd_distance_squared(eye,lastSunEye)>625)return;
     const auto layer=[self skyLayerAt:eye];
     struct {simd::float2 cloudUV;float cloudOpacity,volumetric;simd::float2 sunUV,unused;} sample={};
-    if(cloudTexture&&layer.z>0){
+    if(cloudTexture&&![self modCloudsAreVolumetric]&&layer.z>0){
         sample.cloudUV=layer.xy+modSky.sun.xz*(layer.z/modSky.sun.y);
         sample.cloudOpacity=layer.w*simd_smoothstep(.12f,.38f,modSky.sun.y);
     }

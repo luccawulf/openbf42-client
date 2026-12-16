@@ -75,7 +75,8 @@ static void handWeaponTests(const std::function<void(const char*,const std::func
     test("Spotting fire uses the live player callback instead of producing a normal bullet or timer",[]{
         HandWeaponDefinition h;h.fireOnce=true;VehicleWeaponDefinition f;f.magazineType=2;f.magazineSize=-1;f.magazines=1;f.projectile="spot";
         HandWeaponState item(h,f);item.enable(0);item.update(.1f);item.update(.1f);unsigned requests=0;
-        VehicleWeaponFireContext context;context.localHumanPlayer=true;context.placeScoutCamera=[&]{++requests;};
+        VehicleWeaponFireContext context;context.localHumanPlayer=true;context.scoutPlayer=3;
+        context.placeScoutCamera=[&](int id){check(id==3);++requests;};
         auto shots=item.fire(true,true,matrix_identity_float4x4,{0,0,0},-14.73f,30,&context);
         check(shots.empty()&&requests==1&&item.firearms().fireRemaining()==0&&item.firearms().ammo()==-1);
         item.update(.1f);item.fire(true,true,matrix_identity_float4x4,{0,0,0},-14.73f,30,&context);check(requests==1);

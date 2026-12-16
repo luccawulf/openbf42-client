@@ -4,7 +4,7 @@ You need an Apple Silicon Mac (M-series) and your own copy of Battlefield 1942. 
 
 ## Game files
 
-1. Download **OpenBF42-Client-215-arm64.zip**, double-click it in Finder and move **OpenBF42 Client.app** to a permanent, writable folder, such as **Applications → OpenBF42**. [Download build 215](https://github.com/Toresu45/openbf42-client/releases/download/v0.50.67/OpenBF42-Client-215-arm64.zip)
+1. Download **OpenBF42-Client-248-macOS-arm64.zip**, double-click it in Finder and move **OpenBF42 Client.app** to a permanent, writable folder, such as **Applications → OpenBF42**. [Download build 248](https://github.com/Toresu45/openbf42-client/releases/download/v0.50.100/OpenBF42-Client-248-macOS-arm64.zip)
 2. Open the app. When setup asks where to find Battlefield 1942, choose the option that matches your copy.
    - **Mac Disc Image…** — select the Mac game disc’s ISO or DMG file. Setup can open the image itself or use it if it is already mounted.
    - **Installed Game Folder…** — select the folder where Battlefield 1942 is installed on Mac or Windows. For a Windows copy, choose the folder containing `BF1942.exe` and `Mods`.
@@ -40,15 +40,35 @@ A library contains `catalog.json` and the unpacked `Mods/<id>/...` trees. Origin
 python3 tools/prepare_mod_library.py "$HOME/OpenBF42 Mod Library" /path/to/Mods/DesertCombat /path/to/Mods/DC_Final
 ```
 
-For private use, select that folder directly in the installer. To serve a curated collection, publish the same directory layout on storage you control, with the catalog uploaded last. Include only files you have permission to distribute. Keep the commercial game, expansion data and locally imported Battlefield Vietnam assets out of public catalogs.
+For private use, select that folder directly in the installer. To serve a curated collection, publish the same directory layout on storage you control, with the catalog uploaded last. Include only files you have permission to distribute. Keep the commercial game, expansion data and locally generated custom games out of public catalogs.
+
+## Local game imports
+
+Use **OpenBF42 Client → Import Games…** in the macOS menu bar. You can also choose **Import Games…** immediately after installing Battlefield 1942. The app includes the conversion tools. No Terminal commands, Python installation or developer tools are needed.
+
+1. Choose **Battlefield Vietnam** or **Codename Eagle** and click **Choose Folder…**.
+2. In Finder, select the installed PC game folder. Use the game folder itself, even if the installation is on an external drive.
+3. Wait for the shared files and maps to finish. Click **Done** or **Import Another…**.
+4. Open **Custom Game**, select the new title and choose **Activate**. If the list was already open, leave it and open it again.
+
+| Game | Folder to select | Space for a new copy | Try first |
+| --- | --- | --- | --- |
+| Battlefield Vietnam | The PC installation containing `Mods/BfVietnam/Archives` (tested with 1.2) | About 2.8 GB | Multiplay → Create Game → Hue → Start Local |
+| Codename Eagle | The PC 1.43 installation containing `CE.EXE`, `LEVELS.NFO` and the level folders | About 700 MB | Single player → Explore → Fortress |
+
+Use your own installed games. The conversion runs locally and leaves the originals in place. The app reads the original game files as data. It never launches the Windows games. Keep `Mods/BFVietnam` and `Mods/Codename_Eagle` together with your base installation. Vietnam links to shared BF1942 files. Its co-op list includes only maps with bot navigation. Eagle’s multiplayer list is a subset of the imported levels.
+
+Client updates leave imported games in place. To refresh a previous conversion, repeat these steps. **Back Up and Import** keeps the old folder beside Mods inside Data, so allow room for a second copy. Cancelling leaves your previous game installed. An unrelated folder with the same name is never overwritten.
+
+Use **Install Mods…** for ordinary BF1942 mods that already contain `init.con`.
 
 ## Client updates
 
-If you are upgrading from build 193 or earlier, download the current ZIP manually once and replace the old app. From build 195 onward, the client checks the OpenBF42 GitHub release feed in the background each time you launch it. You can also use **OpenBF42 Client → Check for Updates**. When a newer build is available, choose **Download Update**, then **Restart and Update**. Setup checks the published SHA-256 digest, application identity, build number and macOS code signature before replacing the app. Data and settings are stored separately. The update requires a writable app location.
+If you are upgrading from build 193 or earlier, download the current ZIP manually once and replace the old app. From build 195 onward, the client checks the OpenBF42 GitHub release feed in the background each time you launch it. You can also use **OpenBF42 Client → Check for Updates**. When a newer build is available, choose **Download Update**, then **Restart and Update**. Setup checks the published SHA-256 digest, application identity, build number and macOS code signature before replacing the app. Data and settings are stored separately. The update requires a writable app location. After an upgrade, the change log appears once. You can reopen it from **Game → Change Log**. Download the macOS ZIP for a manual install. Any legacy filename for the same build is an identical copy for earlier updaters.
 
 ## Optional Desert Combat Neo overlay
 
-For local Neo games, install Desert Combat and DC Final first, then extract **Desert-Combat-Neo-0.8.zip** from the same release into **Data/Mods**. The folder layout is `Data/Mods/DC_Neo/init.con`. Open **Custom Game → Desert Combat Neo → Activate**. The overlay includes its scripts and optional importers for owners of Battlefield Vietnam. Maps, models and recordings come from your installed games and mods.
+For local Neo games, install Desert Combat and DC Final first, then extract the separately supplied **Desert Combat Neo** overlay into **Data/Mods**. The folder layout is `Data/Mods/DC_Neo/init.con`. Open **Custom Game → Desert Combat Neo → Activate**. The overlay includes its scripts and optional importers for owners of Battlefield Vietnam. Maps, models and recordings come from your installed games and mods.
 
 For the Huey map and the vehicle radio, follow the two import commands in the included Neo README. If you generated the map with Neo 0.5, rerun the Desert Shield importer to update its rotor mounts. A map imported with Neo 0.6 is ready for the rotor-speed update as soon as you install build 199 or later and the 0.7 overlay. Existing radio recordings work with the new selector. Choose **Singleplay → Instant Battle → DC Neo DesertShield Huey** and spawn at the Coalition base. Press **0** in a vehicle to pick a song.
 

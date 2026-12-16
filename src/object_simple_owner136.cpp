@@ -57,6 +57,8 @@ struct ObjectSimpleOwner136::Impl {
     std::unique_ptr<ObjectSoldierLife151> soldier;
     std::optional<SoldierSoundState> soldierSound;
     std::optional<ObjectKitItem151> kit;
+    std::optional<ObjectKitItem151> flagItem;
+    std::optional<RemoteFlagState> flag;
     std::optional<int> kitPartTeam;
     std::optional<ActiveKitState> activeWornPart;
     std::optional<ObjectFirearmLife151> firearm;
@@ -272,8 +274,7 @@ struct ObjectSimpleOwner136::Impl {
 #include "object_armor_dispatch166.inc"
     void construct(const std::function<void(ObjectNode&)>& onAllocated){
         demand(!allocated,"SimpleObject cannot repeat a partial constructor");
-        demand(definition&&(definition->objective||definition->controlPoint||definition->flagBase||definition->area||definition->obstacleDamage||definition->lensFlare||definition->spawnPoint||definition->sonar||definition->supplyDepot||definition->landingGear||definition->soldierSkeleton||definition->firearms||definition->kit||definition->kitPart||definition->templateClass==0x947d||definition->templateClass==0x947e||definition->templateClass==0x9477||definition->templateClass==0xc4c6||definition->templateClass==0x94a7||definition->templateClass==0x9471||definition->templateClass==0x9474||definition->templateClass==0x949c||definition->templateClass==0x9472||definition->templateClass==0x9475||definition->templateClass==0x9495||definition->templateClass==0x9476||definition->templateClass==0x9478||definition->templateClass==0x9483||definition->spring||(services.clientSpawnerTemplate&&definition->templateClass==0x94a1)||(derivedPcoBundle&&definition->templateClass==0xc4c2)||
-            definition->templateClass==0x949a||definition->templateClass==0x9492),"SimpleObject owner requires its recovered concrete class constructor");
+        demand(definition&&(definition->objective||definition->controlPoint||definition->flagBase||definition->flag||definition->area||definition->obstacleDamage||definition->lensFlare||definition->spawnPoint||definition->sonar||definition->supplyDepot||definition->landingGear||definition->soldierSkeleton||definition->firearms||definition->kit||definition->kitPart||definition->templateClass==0x947d||definition->templateClass==0x947e||definition->templateClass==0x9477||definition->templateClass==0xc4c6||definition->templateClass==0x94a7||definition->templateClass==0x9471||definition->templateClass==0x9474||definition->templateClass==0x949c||definition->templateClass==0x9472||definition->templateClass==0x9475||definition->templateClass==0x9495||definition->templateClass==0x9476||definition->templateClass==0x9478||definition->templateClass==0x9483||definition->spring||(services.clientSpawnerTemplate&&definition->templateClass==0x94a1)||(derivedPcoBundle&&definition->templateClass==0xc4c2)),"SimpleObject owner requires its recovered concrete class constructor");
         const auto& d=*definition;
         if(!d.unappliedCommands.empty()){
             const auto& first=d.unappliedCommands.front();
@@ -322,11 +323,14 @@ struct ObjectSimpleOwner136::Impl {
             worldBinding.update=[this,inherited=std::move(worldBinding.update)](float seconds,uint32_t flags){
                 // SimpleObject's ordinary update calls Armor before the derived behavior.
                 if(armor&&!(flags&4)&&!(object.flags&1)){
-                    auto* root=ownerOf(object.root());
-                    V3 velocity{};
-                    if(root&&root->mobilePhysics)velocity=root->mobilePhysics->linear.velocity;
-                    else if(root&&root->pointPhysics)velocity=root->pointPhysics->linear.velocity;
-                    armor->updateParticles(services.armorParticles,velocity);
+                    auto& node=object.root();
+                    auto* root=ownerOf(node);
+                    ArmorParticleMotion motion;motion.center=node.worldPosition();
+                    if(root&&root->mobilePhysics){
+                        motion.velocity=root->mobilePhysics->linear.velocity;
+                        motion.angularVelocity=root->mobilePhysics->rotationalSpeed;
+                    }else if(root&&root->pointPhysics)motion.velocity=root->pointPhysics->linear.velocity;
+                    armor->updateParticles(services.armorParticles,motion);
                 }
                 if(inherited)inherited(seconds,flags);
             };
@@ -434,16 +438,18 @@ struct ObjectSimpleOwner136::Impl {
                         struct SelectionScope {bool& active;~SelectionScope(){active=false;}} scope{selectingLod};
                         auto& target=originalLodPathTarget(object,path,*services.traversal,services.objectDefinition);
                         ObjectDistanceLodServices view{services.effects.cameraPosition,
-                            [this]{return services.traversal->distanceLodFactor;},services.lodRenderView};
+                            [this]{return services.traversal->distanceLodFactor;},services.lodRenderView,services.traversal->renderFrame};
                         if(lod->selectorClass==distanceCompare2LodSelectorClass)
                             return originalDistCompare2LodLevel(target,thresholds,view,*services.traversal,hasDestroyed,lod->useDestroyedLod);
-                        if(lod->selectorClass==distanceCompareLodSelectorClass)
-                            return originalDistCompareLodLevel(target,thresholds,distance,lod->comparisonValue,view);
+                        if(lod->selectorClass==distanceCompareLodSelectorClass){
+                            const bool exterior=view.frame&&(&*lod==view.frame->cameraExterior||&*lod==view.frame->stationExterior);
+                            return originalDistCompareLodLevel(target,thresholds,distance,exterior?0.f:lod->comparisonValue,view);
+                        }
                         return originalDistanceLodLevel(target,thresholds,view,*services.traversal);
                     };
                 }
             }
-        }else if(d.controlPoint||d.area||d.obstacleDamage||d.sonar||d.landingGear||d.firearms||d.kit||d.kitPart||d.soldierSkeleton||d.templateClass==0x947d||d.templateClass==0xc4c6||d.templateClass==0x9471||d.templateClass==0x9474||d.templateClass==0x949c||d.templateClass==0x9472||d.templateClass==0x9495||d.templateClass==0x949a||d.templateClass==0x9492||derivedPcoBundle||vehiclePart||d.spring)originalInitializeBundleChildren(object,d.children.size(),services.bundleChildren);
+        }else if(d.controlPoint||d.area||d.obstacleDamage||d.sonar||d.landingGear||d.firearms||d.kit||d.flag||d.kitPart||d.soldierSkeleton||d.templateClass==0x947d||d.templateClass==0xc4c6||d.templateClass==0x9471||d.templateClass==0x9474||d.templateClass==0x949c||d.templateClass==0x9472||d.templateClass==0x9495||derivedPcoBundle||vehiclePart||d.spring)originalInitializeBundleChildren(object,d.children.size(),services.bundleChildren);
         else demand(d.children.empty(),"SimpleObject cannot carry Bundle child declarations");
         if(vehiclePart){
             rotational=originalConstructRotational149(object);
@@ -506,6 +512,12 @@ struct ObjectSimpleOwner136::Impl {
                 tail->sound->stop();
             }
         }
+        if(d.flag){
+            auto& item=flagItem.emplace();
+            item.index=d.flag->itemIndex;item.type=d.flag->itemType;item.team=d.flag->itemTeam;
+            flag.emplace().returnTime=d.flag->timeToRespawn;
+            object.updateFlags(0x1008); // Flag ctor 0xefb28. A joining client has no FlagBase link.
+        }
         if(d.flagBase){
             flagBase.emplace();
             object.updateFlags(0x1000);
@@ -529,9 +541,6 @@ struct ObjectSimpleOwner136::Impl {
         if(d.kitPart&&d.kitPart->active)activeWornPart.emplace(*d.kitPart->active);
         if(d.firearms)firearm.emplace(*d.firearms).construct(d.templateClass==0x9497,services,tail->sound);
         if(d.kit)originalConstructKit151(object,*d.kit,kit.emplace(),services.itemIndex,services.objectDiagnostic);
-        // Item ctor 0x54de30 (a CTF Flag, 0x552ff0): no carrier (+0x124 = -1), enabled.
-        // The template's team stands until the network state sends one.
-        if(d.templateClass==0x949a||d.templateClass==0x9492)kit.emplace().team=d.itemFlag&&d.itemFlag->team?*d.itemFlag->team:-1;
         if(d.soldierSkeleton){
             soldier=std::make_unique<ObjectSoldierLife151>();
             soldier->animationRandom=services.soldierAnimationRandom;
@@ -616,6 +625,7 @@ struct ObjectSimpleOwner136::Impl {
         init.gamePortalGate=[this]{return services.game->getIsAiLevel();};
         init.queryWeaponInit=[](ObjectNode&){return std::function<void()>{};};
         originalInitializeSimpleObject(object,init);
+        if(flag)services.identities->addFlag(identity);
         if(controlPoint){
             controlPoint->index=services.identities->addControlPoint(identity);
             selectFlagGeometry();
@@ -822,6 +832,8 @@ void ObjectSimpleOwner136::playSonar(std::optional<float> modifier){
 VehicleSonarState* ObjectSimpleOwner136::sonar()const{return impl_->sonar?&*impl_->sonar:nullptr;}
 const ClientSupplyDepot* ObjectSimpleOwner136::supplyDepot()const{return impl_->supplyDepot?&*impl_->supplyDepot:nullptr;}
 const RemoteFlagBaseState* ObjectSimpleOwner136::flagBase()const{return impl_->flagBase?&*impl_->flagBase:nullptr;}
+const RemoteFlagState* ObjectSimpleOwner136::flag()const{return impl_->flag?&*impl_->flag:nullptr;}
+ObjectKitItem151* ObjectSimpleOwner136::flagItem()const{return impl_->flagItem?&*impl_->flagItem:nullptr;}
 const ObjectSpawnPoint153* ObjectSimpleOwner136::spawnPoint()const{return impl_->spawnPoint?&*impl_->spawnPoint:nullptr;}
 void ObjectSimpleOwner136::startEffect(){impl_->startEffect();}
 void ObjectSimpleOwner136::addPlayingEmitter(){impl_->addPlayingEmitter();}

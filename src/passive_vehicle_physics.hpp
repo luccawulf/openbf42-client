@@ -15,13 +15,22 @@ namespace bf {
 class PassiveVehiclePhysics : public VehicleDynamics {
 public:
     PassiveVehiclePhysics(const VehicleModel&,const std::map<std::string,Mesh>&,const Terrain&,const ContactMaterials&);
+    std::function<void(unsigned)> eagleHullImpactSound;
+    std::optional<float> eagleWaterDamageDepth;
+    bool sankInEagleWater()const{return importedSank;}
+
     std::optional<ce::VehicleSoundSample> importedAircraftSound() const;
-    void configureImportedFighter(const VehicleModels::ImportedFighterRig&);
-    void configureImportedTruck(const std::array<std::string,4>& wheelNames,const ce::WheelSettings&);
+    bool collision(size_t,const ObjectContact&,uint64_t other,const ArmorParameters* attacker=nullptr,CollisionDamageSource source={},bool ownFace=false) override;
+    void configureImportedFighter(const VehicleModels::ImportedFighterRig&,const ce::CampaignRoute* route=nullptr);
+    void configureImportedTruck(const std::vector<std::string>& wheelNames,const ce::WheelSettings&,const ce::CampaignRoute* route=nullptr);
     std::optional<ce::VehicleSoundSample> importedWheelSound() const;
+    void recoilImportedCannon(V3 direction);
     void configureImportedHelicopter(const VehicleModels::ImportedHelicopterRig&);
+    void configureImportedAirship(const ce::CampaignRoute*);
     std::optional<ce::VehicleSoundSample> importedHelicopterSound() const;
     V3 importedBombAngularInput() const;
+    std::optional<float> importedFuel() const;
+    bool addImportedFuel(float amount);
     void input(bool,float,float) override;
     void integrate(bool) override;
     void integratePlayer(size_t owner) override;
@@ -43,15 +52,27 @@ public:
     void criticalMessage(size_t armorIndex);
     // Only the selected root PCO drives engines in these occupied providers;
     // nested gunner physics traversal remains a separate integration step.
-    bool aircraft() const{return importedHelicopter||importedFighter||!aircraftEngines.empty()||(!rocketEngines.empty()&&graph.model.nodes.front().type=="playercontrolobject");}
+    bool aircraft() const{return importedAirship||importedHelicopter||importedFighter||!aircraftEngines.empty()||(!rocketEngines.empty()&&graph.model.nodes.front().type=="playercontrolobject");}
     // A local mod may replace propeller thrust for a particular vehicle while
     // retaining the installed engine sounds, model animation, wheels and armor.
     using PropellerStep=std::function<std::optional<std::vector<PassiveVehicleForce>>(
         const PassiveVehiclePhysics&,const VehicleTurretInput&,bool,float,float)>;
-    using PropellerFactory=std::function<PropellerStep(const VehicleModel&,VehicleEngineVisuals&)>;
+    struct PilotSystems {
+        bool ejectionSeat=false;
+        float warningHeight=0,wreckDescent=0,wreckTurnRate=0;
+        std::string exhaustEffect;
+        std::optional<size_t> cruiseEngine;
+    } pilotSystems;
+    std::function<bool()> wreckStartsAirborne;
+    bool retainingAirborneWreck() const override{return wreckPhase==WreckPhase::Flying;}
+    bool hoverMode=false;
+    uint64_t hoverGeneration=0;
+    void toggleHoverMode(){if(pilotSystems.cruiseEngine){hoverMode=!hoverMode;++hoverGeneration;}}
+    using PropellerFactory=std::function<PropellerStep(PassiveVehiclePhysics&)>;
     void setPropellerFactory(const PropellerFactory& factory){
         for(auto& visual:engineVisuals.engines)visual.modDriven=false;
-        propellerStep=(factory&&!aircraftEngines.empty())?factory(graph.model,engineVisuals):PropellerStep{};
+        pilotSystems={};hoverMode=false;
+        propellerStep=(factory&&!aircraftEngines.empty())?factory(*this):PropellerStep{};
     }
     // Empty result means the model has fixed gear. A local pilot override
     // drives the same articulated gear components until the pilot leaves.
@@ -82,6 +103,13 @@ public:
     float aircraftRPM() const;
     float aircraftThrottle() const;
 private:
+    // The original calls the root once for each terrain pass and object pair.
+    std::vector<uint64_t> importedSolidContacts;
+    bool importedSolidDamage=false,importedControllerActive=false,importedSank=false;
+    void checkImportedWater(V3 rootPosition,bool active);
+    V3 importedAngularPerTick{};
+    int importedImpactDamage(float speedSquared) const;
+    void importedTerrainImpact(float speedSquared,V3 point,V3 velocity,V3 angular);
     friend bool handleVehicleEquipmentControlMessage(VehicleCollisionGraph&,VehicleDynamics*,size_t,
         int,const std::function<void(ObjectNode&)>&);
     const Terrain& terrain;
@@ -90,10 +118,14 @@ private:
     std::shared_ptr<ImportedFighter> importedFighter;
     void stepImportedFighter(float seconds);
     struct ImportedHelicopter;
+    struct ImportedAirship;
+    std::shared_ptr<ImportedAirship> importedAirship;
+    void stepImportedAirship(float seconds);
     std::shared_ptr<ImportedHelicopter> importedHelicopter;
     void stepImportedHelicopter(float seconds);
     struct ImportedTruck;
     std::shared_ptr<ImportedTruck> importedTruck;
+    float* importedFuelStore() const;
     void stepImportedTruck(float seconds);
     std::map<size_t,PassiveVehicleWing> wings;
     std::map<size_t,PassiveVehicleFloater> floaters;
@@ -105,6 +137,11 @@ private:
     std::map<size_t,TrackedVehicleEngine> trackedEngines;
     std::map<size_t,AircraftEngine> aircraftEngines;
     std::map<size_t,AircraftEngine> rocketEngines;
+    enum class WreckPhase {Ready,Flying,Impacted};
+    WreckPhase wreckPhase=WreckPhase::Ready;
+    size_t wreckContacts=0;
+    float wreckSpeed=0,wreckRoll=0;
+    bool glideDamagedRoot(float seconds);
     PropellerStep propellerStep;
     VehicleTurretInput sampledPropellerInput{};
     std::map<size_t,AircraftLandingGear> landingGear;

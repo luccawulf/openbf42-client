@@ -48,10 +48,63 @@ if(std::getenv("OPENBF42_AUDIT_CE_AA210")){
     bf::demand(!soldier.seated()&&simd_distance(soldier.state().object.worldPosition(),world.modelWorld(index,0).columns[3].xyz)>1,"AA exit retained soldier inside the tripod");
     std::cout<<"PASS "<<map<<" has "<<count<<" AA guns. Entered, aimed, fired from alternate recoiling barrels and exited."<<std::endl;
 }
-if(std::getenv("OPENBF42_AUDIT_FRAME_MONITOR")){
+if(const auto* policy=std::getenv("OPENBF42_AUDIT_CE_CAMPAIGN_GUNS")){
+    auto& world=*active->jeepWorld;
+    auto& soldier=*active->physicsPreview;
+    const bool permitted=std::string(policy)=="enterable";
+    auto step=[&](bf::JeepLiveInput input={}){
+        world.step(soldier,input);world.finishCameraFrame(1.f/30);
+        soldier.finishAnimationFrame();world.finishSoldierWeaponFrame(1.f/30);
+    };
+    size_t checked=0;
+    for(const auto& [name,routes]:active->vehicleModels.importedActorRoutes){
+        const bool bunker=name=="cebunkergun"||name=="cesnowbunkergun";
+        if(!bunker&&name!="cecampaignantiaircraft"&&name!="cecampaignfieldgun")continue;
+        size_t live=0,example=SIZE_MAX;
+        for(size_t i=0;i<world.modelCount();++i){
+            const auto& model=world.modelDefinition(i);
+            if(model.name!=name)continue;
+            auto* route=bf::ce::campaignRouteAt(active->vehicleModels.importedActorRoutes,name,world.modelWorld(i,0).columns[3].xyz);
+            if(!route)continue;
+            const auto direction=simd_normalize(route->points[1].xz-route->points[0].xz);
+            bf::demand(simd_dot(direction,world.modelWorld(i,0).columns[2].xz)>.999f,"Campaign gun has wrong authored bearing");
+            bf::demand(bf::vehicleEntryPoint(world.dynamics(i).graph,0).has_value()==(!bunker&&permitted),"Campaign gun entry disagrees with model script");
+            const auto* armor=world.dynamics(i).armorFor(0);
+            bf::demand(armor&&armor->maxHitpoints==(bunker?80.f:150.f),"Campaign emplacement did not use its original guard armor");
+            if(bunker){
+                const auto tube=model.find(name+"barrel");
+                bf::demand(model.nodes[tube].mesh.find("car2can")!=std::string::npos&&
+                    !model.nodes[0].mesh.empty(),"Missing CE bunker hull or machine gun");
+                bf::demand(active->weaponCatalog.weapons.at(name+"roundmount").eagleMount->kind==bf::EagleMountKind::BunkerGun,
+                           "Bunker lost its source weapon binding");
+            }
+            ++live;example=i;
+        }
+        bf::demand(live==routes.size()&&example!=SIZE_MAX,"Campaign gun placement count differs from DATA2");
+        for(unsigned i=0;i<150&&soldier.dead();++i)step();
+        bf::demand(!soldier.dead()&&!soldier.seated(),"No living CE soldier available to test a campaign gun");
+        bf::JeepLiveInput use;use.use=true;
+        auto entry=bf::vehicleEntryPoint(world.dynamics(example).graph,0);
+        soldier.relocateLiving(world.modelWorld(example,entry.value_or(0)));step(use);
+        if(entry){
+            bf::demand(world.drivenModel()==example&&soldier.seated(),"Campaign gun rejected normal entry");
+            const auto before=world.weaponShots();
+            bf::JeepLiveInput fire;fire.fire=true;
+            for(unsigned i=0;i<15;++i)step(fire);
+            bf::demand(world.weaponShots()>before,"Occupied campaign emplacement failed to fire");
+            for(unsigned i=0;i<80&&soldier.seated();++i)step(use);
+            bf::demand(!soldier.seated(),"Could not leave campaign emplacement");
+            for(unsigned i=0;i<40;++i)step();
+        }else bf::demand(!soldier.seated(),"Entered an emplacement with no EnterVehicle script");
+        checked+=live;
+        std::cout<<"PASS "<<map<<" "<<name<<", "<<live<<" authored positions/bearings, "
+                 <<(entry?"entered, fired and exited":"E respected the original entry restriction")<<std::endl;
+    }
+    bf::demand(checked>0,"No CE campaign emplacements exercised");
+}
+const bool auditFrameTiming=std::getenv("OPENBF42_AUDIT_FRAME_MONITOR")!=nullptr;
+if(auditFrameTiming||std::getenv("OPENBF42_AUDIT_FRAME_MONITOR_HUD")){
     active->spawnMenu.close();[active updateSpawnMenu:0];
-    // Metal only supplies presentation timestamps for visible drawables.
-    [self.window orderFront:nil];
     auto event=[&](NSEventType type,BOOL repeat){
         return [NSEvent keyEventWithType:type location:NSZeroPoint modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
             windowNumber:self.window.windowNumber context:nil characters:@"f" charactersIgnoringModifiers:@"f" isARepeat:repeat keyCode:3];
@@ -60,16 +113,23 @@ if(std::getenv("OPENBF42_AUDIT_FRAME_MONITOR")){
     [self keyDown:event(NSEventTypeKeyDown,YES)];
     [self keyUp:event(NSEventTypeKeyUp,NO)];
     bf::demand(bool(active->frameMonitor),"F failed to open the gameplay frame monitor");
-    const auto until=[NSDate dateWithTimeIntervalSinceNow:8];
-    while(active->frameMonitor->sample().count<bf::FrameMonitor::capacity&&until.timeIntervalSinceNow>0){
-        [self draw];
-        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.016]];
+    // Exercise the measuring labels before the compositor supplies a timestamp.
+    bf::demand(!active->radioWheelFont.empty(),"Missing frame-monitor font in the running game");
+    [active snapshot:[output.stringByDeletingPathExtension stringByAppendingString:@"-monitor-start.png"] width:1280 height:800];
+    if(auditFrameTiming){
+        [self.window orderFront:nil];
+        const auto until=[NSDate dateWithTimeIntervalSinceNow:8];
+        while(active->frameMonitor->sample().count<bf::FrameMonitor::capacity&&until.timeIntervalSinceNow>0){
+            [self draw];
+            [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.016]];
+        }
+        auto sample=active->frameMonitor->sample();
+        if(sample.count<2||sample.gpu<=0||sample.fps<=0||sample.p95<=0)
+            throw std::runtime_error("Frame monitor received "+std::to_string(sample.count)+" frame intervals and "+std::to_string(sample.gpu)+" ms GPU in visible audit");
+        [active snapshot:[output.stringByDeletingPathExtension stringByAppendingString:@"-performance.png"] width:1280 height:800];
+        std::cout<<"PASS F toggled monitor, "<<sample.count<<(sample.displayed?" displayed":" submitted")<<" frames, "<<sample.fps<<" FPS, P95 "<<sample.p95<<" ms, GPU "<<sample.gpu<<" ms"<<std::endl;
     }
-    auto sample=active->frameMonitor->sample();
-    if(sample.count<2||sample.gpu<=0||sample.fps<=0||sample.p95<=0)
-        throw std::runtime_error("Frame monitor received "+std::to_string(sample.count)+" frame intervals and "+std::to_string(sample.gpu)+" ms GPU in visible audit");
-    [active snapshot:[output.stringByDeletingPathExtension stringByAppendingString:@"-performance.png"] width:1280 height:800];
     [self keyDown:event(NSEventTypeKeyDown,NO)];[self keyUp:event(NSEventTypeKeyUp,NO)];
     bf::demand(!active->frameMonitor,"F failed to close the performance graph");
-    std::cout<<"PASS F toggled monitor, "<<sample.count<<(sample.displayed?" displayed":" submitted")<<" frames, "<<sample.fps<<" FPS, P95 "<<sample.p95<<" ms, GPU "<<sample.gpu<<" ms"<<std::endl;
+    std::cout<<"PASS rendered and closed performance HUD on "<<map<<std::endl;
 }

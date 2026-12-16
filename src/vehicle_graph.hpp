@@ -25,6 +25,7 @@ public:
         V3 terrainIntersectionPoint{};
         bool terrainIntersection=false;
         bool separatePhysicsUpdate=false; // Dynamic PhysicsNode+0x90.
+        float trackTextureV=0;
         bool spawnPointActive=true; // BFSpawnPoint runtime+0x144; PCO entry/exit owns changes.
         std::optional<int> assignedUpdateFrequency; // BObject+d4 when assigned by disablePhysics.
 

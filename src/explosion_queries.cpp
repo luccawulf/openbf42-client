@@ -17,7 +17,7 @@ V3 normalized(V3 v) {
     return v*(1.f/float(std::sqrt(double(square))));
 }
 void validate(const Terrain& t,V3 p,V3 e,V3 d) {
-    demand(t.side>=2&&t.side<=4096&&!(t.side&(t.side-1))&&t.heightSamples.size()==size_t(t.side)*t.side,
+    demand(t.side>=2&&t.side<=8192&&!(t.side&(t.side-1))&&t.heightSamples.size()==size_t(t.side)*t.side,
         "Unsupported original blast heightmap");
     for(auto v:{p,e,d})for(unsigned i=0;i<3;++i)demand(std::isfinite(v[i]),"Nonfinite blast terrain ray");
     for(unsigned i:{0u,2u})demand(double(p[i])>-2147480000.0&&double(p[i])<2147480000.0,
@@ -103,7 +103,7 @@ std::optional<V3> originalHeightMapRay(const Terrain& t,V3 start,V3 end,V3 direc
 }
 bool originalExplosionTerrainBlocked(const Terrain& t,V3 explosion,V3 start,V3 direction) {
     if(t.landscape)return bool(t.landscape->intersect(start,direction));
-    demand(t.side>=2&&t.side<=4096&&std::isfinite(t.worldSize)&&t.worldSize>=t.side&&t.worldSize<=100000&&t.worldSize==std::floor(t.worldSize)&&
+    demand(t.side>=2&&t.side<=8192&&std::isfinite(t.worldSize)&&t.worldSize>=t.side&&t.worldSize<=100000&&t.worldSize==std::floor(t.worldSize)&&
         std::isfinite(t.yScale)&&t.yScale>0&&t.yScale<=1000,"Unsupported original blast terrain scale");
     // PatchTerrain 0x2e88a0 takes world start/end and divides by its actual
     // init scales. It does not substitute the configured sea-floor height.

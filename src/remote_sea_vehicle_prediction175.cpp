@@ -54,8 +54,9 @@ struct RemoteSeaVehiclePrediction175::Impl {
             auto* part=actors.owner(node);if(!part||(node.flags&1))return;
             const bool mobile=mobilePath&&part->dynamicPhysics();
             // performHandleUpdate traverses active children even below a fixed bundle.
-            // Their relative poses and angle integrators belong to this numbered input.
-            if(part->rotational())nextRotations.push_back(&node);
+            // Retain their angle integrators, except the station camera. Its
+            // local look and pivot are sampled outside chassis replay.
+            if(part->rotational()&&!part->camera())nextRotations.push_back(&node);
             if((node.flags&0x1000)&&(part->wing()||part->floater()||part->engine()))nextNormal.push_back(&node);
             if((node.flags&0x200)&&part->dynamicResponse()&&part->dynamicPhysics())nextContacts.push_back(&node);
             for(auto* child=actors.child(node);child;child=child->sibling)
@@ -139,6 +140,11 @@ bool RemoteSeaVehiclePrediction175::restore(RemoteActorWorld143& actors,ObjectNo
     s.history.erase(std::next(s.history.begin()),s.history.end());s.pending.reset();return true;
 }
 
+void RemoteSeaVehiclePrediction175::retainConfirmation(RemoteActorWorld143& actors,ObjectNode& root,uint32_t confirmed){
+    auto& s=*impl_;
+    if(s.root==&root&&!s.history.empty()&&s.history.front().sequence==confirmed)
+        s.history.front()=s.capture(actors,confirmed);
+}
 bool RemoteSeaVehiclePrediction175::advance(RemoteActorWorld143& actors,ObjectNode& root,const Terrain& terrain,
         const AiPlayerInput& input,float dt,uint32_t sequence,bool deferCollision){
     auto& s=*impl_;

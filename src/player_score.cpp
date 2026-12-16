@@ -44,7 +44,7 @@ void PlayerScoreState::addPlayer(int id,std::string name,int team,double time){
     demand(!player(id),"Duplicate original score player identity");demand(std::isfinite(time),"Invalid original player connection clock");
     PlayerScoreRecord p;p.id=id;p.name=std::move(name);p.team=team;p.connectedTime=time;players_.push_back(std::move(p));
 }
-bool PlayerScoreState::event(int id,PlayerScoreEvent event,int status){
+bool PlayerScoreState::event(int id,PlayerScoreEvent event,int status,std::optional<int> authoredWeight){
     auto* p=player(id);if(!p||p->team<1||p->team>2||status==2||status==5)return false;
     PlayerScoreTotals::Counter counter;int32_t weight;
     switch(event){
@@ -58,6 +58,7 @@ bool PlayerScoreState::event(int id,PlayerScoreEvent event,int status){
     case PlayerScoreEvent::ObjectiveTeamKill:counter=PlayerScoreTotals::ObjectiveTeamKills;weight=weights.objectiveTeamKill;break;
     default:return false;
     }
+    if(authoredWeight)weight=*authoredWeight;
     for(auto* totals:{&p->current,&p->cumulative,&teamCurrent_[p->team],&teamCumulative_[p->team]}){
         totals->count[counter]=add32(totals->count[counter],1);totals->total=add32(totals->total,weight);
     }

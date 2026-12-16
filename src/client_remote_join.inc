@@ -28,7 +28,7 @@
             if(auto* radio=std::get_if<bf::net::ServerRadioMessageEvent>(&event))[renderer receiveRemoteRadio:*radio];
             if(auto* change=std::get_if<bf::net::ServerSetPlayerNameEvent>(&event)){
                 const auto* local=renderer->remoteLevel->remoteWorld()->localPlayer();
-                if(local&&local->identity().id()==change->playerId){
+                if(!renderer->demoReader&&local&&local->identity().id()==change->playerId){
                     const auto nickname=bf::originalValidPlayerName(bf::menuByteStringUTF8(change->name),
                         bf::menuUTF8(frontLexicon->at("DEFAULT_PLAYER_NAME")));
                     renderer->localPlayerName=nickname;
@@ -44,28 +44,32 @@
                 bf::bindDamageHudEvent(renderer->damageHudNumbers,{hit->hudDirection(),hit->hudAlpha()});
             if(auto* score=std::get_if<bf::net::ServerScoreMessageEvent>(&event)){
                 renderer->remoteLevel->remoteWorld()->presentScore(*score,renderer->conquestMessages,renderer->lexicon);
-                const int mode=int(renderer->remoteLevel->runtime().content().level.gamePlayMode);
-                if(const auto ctf=bf::ctfScoreAnnouncement(score->reason,mode))[renderer presentCtf:*ctf player:score->playerId];
             }
-            if(auto* flag=std::get_if<bf::net::ServerFlagEvent>(&event))
-                [renderer presentCtf:bf::ctfFlagAnnouncement(flag->taken) player:flag->playerId];
+            if(renderer->remoteLevel->runtime().content().level.gamePlayMode==1){
+                using Action=bf::CaptureTheFlag::Action;
+                auto* world=renderer->remoteLevel->remoteWorld();
+                auto present=[&](uint8_t id,Action action){
+                    const auto* player=world->player(id);
+                    // A live player relinquishing a flag scored. The separate
+                    // score event supplies that message, never a death drop.
+                    if(!player||(action==Action::Dropped&&player->alive()))return;
+                    const auto* local=world->localPlayer();
+                    [renderer presentFlagAction:action playerName:bf::menuByteStringUTF8(player->identity().name())
+                        team:player->team() localTeam:local?local->team():0];
+                };
+                if(auto* holder=std::get_if<bf::net::ServerFlagHolderEvent>(&event))
+                    present(holder->playerId,holder->holding?Action::Stole:Action::Dropped);
+                else if(auto* score=std::get_if<bf::net::ServerScoreMessageEvent>(&event)){
+                    if(score->reason==0)present(score->playerId,Action::Captured);
+                    else if(score->reason==2)present(score->playerId,Action::Returned);
+                }
+            }
         });
         [renderer prepareRemoteModels];
-        if(playing){
+        if(playing&&!renderer->demoReader){
             const bool hasControl=[self isFirstPerson];
             if(!hadControl&&hasControl)[self requestMouseCapture];
             else if(hadControl&&!hasControl)[self releaseMouseCapture];
-        }
-        const bool preparing=frontMenu&&frontPage==bf::RetailFrontPage::Loading&&frontLevelReady&&
-            renderer==frontNext&&!self.renderer->frontBackdrop;
-        if(preparing&&frontRemoteBridge->ready(generation)&&renderer->remoteLevel->menuStateReady()){
-            [renderer updateMovement];
-            [renderer finishWorldFrame];
-        }
-        if(preparing&&[self frontBriefingReady]){
-            self.renderer->frontBackdrop=frontNext;
-            self.window.subtitle=@"";
-            [self refreshFront];
         }
     }catch(const bf::net::NetworkReadError& error){frontRemoteBridge->close(generation,error.what(),error.fault);}
     catch(const std::exception& error){frontRemoteBridge->close(generation,error.what());}
@@ -128,10 +132,17 @@
                      menuRoute:(bf::net::InternetJoinMenu)menuRoute {
     bf::net::NetworkClientLevelServices143 services;
     __weak TerrainView* weakView=self;
-    services.receiveGamePackets=[weakView,generation]{[weakView applyFrontRemotePackets:generation forGameUpdate:YES];};
     auto raw=(__bridge void*)renderer;auto owner=[raw]{return (__bridge Renderer*)raw;};
+    services.receiveGamePackets=[weakView,generation,owner]{
+        auto r=owner();
+        if(r->demoApplying&&!r->demoFrame.inFramePackets.empty())
+            bf::demand(r->remoteBridge->receive(generation,std::move(r->demoFrame.inFramePackets),r->demoFrame.inFrameTime),"Unable to deliver recorded update");
+        r->demoInsideReceive=true;[weakView applyFrontRemotePackets:generation forGameUpdate:YES];r->demoInsideReceive=false;
+    };
     services.terrainSize={renderer->terrain.worldSize,renderer->terrain.worldSize};
     services.remote.infantryTerrain=&renderer->terrain;
+    services.remote.vehicleSoldierImpactRange=renderer->effectSounds.soldierImpactRange();
+    services.remote.vehicleSoldierImpact=[owner](const bf::ObjectContact& contact){[owner() playVehicleContact:contact];};
     // The client simulates unnetworked shot effects; combat results still
     // arrive over the player's ordinary server connection.
     renderer->remoteProjectiles=std::make_unique<bf::VehicleProjectileWorld>(renderer->weaponCatalog,renderer->terrain,renderer->contactProfile.materials,&renderer->effectRandom);
@@ -170,8 +181,8 @@
         if(found==r->weaponCatalog.projectiles.end())return {};
         const auto& definition=found->second;
         if(!definition.networkableInfo.empty()||!definition.model.spawnChildren.empty()||definition.sticky)return {};
-        const auto time=clientSystemClock.getExactTime();
-        const auto worldTime=std::chrono::duration<double>(std::chrono::steady_clock::now()-r->environmentStart).count();
+        const auto time=r->demoReader?r->demoSeconds:clientSystemClock.getExactTime();
+        const auto worldTime=[r worldSeconds];
         return r->remoteProjectiles->spawn(definition,shot,nullptr,time,worldTime,std::nullopt,firingPlayer);
     };
     services.updateScenery=[owner](float step){
@@ -183,22 +194,26 @@
             if(r->vehicleAudio)r->vehicleAudio->sampleScenerySounds(*r->sceneAnimation);
         }
     };
-    services.updateParticles=[owner](float step){
+    auto debris=std::make_shared<bf::RemoteDebrisPhysics>(renderer->scene,renderer->terrain,renderer->contactProfile.materials);
+    services.updateParticles=[owner,debris](float step){
         auto* r=owner();
-        try{if(r->particles)r->particles->update(step,bf::Player::gravity,r->remoteLevel->runtime().physicsWind());}
+        try{if(r->particles){
+            debris->bind(*r->particles);
+            r->particles->update(step,bf::Player::gravity,r->remoteLevel->runtime().physicsWind());
+        }}
         catch(const std::exception& e){r->particleProblem=e.what();r->particles.reset();}
     };
-    services.integrateParticleObjects=[owner](float step){
+    services.integrateParticleObjects=[owner,debris](float step){
         auto* r=owner();
         if(auto* shots=r->remoteProjectiles.get()){
             shots->wind=r->remoteLevel->runtime().physicsWind();
-            const auto time=clientSystemClock.getExactTime();
-            const auto worldTime=std::chrono::duration<double>(std::chrono::steady_clock::now()-r->environmentStart).count();
+            const auto time=r->demoReader?r->demoSeconds:clientSystemClock.getExactTime();
+            const auto worldTime=[r worldSeconds];
             shots->updateNormal(step,time,worldTime);
             shots->integrate();r->remoteLevel->worldObjects().drainGrid();
             shots->gatherWorld();shots->solveWorld();shots->finishFrame();
         }
-        try{if(r->particles)r->particles->integrateObjects(step,bf::Player::gravity,r->remoteLevel->runtime().physicsWind());}
+        try{if(r->particles)debris->integrate(*r->particles,step,bf::Player::gravity,r->remoteLevel->runtime().physicsWind());}
         catch(const std::exception& e){r->particleProblem=e.what();r->particles.reset();}
     };
     services.construction.common.playSpawnerEffect=[owner](const bf::ObjectTemplateDeclaration& effect,bf::V3 position){
@@ -218,9 +233,9 @@
     // These are real empty remote-only registries; no offline server owns or
     // queues object messages before this level receives its database.
     services.removeMessages=[](bf::ObjectNode&){};
-    auto shared=frontResources;
-    const auto& startupProfiles=menuRoute==bf::net::InternetJoinMenu::Restart?frontProfiles:frontStartupProfiles;
-    services.initialResources=[shared,data=content.activation.dataDirectory(),profiles=startupProfiles,levelPictures=loadPictures,listPictures=mainPictures,menuRoute](auto& level){
+    using Route=bf::net::InternetJoinMenu;
+    auto replayMenu=[data=content.activation.dataDirectory(),levelPictures=loadPictures](
+        auto& level,auto& shared,const auto& profiles,const auto& listPictures,Route route){
         level.textureResources().textures().setMovieOpener([data](const std::string& direct)->std::optional<std::pair<uint32_t,uint32_t>>{
             const auto path=bf::gameModFile(data,bf::originalArchivePath(direct));
             if(path.empty())return {};
@@ -231,8 +246,8 @@
         level.textureResources().bindIngameMapResources(&level.pictures(),false,4);
         NSURL* documents=[[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
         const auto userGame=documents?std::filesystem::path(documents.fileSystemRepresentation)/"Battlefield 1942":std::filesystem::path{};
-        const auto& menu=level.loadStartupMenuPrefix(*shared,"English",menuRoute,profiles?&*profiles:nullptr,&levelPictures,&listPictures,userGame);
-        std::clog<<"Remote startup menu: route="<<(menuRoute==bf::net::InternetJoinMenu::Restart?"restart":"browser")
+        const auto& menu=level.loadStartupMenuPrefix(*shared,"English",route,profiles?&*profiles:nullptr,&levelPictures,&listPictures,userGame);
+        std::clog<<"Remote startup menu: route="<<(route==Route::Restart?"restart":"browser")
             <<" streams="<<menu.opened.size()<<" handles="<<menu.resources
             <<" updates="<<menu.rootUpdates<<" rendererFonts="<<menu.worldFontsLoaded<<" releasedMainPictures="<<menu.releasedMainPictures
             <<" archiveTextureReloads="<<menu.archiveTextureReloads<<" levelPictureRequests="<<menu.levelPictureRequests
@@ -253,21 +268,36 @@
         [owner]{auto r=owner();bf::demand(bool(r->remoteLevel),"No retained remote console");return r->remoteLevel->runtime().console().workingPath;});
     services.console.soundScripts=scripts;
     auto& common=services.construction.common;
-    common.exactTime=[]{return clientSystemClock.getExactTime();};
+    common.exactTime=[owner]{return owner()->demoReader?owner()->demoSeconds:clientSystemClock.getExactTime();};
     common.soldierAnimationRandom=[owner]{return owner()->soundRandom.next();};
     common.framesBeforeSleep=[]{return uint8_t(100);};common.pointFramesBeforeSleep=common.framesBeforeSleep;
     common.aiMainPresent=[]{return false;};
     __weak Renderer* particleRenderer=renderer;
     common.armorParticles.start=[particleRenderer](const std::string& effect,const bf::M4& pose,bf::V3 velocity,float damage)->uint64_t{
-        Renderer* r=particleRenderer;if(!r||!r->particles)return 0;
+        Renderer* r=particleRenderer;if(!r)return 0;
         const uint64_t id=(uint64_t(3)<<60)|++r->weaponEffectSerial;
-        r->particles->start(id,effect,pose,velocity,damage);return id;
+        if(r->particles)r->particles->start(id,effect,pose,velocity,damage);
+        if(r->vehicleAudio&&!r->effectSounds.effect(effect).empty()){
+            auto& playing=r->remoteArmorSounds[id];playing.name=effect;
+            [r startEffectSounds:playing at:pose controls:bf::SoundControls{}];
+        }
+        return id;
     };
-    common.armorParticles.move=[particleRenderer](uint64_t id,const bf::M4& pose,bf::V3 velocity,float damage){
-        Renderer* r=particleRenderer;if(r&&r->particles&&id)r->particles->move(id,pose,velocity,damage);
+    common.armorParticles.move=[particleRenderer](uint64_t id,const bf::M4& pose,const bf::ArmorParticleMotion& motion,float damage){
+        Renderer* r=particleRenderer;if(!r||!id)return;
+        if(auto playing=r->remoteArmorSounds.find(id);playing!=r->remoteArmorSounds.end())
+            [r moveEffectSounds:playing->second to:pose];
+        if(r->particles){
+            r->particles->move(id,pose,motion.velocity,damage);
+            r->particles->followRigidBody(id,pose,motion.center,motion.velocity,motion.angularVelocity);
+        }
     };
     common.armorParticles.stop=[particleRenderer](uint64_t id){
-        Renderer* r=particleRenderer;if(r&&r->particles&&id)r->particles->stop(id);
+        Renderer* r=particleRenderer;if(!r||!id)return;
+        if(r->particles)r->particles->stop(id);
+        if(auto playing=r->remoteArmorSounds.find(id);playing!=r->remoteArmorSounds.end()){
+            [r stopEffectSounds:playing->second];r->remoteArmorSounds.erase(playing);
+        }
     };
     common.armorPlayerPresent=[owner](int id){auto r=owner();return r->remoteLevel&&r->remoteLevel->remoteWorld()&&r->remoteLevel->remoteWorld()->player(uint8_t(id));};
     common.effects.particlesDisabled=[]{return false;};common.effects.hasGameServer=[]{return false;};
@@ -318,7 +348,7 @@
     renderer->movementLog=frontRemoteLoad?frontRemoteLoad->movementLog:nullptr;
     services.remote.movementLog=renderer->movementLog;
     services.remote.presentationTime=common.exactTime;
-    services.remote.worldTime=[owner]{return std::chrono::duration<double>(std::chrono::steady_clock::now()-owner()->environmentStart).count();};
+    services.remote.worldTime=[owner]{return [owner() worldSeconds];};
     services.remote.aiMainPresent=common.aiMainPresent;services.remote.sound=common.sound;
     services.remote.languageDirectoryUpdate=[owner,files,sound,languageOptions]{
         auto r=owner();auto& runtime=r->remoteLevel->runtime();
@@ -332,19 +362,62 @@
     services.remote.networkClass=bf::originalClientNetworkClass150;
     services.remote.playerClass=[](uint32_t id)->std::optional<bf::PlayerManagerClassInfo>{return id==bf::PlayerConstruction::classId?std::optional<bf::PlayerManagerClassInfo>{{id,0x8c425c}}:std::nullopt;};
     renderer->remoteBridge=frontRemoteBridge;renderer->remoteGeneration=generation;
-    renderer->remoteLevel=std::make_shared<bf::net::NetworkClientLevel143>(files,content,std::move(services));
-    if(!frontPhysicsWind)frontPhysicsWind=std::make_shared<bf::V3>(bf::V3{});
-    renderer->remoteLevel->runtime().bindPhysicsWind(frontPhysicsWind);
-    auto& cameraSpeeds=renderer->remoteLevel->runtime().game().freeCameraSpeeds;
-    if(frontFreeCameraSpeeds)cameraSpeeds=frontFreeCameraSpeeds;
-    else frontFreeCameraSpeeds=cameraSpeeds;
-    if(frontAuditMuted&&std::getenv("OPENBF42_AUDIT_DDS_READS")){
-        renderer->remoteLevel->textureResources().onDdsChecksumRead=[](const auto& request,uint32_t crc){
-            std::cout<<"Remote DDS read: "<<request.span.offset<<' '<<request.span.size<<' '
-                <<crc<<' '<<request.file<<'\n';
+    auto loadLevel=[&](Route route){
+        auto shared=frontResources;
+        const bool browser=route==Route::Browser;
+        if(browser&&mainPictures.expansionBrowser){
+            shared=std::make_shared<bf::Vfs>();mainPictures.expansionBrowser->mountShared(*shared);
+        }else if(renderer->demoReader&&(!frontMod||frontMod->mod().id!=content.activation.mod().id)){
+            shared=std::make_shared<bf::Vfs>();content.activation.mountShared(*shared);
+        }
+        services.initialResources=[shared,route,replayMenu,profiles=browser?frontStartupProfiles:frontProfiles,
+                                   pictures=browser?mainPictures:bf::net::MainMenuListPictures{}](auto& level){
+            return replayMenu(level,shared,profiles,pictures,route);
+        };
+        renderer->remoteLevel=std::make_shared<bf::net::NetworkClientLevel143>(files,content,services);
+        if(!frontPhysicsWind)frontPhysicsWind=std::make_shared<bf::V3>(bf::V3{});
+        renderer->remoteLevel->runtime().bindPhysicsWind(frontPhysicsWind);
+        auto& cameraSpeeds=renderer->remoteLevel->runtime().game().freeCameraSpeeds;
+        if(frontFreeCameraSpeeds)cameraSpeeds=frontFreeCameraSpeeds;
+        else frontFreeCameraSpeeds=cameraSpeeds;
+        if(frontAuditMuted&&std::getenv("OPENBF42_AUDIT_DDS_READS")){
+            renderer->remoteLevel->textureResources().onDdsChecksumRead=[](const auto& request,uint32_t crc){
+                std::cout<<"Remote DDS read: "<<request.span.offset<<' '<<request.span.size<<' '
+                    <<crc<<' '<<request.file<<'\n';
+            };
+        }
+        return renderer->remoteLevel->load();
+    };
+    if(!renderer->demoReader){
+        bf::demo::Header header;header.mod=content.activation.mod().id;header.map=content.levelName;
+        header.remote=content.level;header.rules=content.rules;header.status=content.gameStatusAtLevel;
+        [renderer recordMatchHeader:std::move(header)];
+        __weak Renderer* weakRecorder=renderer;
+        if(renderer->demoWriter)renderer->remoteBridge->recordDelivery=[weakRecorder](const bf::net::RemoteClientBatch143& batch){
+            Renderer* r=weakRecorder;if(!r||!r->demoWriter)return;
+            for(const auto& source:batch.packets){
+                auto packet=source;
+                packet.events.erase(std::remove_if(packet.events.begin(),packet.events.end(),[](const auto& e){
+                    return std::holds_alternative<bf::net::ServerChallengeEvent>(e)||std::holds_alternative<bf::net::ServerSessionIdEvent>(e);
+                }),packet.events.end());
+                (r->demoInsideReceive?r->demoFrame.inFramePackets:r->demoFrame.packets).push_back(std::move(packet));
+            }
+            (r->demoInsideReceive?r->demoFrame.inFrameTime:r->demoFrame.serverTime)=batch.serverTimeMilliseconds;
         };
     }
-    renderer->remoteLevel->load();
+    const auto status=loadLevel(menuRoute);
+    if(status==bf::net::NetworkClientLevel143::LoadResult::UnverifiedBrowser&&menuRoute==Route::Browser&&
+       !renderer->demoReader&&frontRemoteLoad&&generation==frontServerGeneration){
+        // The current GameClient already exists. Rebuild the original +restart
+        // resource owners exactly once, before executing any level scripts.
+        // Keep the existing session, challenge, packet queue and recording.
+        using Diagnostic=bf::net::ConnectionAttemptDiagnostic;
+        frontRemoteLoad->browserProblem=Diagnostic::classifyContentProblem(renderer->remoteLevel->loadingBoundary());
+        frontRemoteLoad->menuRoute=Route::Restart;
+        std::clog<<"Remote browser recovery: "<<Diagnostic::contentProblemName(frontRemoteLoad->browserProblem)<<'\n';
+        renderer->remoteLevel.reset();
+        loadLevel(Route::Restart);
+    }
     if(renderer->remoteLevel->loaded()){
         const size_t bound=renderer->remoteLevel->bindTreeSway(renderer->scene);
         if(std::getenv("OPENBF42_AUDIT_TREE_SWAY"))
@@ -379,7 +452,11 @@
         const bool expansionToBase=bf::canonical(content.activation.mod().id)=="bf1942"&&(active=="xpack1"||active=="xpack2");
         if(!expansionToBase)loadResult->menuRoute=bf::net::InternetJoinMenu::Restart;
     }
-    const auto mainPictures=sameMod&&loadResult->menuRoute==bf::net::InternetJoinMenu::Browser?frontListPictures:bf::net::MainMenuListPictures{};
+    bf::net::MainMenuListPictures mainPictures;
+    if(loadResult->menuRoute==bf::net::InternetJoinMenu::Browser&&frontMod){
+        mainPictures=frontListPictures;
+        if(!sameMod)mainPictures.expansionBrowser=std::make_shared<bf::GameModActivation>(*frontMod);
+    }
     auto assets=std::make_shared<bf::Vfs>();
     frontRemoteContent=content;frontRemoteLoad=result;frontLoadActive=true;frontLoadCancelled=false;
     frontLevelReady=false;frontNext=nil;frontLoadFrames=0;frontLoadStat.reset();frontLoadClock={};
@@ -432,7 +509,23 @@
         loadResult->contentChecksum=frontNext->remoteLevel->verifiedChecksum(loadResult->challenge);
         loadResult->contentBoundary=frontNext->remoteLevel->loadingBoundary();
         frontLoadStat.finish();frontLoadClock.next=0;progress();assets->loadingCallback={};assets->loadingRead={};
-        frontLoadActive=false;frontLevelReady=true;if([self frontBriefingReady])old->frontBackdrop=frontNext;
+        frontLoadActive=false;frontLevelReady=true;
+        // Drive the deployment panel on display frames while the loading picture is up.
+        // Packet delivery can itself run inside updateMovement and must never start a second tick.
+        __weak TerrainView* weakView=self;
+        old->prepareRemoteBriefing=[weakView,generation]{
+            auto view=weakView;
+            if(!view||view->frontServerGeneration!=generation||!view->frontMenu||
+                view->frontPage!=bf::RetailFrontPage::Loading||!view->frontLevelReady)return;
+            auto pending=view->frontNext;
+            if(!pending||!pending->remoteLevel||!pending->remoteBridge||
+                !pending->remoteBridge->ready(generation)||!pending->remoteLevel->menuStateReady())return;
+            [pending updateMovement];[pending finishWorldFrame];
+            if([view frontBriefingReady]){
+                view.renderer->frontBackdrop=pending;
+                view.window.subtitle=@"";[view refreshFront];
+            }
+        };
         [self refreshFront];[self draw];
         if(frontAuditMuted&&std::getenv("OPENBF42_AUDIT_FRONT_JOIN131"))
             bf::demand(std::none_of(frontLayout.buttons.begin(),frontLayout.buttons.end(),[](const auto& button){
@@ -454,6 +547,10 @@
 #include "client_remote_deployment_audit161.inc"
 #include "../tools/viewer_infantry_session_check.inc"
 - (void)auditFrontRemoteJoin:(NSString*)output {
+    if(std::getenv("OPENBF42_AUDIT_RECORD_NETWORK")){
+        [clientPreferences setBool:YES forKey:@"OpenBF42RecordMatches"];
+        [clientPreferences setObject:output.stringByDeletingLastPathComponent forKey:@"OpenBF42ReplayAuditDirectory"];
+    }
     frontAuditMuted=YES;[self showStartupMenu];[self musicPlayer].setVolume(0);
     const char* portText=std::getenv("OPENBF42_AUDIT_GAME_PORT");
     bf::demand(frontAuditMuted&&portText,"Remote join audit requires an isolated loopback fixture");
@@ -509,10 +606,52 @@
         bf::demand(frontModSelection==row&&frontMod->mod().id==active,"Highlighting a game changed the active content");
         [self frontAction:"MainNavigationMultiplayer"];
     }
-    [self goFront:bf::RetailFrontPage::Internet];
+    if(std::getenv("OPENBF42_AUDIT_OPTIONS_VISIT")){
+        [self frontAction:"MainNavigationOptions"];[self draw];
+        bf::demand(frontPage==bf::RetailFrontPage::Options,"The actual Options page did not open");
+        [self frontAction:"MainNavigationMultiplayer"];[self draw];
+    }
+    const bool doubleClick=std::getenv("OPENBF42_AUDIT_DOUBLE_CLICK_JOIN");
+    if(doubleClick){
+        // Keep discovery offline. Populate the same row model the discovery
+        // callback updates before opening the real Internet list.
+        if(frontPage!=bf::RetailFrontPage::Multiplayer)[self frontAction:"MainNavigationMultiplayer"];
+        [self initializeFrontServers];
+        bf::demand(frontServers.empty()&&!frontServerUpdating,"Double-click test needs an isolated browser");
+        bf::net::ServerInfo row;row.gameEndpoint={"127.0.0.1",uint16_t(port)};
+        row.fields={{"hostname","Local join fixture"},{"dedicated","linux"},{"status","3"},
+            {"gameid",frontMod->mod().id},{"content_check","1"},{"numplayers","1"},{"maxplayers","32"}};
+        [self acceptFrontServer:row generation:frontDiscoveryGeneration];
+        [self frontAction:"InternetNavigation"];[self draw];
+        bf::demand(!frontServerUpdating&&frontServerRows.size()==1,"Expected only the local server row");
+    }else [self goFront:bf::RetailFrontPage::Internet];
     const char* soldierTemplate=std::getenv("OPENBF42_AUDIT_DEPLOY161");
     auto join=[&](uint16_t gamePort,bool deploy=false){
-        [self beginFrontServerConnection:bf::net::Endpoint{"127.0.0.1",gamePort}];
+        if(doubleClick){
+            auto& row=frontServers.at(0);
+            row.gameEndpoint.port=gamePort;
+            [self refreshFront];
+            const auto list=std::find_if(frontLayout.widgets.begin(),frontLayout.widgets.end(),[](const auto& widget){
+                return widget.enabled&&widget.binding=="Join/Internet/InternetServerList";
+            });
+            bf::demand(list!=frontLayout.widgets.end()&&!list->doubleClickAction.empty(),"No Internet server double-click action");
+            const bf::UiViewport ui(self.bounds.size.width,self.bounds.size.height);
+            const auto spot=ui.project({list->rectangle[0]+80,list->firstRowY+list->rowHeight*.5f});
+            const auto point=[self convertPoint:NSMakePoint(spot.x,ui.height-spot.y) toView:nil];
+            const bool wasCreated=frontGameCreated;
+            for(NSInteger count:{1,2}){
+                for(bool down:{true,false}){
+                    auto event=[NSEvent mouseEventWithType:down?NSEventTypeLeftMouseDown:NSEventTypeLeftMouseUp
+                        location:point modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
+                        windowNumber:self.window.windowNumber context:nil eventNumber:count clickCount:count pressure:down?1:0];
+                    [NSApp sendEvent:event];
+                }
+                if(count==1)bf::demand(frontServerSelection==0&&!frontServerConnecting&&frontGameCreated==wasCreated,
+                    "Selecting a server started a connection or failed to select the row");
+            }
+            bf::demand(frontServerConnecting&&frontGameCreated,"Double-click did not start the selected server");
+            std::cout<<"Browser row double-click: "<<(wasCreated?"retry":"first")<<std::endl;
+        }else [self beginFrontServerConnection:bf::net::Endpoint{"127.0.0.1",gamePort}];
         bf::demand(frontPage==bf::RetailFrontPage::Loading&&![self frontBriefingReady]&&
             std::none_of(frontLayout.buttons.begin(),frontLayout.buttons.end(),[](const auto& b){return b.action=="InfoMenu/DeActivateInfoMenu";}),
             "Joining did not enter the pre-map connection screen");
@@ -522,7 +661,8 @@
         [self.renderer snapshot:[output.stringByDeletingPathExtension stringByAppendingString:@"-connecting.png"] width:1280 height:900];
         auto joinToken=frontServerCancel;const auto joining=frontServerGeneration;
         [self cancelFrontDiscovery];
-        bf::demand(joinToken&&!joinToken->load()&&frontServerGeneration==joining,"Cancelling browser queries disconnected the game transport");
+        if(!joinToken||joinToken->load()||frontServerGeneration!=joining)
+            throw std::runtime_error("Loopback connection stopped during browser handoff: "+(frontRemoteBridge?frontRemoteBridge->error(joining):frontServerStatus));
         unsigned frames=0;const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(90);
         auto deploymentReady=[&]{return deploy&&[self frontBriefingReady];};
         while(frontServerConnecting&&!deploymentReady()&&std::chrono::steady_clock::now()<end){

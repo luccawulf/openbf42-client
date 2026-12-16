@@ -59,3 +59,15 @@ references are FFmpeg's Bink demuxer and audio decoder, by Peter Ross and
 Daniel Verkamp under LGPL-2.1-or-later.
 [Bink demuxer](https://github.com/FFmpeg/FFmpeg/blob/n7.1.5/libavformat/bink.c)
 and [Bink audio decoder](https://github.com/FFmpeg/FFmpeg/blob/n7.1.5/libavcodec/binkaudio.c).
+
+The volumetric cloud field, lighting, Metal shaders and temporal resolve are adapted from LuccaWulf’s [OpenBF42 client](https://github.com/luccawulf/openbf42-client/tree/8294b7634d999432c7323072273dfa484df29ad1), under GPL-3.0-or-later.
+
+## Local game import runtime
+
+OpenBF42Import embeds CPython 3.14.11 (Python Software Foundation License
+Version 2). It is built from https://www.python.org/ftp/python/3.14.11/Python-3.14.11.tar.xz
+with a reduced set of statically linked modules, isolated startup and a subset
+of the standard library. OpenBF42 supplies the entry point and conversion
+scripts. CPython and associated notices including HACL* are included in
+Contents/Resources/Python/LICENSE.txt. The build recipe is tools/build_import_runtime.sh.
+No user Python installation or developer tools are required to run the importer.

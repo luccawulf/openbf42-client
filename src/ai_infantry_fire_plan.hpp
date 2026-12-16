@@ -58,6 +58,10 @@ struct AiInfantryFirePlanServices {
     AiWaypointPoseServices pose;
     std::function<float()> sharedUniform;
 };
+std::shared_ptr<AiPlanStatement> originalAiWeaponMagazineSnapshot(
+    std::shared_ptr<AiFireWeapon>,std::shared_ptr<int>,int behavior);
+std::shared_ptr<AiPlanStatement> originalAiFiringNotification(
+    uint32_t target,std::function<void(uint32_t,int)>,int behavior);
 // Original createFirePlan0x69c918 tree for ordinary on-foot, nonheated primary
 // firearms, including the optional SoldierPose child and object or fixed-point aim. Does not admit the outer
 // cover/history/state-selection createPlan or invent its FiringState inputs.

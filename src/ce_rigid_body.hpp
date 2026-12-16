@@ -17,6 +17,31 @@ struct RigidBodySolver {
     using M = simd::float4x4;
     static constexpr float scale=.1f, gravity=.11117316782474518f;
     V origin{};
+    // Placed vehicles have a parked controller until a pilot activates it
+    // (44dc7d, 474280, 474570). A subsequent exit does not repeat placement.
+    bool placedAircraftActive=false;
+    bool activatePlacedAircraft(bool pilotPresent){
+        placedAircraftActive|=pilotPresent;
+        return placedAircraftActive;
+    }
+    // DamageVehicle receives one callback per landscape check or project pair.
+    // Only a controller's unattached root can lose hull health (436e86).
+    struct HullContact {
+        V point{},velocity{},angular{};
+        float speedSquared=0;
+    } hullContact;
+    static float vertexImpactShare(float vertexMass,float faceMass){
+        // 465c27..465c87: a face at least ten times as heavy receives no linear response.
+        return faceMass>=vertexMass*10.f?1.f:faceMass/(faceMass+vertexMass);
+    }
+    // 464f71 passes the x87 result of 469280, x*x + y*y + z*z.
+    // 436ff7 compares that value directly, without taking a square root.
+    static int solidImpactDamage(float speedSquared){
+        if(speedSquared>30.f)return 1000;
+        if(!(speedSquared>7.5f))return 0;
+        // The two FMULs retain x87 precision before the truncating __ftol.
+        return int(double(speedSquared)*double(.025f)*20.);
+    }
     struct Part {
         std::vector<V> points;
         V position{}, previousCenter{}, speed{}, angular{}, acceleration{}, torque{};
@@ -58,7 +83,7 @@ struct RigidBodySolver {
     }
     // 0x4684b0, suspension flags selecting an anchored wheel. Static and
     // steering wheel orientation are handled by each controller before this.
-    static void applyBumperSpring(Part& body,Part& wheel,V local,float spring,float damping) {
+    static void applyBumperSpring(Part& body,Part& wheel,V local,float spring,float damping,bool retainTravel=false) {
         const V up=body.basis.columns[1],mount=simd_mul(body.basis,local);
         const float gap=std::clamp(simd_dot(wheel.position-body.position,up)-local.y,-10.f,10.f);
         const V horizontal=simd_mul(body.basis,V{local.x,0,local.z});
@@ -68,11 +93,15 @@ struct RigidBodySolver {
         const V impulse=simd_length_squared(n)>0?n*(simd_dot(n,up)*force):up*force;
         body.force(mount,impulse);
         wheel.force(V{},-impulse);
-        wheel.position=body.position+mount;
-        wheel.speed=mountSpeed;
+        if(retainTravel){
+            wheel.position=body.position+horizontal+project(wheel.position-body.position,up);
+        }else{
+            wheel.position=body.position+mount;
+            wheel.speed=mountSpeed;
+        }
     }
-    static void integrateBody(Part& p,float bounce) {
-        const float radiusSquared=p.radius*p.radius;
+    static void integrateBody(Part& p,float bounce,float inertiaMultiplier=1.f) {
+        const float radiusSquared=p.radius*p.radius*inertiaMultiplier;
         p.angular+=p.angularImpact*((1+bounce)/radiusSquared);
         V angularStep=p.angular+p.torque/radiusSquared;
         float angle=simd_length(angularStep);
@@ -86,12 +115,13 @@ struct RigidBodySolver {
         p.speed+=p.acceleration;
         p.acceleration=p.torque=p.correction=p.impact=p.angularImpact=V{};
     }
-    void gather(Part& p,const GroundQuery& terrain,const GroundRay& ray) {
+    void gather(Part& p,const GroundQuery& terrain,const GroundRay& ray,bool hull=false) {
         // 0x470f50 / 0x465750 test transformed vertices against a land
         // face; 0x464ea0 combines the signed separation on each axis and
         // averages rotational response over all reported contacts.
         p.normal=p.separation=V{};
         p.contacts=0;
+        if(hull){hullContact={};hullContact.angular=p.angular;}
         V center=origin+p.position*scale;
         V start=origin+p.previousCenter*scale;
         for(V vertex:p.points) {
@@ -116,6 +146,11 @@ struct RigidBodySolver {
             }
             V reverse=project(-p.speed,n);
             V pointImpulse=project(reverse-simd_cross(p.angular,pointArm),n);
+            if(hull&&p.contacts==0){
+                hullContact.speedSquared=simd_length_squared(pointImpulse);
+                hullContact.point=center+pointArm*scale;
+                hullContact.velocity=(p.speed+simd_cross(p.angular,pointArm))*float(scale*36.4);
+            }
             p.separation=combined(p.separation,n*distance);
             p.correction=combined(p.correction,reverse);
             p.impact+=(pointImpulse-p.impact)/float(p.contacts+1);

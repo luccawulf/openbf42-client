@@ -44,6 +44,17 @@ static void aLowCeilingScalesTheClouds(){
     const auto none=bf::CloudField::make(onePatch(),256,wakeLayer(),0,{},16); // nonsense: the game's own ceiling
     CHECK(near(none.bottom(),400));CHECK(near(none.top(),700));
 }
+static void aModsLayerKeepsItsOwnHeights(){ // Desert Combat Neo's Wake names a base and a top (OpenBF42 248)
+    const auto f=bf::CloudField::between(onePatch(),256,8,{-.03f,.015f},180,420,{},16);const float s=240.f/1375;
+    CHECK(near(f.bottom(),180));CHECK(near(f.top(),420));CHECK(near(f.scale,s));CHECK(near(f.extinction,.015f/s,1e-4f));
+    CHECK(near(f.tile,12*300/8.f,.5f));CHECK(near(f.hillsPeriod,f.tile*4,.5f)); // as its flat layer has it, at the middle
+    CHECK(near(f.driftX,.03f*f.tile));CHECK(near(f.driftZ,-.015f*f.tile));
+    const auto [x,z]=peak(f);float most=0;for(int i=1;i<10;++i)most=std::max(most,f.densityAt(x,180+24.f*i,z,0));CHECK(most>0);
+}
+static void aModsNonsenseMakesNoClouds(){
+    CHECK(bf::CloudField::between(onePatch(),256,8,{0,0},420,180,{},16).hills.empty());CHECK(bf::CloudField::between(onePatch(),256,0,{0,0},180,420,{},16).hills.empty());
+    CHECK(bf::CloudField::between(onePatch(),256,8,{0,0},NAN,420,{},16).hills.empty());
+}
 static void theMapsCloudHeightNoLongerMatters(){ // the picture's tile follows the ceiling, not the 3,500 m it names
     auto high=wakeLayer();high.height=9000;
     CHECK(near(bf::CloudField::make(onePatch(),256,high,1000,{},16).tile,field.tile,.5f));
@@ -199,6 +210,8 @@ int main(){
 #define RUN(test) current=#test;test()
     RUN(theLayerSitsUnderTheCeiling);
     RUN(aLowCeilingScalesTheClouds);
+    RUN(aModsLayerKeepsItsOwnHeights);
+    RUN(aModsNonsenseMakesNoClouds);
     RUN(theMapsCloudHeightNoLongerMatters);
     RUN(noCloudOutsideTheSlab);
     RUN(aPatchMakesACloud);

@@ -24,7 +24,7 @@ struct AiInfantryFireServices {
 };
 class AiChangeWeaponPlan final:public AiPlanStatement {
     AiInfantryFireServices services_;
-    std::shared_ptr<AiHandWeapon> weapon_;
+    std::shared_ptr<AiFireWeapon> weapon_;
     uint64_t controls_=0;
 public:
     AiChangeWeaponPlan(AiInfantryFireServices,int weaponSlot,int behavior);

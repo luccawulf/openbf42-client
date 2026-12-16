@@ -45,6 +45,7 @@ std::optional<bool> readClientObjectLightmaps(const GameModActivation& mod,const
 }
 void applyRemoteClientPackets143(RemoteGameWorld& world,NetworkClientBridge143& bridge,uint64_t generation,const std::function<void(const StartupEvent&)>& observed){
     auto incoming=bridge.takeReceived(generation);
+    if(incoming.connectionType)world.setConnectionType(*incoming.connectionType);
     for(auto& packet:incoming.packets){
         for(const auto& event:packet.events){world.applyEvent(event);if(observed)observed(event);
             if(auto player=world.takeCreatedLocalPlayer())bridge.playerConstructed(generation,*player);
@@ -84,7 +85,7 @@ struct NetworkClientLevel143::Impl {
     std::unique_ptr<ObjectManagerCameraOwner> managerCamera;
     std::unique_ptr<NetworkLevelObjects143> levelObjects;
     std::unique_ptr<RemoteGameWorld> remote;
-    bool attempted=false,initialResources=false;
+    bool attempted=false,initialResources=false,unverifiedBrowser=false;
     double elapsedSimulationTicks=0;
     std::string boundary;
 
@@ -203,6 +204,7 @@ struct NetworkClientLevel143::Impl {
         settings.makeActorWorld=[this](const auto& network){return std::make_unique<RemoteActorWorld143>(*runtime,textures.textures(),*geometry,services.construction,network);};
         settings.objectives=runtime->objectiveManager();
         settings.levelObjectIdentities=&identities;
+        settings.captureTheFlag=runtime->content().level.gamePlayMode==1;
         settings.placedObjectOwner=[this](ObjectNode& node){return objects->simpleOwner(node);};
         settings.spawnPoints=&spawns;settings.scores=&scores;settings.destruction=&destruction;
         settings.sharedCameraServices=[this](const auto& network){
@@ -226,12 +228,14 @@ const OriginalMenuStreamResult143& NetworkClientLevel143::loadStartupMenuPrefix(
         s.textures.withStartupFiles(files,[&]{
             const auto initializationReloads=reloadOriginalArchiveTextures(s.textures.textures());
             OriginalMenuStartupSettings settings;settings.userGameDirectory=userGameDirectory;
-            settings.activeModDirectory="mods/"+s.runtime->content().activation.mod().directory.filename().string()+"/";
+            const auto& menuMod=route==InternetJoinMenu::Browser&&listPictures&&listPictures->expansionBrowser?
+                listPictures->expansionBrowser->mod():s.runtime->content().activation.mod();
+            settings.activeModDirectory="mods/"+menuMod.directory.filename().string()+"/";
             settings.activeVideoProfile=s.services.activeVideoProfile;
             settings.catalogue=&shared;
             settings.returningToSkirmish=skirmish;
             settings.levelConsole=&s.runtime->console();
-            for(const auto& command:s.runtime->content().activation.mod().initCommands){
+            for(const auto& command:menuMod.initCommands){
                 const auto key=canonical(command.name);
                 if((key=="game.settingspath"||key=="game.setsettingspath")&&command.args.size()==1)
                     settings.path=command.args.front();
@@ -250,8 +254,10 @@ const OriginalMenuStreamResult143& NetworkClientLevel143::loadStartupMenuPrefix(
                         size_t interactiveReloads=0;
                         s.initialMenu->interactiveListPictures=listPictures->acquire(s.pictures,paint.group,&interactiveReloads);
                         s.initialMenu->paintedTextureReloads+=interactiveReloads;
-                        if(s.initialMenu->startupScriptsReplayed)
+                        if(s.initialMenu->startupScriptsReplayed){
                             s.initialMenu->unverifiedStartup=listPictures->firstUnobservedJoinResource(s.pictures,s.initialMenu->skirmishThumbnail);
+                            s.unverifiedBrowser=!s.initialMenu->unverifiedStartup.empty();
+                        }
                     }
                 }else if(s.initialMenu->startupScriptsReplayed&&loadingPictures){
                     // The new process goes straight to LoadMenu. Its Main
@@ -281,11 +287,18 @@ const OriginalMenuStreamResult143& NetworkClientLevel143::loadStartupMenuPrefix(
     }
     return *s.initialMenu;
 }
-void NetworkClientLevel143::load(){
+NetworkClientLevel143::LoadResult NetworkClientLevel143::load(){
     auto& s=*impl_;demand(!s.attempted,"Remote level loading already attempted");s.attempted=true;
     try{
         s.textures.bind(*s.runtime);
         s.initialResources=s.services.initialResources&&s.services.initialResources(*this);
+        // Only incomplete interactive history is recoverable. Stop before
+        // the world, registries, random streams or packet delivery are used.
+        // A failed archive read, settings script or map never takes this path.
+        if(s.unverifiedBrowser&&s.initialMenu->boundary.empty()){
+            s.boundary=s.initialMenu->unverifiedStartup;
+            return LoadResult::UnverifiedBrowser;
+        }
         s.runtime->run();
     }catch(const std::exception& e){
         s.boundary=e.what();
@@ -298,7 +311,7 @@ void NetworkClientLevel143::load(){
             }
             s.boundary=source.file+":"+std::to_string(source.line)+" — "+context+". "+s.boundary;
         }
-        return;
+        return LoadResult::Incomplete;
     }
     if(!s.initialResources){
         if(!s.initialMenu)s.boundary="Original startup resource history was not supplied";
@@ -325,6 +338,7 @@ void NetworkClientLevel143::load(){
         s.boundary+=". "+std::to_string(gap.count)+" unresolved calls to "+worldGap->first+". First at "+
             gap.firstSource.file+":"+std::to_string(gap.firstSource.line)+" ("+gap.diagnostic+")";
     }
+    return loaded()?LoadResult::Loaded:LoadResult::Incomplete;
 }
 bool NetworkClientLevel143::loaded()const{return impl_->initialResources&&impl_->remote&&impl_->runtime->finished()&&impl_->boundary.empty();}
 std::optional<uint32_t> NetworkClientLevel143::verifiedChecksum(const std::array<uint8_t,10>& challenge)const{
@@ -410,7 +424,7 @@ void NetworkClientLevel143::gatherLocalProjectileContacts(const PointProjectileF
             },[&](V3 at){return rootTangentSpeed(at,root.worldPosition(),linear,angular);});
     });
 }
-int NetworkClientLevel143::updateObjectLifetime(double seconds,const SampleInput& sampleInput){
+int NetworkClientLevel143::updateObjectLifetime(double seconds,const SampleInput& sampleInput,std::optional<int> replayTicks){
     auto& s=*impl_;if(!loaded()||!s.remote->databaseReady())return 0;
     demand(std::isfinite(seconds)&&seconds>=0,"Invalid remote simulation interval");
     s.elapsedSimulationTicks+=seconds*s.services.remote.simulationFps;
@@ -418,7 +432,8 @@ int NetworkClientLevel143::updateObjectLifetime(double seconds,const SampleInput
     const int due=int(s.elapsedSimulationTicks);s.elapsedSimulationTicks-=due;
     // ThreadedInput::update 0x3be2f8..31c resynchronizes all sample
     // clocks and supplies one input following a stall longer than ten ticks.
-    const int ticks=due>10?1:due;
+    const int ticks=replayTicks.value_or(due>10?1:due);
+    demand(ticks>=0&&ticks<=10,"Invalid remote simulation frame count");
     if(due>10)s.elapsedSimulationTicks=0;
     s.remote->beginClientFrame(seconds,ticks,s.elapsedSimulationTicks,s.services.receiveGamePackets);
     if(!s.remote->simulationActive())return ticks; // Transmit still receives the sampled input count.

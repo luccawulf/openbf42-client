@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "jeep_live.hpp"
+#include "emitted_object_world.hpp"
 #include "ai_server_spawn_selection.hpp"
 #include "vehicle_control_messages.hpp"
 #pragma STDC FP_CONTRACT OFF
@@ -21,6 +22,7 @@ void JeepLiveWorld::bindVehicleIdentities(ObjectIdentityRegistry* ids){
     demand(!objectIdentities,"Vehicle identities already bound");
     if(!ids){ownedObjectIdentities=std::make_unique<ObjectIdentityRegistry>();ids=ownedObjectIdentities.get();}
     objectIdentities=ids;
+    if(auto owner=emittedObjects.lock())owner->bindIdentities(ids);
     for(size_t i=0;i<bodies.size();++i)registerVehicleIdentities(i);
 }
 void JeepLiveWorld::registerVehicleIdentities(size_t model){
@@ -46,9 +48,7 @@ void JeepLiveWorld::registerLocalSoldierIdentity(SoldierPreview& soldier){
     if(!objectIdentities)return;
     auto* object=&soldier.state().object;
     if(vehicleIdentities.count(object))return;
-    for(const auto& [id,registered]:objectIdentities->allRegisteredObjects()){
-        (void)id;if(registered==object)return; // Canonical actor constructor already owns this ID.
-    }
+    if(objectIdentities->registeredId(*object))return; // Canonical actor already owns this ID.
     auto& entry=vehicleIdentities[object];entry.object=object;objectIdentities->constructIdentity(entry);
 }
 void JeepLiveWorld::unregisterOwnedObjectIdentity(ObjectNode& object){

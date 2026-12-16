@@ -21,6 +21,7 @@ struct ModAimTracker {
         const ModRunningEngine* selected=nullptr;
         float bestCenter=rules.screenRadius*rules.screenRadius,bestDistance=range;
         for(const auto& engine:engines){
+            if(rules.aircraftOnly&&!engine.aircraftTarget)continue;
             if(!engine.rootId||engine.team==0||engine.team==team||!engine.component)continue;
             auto& root=engine.component->root();
             if(&root==ownVehicle)continue;
@@ -32,6 +33,10 @@ struct ModAimTracker {
             const float x=simd_dot(delta,camera.columns[0].xyz)/depth;
             const float y=simd_dot(delta,camera.columns[1].xyz)/depth;
             const float center=x*x+y*y;
+            if(state.acquired&&engine.rootId==state.targetId&&item==equipment&&round==projectile&&soldier==&actor&&
+               tick==lastTick+1&&center<=rules.screenRadius*rules.screenRadius){
+                selected=&engine;break;
+            }
             if(center>bestCenter||(center==bestCenter&&distance>=bestDistance))continue;
             selected=&engine;bestCenter=center;bestDistance=distance;
         }

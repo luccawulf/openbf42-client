@@ -48,11 +48,25 @@ private:
 };
 
 struct NetworkConnectionProfile {
-    int32_t commandRate{},serverUpdateRate{},clientPacketBytes{},profileWord3{},adjustmentA{},adjustmentB{};
+    int32_t commandRate{},serverUpdateRate{},clientPacketBytes{},profileWord3{};
+    uint32_t interpolationMs{},extrapolationMs{};
 };
 // Original six-entry g_connectionTypes table. Type6 is explicitly ignored by
 // GameClient::setConnectionType; other invalid indices are rejected natively.
 std::optional<NetworkConnectionProfile> originalConnectionProfile(int type);
+
+// One server timeline per remote world. Numbered inputs replayed for the
+// local controller are not extra elapsed ticks for the other players.
+class PeerSnapshotClock {
+    std::optional<uint32_t> latest_,sampled_,cursor_;
+    std::optional<double> carrierFrame_;
+public:
+    void observe(uint32_t serverFrame);
+    float advance(float worldMs,double fps,uint32_t interpolationMs,uint32_t extrapolationMs);
+    // A remote parent carrying the local camera needs both position and
+    // rotation bracketed by received states. Sampling never advances the clock.
+    float carrierTime(float peerMs,double fps,uint32_t interpolationMs)const;
+};
 
 // GameClient::processGameStateAndSendPackets's frame-delta gate. Its constructor
 // starts due immediately at20Hz, then connect applies the selected profile.

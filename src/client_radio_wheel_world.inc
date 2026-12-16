@@ -26,7 +26,7 @@
     return context;
 }
 - (BOOL)canUseRadioWheel {
-    if(!radioWheel.enabled||!mouseCaptured||!focused||frontFrame||spawnMenu.visible||ingameChat.active()||
+    if(eagleHud||!radioWheel.enabled||!mouseCaptured||!focused||frontFrame||spawnMenu.visible||ingameChat.active()||
        scoreboardHeld||gameplayMap.fullscreen||infantryEncounter||!previewProblem.empty())return NO;
     if(remoteLevel){
         auto* world=remoteLevel->remoteWorld();auto* local=world?world->localPlayer():nullptr;

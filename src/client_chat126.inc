@@ -26,13 +26,17 @@
             else if(world->controlMap()==bf::RemoteControlMap::LandSea)context=bf::ChatControlContext::LandSea;
         }else if(auto map=r->jeepWorld->occupiedControlMap())context=*map==bf::VehicleControlMap::Air?bf::ChatControlContext::Air:bf::ChatControlContext::LandSea;
         std::optional<bf::ChatChannel> channel;
-        if(r->gameMod){
+        if(r->eagleHud&&(event.keyCode==38||event.keyCode==40||event.keyCode==98||event.keyCode==100)){
+            // J/K provide global/team chat alongside CE's original F8/F7.
+            channel=(event.keyCode==40||event.keyCode==98)?bf::ChatChannel::Team:bf::ChatChannel::All;
+        }else if(r->gameMod){
             for(const auto& slot:playKeys.pressed([self playingKeyContext],bf::frontMacKey(event.keyCode))){
                 if(slot.action=="c_pisayall"||slot.action=="c_gisayall")channel=bf::ChatChannel::All;
                 if(slot.action=="c_pisayteam"||slot.action=="c_gisayteam")channel=bf::ChatChannel::Team;
             }
         }else if(!identifier.empty())channel=r->chatControls.pressed(identifier,context);
         if(!channel)return NO;
+        if(r->eagleHud)r->eagleMapHeld=false;
         const float throttle=r->spawnMenu.visible?0:world?r->gameplayBindings.sample(
             [self playingKeyContext],r->deviceHeld,{},0,0).get(3):[r heldInfantryKeys].forward;
         chat.begin(*channel,throttle);heldBindings.clear();clearActions();return YES;
@@ -44,8 +48,12 @@
         else{const auto& player=r->jeepWorld->playerState();sender={player.id,player.team,r->localPlayerName};}
         chat.submit(sender,[&](const bf::ChatMessage& message){
             if(remotePlayer&&!r->remoteChatOutbox.enqueue(message.channel==bf::ChatChannel::Team,message.text))return;
-            if(bf::originalChatVisibleTo(message,sender.team))
-                [r presentChatText:bf::originalChatText(message,r->lexicon) team:message.sender.team];
+            if(bf::originalChatVisibleTo(message,sender.team)){
+                const auto text=r->eagleHud?
+                    (message.channel==bf::ChatChannel::Team?"From Team member ":"From ")+message.sender.name+"\n\n"+bf::menuByteStringUTF8(message.text):
+                    bf::originalChatText(message,r->lexicon);
+                [r presentChatText:text team:message.sender.team];
+            }
             if(r->chatMessagePublished)r->chatMessagePublished(message);
         });
         clearActions();return YES;

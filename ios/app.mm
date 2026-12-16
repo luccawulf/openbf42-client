@@ -67,6 +67,8 @@ std::array<uint32_t,2> openbf42DisplayPixels{1334,750};
 }
 - (BOOL)play { return [player play]; }
 - (void)stop { [player stop]; }
+- (BOOL)pause { [player pause];return YES; }   // a replay's pause (build 248)
+- (BOOL)resume { return [player play]; }
 - (void)setVolume:(float)volume { player.volume=volume; }
 - (float)volume { return player.volume; }
 - (BOOL)playing { return player.playing; }
@@ -100,6 +102,16 @@ static std::filesystem::path gameDataPath(){
 // HD Remaster texture archives, laid out like Data, next to it.
 static std::filesystem::path hdTexturesPath(){
     return std::filesystem::path(documentsURL().fileSystemRepresentation)/"HD Textures";
+}
+
+// Recorded matches (0.23.0), next to Data, so the Files app can copy them.
+std::string openbf42ReplayFolder(){return (std::filesystem::path(documentsURL().fileSystemRepresentation)/"Replays").string();}
+static std::vector<std::filesystem::path> recordedMatches(){ // newest first: the names begin with the date and time
+    std::vector<std::filesystem::path> files;std::error_code problem;
+    for(const auto& entry:std::filesystem::directory_iterator(openbf42ReplayFolder(),problem))
+        if(entry.path().extension()==".obf42demo"&&entry.is_regular_file(problem))files.push_back(entry.path());
+    std::sort(files.begin(),files.end(),[](const auto& x,const auto& y){return x.filename().string()>y.filename().string();});
+    return files;
 }
 
 // Choices made on the first screen or in the game's Video page.
@@ -302,6 +314,19 @@ void openbf42UseAutomaticGraphics(bool automatic){
 - (void)scrollWheel:(NSEvent*)event;
 - (BOOL)isFirstPerson;
 @end
+@interface TerrainView (Replays) // client_replay_controls.inc and client_replay_controls_ios.inc
+- (BOOL)watchingReplay;
+- (BOOL)readyForReplay;
+- (void)skipIntroForReplay;
+- (void)openReplayFile:(const std::filesystem::path&)path;
+- (void)closeMatchReplay:(id)sender;
+- (void)pauseMatchReplay:(id)sender;
+- (void)toggleReplayControls:(id)sender;
+- (void)stepReplaySpeed:(int)direction;
+- (void)rewindReplayBy:(double)seconds;
+- (void)nextReplayCamera;
+- (void)flyReplayX:(float)x y:(float)y down:(bool)down up:(bool)up fast:(bool)fast;
+@end
 
 // The shared view plus delivery of synthesized events. Pointer locations are y up.
 @interface GameView : TerrainView
@@ -347,13 +372,19 @@ void openbf42UseAutomaticGraphics(bool automatic){
     OpenBF42Event* event=[OpenBF42Event new];event.type=type;event.locationInWindow=openbf42PointerLocation;return event;
 }
 - (void)placePointer:(CGPoint)point dragging:(BOOL)dragging {
-    const CGSize size=self.bounds.size;
+    const CGSize size=self.bounds.size;const CGPoint from=openbf42PointerLocation;
     const auto inside=bf::ios::insideView({point.x,point.y},size.width,size.height);openbf42PointerLocation=CGPointMake(inside.x,inside.y);
     OpenBF42Event* event=[self pointerEvent:NSEventTypeMouseMoved];
+    if(replayReturn&&dragging){event.deltaX=openbf42PointerLocation.x-from.x;event.deltaY=from.y-openbf42PointerLocation.y;} // a finger turns the replay's camera
     [self deliver:event with:^{if(dragging)[self mouseDragged:event];else [self mouseMoved:event];}];
     [self updateCursorPresentation];
 }
 - (void)movePointer:(CGVector)delta dragging:(BOOL)dragging {
+    if(replayReturn){ // a mouse with its button down, or a controller's stick: no screen edge to stop at
+        OpenBF42Event* event=[self pointerEvent:NSEventTypeMouseMoved];event.deltaX=delta.dx;event.deltaY=delta.dy;
+        if(dragging)[self deliver:event with:^{[self mouseDragged:event];}];
+        return;
+    }
     if(openbf42PointerLocation.x<0)openbf42PointerLocation=CGPointMake(self.bounds.size.width/2,self.bounds.size.height/2);
     [self placePointer:CGPointMake(openbf42PointerLocation.x+delta.dx,openbf42PointerLocation.y-delta.dy) dragging:dragging];
 }
@@ -433,6 +464,7 @@ void openbf42UseAutomaticGraphics(bool automatic){
 - (std::vector<std::string>)displayModes; // highest resolution first, and 60 before 120 Hz
 - (size_t)displayMode;
 - (void)setDisplayMode:(size_t)mode;
+- (void)showMatchReplays;
 - (CAMetalLayer*)gameLayer; // nil until a game view exists
 @end
 static __weak GameViewController* gameController;
@@ -449,6 +481,7 @@ void openbf42ApplyMetalHud(){
 std::vector<std::string> openbf42DisplayModes(){return gameController?[gameController displayModes]:std::vector<std::string>{};}
 size_t openbf42DisplayMode(){return gameController?[gameController displayMode]:0;}
 void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
+void openbf42ShowMatchReplays(){[gameController showMatchReplays];}
 
 @implementation GameViewController {
     GameView* gameView;
@@ -468,6 +501,7 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
     CMHeadphoneMotionManager* headMotion; // AirPods spatial audio (0.18.0)
 #endif
     UIButton* touchMenu;bool touchShown,headFollowing;
+    UIButton* replaysButton;std::filesystem::path replayToOpen;CFTimeInterval replaysChecked;bool haveReplays; // recorded matches (0.23.0)
     bf::ios::TapKeeper taps;
     bf::ios::TapOrHold menuButton;
     bf::ios::KeyRepeat repeats;
@@ -487,7 +521,7 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
 - (UIInterfaceOrientationMask)supportedInterfaceOrientations { return UIInterfaceOrientationMaskLandscape; }
 - (BOOL)canBecomeFirstResponder { return YES; }
 // Locked the whole time the game is open; in menus the game draws its own pointer.
-- (BOOL)prefersPointerLocked { return gameView!=nil&&link!=nil&&!self.presentedViewController; }
+- (BOOL)prefersPointerLocked { return gameView!=nil&&link!=nil&&!self.presentedViewController&&![gameView watchingReplay]; }
 - (BOOL)pointerLocked { return self.view.window.windowScene.pointerLockState.isLocked; }
 // An iPhone may have no system pointer to lock, so raw movement drives the menus there.
 - (BOOL)rawPointer { return [self pointerLocked]||UIDevice.currentDevice.userInterfaceIdiom==UIUserInterfaceIdiomPhone; }
@@ -518,6 +552,7 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
             case SetupActionLogs:[weakSelf shareLogsFrom:button];break;
             case SetupActionControllerButtons:[weakSelf showControllerButtons];break;
             case SetupActionCredits:[weakSelf showCredits];break;
+            case SetupActionMatchReplays:[weakSelf showMatchReplays];break;
             case SetupActionReplays:
 #if TARGET_OS_VISION
                 openbf42OpenReplays();
@@ -698,6 +733,62 @@ void openbf42SetDisplayMode(size_t mode){[gameController setDisplayMode:mode];}
     }]];
     [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
+}
+// Recorded matches (0.23.0): watch one, share it or delete it. From the first screen, watching starts the game.
+- (void)showMatchReplays {
+    if(self.presentedViewController)return;
+    const auto files=recordedMatches();const bool on=[clientPreferences boolForKey:@"OpenBF42RecordMatches"];
+    UIAlertController* list=[UIAlertController alertControllerWithTitle:@"Match replays" message:files.empty()?
+        (on?@"No recordings yet. The next match you play is recorded.":@"No recordings yet. Turn on Record matches on the first screen, then play a match.")
+        :@"The newest are first. They are in the app's Replays folder in Files." preferredStyle:UIAlertControllerStyleAlert];
+    for(size_t i=0;i<std::min<size_t>(files.size(),40);++i){
+        const auto path=files[i];std::error_code problem;const auto bytes=std::filesystem::file_size(path,problem);
+        NSString* name=[NSString stringWithUTF8String:path.stem().string().c_str()];if(!name)continue;
+        if(name.length>9)name=[name substringToIndex:name.length-9]; // the random letters that keep names apart
+        name=[name stringByReplacingOccurrencesOfString:@"_" withString:@" "];
+        NSString* size=[NSByteCountFormatter stringFromByteCount:(long long)(problem?0:bytes) countStyle:NSByteCountFormatterCountStyleFile];
+        [list addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"%@ (%@)",name,size] style:UIAlertActionStyleDefault
+            handler:^(UIAlertAction*){[self chooseReplay:path named:name];}]];
+    }
+    [list addAction:[UIAlertAction actionWithTitle:@"Close" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:list animated:YES completion:nil];
+}
+- (void)chooseReplay:(std::filesystem::path)path named:(NSString*)name {
+    UIAlertController* what=[UIAlertController alertControllerWithTitle:name message:nil preferredStyle:UIAlertControllerStyleAlert];
+    [what addAction:[UIAlertAction actionWithTitle:@"Watch" style:UIAlertActionStyleDefault handler:^(UIAlertAction*){
+        self->replayToOpen=path;if(!self->gameView)[self play];}]];
+    [what addAction:[UIAlertAction actionWithTitle:@"Share…" style:UIAlertActionStyleDefault handler:^(UIAlertAction*){
+        UIActivityViewController* share=[[UIActivityViewController alloc] initWithActivityItems:@[[NSURL fileURLWithPath:[NSString stringWithUTF8String:path.string().c_str()]]] applicationActivities:nil];
+        share.popoverPresentationController.sourceView=self.view;
+        share.popoverPresentationController.sourceRect=CGRectMake(CGRectGetMidX(self.view.bounds),CGRectGetMidY(self.view.bounds),1,1);
+        [self presentViewController:share animated:YES completion:nil];}]];
+    [what addAction:[UIAlertAction actionWithTitle:@"Delete" style:UIAlertActionStyleDestructive handler:^(UIAlertAction*){
+        std::error_code problem;std::filesystem::remove(path,problem);self->replaysChecked=0;[self showMatchReplays];}]];
+    [what addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:what animated:YES completion:nil];
+}
+// In the game: opens the chosen recording once the menu is ready, and keeps the button to the list on the
+// menu's first page while there are recordings.
+- (void)updateReplays {
+    const bool ready=link&&!modal&&[gameView readyForReplay];
+    if(!replayToOpen.empty()&&link&&!modal){
+        if(!ready)[gameView skipIntroForReplay];
+        else{
+            const auto path=replayToOpen;replayToOpen.clear();__weak GameViewController* weakSelf=self;
+            pending.push_back([weakSelf,path]{if(GameViewController* current=weakSelf)[current->gameView openReplayFile:path];});
+        }
+    }
+    if(const CFTimeInterval now=CACurrentMediaTime();ready&&now-replaysChecked>3){replaysChecked=now;haveReplays=!recordedMatches().empty();}
+    const bool show=ready&&haveReplays&&replayToOpen.empty();
+    if(show&&!replaysButton){
+        UIButtonConfiguration* look=[UIButtonConfiguration grayButtonConfiguration];look.title=@"Match replays…";look.baseForegroundColor=UIColor.whiteColor;
+        __weak GameViewController* weakSelf=self;
+        replaysButton=[UIButton buttonWithConfiguration:look primaryAction:[UIAction actionWithHandler:^(UIAction*){[weakSelf showMatchReplays];}]];
+        replaysButton.overrideUserInterfaceStyle=UIUserInterfaceStyleDark;replaysButton.translatesAutoresizingMaskIntoConstraints=NO;[self.view addSubview:replaysButton];
+        UILayoutGuide* safe=self.view.safeAreaLayoutGuide;
+        [NSLayoutConstraint activateConstraints:@[[replaysButton.topAnchor constraintEqualToAnchor:safe.topAnchor constant:8],[replaysButton.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-8]]];
+    }
+    if(replaysButton.hidden==show)replaysButton.hidden=!show;
 }
 - (void)showMods {
     const auto mods=bf::ios::removableMods(gameDataPath());const uint64_t hdBytes=bf::ios::hdTextureBytes(hdTexturesPath());
@@ -1158,6 +1249,21 @@ static std::array<bool,size_t(bf::ios::PadButton::Count)> padButtonsDown(GCExten
         if(b)[gameView setPhotoMode:NO];
         return;
     }
+    if([gameView watchingReplay]){ // a match replay (0.23.0): the sticks fly and turn the camera
+        [self releaseGameButtons];
+        const auto turn=bf::ios::padLook(pad.rightThumbstick.xAxis.value,pad.rightThumbstick.yAxis.value,dt,setupView.lookSpeed,setupView.invertLook);
+        if(turn.x!=0||turn.y!=0)[gameView movePointer:CGVectorMake(turn.x,turn.y) dragging:YES];
+        [gameView flyReplayX:pad.leftThumbstick.xAxis.value y:pad.leftThumbstick.yAxis.value
+            down:pad.leftTrigger.value>.3f up:pad.rightTrigger.value>.3f fast:pad.leftThumbstickButton.pressed];
+        if([self pressed:"replayPause" button:pad.buttonA])[gameView pauseMatchReplay:nil];
+        if([self pressed:"replayCamera" button:pad.buttonX])[gameView nextReplayCamera];
+        if([self pressed:"replayHide" button:pad.buttonY])[gameView toggleReplayControls:nil];
+        if([self pressed:"lb" button:pad.leftShoulder])[gameView stepReplaySpeed:-1];
+        if([self pressed:"rb" button:pad.rightShoulder])[gameView stepReplaySpeed:1];
+        if([self pressed:"replayBack" button:pad.dpad.left])[gameView rewindReplayBy:10];
+        else if(b)[gameView closeMatchReplay:nil];
+        return;
+    }
 #if TARGET_OS_VISION
     // Both sticks clicked together open or close the surround (0.21.0).
     if([self pressedNow:"surround" down:pad.leftThumbstickButton.pressed&&pad.rightThumbstickButton.pressed])openbf42ToggleSurround();
@@ -1331,7 +1437,7 @@ static GCController* gyroController(){
     const CFTimeInterval now=CACurrentMediaTime();
     windowWorst=std::max(windowWorst,now-lastTick);bf::setDisplayFrame(now-lastTick);lastTick=now;
     try{
-        [self pollDevices];[self updateTouchControls];[self updateHeadMotion];[self drainInput];
+        [self pollDevices];[self updateTouchControls];[self updateHeadMotion];[self updateReplays];[self drainInput];
         if(link)[gameView draw];
     }catch(const std::exception& e){inTick=false;[self stopWith:[NSString stringWithUTF8String:e.what()]?:@"Unknown error"];return;}
     inTick=false;

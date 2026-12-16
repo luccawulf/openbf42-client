@@ -18,6 +18,26 @@
     for(size_t i=0;i<jeepWorld->modelCount();++i)
         bf::demand(next->vehicle(i)==&jeepWorld->dynamics(i),"Hosted AI and the client disagree on a vehicle identity");
     auto* live=next.get();
+    if(demoWriter||(demoReader&&demoReader->version>=2)){
+        live->setBudgetSampler([owner=(__bridge void*)self](double measured){
+            Renderer* r=(__bridge Renderer*)owner;
+            if(r->demoApplying){
+                const auto& samples=r->demoFrame.player->times;
+                const auto poll=r->demoBudgetSample++;
+                if(r->demoInput>=samples.size())return measured;
+                const auto& times=samples[r->demoInput].aiBudget;
+                if(poll<times.size())return times[poll];
+                // If a different branch polls again, exhaust this tick's budget.
+                // Nested deadline checks also need a clock that keeps advancing.
+                return (times.empty()?0.:times.back())+(poll-times.size()+1)/30.;
+            }
+            if(r->demoWriter){
+                if(!r->demoFrame.player)r->demoFrame.player.emplace();
+                r->demoFrame.player->recordTimes(r->demoFrame.hosted.size()).aiBudget.push_back(measured);
+            }
+            return measured;
+        });
+    }
     for(size_t i=0;i<live->botCount();++i){
         const auto& p=live->bot(i).player;
         const auto displayName=bf::menuByteStringUTF8(live->botName(i));
@@ -65,9 +85,9 @@
             for(const auto& part:body->parts)draw.parts.push_back([self soldierBuffers:part.geometry.mesh name:part.definition.mesh]);
             if(body->face)draw.face=[self soldierBuffers:body->face->geometry.mesh name:body->face->definition.mesh];
         }
-        const auto* inventory=life.owner?life.owner->hand.inventory.get():nullptr;
+        auto* inventory=life.owner?life.owner->hand.inventory.get():nullptr;
         const auto* kit=inventory?inventory->kit():nullptr;
-        const auto* held=inventory?inventory->selectedItem():nullptr;
+        auto* held=inventory?inventory->selectedItem():nullptr;
         const std::string kitName=kit?kit->name:std::string{};
         const std::string itemName=held?bf::canonical(held->definition().name):std::string{};
         const bool changed=draw.kitName!=kitName||draw.itemName!=itemName;
@@ -105,7 +125,10 @@
         if(draw.weapon){
             const int hand=pose.find("Bip01 R Hand");
             bf::demand(hand>=0,"Hosted soldier lacks its weapon attachment bone");
+            draw.weapon->selectChildVariants(held->childVariantNames());
             draw.weapon->update(pose.world.at(hand));
+            auto& itemPose=held->objectPose();
+            if(itemPose.parent()==&actor->state().object)itemPose.setSoldierRelative(draw.weapon->root());
         }
     }
     for(auto it=rosterDraws.begin();it!=rosterDraws.end();){

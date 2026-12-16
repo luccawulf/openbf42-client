@@ -12,9 +12,21 @@ class RemoteVehiclePrediction175 {
     RemoteSeaVehiclePrediction175 sea_;
 public:
     RemoteStationPrediction182 stationAngles;
+    RemoteAircraftPrediction175& flight(){return air_;}
+    const RemoteAircraftPrediction175& flight()const{return air_;}
+    simd::float4x4 displayRoot(ObjectNode& object)const{
+        auto pose=object.worldTransform();
+        if(air_.retainedRoot()==&object)pose.columns[3].xyz+=air_.displayOffset();
+        return pose;
+    }
     void clear(){air_.clear();ground_.clear();sea_.clear();stationAngles.clear();}
     bool restore(RemoteActorWorld143& actors,ObjectNode& root,uint32_t confirmed){
         return air_.restore(actors,root,confirmed)||ground_.restore(actors,root,confirmed)||sea_.restore(actors,root,confirmed);
+    }
+    void retainConfirmation(RemoteActorWorld143& actors,ObjectNode& root,uint32_t confirmed){
+        if(ground_.retainedRoot()==&root)ground_.retainConfirmation(actors,root,confirmed);
+        else if(sea_.retainedRoot()==&root)sea_.retainConfirmation(actors,root,confirmed);
+        else if(air_.retainedRoot()==&root)air_.retainConfirmation(actors,root,confirmed);
     }
     bool advance(RemoteActorWorld143& actors,ObjectNode& root,const Terrain& terrain,
             const AiPlayerInput& input,float seconds,uint32_t sequence,bool deferCollision=false){

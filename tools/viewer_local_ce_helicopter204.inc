@@ -20,6 +20,19 @@ if(std::getenv("OPENBF42_AUDIT_CE_HELICOPTER204")){
     const auto& def=world.modelDefinition(index);
     const auto& rig=active->vehicleModels.importedHelicopters.at(def.name);
     const auto& body=dynamic_cast<const bf::PassiveVehiclePhysics&>(world.dynamics(index));
+    auto parkedRotors=[&]{
+        std::array<bf::M4,3> result;
+        for(size_t part=0;part<result.size();++part)
+            result[part]=body.graph.nodes[def.find(rig.parts[part])]->object.relativeTransform();
+        return result;
+    };
+    const auto parked=parkedRotors();
+    for(unsigned n=0;n<90;++n)step({});
+    const auto idle=parkedRotors();
+    for(size_t i=0;i<idle.size();++i){
+        bf::demand(simd_equal(parked[i],idle[i]),"Unoccupied helicopter animated a rotor before first pilot entry");
+    }
+    std::cout<<"PASS all three helicopter rotors parked for 90 hosted updates"<<std::endl;
     soldier.relocateLiving(world.modelWorld(index,entry));
     bf::JeepLiveInput use;use.use=true;step(use);
     bf::demand(soldier.seated()&&world.drivenModel()==index,"E failed to enter the helicopter");
@@ -104,7 +117,14 @@ if(std::getenv("OPENBF42_AUDIT_CE_HELICOPTER204")){
             " fuselage hp="+std::to_string(health?health->hitpoints:-1));
     }
     world.selectCamera(bf::VehicleCameraCommand::Cockpit);
-    fire.soldier.mouseX=.08f;fire.soldier.mouseY=.08f;step(fire);
+    const auto ring=def.find(def.name+"gunnerturret"),holder=def.find(def.name+"gunnerholder");
+    const auto initialRing=body.graph.nodes[ring]->object.relative.columns[2].xyz;
+    const auto initialHolder=body.graph.nodes[holder]->object.relative.columns[2].xyz;
+#include "viewer_ce_gunner_mouse.inc"
+    step(fire);
+    bf::demand(simd_distance(body.graph.nodes[ring]->object.relative.columns[2].xyz,initialRing)>.04f&&
+               simd_distance(body.graph.nodes[holder]->object.relative.columns[2].xyz,initialHolder)>.01f,
+               "Helicopter rear gun failed to follow mounted mouse controls");
     bf::demand(launches.size()==3&&launches[2].name==def.name+"gunnerround"&&kit->shells()==shells-2,
                "Helicopter gunner failed to fire its independent weapon");
     if(std::getenv("OPENBF42_AUDIT_CE_EXITS210")){

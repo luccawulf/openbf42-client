@@ -15,6 +15,30 @@ namespace bf::net {
 struct ConnectionAttemptDiagnostic {
     enum class Stage {Connecting,ReceivingDetails,PreparingAuthentication,AwaitingMap,LoadingMap,MapLoaded};
     enum class Product {Unknown,BaseGame,RoadToRome,SecretWeapons,Other};
+    // Retain the failed stage, never the underlying message. A menu or
+    // script failure can include a local path, profile or server-supplied text.
+    enum class ContentProblem {None,MenuVisit,MenuPicture,MenuStartup,World,Other};
+    static ContentProblem classifyContentProblem(std::string_view boundary){
+        auto starts=[&](std::string_view prefix){return boundary.substr(0,prefix.size())==prefix;};
+        if(starts("Main or Internet menu paint requires"))return ContentProblem::MenuPicture;
+        if(starts("Main-menu resource history")||starts("A fresh Main to Internet")||
+           starts("Returning from Instant Battle")||starts("The first map shown after Instant Battle")||
+           starts("The selected Instant Battle thumbnail"))return ContentProblem::MenuVisit;
+        if(starts("Menu startup stopped")||starts("Original startup resource history")||
+           starts("Original renderer hardware profile")||starts("Original VideoOptions::update"))return ContentProblem::MenuStartup;
+        if(starts("Remote world initialization"))return ContentProblem::World;
+        return ContentProblem::Other;
+    }
+    static const char* contentProblemName(ContentProblem problem){
+        switch(problem){
+        case ContentProblem::None:return "none";
+        case ContentProblem::MenuVisit:return "menu_visit";
+        case ContentProblem::MenuPicture:return "menu_picture";
+        case ContentProblem::MenuStartup:return "menu_startup";
+        case ContentProblem::World:return "world";
+        case ContentProblem::Other:return "other";
+        }return "other";
+    }
     static Product classifyProduct(std::string_view text) {
         auto matches=[text](std::string_view expected){
             if(text.size()!=expected.size())return false;
@@ -44,6 +68,8 @@ struct ConnectionAttemptDiagnostic {
     uint64_t elapsedMilliseconds{};
     uint64_t authenticationPreparationMilliseconds{},authenticationQueuedMilliseconds{};
     bool cancelled{},failed{},contentIncomplete{};
+    ContentProblem contentProblem=ContentProblem::None,browserProblem=ContentProblem::None;
+    bool restartedMenu{};
     bool accepted{},contentReceived{},challengeReceived{},authenticationQueued{},levelReceived{},databaseReceived{};
     size_t gameplayPackets{};
     uint32_t rejectionCode{};
@@ -118,10 +144,12 @@ struct ConnectionAttemptDiagnostic {
         case GameDeliveryDiagnostics::LevelReceipt::Sent:receipt="sent";break;
         case GameDeliveryDiagnostics::LevelReceipt::Delivered:receipt="delivered";break;
         }
-        out<<"{\"schema\":5,\"client_build\":"<<clientBuild<<",\"unix_seconds\":"<<std::time(nullptr)<<",\"host\":\""<<host<<"\",\"port\":"<<endpoint.port
+        out<<"{\"schema\":6,\"client_build\":"<<clientBuild<<",\"unix_seconds\":"<<std::time(nullptr)<<",\"host\":\""<<host<<"\",\"port\":"<<endpoint.port
            <<",\"client_game_version\":"<<clientGameVersion<<",\"compiled_executable_identity\":"<<compiledExecutableIdentity
            <<",\"stage\":\""<<stageName()<<"\",\"elapsed_ms\":"<<elapsedMilliseconds
            <<",\"cancelled\":"<<cancelled<<",\"failed\":"<<failed<<",\"content_incomplete\":"<<contentIncomplete
+           <<",\"content_problem\":\""<<contentProblemName(contentProblem)<<"\",\"restarted_menu\":"<<restartedMenu
+           <<",\"browser_problem\":\""<<contentProblemName(browserProblem)<<"\""
            <<",\"accepted\":"<<accepted<<",\"content_received\":"<<contentReceived
            <<",\"challenge_received\":"<<challengeReceived<<",\"authentication_queued\":"<<authenticationQueued
            <<",\"announced_product\":\""<<productName(announcedProduct)<<"\",\"challenge_product\":\""<<productName(challengeProduct)<<"\""

@@ -13,6 +13,7 @@
 #include "object_spring151.hpp"
 #include "soldier_model.hpp"
 #include "soldier_body_presentation.hpp"
+#include "remote_soldier_pose.hpp"
 #include "soldier_mounted_ik.hpp"
 #include "object_animated_template150.hpp"
 #include "object_initialization.hpp"
@@ -199,14 +200,17 @@ void RemoteActorWorld143::soldierView(ObjectNode& node,bool enable){
         if(member->templateClass==0x94a3||member->templateClass==0x94bc)member->updateFlags(first?1:0,first?0:1);
     updateSoldierVisibleSets(node);
 }
+float RemoteActorWorld143::soldierLodDistance(V3 position)const{
+    demand(managerCameraPosition_&&renderView_,"Soldier LOD needs its manager camera and render view");
+    const auto fov=renderView_();demand(bool(fov),"Soldier LOD needs the render view's field of view");
+    const auto v=position-managerCameraPosition_();
+    const float d=std::sqrt(std::fma(v.z,v.z,std::fma(v.x,v.x,v.y*v.y)));
+    return d*fov();
+}
 void RemoteActorWorld143::updateSoldierVisibleSets(ObjectNode& node){
     auto* object=owner(node);auto& soldier=*object->soldier();const auto& data=*object->definition()->soldierSkeleton;
     const bool first=soldier.firstPerson;
-    demand(managerCameraPosition_&&renderView_,"Soldier LOD needs its manager camera and render view");
-    const auto fov=renderView_();demand(bool(fov),"Soldier LOD needs the render view's field of view");
-    const auto v=node.worldPosition()-managerCameraPosition_();
-    const float d=std::sqrt(std::fma(v.z,v.z,std::fma(v.x,v.x,v.y*v.y)));
-    soldier.lodDistance=d*fov();soldier.lodFraction=std::clamp(soldier.lodDistance/data.lodDistance,0.f,1.f);
+    soldier.lodDistance=soldierLodDistance(node.worldPosition());soldier.lodFraction=std::clamp(soldier.lodDistance/data.lodDistance,0.f,1.f);
     if(soldier.parachute&&(soldier.stateBits&0x10))soldier.parachute->updateFlags(first?0:2,first?2:0);
     unsigned ordinal=0;
     for(auto* c=child(node);c;c=c->sibling,++ordinal){
@@ -221,7 +225,7 @@ void RemoteActorWorld143::updateSoldierVisibleSets(ObjectNode& node){
         }
     }
 }
-std::array<float,3> RemoteActorWorld143::applyInfantryAnimationInput(ObjectNode& node,const AiPlayerInput& input,float seconds,bool correctionReplay){
+std::array<float,3> RemoteActorWorld143::applyInfantryAnimationInput(ObjectNode& node,const AiPlayerInput& input,float seconds,bool correctionReplay,float lookScale){
     auto* holder=owner(node);auto& life=*holder->soldier();
     const auto& data=*holder->definition()->soldierSkeleton;
     auto& lower=life.stateMachines[0];auto& upper=life.stateMachines[1];
@@ -232,7 +236,8 @@ std::array<float,3> RemoteActorWorld143::applyInfantryAnimationInput(ObjectNode&
     const float forward=(life.stateBits&0x10)?0.f:input.get(3);
     const float strafe=(life.stateBits&0x10)?0.f:input.get(0);
     // handlePlayerInput reads last tick's signed movement bytes before writing this tick's.
-    SoldierMotion{int8_t(life.motionBytes>>8),int8_t(life.motionBytes)}.filterAnimationInput(animation);
+    if(data.animations->vietnamSoldierPhysics){animation.set(3,forward);animation.set(0,strafe);}
+    else SoldierMotion{int8_t(life.motionBytes>>8),int8_t(life.motionBytes)}.filterAnimationInput(animation);
     // 0xd78b4 checks the fall speed before querying terrain or changing either ASM.
     const auto* physics=holder->dynamicPhysics();
     if(!node.parent&&physics&&!(life.stateBits&0x10)&&physics->linear.velocity.y< -8.f&&
@@ -284,7 +289,7 @@ std::array<float,3> RemoteActorWorld143::applyInfantryAnimationInput(ObjectNode&
     if(data.turnAngles&&data.pointAngles){
         const auto turn=*data.turnAngles,point=*data.pointAngles;
         SoldierLook look{life.verticalLook,life.horizontalLook};
-        look.beforeTransitions(sanitizeSoldierLookAxis(input.get(4)),forward,strafe,input.get(8),
+        look.beforeTransitions(sanitizeSoldierLookAxis(input.get(4))*lookScale,forward,strafe,input.get(8),
             seconds,simulationFps_,{turn.x,turn.y,point.x,point.y},animation);
     }
     const auto scales=lower->checkTransitions(animation,life.animationRandom);
@@ -348,24 +353,7 @@ void RemoteActorWorld143::updateThirdPersonSoldier(ObjectNode& node,float second
         auto* face=owner(*soldier.boundParts.front().first);
         if(face->definition()->animated)face->selectAnimatedState(data.animations,commands.face);
     }
-    const bool coarse=soldier.lodDistance>100.f;
-    const int depth=coarse?0x10004:-1;
-    for(const auto* state:{&lower,&upper})if(state->canSample(0)){
-        if(const auto* previous=state->previousAnimationClip())object->animationClip(previous->path).apply(
-            pose,state->previousPhase,1.f-state->blend,previous->loop,depth);
-        if(const auto* active=state->activeClip())object->animationClip(active->path).apply(
-            pose,state->phase,state->blend,active->loop,depth);
-    }
-    if(!coarse){
-        soldier.movementTwist=soldierMovementTwistStep(soldier.movementTwist,soldierMovementTwistTarget(soldier.stateBits),seconds);
-        const int spine=pose.find("Bip01 Spine");
-        if(spine>=0&&size_t(spine+5)<pose.bones.size()&&data.liePointAngles){
-            const auto bounds=*data.liePointAngles;
-            applySoldierBodyAim(pose,spine,{soldier.verticalLook,soldier.horizontalLook},lower.flags(),
-                {bounds.x,bounds.y},soldier.movementTwist);
-        }
-    }
-    pose.transform(soldierBodySkeletonRoot(data.characterHeight,coarse?0:soldier.movementTwist),depth);
+    sampleRemoteSoldierPose(object,soldier,pose,lower,upper,soldier.movementTwist,seconds,soldier.lodDistance>100.f);
     if(selected&&selected->parent==&node)updateHeldModel(*selected,pose,seconds);
     auto bind=[&](ObjectNode& part,int bone,int count){
         if(part.flags&1||bone<0)return;
@@ -429,6 +417,10 @@ RemoteInfantryView RemoteActorWorld143::updateInfantryView(ObjectNode& node,cons
     if(weapon)updateHeldModel(*weapon,pose,seconds);
     view.sampled=!scopeVisible;return view;
 }
+void RemoteActorWorld143::exteriorStationLod(ObjectNode& station,RenderLodFrame& frame)const{
+    frame.cameraExterior=originalCameraLod(station,traversal_);
+    frame.stationExterior=findCollisionLod(&station,traversal_);
+}
 void RemoteActorWorld143::setStationOccupiedLod(ObjectNode& station,bool occupied){
     // PlayerControlObject::enter/exit/exitPlayer search for the matching
     // selector itself. Camera::setViewMode performs a separate lookup.
@@ -477,6 +469,7 @@ void RemoteActorWorld143::dismountStationObject(ObjectNode& station,ObjectNode& 
     control.field1b8=false;
     const auto exitPose=originalMatrixMultiply(placementTransform(offset,spec.exitRotation),station.worldTransform());
     demand(previous.parent && &previous.root()==&station.root(),"Vehicle exit has no matching attached object");
+    if(auto* holder=owner(previous);holder&&holder->soldier())holder->soldier()->exitCollisionWindow.remember(station.root());
     previous.parent->removeChild(previous);
     responses_->addObject(previous);
     previous.updateFlags(0,1);

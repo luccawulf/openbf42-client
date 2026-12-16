@@ -11,6 +11,7 @@ struct SupplyWeapon {
     // auto-reload message. Caller retains PCO-ID then weapon-list ordering.
     std::function<unsigned(unsigned)> reload;
 };
+bool withinSupplyRadius(ObjectNode& depot,ObjectNode& candidate,float radius);
 struct SupplyTarget {
     ObjectNode* object=nullptr;
     int team=0;

@@ -31,6 +31,14 @@ if(std::getenv("OPENBF42_AUDIT_CE_ARMAMENT")){
     observed=[&](const auto& shot){
         if(old)old(shot);
         if(!shot.definition->eagleWeapon)return;
+        if(!car&&!shot.definition->eagleWeapon->explosive()){
+            const auto activeShots=world.projectileVisuals(true);
+            const auto rendered=world.projectileVisuals();
+            const auto isShot=[&](const auto& visual){return visual.owner==shot.identity;};
+            bf::demand(std::any_of(activeShots.begin(),activeShots.end(),isShot)&&
+                       std::none_of(rendered.begin(),rendered.end(),isShot),
+                       "Aircraft tracer must be active and hidden on its birth tick");
+        }
         const auto inverse=simd_inverse(world.modelWorld(model,0));
         auto muzzle=shot.object->worldTransform();
         if(car&&targetHull&&launches.empty()){
@@ -62,7 +70,35 @@ if(std::getenv("OPENBF42_AUDIT_CE_ARMAMENT")){
     fly(fire);
     bf::demand(launches.size()==(car||twin?1:2)&&gun->second->firearms().ammo()==initial-1,
                "CE primary trigger failed to launch the authored number of bullets for one round");
-    for(unsigned i=0;i<5;++i)fly();
+    auto visibleMuzzleFlares=[&]{
+        auto eye=world.modelWorld(model,0);
+        eye.columns[3].xyz-=eye.columns[2].xyz*10;
+        std::vector<bf::ParticleSprite> effects;world.appendImportedBlastSprites(effects,eye);
+        std::vector<bf::V3> positions;
+        for(const auto& sprite:effects)if(sprite.texture=="ceblast_flash"&&sprite.additive&&
+            std::abs(sprite.color.w-127.f/255)<1e-6f&&std::abs(sprite.offsets[1].x-.225f)<1e-6f)
+            positions.push_back(sprite.center);
+        return positions;
+    };
+    if(!car){
+        auto flares=visibleMuzzleFlares();const auto flashes=world.weaponDummyVisuals();
+        bf::demand(flares.size()==(twin?1:2),"Aircraft muzzle flare count differs from active barrels");
+        for(auto p:flares)bf::demand(std::any_of(flashes.begin(),flashes.end(),[&](const auto& f){
+            return f.additive&&simd_distance(p,f.world.columns[3].xyz)<.001f;
+        }),"Muzzle sprite and additive flame mesh should follow the same moving aircraft hardpoint");
+    }
+    bool sawTracer=false;
+    for(unsigned i=0;i<5;++i){
+        fly();
+        if(!car){
+            const auto drawn=world.projectileVisuals();
+            sawTracer|=std::any_of(drawn.begin(),drawn.end(),[&](const auto& p){
+                return std::any_of(launches.begin(),launches.end(),[&](const auto& shot){return shot.id==p.owner;});
+            });
+        }
+    }
+    if(!car)bf::demand(sawTracer&&visibleMuzzleFlares().empty(),
+                       "Aircraft tracer did not appear or a muzzle flare outlived its shot");
     fire.soldier.mouseX=fire.soldier.mouseY=0;fly(fire);
     bf::demand(launches.size()==(car||twin?2:4)&&gun->second->firearms().ammo()==initial-2,
                "Second CE primary cycle failed");
@@ -118,7 +154,8 @@ if(std::getenv("OPENBF42_AUDIT_CE_ARMAMENT")){
         const auto initialRing=gunnerGraph.nodes[ring]->object.relative.columns[2].xyz;
         const auto initialHolder=gunnerGraph.nodes[holder]->object.relative.columns[2].xyz;
         const auto before=launches.size();
-        bf::JeepLiveInput gunner;gunner.fire=true;gunner.soldier.mouseX=.08f;gunner.soldier.mouseY=.08f;
+#include "viewer_ce_gunner_mouse.inc"
+        bf::JeepLiveInput gunner;gunner.fire=true;
         advance(gunner);
         bf::demand(launches.size()==before+1&&launches.back().name==rig.name+"gunnerround",
                    "Gunner trigger failed to launch from the rear station");

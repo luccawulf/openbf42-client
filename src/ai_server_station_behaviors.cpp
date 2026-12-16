@@ -7,6 +7,7 @@
 #include "ai_strategic_area_registry.hpp"
 #include "ai_strategic_side.hpp"
 #include "server_soldier_actor.hpp"
+#include "server_numbered_seat.hpp"
 #include "terrain.hpp"
 
 namespace bf {
@@ -50,6 +51,9 @@ public:
                 };
                 v.mobile->maximumSpeed=[vehicle,real,h]{
                     return real?vehicle->mobile().maximumSpeed(h):vehicle->mobile().objectProperty().maxSpeed;
+                };
+                v.mobilePositionAt=[vehicle,real,h](float time){
+                    return real?vehicle->mobile().positionEstimate(h,time):vehicle->knownPositionEstimateAt(h,time);
                 };
                 v.mobile->positionEstimate=[vehicle,real,h]{
                     return real?vehicle->mobile().positionEstimate(h):vehicle->knownPositionEstimate(h);
@@ -99,6 +103,9 @@ public:
                 };
                 v.mobile->maximumSpeed=[this,&object,real,h]{
                     return real?world_.primary().mobile(object).maximumSpeed(h):world_.knowledge().mobile(h).maximumSpeed();
+                };
+                v.mobilePositionAt=[this,&object,real,h](float time){
+                    return real?world_.primary().mobile(object).positionEstimate(h,time):world_.knowledge().mobile(h).positionEstimateAt(time);
                 };
                 v.mobile->positionEstimate=[this,&object,real,h]{
                     return real?world_.primary().mobile(object).positionEstimate(h):world_.knowledge().mobile(h).positionEstimate();
@@ -154,15 +161,15 @@ std::function<const char*(uint32_t)> AiServerSpawnBehaviorCatalog::seatSwitchAdm
         if(!vehicle||&vehicle->graph()!=&occupied.graph)return "Selected seat has a different hull";
         const auto& property=vehicle->unit(target).objectProperty();
         const auto& graph=occupied.graph;
-        const auto controller=graph.modelIndex.controlOwner(graph.index(target));
-        if(!controller)return "Selected seat has no controlling PCO";
-        const auto& positions=occupied.registeredPositions;
-        const auto station=std::find_if(positions.begin(),positions.end(),[&](const auto& p){return p.owner==*controller;});
-        if(station==positions.end()||station->id<0||station->id>8||property.selectKey!=unsigned(14+station->id))
-            return "Selected station's AI key does not identify its registered seat";
-        if(!occupied.position.permits(station->id))return "Selected station is unreachable from this seat";
-        if(auto missing=placements_->missingBotStationProvider(graph.nodes[*controller]->object,bot.side))return missing;
-        if(!supportsMountedChange(*vehicle,graph.nodes[*controller]->object,registry))
+        // Change requests this Information generation but emits the Unit's
+        // authored key. The server resolves that key against the current hull.
+        if(property.selectKey<14||property.selectKey>22)return "Selected station uses a non-numbered AI control";
+        const auto* station=originalServerSeatForNumberedKey(property.selectKey,occupied.position,
+            occupied.registeredPositions,[&](size_t index){return placements_->pcoOccupied(graph.nodes.at(index)->object);});
+        if(!station)return nullptr;
+        auto& receiver=graph.nodes.at(station->owner)->object;
+        if(auto missing=placements_->missingBotStationProvider(receiver,bot.side))return missing;
+        if(!supportsMountedChange(*vehicle,receiver,registry))
             return "Selected station needs its mounted AI behaviors";
         return nullptr;
     };

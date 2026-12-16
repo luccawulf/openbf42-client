@@ -3,9 +3,10 @@
 // round the eye, a lightning bolt and its flash, and the sounds. Part of @implementation Renderer.
 // After ThatZaliaSGuy's (ZaliaS's) weather for Battlefield 1943 Reborn, used with his permission.
 // When the map loads: which weather, and its fog.
+// A replay's Random goes by its file (replayWeatherSeed), as a rewind loads the map again.
 - (void)chooseWeatherFor:(const std::string&)level {
-    weather=bf::chooseWeather(openbf42WeatherChoice(),arc4random());weatherLook=bf::weatherLook(weather);
-    timeOfDay=bf::chooseTimeOfDay(openbf42TimeOfDayChoice(),arc4random(),bool(night));airLook=bf::atmosphereLook(timeOfDay,weatherLook);mistFloor=NAN;
+    weather=bf::chooseWeather(openbf42WeatherChoice(),replayWeatherSeed.value_or(arc4random()));weatherLook=bf::weatherLook(weather);
+    timeOfDay=bf::chooseTimeOfDay(openbf42TimeOfDayChoice(),replayWeatherSeed?*replayWeatherSeed/7:arc4random(),bool(night));airLook=bf::atmosphereLook(timeOfDay,weatherLook);mistFloor=NAN;
     weatherStart=CACurrentMediaTime();weatherFlash=0;thunderAnnounced=-1;boltSeed=0;boltPoints={};
     cloudWakes={}; // a new map's planes
     weatherBaseFog=fog;[self applyWeatherFog];

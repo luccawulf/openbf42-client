@@ -206,8 +206,10 @@ public:
     uint64_t visualFrames() const;
     const AnimationInstance* parachuteAnimation() const;
     bool parachuteOpen() const;
+    bool openCarriedParachute();
     void configureParachute(const std::string& commonSoldierData);
     unsigned pose() const;
+    float footOffsetY() const;
     V3 cameraOffset() const; // Body-relative offset; cameraWorld includes rotation.
     // AIObject's SoldierPose enum1/2/3 maps to the original authored template
     // standing/crouched/prone offsets, before the live camera interpolation.
@@ -234,12 +236,20 @@ public:
     std::function<void()> requestObjectDestruction();
     bool objectDestructionComplete() const;
     void damage(float amount,bool collision=false);
+    void configureEaglePlayer(std::function<void(bool)> playVoice);
+    bool takeEagleArmor(unsigned points,float absorption);
+    unsigned eagleArmor()const;
+    float eagleVestAbsorption()const;
+    bool hasEagleMovementInput()const;
+    unsigned eagleWaterOrFallPose()const;
+    double eagleDeathSeconds()const;
     void heal(float amount);
     void triggerRefillAmmoSound();
     void damageAt(float amount,V3 worldPoint,const std::function<void()>& onDestroyed={},bool fromCollision=false);
     // Original GameServer feedback precedes handleDamage/Armor subtraction.
     // The actual object identity remains valid across pinned facade aliases.
     void observeDamage(const std::function<void(const ObjectNode&,float,V3,float)>&);
+    void observeSceneryContact(std::function<void(uint64_t)> callback);
     void observeObstacle(const std::function<void(uint64_t,M4)>&);
     // Fresh root only: spawnPlayer's post-Kit position/velocity writes.
     // Preserves the factory-created animation, health and visual bindings.
@@ -247,7 +257,9 @@ public:
     void finishParatrooperSpawn();
     // Same original parachute action also used when reSpawnPlayer moves a living soldier.
     void enterParatrooperSpawn();
+    void beginSeatLaunch(float acceleration,float burnSeconds,float openBy);
     void relocateLiving(const M4&);
+    void restoreReplayRootPosition(V3);
     void respawn(M4 world,V3 inheritedVelocity);
     // Preserve the actual previous dead object (including parent and clocks),
     // replacing only this stable local carrier with a fresh life. Null for an

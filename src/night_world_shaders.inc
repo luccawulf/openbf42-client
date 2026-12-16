@@ -2,15 +2,19 @@
 R"METAL(
 struct NightLight {float4 positionRadius,colorCone,directionGlow;float4 roomAxes[3];};
 struct NightFrame {float4 screen,ambientCount;uint4 tiles;};
-float4 nightShade(float4 base,float4 pixel,float depth,device const NightFrame& frame){
+float4 nightShade(float4 base,float4 pixel,float depth,device const NightFrame& frame,float3 groundNormal=float3(0)){
 #ifdef OPENBF42_DAY
     return base;
 #else
     if(frame.screen.x==0)return base;
     float3 p=float3(pixel.xy*frame.screen.xy+frame.screen.zw,1)*depth;
-    float3 normal=cross(dfdx(p),dfdy(p));
+    // A face derivative makes a whole ground triangle cross the light's
+    // facing threshold at once. Interpolate the shared height gradients
+    // instead. Keep camera-facing geometric normals on the rigid meshes.
+    float3 face=cross(dfdx(p),dfdy(p));
+    if(dot(face,p)>0)face=-face;
+    float3 normal=dot(groundNormal,groundNormal)>1e-12f?groundNormal:face;
     normal*=rsqrt(max(dot(normal,normal),1e-12f));
-    if(dot(normal,p)>0)normal=-normal;
     float3 light=frame.ambientCount.xyz,exterior=0;
     device const NightLight* lights=reinterpret_cast<device const NightLight*>(&frame+1);
     device const uint* ranges=reinterpret_cast<device const uint*>(lights+frame.tiles.w);

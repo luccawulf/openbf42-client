@@ -52,6 +52,7 @@ public:
     // same map and live soldier queries as the playable encounter.
     void scan(AiBotSenseState&,double,AiBotVisionMemory&,AiSenseCandidateSortState&,AiBotSenseServices,
         std::vector<AiEncounterSightContact>* contacts=nullptr);
+    void reportBlockedGunTarget(AiBotVisionMemory&,int side,uint32_t handle);
     void bindObserverMemory(AiBotRuntimeEntry&,AiBotVisionMemory&);
     void configureCovers(const SceneAiHierarchies& hierarchy,AiLiveInformationWorld&,AiEnvironmentGrids&,const std::function<double()>& time);
     const AiCoverSelectionInformation* coverInfo(const AiLiveInformation&);

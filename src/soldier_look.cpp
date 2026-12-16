@@ -63,10 +63,19 @@ SoldierSeatLook SoldierSeatLook::load(const std::map<std::string,std::string>& p
         std::istringstream input(i->second);std::string extra;
         demand(bool(input>>*value)&&!(input>>extra)&&std::isfinite(*value),"Invalid seat look multiplier");
     }
+    const std::pair<const char*,std::optional<float>*> passenger[]={
+        {"passengerturnleftangle",&out.passengerLeft},{"passengerturnrightangle",&out.passengerRight},
+        {"passengerupangle",&out.passengerUp},{"passengerdownangle",&out.passengerDown}};
+    for(const auto& [key,value]:passenger)if(auto i=properties.find(key);i!=properties.end()){
+        std::istringstream input(i->second);float angle;std::string extra;
+        demand(bool(input>>angle)&&!(input>>extra)&&std::isfinite(angle),"Invalid passenger look angle");
+        *value=angle;
+    }
     return out;
 }
 SoldierLookLimits SoldierSeatLook::limits(const SoldierLookLimits& source) const {
-    return {source.left*left,source.right*right,source.up*up,source.down*down};
+    return {passengerLeft.value_or(source.left*left),passengerRight.value_or(source.right*right),
+            passengerUp.value_or(source.up*up),passengerDown.value_or(source.down*down)};
 }
 float sanitizeSoldierLookAxis(float input) {
     demand(std::isfinite(input),"Nonfinite soldier look input");

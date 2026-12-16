@@ -75,7 +75,7 @@
     const unsigned short radio[]={122,120,99,118,96,97,98,100};
     for(const auto& [token,slots]:heldBindings)for(const auto& slot:slots){
         const auto& a=slot.action;
-        if(a=="c_pishowscoreboard"||a=="c_gishowscoreboard"){
+        if(!r->eagleHud&&(a=="c_pishowscoreboard"||a=="c_gishowscoreboard")){
             auto* game=r->jeepWorld->conquestState();r->scoreboardHeld=game&&game->playing();
         }
         if(a.size()==10&&a.compare(0,9,"c_piradio")==0&&a.back()>='1'&&a.back()<='8')r->radioKeys.insert(radio[a.back()-'1']);
@@ -100,7 +100,17 @@
         heldContext=context;
         for(auto& [physical,slots]:heldBindings)slots=playKeys.pressed(context,physical);
     }
-    if(!down){heldBindings.erase(token);[self updateBoundHolds];return;}
+    if(!down){
+        if(eagleScopeKey&&eagleScopeKey->first==token){
+            const auto* inventory=r->jeepWorld->soldierInventory();
+            if(context=="Infantry"&&!r->spawnMenu.visible&&(!r->jeepWorld->driving()||r->jeepWorld->personalWeaponSeat())&&inventory&&
+               inventory->selectedIndex()==eagleScopeKey->second&&inventory->selectedItem()&&
+               inventory->selectedItem()->definition().zoom.eagleSniper)
+                r->pendingSeat=eagleScopeKey->second;
+            eagleScopeKey.reset();
+        }
+        heldBindings.erase(token);[self updateBoundHolds];return;
+    }
     const auto insertion=heldBindings.emplace(token,playKeys.pressed(context,token));
     if(!insertion.second)return;
     // A UI transition can clear held input while delivering this event.
@@ -114,12 +124,24 @@
             input.strings={{"button",token},{"root",r->jeepWorld->modelDefinition(model).name}};
             for(const auto& command:r->modExtensions->dispatch("aircraftAction",input)){
                 const auto op=command.strings.find("op");
-                if(op==command.strings.end()||op->second!="toggleLandingGear")continue;
+                if(op==command.strings.end())continue;
+                if(op->second=="toggleHover"){
+                    if(auto* plane=dynamic_cast<bf::PassiveVehiclePhysics*>(&r->jeepWorld->dynamics(model));plane&&plane->pilotSystems.cruiseEngine){
+                        plane->toggleHoverMode();
+                        if(r->demoWriter)r->demoFrame.actions.push_back({bf::demo::Gesture::ToggleHover});
+                        return;
+                    }
+                }
+                if(op->second!="toggleLandingGear")continue;
                 r->jeepWorld->togglePilotLandingGear();
+                if(r->demoWriter)r->demoFrame.actions.push_back({bf::demo::Gesture::ToggleGear});
                 break;
             }
         }
     }
+    const bool eagleOnFoot=r->jeepWorld&&(!r->jeepWorld->driving()||r->jeepWorld->personalWeaponSeat())&&r->jeepWorld->soldierInventory()&&
+                           r->jeepWorld->soldierInventory()->usesEagleEquipment();
+    if(eagleOnFoot&&token=="IDKey_0"&&slots.empty())r->pendingSeat=10;
     for(const auto& slot:slots){
         const auto& action=slot.action;
         if(action=="c_pimap")r->gameplayMap.toggleFullscreen();
@@ -132,14 +154,22 @@
             else if(action=="c_piprevitem")--r->pendingItemScroll;
             else if(action.size()==15&&action.compare(0,14,"c_pimenuselect")==0&&action.back()>='1'&&action.back()<='9'){
                 const int n=action.back()-'0';
-                if(n==9&&!r->jeepWorld->driving())r->pendingControls.parachute=true;
-                else if(r->jeepWorld->driving()||n<=6)r->pendingSeat=r->pendingSeat?std::min(r->pendingSeat,n):n;
+                if(eagleOnFoot){
+                    const auto* inv=r->jeepWorld->soldierInventory();
+                    if(n==inv->selectedIndex()&&inv->selectedItem()&&inv->selectedItem()->definition().zoom.eagleSniper){
+                        eagleScopeKey=std::make_pair(token,n);
+                        continue;
+                    }
+                    eagleScopeKey.reset();
+                }
+                if(n==9&&!eagleOnFoot&&!r->jeepWorld->driving())r->pendingControls.parachute=true;
+                else if(eagleOnFoot||r->jeepWorld->driving()||n<=6)r->pendingSeat=r->pendingSeat?std::min(r->pendingSeat,n):n;
             }else if(r->jeepWorld->driving()){
-                if(action=="c_picameramode1")r->jeepWorld->selectCamera(bf::VehicleCameraCommand::Cockpit);
-                else if(action=="c_picameramode2")r->jeepWorld->selectCamera(bf::VehicleCameraCommand::Chase);
-                else if(action=="c_picameramode3")r->jeepWorld->selectCamera(bf::VehicleCameraCommand::Front);
-                else if(action=="c_picameramode4")r->jeepWorld->selectCamera(bf::VehicleCameraCommand::Flyby);
-                else if(action=="c_pitogglecameramode")r->jeepWorld->selectCamera(bf::VehicleCameraCommand::Cycle);
+                if(action=="c_picameramode1")[r changeVehicleCamera:bf::VehicleCameraCommand::Cockpit];
+                else if(action=="c_picameramode2")[r changeVehicleCamera:bf::VehicleCameraCommand::Chase];
+                else if(action=="c_picameramode3")[r changeVehicleCamera:bf::VehicleCameraCommand::Front];
+                else if(action=="c_picameramode4")[r changeVehicleCamera:bf::VehicleCameraCommand::Flyby];
+                else if(action=="c_pitogglecameramode")[r changeVehicleCamera:bf::VehicleCameraCommand::Cycle];
             }
         }
     }

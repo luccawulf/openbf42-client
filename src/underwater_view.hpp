@@ -37,6 +37,8 @@ struct UnderwaterView {
 };
 
 inline float cameraWaterDepth(const Terrain& terrain,const WaterSurface& water,simd::float4 sea,simd::float3 eye){
+    if(std::isfinite(terrain.waterBelowLevel)&&eye.y<terrain.facetedCollisionSurfaceAt(eye.x,eye.z).height)
+        return std::max(0.f,terrain.waterBelowLevel-eye.y);
     if(terrain.finiteWater){
         const auto height=terrain.finiteWater->height(eye.x,eye.z);
         return height?std::max(0.f,*height-eye.y):0.f;

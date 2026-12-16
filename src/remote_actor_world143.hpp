@@ -10,8 +10,11 @@ namespace bf {
 class PlayerRenderView;
 struct HudView;
 struct CandidateReuse;
+struct MovingVehicleContactPass;
 struct RemoteInfantryView;
+struct RemoteFlightPose175;
 struct Terrain;
+struct ObjectContact;
 // Live received objects use the same native template constructors and the
 // same level managers as precache. This factory does not create a local server.
 class RemoteActorWorld143 {
@@ -23,7 +26,7 @@ class RemoteActorWorld143 {
     std::function<simd::float3()> managerCameraPosition_;
     std::function<std::function<float()>()> renderView_;
     ContactMaterial vehicleContactMaterial(uint32_t id)const;
-    void gatherSleepingDriverContacts(ObjectNode& peer,const ObjectSimpleOwner136&,ObjectNode& driver);
+    void gatherObservedVehicleContacts(ObjectNode& peer,const ObjectSimpleOwner136&,ObjectNode* sleepingDriver);
     ObjectResponseRegistry* responses_;
     ObjectWorldRegistry* world_;
     ObjectPcoRegistry143* pcos_;
@@ -32,6 +35,7 @@ class RemoteActorWorld143 {
     std::function<uint8_t()> framesBeforeSleep_;
     std::function<float()> waterLevel_;
     float simulationFps_;
+    void presentVehicleSoldierContact(ObjectNode& soldier,ObjectNode& other,const ObjectContact&);
     ObjectIdentityRegistry* soldierIdentities_=nullptr;
     RemoteLadderSelection178 ladder_;
     std::function<ObjectSimpleOwner136*(ObjectNode&)> placedCollisionOwner_;
@@ -59,6 +63,8 @@ public:
         const ObjectFreeCameraNetworkServices&);
     ~RemoteActorWorld143();
     std::function<void(ObjectNode&,uint16_t,bool)> scoutMarker;
+    std::function<void(const ObjectContact&)> vehicleSoldierImpact;
+    float vehicleSoldierImpactRange=std::numeric_limits<float>::infinity();
     ObjectNode& create(const net::ServerCreateObjectEvent&);
     ObjectResponseRegistration* response(ObjectNode&)const;
     ObjectNetworkRegistrationServices registration();
@@ -76,7 +82,7 @@ public:
     void updateControlledObject(ObjectNode&,ObjectNode* occupant,float seconds,bool replayTurrets=false);
     void separatePlayerPhysics(ObjectNode&,bool);
     void soldierView(ObjectNode&,bool);
-    std::array<float,3> applyInfantryAnimationInput(ObjectNode&,const AiPlayerInput&,float seconds,bool correctionReplay=false);
+    std::array<float,3> applyInfantryAnimationInput(ObjectNode&,const AiPlayerInput&,float seconds,bool correctionReplay=false,float lookScale=1);
     WeaponSelection weaponSelection;
     void applyNumberedWeaponInput(ObjectNode&,const AiPlayerInput&,bool replay);
     void predictInfantryWeapon(ObjectNode&,const AiPlayerInput&,uint32_t,const simd::float4x4* cameraWorld,const PlayerRenderView*,bool localHuman=true);
@@ -89,6 +95,7 @@ public:
         float jumpAction=0;
         std::optional<simd::float3> ladderForward;
         bool leftLadder=false;
+        float lookScale=1;
     };
     GroundInput prepareLadderInput(ObjectNode&,const Terrain*,AiPlayerInput&,const RemoteLadderPose178* recorded=nullptr);
     void contactLadder(ObjectNode& soldier,const ObjectSimpleOwner136& target,uint32_t material);
@@ -99,7 +106,7 @@ public:
     GroundInput groundInput(ObjectNode&,const AiPlayerInput&,std::optional<uint32_t> priorFlags={})const;
     bool advanceGroundInfantry(ObjectNode&,const Terrain&,const AiPlayerInput&,GroundInput,const std::array<float,3>& scales,
         const std::function<ObjectSimpleOwner136*(ObjectNode&)>& placedOwner,bool presentContacts,
-        const std::function<void()>& updateSoldier,bool networkPosition=false);
+        const std::function<void()>& updateSoldier,bool networkPosition=false,const RemoteFlightPose175* exitAircraft=nullptr);
     void clearTemporaryCamera(ObjectNode&);
     std::function<void()> stationViewMode(ObjectNode&,int,bool,ObjectNode* retainedSoldier=nullptr);
     simd::float4x4 stationCameraTransform(ObjectNode&,const simd::float4x4& base,const simd::float4x4& cockpit,float seconds,
@@ -112,13 +119,14 @@ public:
     void updateLandingGear(ObjectNode&,ObjectSimpleOwner136&,float);
     void bindPlacedCollisionOwner(std::function<ObjectSimpleOwner136*(ObjectNode&)> owner){placedCollisionOwner_=std::move(owner);}
     ObjectSimpleOwner136* groundCollisionOwner(ObjectNode&)const;
+    enum class VehicleContactPass {Normal,Replay,ObservedSpring,ObservedHull,ObservedDriver};
     bool gatherGroundScenery(ObjectNode&,const ObjectSimpleOwner136&,VehicleResponse&,const VehicleRootPhysics&,
-        const std::function<ContactMaterial(uint32_t)>&,CandidateReuse* candidates=nullptr,std::optional<int>* springMaterial=nullptr,bool observing=false,ObjectNode* controlledRecipient=nullptr);
+        const std::function<ContactMaterial(uint32_t)>&,CandidateReuse* candidates=nullptr,std::optional<int>* springMaterial=nullptr,VehicleContactPass mode=VehicleContactPass::Normal,ObjectNode* controlledRecipient=nullptr,MovingVehicleContactPass* pass=nullptr);
     void updateVehicleSprings(float,ObjectNode* separatelySimulated=nullptr);
     void updateVehicleSpring(ObjectNode&,const ObjectSimpleOwner136&,float,VehicleRootPhysics*);
-    bool solveControlledVehicleContacts(ObjectNode& root,const std::vector<ObjectNode*>&,const Terrain&,bool replay);
+    bool solveControlledVehicleContacts(ObjectNode& root,const std::vector<ObjectNode*>&,const Terrain&,bool replay,MovingVehicleContactPass* pass=nullptr);
     void solveVehicleWheels(const Terrain*,ObjectNode* separatelySimulated=nullptr,bool driverContactTick=false);
-    bool solveGroundVehicleContact(ObjectNode&,const ObjectSimpleOwner136&,const Terrain*,VehicleRootPhysics*,CandidateReuse* candidates=nullptr,std::optional<int>* springMaterial=nullptr);
+    bool solveGroundVehicleContact(ObjectNode&,const ObjectSimpleOwner136&,const Terrain*,VehicleRootPhysics*,CandidateReuse* candidates=nullptr,std::optional<int>* springMaterial=nullptr,VehicleContactPass mode=VehicleContactPass::Normal,MovingVehicleContactPass* pass=nullptr,const VehicleResponse* observedHull=nullptr);
     void sampleStationMotion(ObjectNode&,const AiPlayerInput&,bool replay,float seconds);
     void sampleStationCamera(PlayerConstruction&,const AiPlayerInput&,float,const net::ServerGameRulesEvent*);
     void sampleVehicleSounds(PlayerConstruction* local,uint32_t componentClass);
@@ -135,7 +143,9 @@ public:
     const ObjectTemplateDeclaration* definitionFor(ObjectNode&)const;
     RemoteInfantryView updateInfantryView(ObjectNode& soldier,const simd::float4x4& cameraRelative,float seconds);
     enum class Traversal {Runtime,Render,AllLodLevels};
-    void visit(const std::function<void(ObjectNode&,const ObjectSimpleOwner136&)>&,Traversal=Traversal::Runtime)const;
+    void visit(const std::function<void(ObjectNode&,const ObjectSimpleOwner136&)>&,Traversal=Traversal::Runtime, const RenderLodFrame* frame=nullptr)const;
+    float soldierLodDistance(simd::float3 position)const;
+    void exteriorStationLod(ObjectNode&,RenderLodFrame&)const;
     void advanceProjectileMessages(float);
     void requestDestroy(ObjectNode&);
     bool immediateDestroy(ObjectNode&);

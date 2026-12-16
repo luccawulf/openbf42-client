@@ -46,7 +46,8 @@ public:
     NetworkClientLevel143(std::shared_ptr<Vfs>,NetworkJoinContent,NetworkClientLevelServices143);
     ~NetworkClientLevel143();
     NetworkClientLevel143(const NetworkClientLevel143&)=delete;
-    void load();
+    enum class LoadResult {Loaded,UnverifiedBrowser,Incomplete};
+    LoadResult load();
     size_t bindTreeSway(Scene&);
     const OriginalMenuStreamResult143& loadStartupMenuPrefix(Vfs& sharedFiles,const std::string& language,InternetJoinMenu route,
         const FrontProfiles* startupProfiles=nullptr,const RetailLoadMenuPictures* loadingPictures=nullptr,
@@ -75,7 +76,7 @@ public:
     // One callback per numbered action. The first device poll covers the whole
     // batch. Zero on later polls retains its mouse X/Y rates.
     using SampleInput=std::function<void(RemoteGameWorld&,float simulationStep,float deviceInterval)>;
-    int updateObjectLifetime(double elapsedSeconds,const SampleInput& sampleInput={});
+    int updateObjectLifetime(double elapsedSeconds,const SampleInput& sampleInput={},std::optional<int> replayTicks={});
     bool requestSpawn(NetworkClientBridge143&,uint64_t,int group,int selectedKit);
     bool requestKit(NetworkClientBridge143&,uint64_t,uint8_t kit);
     bool requestTeam(NetworkClientBridge143&,uint64_t,int team);

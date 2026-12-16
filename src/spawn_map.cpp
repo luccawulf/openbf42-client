@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "team_skin.hpp"
 #include "spawn_map.hpp"
 #include "spawn_menu.hpp"
 #include "binary.hpp"
@@ -19,7 +20,7 @@ SpawnMapProfile SpawnMapProfile::load(Vfs& v,const std::string& levelPrefix,cons
     SpawnMapProfile profile;auto prefix=canonical(levelPrefix);if(!prefix.empty()&&prefix.back()!='/')prefix+='/';
     profile.background=prefix+"textures/ingamemap.dds";demand(v.contains(profile.background),"Original level map image missing");
     profile.neutralIcon=SpawnMenuProfile::textureAsset(v,"conp_neutral.tga",levelPrefix);profile.groupDot=SpawnMenuProfile::textureAsset(v,"Minimap/map_dot.tga",levelPrefix);profile.selectedGroupRing=SpawnMenuProfile::textureAsset(v,"Minimap/map_circle.tga",levelPrefix);
-    commands(v.text(prefix+"init.con"),[&](auto cmd,auto args){if(cmd=="game.setteamskin"){std::istringstream in(args);int team=0;std::string name;demand(bool(in>>team>>name),"Invalid original team skin");profile.teams[team].soldierTemplate=canonical(name);}});
+    commands(v.text(prefix+"init.con"),[&](auto cmd,auto args){if(cmd=="game.setteamskin"){std::istringstream in(args);const auto skin=TeamSkin::read(in);if(skin.slot==1)profile.teams[skin.team].soldierTemplate=canonical(skin.name);}});
     std::map<std::string,Fields> soldiers;
     for(const auto& name:v.names())if(name.rfind("objects/soldiers/",0)==0&&name.size()>=12&&name.compare(name.size()-12,12,"/objects.con")==0) {
         for(auto& entry:templates(v.text(name)))if(string(entry.second,"type")=="bfsoldier")soldiers.insert_or_assign(entry.first,std::move(entry.second));
@@ -30,11 +31,20 @@ SpawnMapProfile SpawnMapProfile::load(Vfs& v,const std::string& levelPrefix,cons
         data.controlPointIcon=icon("setcontrolpointicon");data.baseControlPointIcon=SpawnMenuProfile::textureAsset(v,"baseflag_"+string(s->second,"setcontrolpointicon"),levelPrefix);data.minimapIcon=icon("setminimapicon");data.teamFlagIcon=icon("setteamflagicon");
         const auto ticket=string(s->second,"setticketicon");
         if(!ticket.empty())data.ticketIcon=SpawnMenuProfile::textureAsset(v,ticket,levelPrefix);
+        const auto bleed=string(s->second,"setticketbleedicon");
+        if(!bleed.empty())data.ticketBleedIcon=SpawnMenuProfile::textureAsset(v,bleed,levelPrefix);
     }
     // Reuse the original ordered Conquest declarations instead of joining
     // template names from a second, independently canonicalized parser.
     profile.setControlPoints(conquest);
     return profile;
+}
+void SpawnMapProfile::bindTicketPictures(SpawnMenuView& view)const{
+    for(const auto& [side,team]:teams)if(!team.ticketBleedIcon.empty()){
+        const std::string key=side==1?"AxisTicketFlag":"AlliedTicketFlag";
+        view.strings[key]=team.ticketIcon;
+        view.strings[key+"Bleed"]=team.ticketBleedIcon;
+    }
 }
 void SpawnMapProfile::setControlPoints(const ConquestCatalog& conquest) {
     controlPoints.clear();

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "team_skin.hpp"
 #include "vehicle_console_enums.hpp"
 #include "hud_profile.hpp"
 #include "gameplay_hud_layout.hpp"
@@ -69,7 +70,7 @@ KitMenuProfile KitMenuProfile::load(Vfs& v,const std::string& levelPrefix) {
     auto prefix=canonical(levelPrefix);if(!prefix.empty()&&prefix.back()!='/')prefix+='/';KitMenuProfile profile;std::map<int,std::string> soldierNames;
     commands(v.text(prefix+"init.con"),[&](auto cmd,auto args){
         if(cmd=="game.setkit"){std::istringstream in(args);int team=0,index=-1;std::string name;demand(bool(in>>team>>index>>name),"Invalid original level kit binding");MenuKit kit;kit.objectTemplate=canonical(name);profile.teams[team].emplace(index,std::move(kit));}
-        else if(cmd=="game.setteamskin"){std::istringstream in(args);int team=0;std::string name;demand(bool(in>>team>>name),"Invalid original soldier binding");soldierNames[team]=canonical(name);}
+        else if(cmd=="game.setteamskin"){std::istringstream in(args);const auto skin=TeamSkin::read(in);if(skin.slot==1)soldierNames[skin.team]=canonical(skin.name);}
     });
     std::set<std::string> wanted;for(const auto& [team,kits]:profile.teams)for(const auto& [i,k]:kits)wanted.insert(k.objectTemplate);
     for(const auto& [team,name]:soldierNames)wanted.insert(name);
@@ -291,12 +292,13 @@ SpawnMenuFrame HudProfile::paint(const HudView& state,const KitMenuProfile& kits
     auto append=[&](const SpawnMenuFrame& part){frame.draws.insert(frame.draws.end(),part.draws.begin(),part.draws.end());};
     bindWeaponSelectionHud(view,state.selectingWeapon,state.highlightedWeapon,state.activeWeapon,state.weaponIcons);
     // Original proximity icons precede weapon chooser/health in menu traversal.
+    view.numbers["ShowMineIcon"]=state.alive&&state.nearFriendlyMine;
     view.numbers["ShowHealIcon"]=state.alive&&state.nearHealing;
     view.numbers["ShowReloadIcon"]=state.alive&&state.nearAmmunition;
     view.numbers["ShowRepairIcon"]=state.alive&&state.nearRepair;
-    view.numbers["ShowFlagIcon"]=state.nearCapturableFlag;
-    // CTF: the flag the local player carries (0 in Conquest, where no flag is carried).
-    view.numbers["AxisFlagIcon"]=state.carriedFlagTeam==1;view.numbers["AlliedFlagIcon"]=state.carriedFlagTeam==2;
+    view.numbers["ShowFlagIcon"]=state.nearCapturableFlag||state.carriedFlagTeam!=0;
+    view.numbers["AxisFlagIcon"]=state.carriedFlagTeam==1;
+    view.numbers["AlliedFlagIcon"]=state.carriedFlagTeam==2;
     append(moveHudPanel(flag_.paint(view),edgeGutter));
     append(moveHudPanel(supply_.paint(view),edgeGutter));
     append(selection_.paint(view));
@@ -320,6 +322,7 @@ SpawnMenuFrame HudProfile::paint(const HudView& state,const KitMenuProfile& kits
     }
     view.strings["Vehicle/VehicleIcon"]=state.vehicleIcon;
     bindVehicleHud(view,state.vehicle,state.weapons,state.seats);
+    view.numbers["ShowWinch"]=state.occupied&&state.showWinch;
     view.numbers["Weapon/ShowWeaponIcon"]=state.hasSoldierWeapon&&!state.occupied&&!state.spawnMenu;
     view.numbers["Ammo/AmmoType"]=0;
     if(state.hasSoldierWeapon&&!state.occupied)bindSoldierAmmoHud(view,state.soldierWeapon,state.soldierAmmo);

@@ -7,6 +7,7 @@ namespace bf::ce {
 // PC 1.43 type 60. Distances and velocities inside the solver use CE units/tick.
 class HelicopterPhysics : private RigidBodySolver {
 public:
+    using RigidBodySolver::hullContact;
     static constexpr double frequency=36.4;
     struct Input {float throttle=0,pitch=0,roll=0,yaw=0,damage=0;bool occupied=false;};
 private:
@@ -100,6 +101,7 @@ public:
         }
     }
     void step(const Input& in,const GroundQuery& ground,const GroundRay& ray={}) {
+        if(!activatePlacedAircraft(in.occupied))return;
         auto& body=parts.front();
         for(size_t i=1;i<parts.size();++i)if(parts[i].contacts){body.normal+=parts[i].normal;++body.contacts;}
         float previousAcceleration=0;
@@ -116,8 +118,9 @@ public:
             parts[i+1].basis=body.basis;
             applyBumperSpring(body,parts[i+1],anchors[i],.15f,1.f);
         }
-        for(auto& p:parts)gather(p,ground,ray);
+        for(auto& p:parts)gather(p,ground,ray,&p==&parts.front());
     }
+    float& fuelLevel(){return fuel;}
     M rootPose()const{return pose(parts[0]);}
     M wheelPose(size_t i)const{return pose(parts.at(i+1));}
     float rotorAngle()const{return mainAngle;}

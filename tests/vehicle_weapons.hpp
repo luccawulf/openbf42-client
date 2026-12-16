@@ -82,6 +82,18 @@ static void vehicleWeaponTests(const std::function<void(const char*,const std::f
         check(w.ammo()==0&&w.totalAmmo()==2&&w.reload());w.update(.5f,30);
         check(w.ammo()==2&&w.totalAmmo()==2&&w.magazineCount()==1&&!w.reload());
     });
+    test("BFV per-round reload uses missing rounds and retains the partially used reserve",[]{
+        VehicleWeaponDefinition gun;gun.projectile="shell";gun.magazineSize=6;gun.magazines=2;gun.roundsPerSecond=4;
+        gun.reloadTime=.25f;gun.singleBulletReloadTime=.75f;gun.discardPartialMagazine=false;gun.topUpPartialMagazine=true;
+        VehicleWeaponState w(gun);
+        for(unsigned i=0;i<2;++i){check(w.trigger(true,matrix_identity_float4x4,{},0,30).size()==1);w.update(.25f,30);}
+        check(w.ammo()==4&&w.totalAmmo()==10&&w.reload()&&w.reloadRemaining()==1.75f);
+        w.update(1.5f,30);check(w.ammo()==4);w.update(.25f,30);
+        check(w.ammo()==6&&w.totalAmmo()==10&&w.magazineCount()==2);
+        for(unsigned i=0;i<6;++i){check(w.trigger(true,matrix_identity_float4x4,{},0,30).size()==1);w.update(.25f,30);}
+        check(w.reload()&&w.reloadRemaining()==3.25f);w.update(3.25f,30);
+        check(w.ammo()==4&&w.totalAmmo()==4&&w.magazineCount()==1);
+    });
     test("Original mounted default discards the partially used magazine on reload",[]{
         VehicleWeaponDefinition d;d.projectile="shell";d.magazineSize=3;d.magazines=2;d.roundsPerSecond=4;d.reloadTime=.5f;
         VehicleWeaponState w(d);w.trigger(true,matrix_identity_float4x4,{},0,30);w.update(.25f,30);

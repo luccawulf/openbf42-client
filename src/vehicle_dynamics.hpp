@@ -80,6 +80,7 @@ public:
     }
     virtual void finishFrame()=0;
     // Component-indexed engine state for shared audio/presentation consumers.
+    virtual bool retainingAirborneWreck() const{return false;}
     virtual bool braking() const{return false;}
     virtual VehicleEngineState engineState(size_t node) const=0;
     virtual std::optional<float> rotationSoundModifier(size_t) const{return {};}
@@ -106,7 +107,7 @@ public:
     void updateArmorNode(size_t,float seconds);
     void sampleCameraNode(size_t,const VehicleTurretInput&,bool freeLook,bool use=false,bool action=false);
     void updateCameraNode(size_t,float seconds);
-    bool collision(size_t index,const ObjectContact&,uint64_t other,const ArmorParameters* attacker=nullptr,CollisionDamageSource source={});
+    virtual bool collision(size_t index,const ObjectContact&,uint64_t other,const ArmorParameters* attacker=nullptr,CollisionDamageSource source={},bool ownFace=false);
 protected:
     const Terrain& damageTerrain;
     bool eagleMobileExit=false;

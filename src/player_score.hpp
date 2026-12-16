@@ -37,7 +37,7 @@ public:
     const std::vector<PlayerScoreRecord>& players()const{return players_;}
     const auto& teamCurrent()const{return teamCurrent_;}
     const auto& teamCumulative()const{return teamCumulative_;}
-    bool event(int playerId,PlayerScoreEvent,int gameStatus);
+    bool event(int playerId,PlayerScoreEvent,int gameStatus,std::optional<int> authoredWeight={});
     // BFPlayer::resetStats + ScoreManager::reset: preserve cumulative totals.
     // Ticket state remains in ConquestState, not duplicated here.
     void resetRound();

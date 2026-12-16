@@ -81,6 +81,7 @@ struct ArmorSoundSelection {
     std::vector<EffectSoundPlacement> sounds;
 };
 class VehicleEffectSounds {
+    float soldierImpactRange_=0;
     std::map<std::string,std::map<int,std::vector<EffectSoundPlacement>>> armor;
     std::map<std::string,std::vector<EffectSoundPlacement>> effects;
     std::map<uint32_t,std::pair<uint32_t,uint32_t>> materialGroups;
@@ -90,6 +91,7 @@ public:
     static VehicleEffectSounds load(Vfs&,const VehicleModels&,GameplaySoundBank&,
         const std::vector<uint32_t>& additionalAttackMaterials={},
         const std::vector<std::string>& additionalEffects={});
+    float soldierImpactRange()const{return soldierImpactRange_;}
     ArmorSoundSelection select(const VehicleNode&,float hp,int lastDamageMaterial=-1,bool water=false) const;
     const std::vector<EffectSoundPlacement>& effect(const std::string&) const;
     // Shared material selection for visual and audio consumers. Empty means

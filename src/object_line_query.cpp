@@ -51,11 +51,18 @@ bool originalExplosionObjectBlocked(V start,V delta,const std::vector<ObjectNode
     demand(std::isfinite(length),"Exit line magnitude overflow");if(length==0)return false;
     auto direction=delta*(1.f/length);
     std::vector<ObjectNode*> candidates;
+    candidates.reserve(roots.size());
     // _getChilds 0x832a98: append a matching node, recurse through its
     // siblings, then its selected child. Nonmatching parents do not prune.
     // Build the list before geometry lookups, as the original manager does.
     for(auto* root:roots) {
         demand(root!=nullptr,"Null exit query root");
+        // Plain scenery meshes have no child selector or siblings to visit.
+        // Keep their insertion order without allocating a traversal set.
+        if(!root->sibling&&!root->firstChild&&!root->lod&&!root->selectChild){
+            candidates.push_back(root);
+            continue;
+        }
         std::unordered_set<ObjectNode*> seen;
         std::function<void(ObjectNode*,unsigned)> visit=[&](ObjectNode* node,unsigned depth){
             if(!node)return;

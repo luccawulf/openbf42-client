@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <deque>
 #include <functional>
 #include <set>
 #include <sstream>
@@ -78,6 +79,7 @@ struct BundleDefinition {std::vector<int> workOnMaterials;bool startsAtCreation=
 }
 struct ParticleDefinitions {
     std::map<std::string,EmittedObjectDefinition> objects;
+    std::map<std::string,std::vector<ParticleEffectPlacement>> wreckEffects;
     std::map<std::string,SpriteDefinition> sprites;
     std::map<std::string,MeshParticleDefinition> meshes;
     std::map<std::string,EmitterDefinition> emitters;
@@ -184,7 +186,23 @@ ParticleEffects ParticleEffects::load(Vfs& v,const VehicleModels& models,const s
     std::set<std::string> traversed;std::function<void(std::string)> visit=[&](std::string name){if(!traversed.insert(name).second)return;
         if(auto issue=models.emittedObjectIssues.find(name);issue!=models.emittedObjectIssues.end()){out.issues.push_back(issue->second);return;}
         if(auto emitted=models.emittedObjects.find(name);emitted!=models.emittedObjects.end()){
-            try{const auto& node=emitted->second.nodes.at(0);loadMesh(node.mesh);out.data->objects.emplace(name,EmittedObjectDefinition::load(emitted->second,out.meshes.at(node.mesh)));}
+            try{
+                const auto& model=emitted->second;
+                for(const auto& node:model.nodes)if(!node.mesh.empty())loadMesh(node.mesh);
+                auto definition=EmittedObjectDefinition::load(model,out.meshes);
+                // An emitted object receives message 0 after its velocities.
+                // Plain Bundle forwards that message along its children.
+                std::vector<bool> forwards;
+                for(const auto& node:model.nodes){
+                    const bool receives=node.parent<0||forwards.at(size_t(node.parent));
+                    forwards.push_back(receives&&node.type=="bundle");
+                    if(node.type!="effectbundle"&&node.type!="emitter")continue;
+                    visit(node.name);
+                    if(receives||out.startsAtCreation(node.name))
+                        out.data->wreckEffects[name].push_back({node.name,node.model});
+                }
+                out.data->objects.emplace(name,std::move(definition));
+            }
             catch(const std::exception& error){out.issues.push_back(emitted->second.nodes.at(0).source+":"+std::to_string(emitted->second.nodes.at(0).sourceLine)+": "+name+": "+error.what());}return;
         }
         auto i=objects.find(name);if(i==objects.end()){out.issues.push_back("Missing original visual effect: "+name);return;}const auto& object=i->second;const auto& p=object.properties;
@@ -301,24 +319,36 @@ size_t ParticleEffects::emittedObjectDefinitions()const{return data?data->object
 size_t ParticleEffects::meshDefinitions()const{return data?data->meshes.size():0;}
 size_t ParticleEffects::emitterDefinitions()const{return data?data->emitters.size():0;}size_t ParticleEffects::spriteDefinitions()const{return data?data->sprites.size():0;}
 struct ParticleScene::State {
+    struct Owner {
+        uint64_t id;bool wreck;
+        Owner(uint64_t value,bool emitted=false):id(value),wreck(emitted){}
+        bool operator==(Owner other)const{return id==other.id&&wreck==other.wreck;}
+    };
     struct RigidSource { M4 pose;V3 root,linear,angular; };
     std::unordered_map<uint64_t,RigidSource> rigidSources;
-    struct Emitter {uint64_t owner;const EmitterDefinition* definition;M4 relative,pose;V3 velocity,previous;float damage=0,delay=0,lifetime=0,elapsed=-1,next=0,bundleLife=-1,firstPersonFov=-1;bool active=true;uint64_t gate=0;bool renderTracked=false;uint64_t visibleUntil=0;};
+    struct Emitter {Owner owner;const EmitterDefinition* definition;M4 relative,pose;V3 velocity,previous;float damage=0,delay=0,lifetime=0,elapsed=-1,next=0,bundleLife=-1,firstPersonFov=-1;bool active=true;uint64_t gate=0;bool renderTracked=false;uint64_t visibleUntil=0;};
     struct Particle {const SpriteDefinition* definition;V3 position,velocity;double age=0;float lifetime=0,gravity=0,drag=0,size=1,aspect=1,rotation=0,rotationSpeed=0,frame=0,animationSpeed=0,damage=0,colorOffset=0,renderStep=0;uint64_t bornGeneration=0;};
-    struct MeshAttachment {uint64_t owner;M4 relative;};
+    struct MeshAttachment {Owner owner;M4 relative;};
     struct GeometryParticle {const MeshParticleDefinition* definition=nullptr;M4 world=matrix_identity_float4x4;PositionalPhysics body;V3 scale={1,1,1};float age=0,lifetime=0,size=1,gravity=1,drag=0,stepGravity=1,stepDrag=0,pointRadius=0;uint8_t alpha=255;uint64_t bornGeneration=0;std::optional<MeshAttachment> attachment;float firstPersonFov=-1;bool floats=false;};
-    struct Gate {uint64_t owner=0,id=0;std::string name;M4 relative,pose;V3 velocity;float damage=0,lifetime=-1;bool emitting=false;};
+    struct Gate {Owner owner=0;uint64_t id=0;std::string name;M4 relative,pose;V3 velocity;float damage=0,lifetime=-1;bool emitting=false;};
     std::shared_ptr<EmittedObjectWorld> ordinaryObjects=std::make_shared<EmittedObjectWorld>();std::function<V3(uint64_t)> angularVelocityAt;
     std::vector<GeometryParticle> geometryParticles;std::vector<Gate> gates;uint64_t nextGate=1;
     float waterLevel=0;uint64_t renderGeneration=0;std::shared_ptr<ParticleDefinitions> definitions;std::function<V3(uint64_t,V3)> velocityAt;
     std::function<float(V3)> waterSurface;
     float waterAt(V3 point) const {return waterSurface?waterSurface(point):waterLevel;}
     bool surfaceFloats=false;
-    ParticleRandom ownedRandom;ParticleRandom& random;std::vector<Emitter> emitters;std::vector<Particle> particles;
+    ParticleRandom ownedRandom;ParticleRandom& random;std::deque<Emitter> emitters;std::vector<Particle> particles;
     ~State(){ordinaryObjects->clear();}
     State(const ParticleEffects& c,uint32_t seed):definitions(c.data),ownedRandom(seed),random(ownedRandom){}
     State(const ParticleEffects& c,ParticleRandom& shared):definitions(c.data),random(shared){}
-    void add(uint64_t owner,const std::string& name,M4 relative,M4 pose,V3 velocity,float damage,float life,unsigned depth,uint64_t gateId=0){if(!definitions)return;demand(depth<32,"Recursive original effect graph");auto bundle=definitions->bundles.find(name);
+    std::optional<RigidSource> sourceFor(Owner owner)const{
+        if(owner.wreck){
+            if(auto motion=ordinaryObjects->findMotion(owner.id))
+                return RigidSource{motion->world,motion->world.columns[3].xyz,motion->linear,motion->angular};
+        }else if(auto found=rigidSources.find(owner.id);found!=rigidSources.end())return found->second;
+        return {};
+    }
+    void add(Owner owner,const std::string& name,M4 relative,M4 pose,V3 velocity,float damage,float life,unsigned depth,uint64_t gateId=0){if(!definitions)return;demand(depth<32,"Recursive original effect graph");auto bundle=definitions->bundles.find(name);
         if(bundle!=definitions->bundles.end()){float limit=random.sample(bundle->second.lifetime);if(limit>0&&(life<0||limit<life))life=limit;
             if(bundle->second.minimumDepth>=0){demand(gateId==0,"Nested underwater EffectBundle lifecycle is not recovered");gates.push_back({owner,nextGate++,name,relative,pose,velocity,damage,life,false});return;}
             for(auto& child:bundle->second.children)add(owner,child.name,originalMatrixMultiply(placementTransform(child.position,child.rotation),relative),pose,velocity,damage,life,depth+1,gateId);return;}
@@ -326,7 +356,7 @@ struct ParticleScene::State {
         if(d.startProbability<1&&d.startProbability<=random.uniform())return;auto transform=originalMatrixMultiply(relative,pose);Emitter e{owner,&d,relative,pose,velocity,transform.columns[3].xyz};e.damage=damage;e.delay=random.sample(d.delay);e.lifetime=random.sample(d.lifetime);e.bundleLife=life;e.gate=gateId;emitters.push_back(e);
     }
     float interval(Emitter& e){auto& d=*e.definition;float speed=d.intensityAtSpeed<1.1920928955078125e-7f?1:simd::length(e.velocity)/d.intensityAtSpeed;float intensity=speed*(d.intensityCurve.at(e.elapsed/e.lifetime)*random.sample(d.intensity));if(!std::isfinite(intensity))intensity=100;return std::fabs(intensity)<1.1920928955078125e-7f?100:std::fabs(1/intensity);}
-    void emit(Emitter& e,M4& transform,float within,float dt,float worldGravity){auto& d=*e.definition;const bool meshParticle=definitions->meshes.count(d.target)!=0,ordinaryObject=definitions->objects.count(d.target)!=0;float forward=random.sample(d.speed[0]),up=random.sample(d.speed[1]),right=random.sample(d.speed[2]);V3 speed=basis(transform,forward,up,right);
+    void emit(Emitter& e,M4& transform,float within,float dt,float worldGravity,const std::optional<RigidSource>& source){auto& d=*e.definition;const bool meshParticle=definitions->meshes.count(d.target)!=0,ordinaryObject=definitions->objects.count(d.target)!=0;float forward=random.sample(d.speed[0]),up=random.sample(d.speed[1]),right=random.sample(d.speed[2]);V3 speed=basis(transform,forward,up,right);
         V3 center=e.previous+(transform.columns[3].xyz-e.previous)*(within/dt);forward=random.sample(d.position[0]);up=random.sample(d.position[1]);right=random.sample(d.position[2]);center+=basis(transform,forward,up,right);center+=speed*within;
         float rotation=random.sample(d.startRotation);if(!d.addChild&&rotation!=0){simd::float3x3 axes{transform.columns[0].xyz,transform.columns[1].xyz,transform.columns[2].xyz};axes=originalRotateAboutAxis(axes,axes.columns[2],rotation);for(unsigned n=0;n<3;++n)transform.columns[n].xyz=axes.columns[n];} // The mutated basis survives later emissions in this same update.
         // Emitter+0x461 snaps sprite origin after its sampled offset/speed;
@@ -347,9 +377,8 @@ struct ParticleScene::State {
         if(d.inheritSpeed){
             V3 inherited=e.velocity;
             if(ordinaryObject){
-                if(auto source=rigidSources.find(e.owner);source!=rigidSources.end()){
-                    const auto& body=source->second;inherited=rootTangentSpeed(center,body.root,body.linear,body.angular);
-                }else if(velocityAt)inherited=velocityAt(e.owner,center);
+                if(source)inherited=rootTangentSpeed(center,source->root,source->linear,source->angular);
+                else if(velocityAt)inherited=velocityAt(e.owner.id,center);
             }
             speed+=inherited*d.emitterSpeedScale;speed.y-=float(2.f/30)*worldGravity;}
         if(ordinaryObject){
@@ -358,10 +387,14 @@ struct ParticleScene::State {
             float forwardAngular=random.sample(d.angularSpeed[0]),upAngular=random.sample(d.angularSpeed[1]),rightAngular=random.sample(d.angularSpeed[2]);
             V3 angular=basis(transform,forwardAngular,upAngular,rightAngular);
             if(d.inheritSpeed){
-                if(auto source=rigidSources.find(e.owner);source!=rigidSources.end())angular+=source->second.angular*d.emitterSpeedScale;
-                else if(angularVelocityAt)angular+=angularVelocityAt(e.owner)*d.emitterSpeedScale;
+                if(source)angular+=source->angular*d.emitterSpeedScale;
+                else if(angularVelocityAt)angular+=angularVelocityAt(e.owner.id)*d.emitterSpeedScale;
             }
-            M4 world=transform;world.columns[3]={center.x,center.y,center.z,1};ordinaryObjects->spawn(definitions->objects.at(d.target),world,speed,angular);return;
+            M4 world=transform;world.columns[3]={center.x,center.y,center.z,1};
+            Owner wreck{ordinaryObjects->spawn(definitions->objects.at(d.target),world,speed,angular),true};
+            if(auto children=definitions->wreckEffects.find(d.target);children!=definitions->wreckEffects.end())
+                for(const auto& child:children->second)add(wreck,child.effect,child.relative,world,speed,0,-1,0);
+            return;
         }
         if(meshParticle){
             const auto& definition=definitions->meshes.at(d.target);GeometryParticle p;p.definition=&definition;p.bornGeneration=renderGeneration;
@@ -462,9 +495,8 @@ void ParticleScene::update(float dt,float worldGravity,V3 wind){demand(std::isfi
     // EffectBundle ordinary update precedes its children. The gated bundle
     // persists outside water; crossing the inclusive range starts/stops children.
     for(size_t i=0;i<state->gates.size();++i){auto& gate=state->gates[i];
-        if(auto source=state->rigidSources.find(gate.owner);source!=state->rigidSources.end()){
-            gate.pose=source->second.pose;gate.velocity=source->second.linear;
-        }
+        if(auto source=state->sourceFor(gate.owner)){gate.pose=source->pose;gate.velocity=source->linear;}
+        else if(gate.owner.wreck){gate.id=0;continue;}
         bool expired=false;if(gate.lifetime>0){gate.lifetime-=dt;expired=gate.lifetime<0;}
         const auto& definition=state->definitions->bundles.at(gate.name);
         const auto location=originalMatrixMultiply(gate.relative,gate.pose).columns[3].xyz;
@@ -478,17 +510,21 @@ void ParticleScene::update(float dt,float worldGravity,V3 wind){demand(std::isfi
         if(expired)gate.id=0;
     }
     state->gates.erase(std::remove_if(state->gates.begin(),state->gates.end(),[](const auto& g){return g.id==0;}),state->gates.end());
-    // The particle object receives the same simulation step as emitter objects.
-    for(auto& e:state->emitters){if(!e.active)continue;if(e.bundleLife>0){e.bundleLife-=dt;if(e.bundleLife<0){e.active=false;continue;}}
+    // ObjectManager advances its ordered iterator before dispatch (0x1a23cc).
+    // Children appended by an earlier emitter can run this pass. When the last
+    // emitter appends a child, its saved successor was already the end.
+    for(size_t i=0,end=state->emitters.size();i<end;++i){end=state->emitters.size();
+        auto& e=state->emitters[i];if(!e.active)continue;if(e.bundleLife>0){e.bundleLife-=dt;if(e.bundleLife<0){e.active=false;continue;}}
         float seconds=dt;if(e.delay>0){e.delay-=seconds;if(e.delay>=0)continue;seconds+=e.delay;e.delay=0;}if(e.elapsed>=0)e.elapsed+=seconds;else e.elapsed=0;
-        const auto rigid=state->rigidSources.find(e.owner);
-        if(rigid!=state->rigidSources.end())e.pose=rigid->second.pose;
+        const auto rigid=state->sourceFor(e.owner);
+        if(rigid)e.pose=rigid->pose;
+        else if(e.owner.wreck){e.active=false;continue;}
         M4 transform=originalMatrixMultiply(e.relative,e.pose);
-        if(rigid!=state->rigidSources.end()){
-            const auto& body=rigid->second;e.velocity=rootTangentSpeed(transform.columns[3].xyz,body.root,body.linear,body.angular);
+        if(rigid){
+            e.velocity=rootTangentSpeed(transform.columns[3].xyz,rigid->root,rigid->linear,rigid->angular);
         }
         auto& d=*e.definition;if(e.lifetime<=e.elapsed||e.lifetime==0){if(!d.looping){e.active=false;continue;}e.delay=state->random.sample(d.delay);e.lifetime=std::max(state->random.sample(d.lifetime),.01f);e.elapsed=0;e.next=state->interval(e);}
-        if(rigid==state->rigidSources.end()&&state->velocityAt)e.velocity=state->velocityAt(e.owner,transform.columns[3].xyz);
+        if(!rigid&&state->velocityAt)e.velocity=state->velocityAt(e.owner.id,transform.columns[3].xyz);
         // Original visibility gate follows lifetime advancement. Suppressed
         // looping emitters discard overdue emissions only after a 1.5s lag.
         if((e.renderTracked&&(e.visibleUntil==0||e.visibleUntil<state->renderGeneration))||
@@ -496,17 +532,16 @@ void ParticleScene::update(float dt,float worldGravity,V3 wind){demand(std::isfi
             if(d.looping&&e.next+1.5f<e.elapsed)while(e.next<e.elapsed)e.next+=state->interval(e);
             continue;
         }
-        float within=0;while(e.next<=e.elapsed){state->emit(e,transform,within,seconds,worldGravity);float interval=state->interval(e);within+=interval;e.next+=interval;}
+        float within=0;while(e.next<=e.elapsed){state->emit(e,transform,within,seconds,worldGravity,rigid);float interval=state->interval(e);within+=interval;e.next+=interval;}
         e.previous=transform.columns[3].xyz;
     }
-    state->emitters.erase(std::remove_if(state->emitters.begin(),state->emitters.end(),[](const auto& e){return !e.active;}),state->emitters.end());
     for(auto& p:state->particles){if(p.bornGeneration!=state->renderGeneration)p.age+=dt;if(p.age>=p.lifetime)continue;const auto& s=*p.definition;float age=float(p.age/p.lifetime);V3 drag=(p.velocity-wind)*p.drag;drag*=s.dragCurve.at(age);V3 accel=-drag;accel.y+=-9.819999694824219f*p.gravity*s.gravityCurve.at(age);V3 delta=accel*dt;V3 mid=p.velocity+delta*.5f;p.position+=mid*dt;p.velocity+=delta;p.renderStep=dt;}
     state->particles.erase(std::remove_if(state->particles.begin(),state->particles.end(),[](const auto& p){return p.age>=p.lifetime;}),state->particles.end());
     // Geometry Particle::handleUpdate writes drag/gravity and render curves
     // at PRE-increment age, then ages and destroys after its creation frame.
     for(auto& p:state->geometryParticles){
-        if(p.attachment)if(auto source=state->rigidSources.find(p.attachment->owner);source!=state->rigidSources.end())
-            p.world=originalMatrixMultiply(p.attachment->relative,source->second.pose);
+        if(p.attachment)if(auto source=state->sourceFor(p.attachment->owner))
+            p.world=originalMatrixMultiply(p.attachment->relative,source->pose);
         const auto& definition=*p.definition;float fraction=p.age/p.lifetime;
         p.stepGravity=p.gravity*definition.gravityCurve.at(fraction);p.stepDrag=p.drag*definition.dragCurve.at(fraction);
         p.scale=meshParticleScale(definition,p.size,fraction);
@@ -515,6 +550,15 @@ void ParticleScene::update(float dt,float worldGravity,V3 wind){demand(std::isfi
     }
     state->geometryParticles.erase(std::remove_if(state->geometryParticles.begin(),state->geometryParticles.end(),[&](const auto& p){return p.age>=p.lifetime&&p.bornGeneration!=state->renderGeneration;}),state->geometryParticles.end());
     state->ordinaryObjects->updateNormal(dt);
+    auto expiredWreck=[&](State::Owner owner){return owner.wreck&&!state->ordinaryObjects->contains(owner.id);};
+    auto& emitters=state->emitters;
+    emitters.erase(std::remove_if(emitters.begin(),emitters.end(),[&](const auto& e){return !e.active||expiredWreck(e.owner);}),emitters.end());
+    auto& gates=state->gates;
+    gates.erase(std::remove_if(gates.begin(),gates.end(),[&](const auto& g){return expiredWreck(g.owner);}),gates.end());
+    auto& attached=state->geometryParticles;
+    attached.erase(std::remove_if(attached.begin(),attached.end(),[&](const auto& p){
+        return p.attachment&&expiredWreck(p.attachment->owner);
+    }),attached.end());
     // PhysicsNodeManager's mobile list is newest first; queue gravity after
     // the original four positional substeps. Drag is sampled at the same
     // pre-increment age as gravity in Particle::handleUpdate.

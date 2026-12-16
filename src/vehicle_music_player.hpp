@@ -27,6 +27,10 @@ public:
         if(current!=vehicle){stop();vehicle=current;}
         else if(sound&&!sound.playing){sound=nil;selected.reset();}
     }
+    void pauseForReplay(bool paused){
+        if(!sound)return;
+        if(paused)[sound pause];else [sound resume];
+    }
     bool available() const{return vehicle.has_value();}
     bool visible() const{return listOpen;}
     void toggle(){listOpen=vehicle&&!listOpen;}

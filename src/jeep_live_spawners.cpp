@@ -166,10 +166,27 @@ size_t JeepLiveWorld::addSpawnedVehicle(std::unique_ptr<VehicleModel> model){
     return id;
 }
 const ModItemPlacement* JeepLiveWorld::itemPlacement(const std::string& item,const std::string& projectile){
-    if(!itemDeploy)return nullptr;
-    auto [entry,created]=itemPlacements.try_emplace(std::make_pair(item,projectile));
-    if(created)entry->second=itemDeploy(item,projectile);
+    const auto key=std::make_pair(item,projectile);
+    auto entry=itemPlacements.find(key);
+    if(entry==itemPlacements.end()){
+        if(!itemDeploy)return nullptr;
+        entry=itemPlacements.emplace(key,itemDeploy(item,projectile)).first;
+    }
     return entry->second?&*entry->second:nullptr;
+}
+V3 JeepLiveWorld::clipFootCamera(V3 pivot,V3 eye){
+    const V3 delta=eye-pivot;
+    const float reach=simd_length(delta);
+    if(reach<=.01f)return eye;
+    GridSegmentResults roots;
+    scenery.pointSegmentQuad(pivot,delta,roots);scenery.pointSegmentBinary(pivot,delta,roots);
+    GridSegmentSortState order;sortGridSegmentResults(roots,order);
+    CollisionTraversalContext context;
+    auto hit=originalRootObjectIntersection(pivot,delta,roots,context,[](ObjectNode& node){
+        return !node.destroyed&&!(node.flags&1);
+    });
+    if(!hit)return eye;
+    return pivot+delta*std::clamp((simd_distance(hit->point,pivot)-.2f)/reach,0.f,1.f);
 }
 bool JeepLiveWorld::placementObstructed(const VehicleWeaponDefinition& weapon,SoldierPreview& actor){
     const auto* placement=itemPlacement(weapon.name,weapon.projectile);
@@ -193,9 +210,11 @@ bool JeepLiveWorld::placementObstructed(const VehicleWeaponDefinition& weapon,So
 bool JeepLiveWorld::placeItemVehicle(const VehicleWeaponShot& shot,SoldierPreview& actor,uint64_t itemOwner){
     const auto* placement=itemPlacement(shot.weapon,shot.projectile);
     if(!placement)return false;
-    const auto target=vehicleCatalog.spawnTemplates.find(canonical(placement->vehicleTemplate));
-    if(target==vehicleCatalog.spawnTemplates.end()||target->second.nodes.empty()||
-       target->second.nodes.front().type!="playercontrolobject")return false;
+    const auto name=canonical(placement->vehicleTemplate);
+    const VehicleModel* target=nullptr;
+    if(const auto native=vehicleCatalog.weaponTargets.find(name);native!=vehicleCatalog.weaponTargets.end())target=&native->second;
+    else if(const auto spawn=vehicleCatalog.spawnTemplates.find(name);spawn!=vehicleCatalog.spawnTemplates.end())target=&spawn->second;
+    if(!target||target->nodes.empty()||target->nodes.front().type!="playercontrolobject")return false;
     auto pose=originalMatrixMultiply(placementTransform(placement->rootOffset,V3{}),actor.state().object.worldTransform());
     pose.columns[3].y+=placement->worldHeightOffset;
     if(auto stowed=stowedItemVehicles.find(itemOwner);stowed!=stowedItemVehicles.end()){
@@ -214,7 +233,7 @@ bool JeepLiveWorld::placeItemVehicle(const VehicleWeaponShot& shot,SoldierPrevie
         if(hostedVehicleCreated)hostedVehicleCreated(id);
         return true;
     }
-    auto model=std::make_unique<VehicleModel>(target->second);
+    auto model=std::make_unique<VehicleModel>(*target);
     model->spawnPlacement.reset();model->spawner.clear();model->team=0;
     // BFV's mag type 3 uses the root DOF for the carried item when requested.
     // deployOnGround=0 retains its transformed Y. Normal vehicle contacts
@@ -237,7 +256,7 @@ void JeepLiveWorld::releaseStowedItemVehicle(uint64_t itemOwner){
 }
 float JeepLiveWorld::itemPickupRadius(const SoldierInventory& inventory){
     float radius=1.100000023841858f;
-    if(itemDeploy)for(const auto& [_,item]:inventory.items()){
+    if(itemDeploy||!itemPlacements.empty())for(const auto& [_,item]:inventory.items()){
         const auto& firearm=item->firearms().definition();
         if(const auto* placement=itemPlacement(firearm.name,firearm.projectile))radius=std::max(radius,placement->pickupRadius);
     }
@@ -246,7 +265,7 @@ float JeepLiveWorld::itemPickupRadius(const SoldierInventory& inventory){
 bool JeepLiveWorld::pickUpItemVehicle(SoldierPlayerOwner& owner){
     auto* actor=owner.player.id==player.id?currentSoldier:owner.soldier();
     auto& hand=owner.hand;
-    if(!itemDeploy||!actor||actor->dead()||actor->seated()||!hand.inventory)return false;
+    if((!itemDeploy&&itemPlacements.empty())||!actor||actor->dead()||actor->seated()||!hand.inventory)return false;
     const V3 position=actor->state().object.worldPosition();
     VehicleDynamics* selected=nullptr;HandWeaponState* receiver=nullptr;uint64_t receiverId=0;
     float nearest=100000.f;
@@ -342,7 +361,7 @@ void JeepLiveWorld::updateVehicleSpawners(float seconds) {
             const auto& body=*bodies[id];const auto* armor=body.armorFor(0);
             return ObjectSpawnerObject{body.graph.nodes.front()->object.worldPosition(),armor?std::optional<bool>{armor->destroyed}:std::nullopt};
         };
-        calls.retire=[this](uint64_t id){retireSpawnerVehicle(id);};
+        calls.retire=[this](uint64_t id){if(!bodies.at(id)->retainingAirborneWreck())retireSpawnerVehicle(id);};
         calls.create=[this,&live](const std::string& name,int team)->std::optional<uint64_t>{
             if(vehicleCatalog.absentSpawnTemplates.count(name))return {};
             return createSpawnerVehicle(live,name,team);

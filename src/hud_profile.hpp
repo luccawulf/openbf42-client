@@ -64,6 +64,7 @@ struct ScopeHudView {
     bool showCrossHair=false,showPeriscope=false,sniperSight=false;
     int scopeIndex=0;
     std::string scopeIcon,sightIcon;
+    bool eagleSniper=false;
     std::vector<std::string> textures() const;
 };
 void bindScopeHud(SpawnMenuView&,const ScopeHudView&);
@@ -77,7 +78,7 @@ struct HudView {
     VehicleHudDefinition vehicle;
     std::vector<VehicleWeaponHudSample> weapons;
     std::vector<VehicleHudSeat> seats;
-    bool vehiclePlayersVisible=false;
+    bool vehiclePlayersVisible=false,showWinch=false;
     bool hasSoldierWeapon=false;
     SoldierAmmoHudDefinition soldierWeapon;
     VehicleWeaponHudSample soldierAmmo;
@@ -86,9 +87,9 @@ struct HudView {
     std::vector<std::string> weaponIcons;
     ScopeHudView scope;
     RecoveryHudView recovery;
-    bool nearHealing=false,nearAmmunition=false,nearRepair=false;
+    bool nearHealing=false,nearAmmunition=false,nearRepair=false,nearFriendlyMine=false;
     bool nearCapturableFlag=false;
-    int carriedFlagTeam=0; // Online CTF: the team whose flag the local player carries (0.20.0)
+    int carriedFlagTeam=0;
     VehicleTurretHud turret;
     MountedCrosshairDefinition crosshair;
     std::optional<float> crosshairDeviation;

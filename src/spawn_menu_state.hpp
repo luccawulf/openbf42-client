@@ -23,6 +23,8 @@ struct SpawnMenuMap {
     V2 areaMinimum={0,0},areaSize={2048,2048};
     float expansion=0,zoomExponent=0,mapAngle=0;
     V2 mapCenter={0,0};
+    V2 compactPosition={620,30};
+    float compactSide=175;
     float compactRightOffset=0; // Additional horizontal room in 800x600 HUD coordinates.
     float horizontalOffset() const {return compactRightOffset*(1.f-expansion);}
     void configureWorld(int worldSize,const CombatAreaSettings&);

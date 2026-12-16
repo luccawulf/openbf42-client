@@ -72,6 +72,12 @@ void VehicleStaticContacts::removeMeshRoot(ObjectNode& object) {
     schedule.queued.erase(std::remove(schedule.queued.begin(),schedule.queued.end(),&entry),schedule.queued.end());
     routing.unregisterObject(entry);shapes.erase(found);candidates.objects.clear();reuse.reset();
 }
+GridResults VehicleStaticContacts::nearbyMeshes(V3 center,float radius) {
+    GridResults results;
+    queryBinSphere(binary.root(),center,radius,results);
+    quad.query(center,radius,results);
+    return results;
+}
 bool VehicleStaticContacts::intersectsLine(V3 start,V3 end) {
     synchronizeScene();
     CollisionTraversalContext context;std::vector<ObjectNode*> roots;

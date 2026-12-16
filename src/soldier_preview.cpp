@@ -5,6 +5,7 @@
 #include "soldier_ladder.hpp"
 #include "soldier_parachute.hpp"
 #include "vehicle_seat.hpp"
+#include "vehicle_dynamics.hpp"
 #include "object_routing.hpp"
 #include "collision_geometry.hpp"
 #include "soldier_terrain.hpp"
@@ -52,6 +53,8 @@ struct SoldierPreview::Impl {
     ObjectNode soldier;
     std::shared_ptr<bool> destructionComplete=std::make_shared<bool>(false);
     RootSoldierFrame frame{soldier,1,100};
+    struct SeatLaunch {float acceleration,burnSeconds,openBy,elapsed=0;};
+    std::optional<SeatLaunch> seatLaunch;
     SoldierCollisionPoints body;
     Vfs* projectileAssets=nullptr;
     std::optional<SoldierVisualDefinition> projectileDefinition;
@@ -83,6 +86,7 @@ struct SoldierPreview::Impl {
     uint64_t visualResetSerial=0,seatAnimationSerial=0,ikClearSerial=0;
     int weaponAnimationUpperState=-1;
     std::function<void(uint64_t,M4)> obstacleObserver;
+    std::function<void(uint64_t)> sceneryContact;
     bool creditedDeath=false;
     bool dead=false,waitingForFirstSpawn=false,collisionSinceUpdate=false,waterCollision=false;
     // ResponsePhysics +c4/+d0; separate from SoldierSupport grounded state.
@@ -90,6 +94,12 @@ struct SoldierPreview::Impl {
     float lastCollisionHeight=0;
     double worldTime=0,fallRequestTime=-1000;
     std::optional<SoldierSoundState> sound;
+    std::function<void(bool)> eagleVoice;
+    int vest=0,hurtQuiet=0;
+    bool eagleWalking=false;
+    unsigned eagleWaterFall=0;
+    uint32_t eagleDeathFrame=0;
+    float vestAbsorption=0;
     std::function<void(const SoldierSoundSelection&)> soundSink;
     std::function<void()> worldStep;
     std::function<void(float)> vehicleContacts;
@@ -232,7 +242,9 @@ struct SoldierPreview::Impl {
                 }
                 // AnimationState::checkTransitions supplies the three authored
                 // scale factors directly to BFSoldier::handlePlayerInput.
-                demand((s.flags&~(swimming?0x6au:fixedHeading?0x60u:0x20u))==0&&!s.resetSkeleton&&!s.itemTransition,
+                const unsigned movementFlags=(swimming?0x6au:fixedHeading?0x60u:0x20u)|
+                    (definitions.vietnamSoldierPhysics?0x180u:0u);
+                demand((s.flags&~movementFlags)==0&&!s.resetSkeleton&&!s.itemTransition,
                     ("Unsupported lower-body animation properties: "+s.name).c_str());
             }
         }
@@ -283,7 +295,13 @@ struct SoldierPreview::Impl {
     }
     void damageContinuation(float amount) {
         auto* armor=obstacles.armor();if(!damageMaterials||!armor)return;
-        if(!dead&&!armor->destroyed&&amount>0)updateSound(0,19);
+        if(eagleVoice){
+            if(armor->destroyed){
+                if(!dead){eagleDeathFrame=frames;eagleVoice(true);}
+            }
+            else if(hurtQuiet)--hurtQuiet;
+            else {eagleVoice(false);hurtQuiet=5;}
+        }else if(!dead&&!armor->destroyed&&amount>0)updateSound(0,19);
         const auto hit=projectileShape?soldierDamageHit(soldier.worldTransform().columns[2].xyz,
             projectileShape->lastBone(),projectileShape->skeleton().find("Bip01 Head"),projectileShape->lastDelta()):SoldierDamageHit{};
         auto action=soldierDamageAnimation(dead,armor->destroyed,amount,lower?soldierPose(lower->flags()):0,
@@ -299,7 +317,16 @@ struct SoldierPreview::Impl {
         if(!action.lower.empty())lower->setCurrent(definitions.find(action.lower));
         if(!action.upper.empty())setUpperState(definitions.find(action.upper));
         dead|=action.died;
-        if(action.died){setFirstPersonAnimation(false);if(deathObserver)deathObserver();}
+        if(action.died){
+            // The CE multiplayer death update at 412a91 detaches aparach.
+            if(eagleVoice&&parachute&&(frame.support.flags&0x10)){
+                frame.support.flags&=~0x10;
+                parameters.eagleCanopyTicks=0;
+                parameters.drag=parachute->normalDrag;
+                canopy.reset();
+            }
+            seatLaunch.reset();setFirstPersonAnimation(false);if(deathObserver)deathObserver();
+        }
     }
     void updateSound(float dt,unsigned trigger) {if(sound)if(auto event=sound->update(dt,trigger,[&]{return random.next();});event&&soundSink)soundSink(*event);}
     void healthUpdate(float dt) {
@@ -328,6 +355,11 @@ struct SoldierPreview::Impl {
             // BFSoldier::handleCollision 0xdea94..0xdead0 substitutes the collision
             // velocity argument only; physical response keeps its real velocity.
             const auto impactVelocity=frame.support.flags&0x10?V3{0,0,0}:c.velocity;
+            if(source.vehicle&&source.vehicle->collisionSound){
+                auto soundContact=c;
+                soundContact.velocity=impactVelocity;
+                source.vehicle->collisionSound(soundContact);
+            }
             SoldierImpact impact{impactVelocity,c.normal,c.secondMaterial,c.firstMaterial,soldier.worldPosition().y,lastCollisionHeight,1,attackerVelocity,frame.physics.velocity};
             float damage=other?soldierObjectDamage(*damageMaterials,a->parameters,impact):soldierTerrainDamage(*damageMaterials,a->parameters,impact);
             if(damage>0){
@@ -373,29 +405,52 @@ struct SoldierPreview::Impl {
     }
     void setParachuting(bool open) {
         if(!parachute||bool(frame.support.flags&0x10)==open)return;
-        if(open)frame.support.flags|=0x10;else frame.support.flags&=~0x10;
+        if(open)frame.support.flags|=0x10;else {frame.support.flags&=~0x10;parameters.eagleCanopyTicks=0;}
         parameters.drag=open?parachute->openDrag:parachute->normalDrag;
         if(open)canopy.emplace(definitions,definitions.find("OpenParachute"));else canopy.reset();
         const auto suffix=open?"ParachuteOpen":dead?"ParachuteDeadHitGround":"ParachuteHitGround";
         lower->setCurrent(definitions.find(std::string("Lb_")+suffix));
         setUpperState(definitions.find(std::string("Ub_")+suffix));
     }
-    void parachuteLandingUpdate() {
+    void parachuteLandingUpdate(bool supported) {
         if(!parachute)return;
         if(frame.support.flags&0x10) {
             // Local-human/server early handleUpdate branch: clear contact,
             // then test absolute vertical speed before ordinary camera/swimming.
+            // CE keeps its carried canopy attached near the top of a jump.
+            // Its original contact callback at 4165fd..416633 detaches it.
+            const bool landed=eagleVoice?supported:soldierParachuteLanding(frame.physics.velocity.y);
             frame.support.flags&=~0x40;
-            if(soldierParachuteLanding(frame.physics.velocity.y))setParachuting(false);
+            if(landed)setParachuting(false);
         }else if(lower->name()=="Lb_ParachuteFall"&&soldierParachuteLanding(frame.physics.velocity.y)) {
             lower->setCurrent(definitions.find("Lb_ParachuteHitGround"));
             setUpperState(definitions.find("Ub_ParachuteHitGround"));
         }
     }
+    void advanceSeatLaunch(float dt){
+        if(!seatLaunch)return;
+        auto& launch=*seatLaunch;
+        if(dead||soldier.parent){seatLaunch.reset();return;}
+        const float burn=std::clamp(launch.burnSeconds-launch.elapsed,0.f,dt);
+        if(burn>0){
+            frame.physics.acceleration.y+=launch.acceleration*(burn/dt);
+            frame.sleepiness=parameters.framesBeforeSleep;
+        }else if(frame.physics.velocity.y<=0||launch.elapsed>=launch.openBy){
+            // Opening at the crest hands movement back to the normal canopy.
+            frame.physics.velocity.y=-3;
+            setParachuting(true);seatLaunch.reset();return;
+        }
+        launch.elapsed+=dt;
+    }
     void parachuteAccelerationUpdate() {
+        parameters.eagleCanopyTicks=0;
         if(!parachute||dead)return;
         const bool open=frame.support.flags&0x10,falling=lower->name()=="Lb_ParachuteFall";
         frame.support.flags&=~0x2000;if(!open&&falling)frame.support.flags|=0x2000;
+        if(eagleVoice){
+            if(open)parameters.eagleCanopyTicks=unsigned((uint64_t(frames)+1)*91/75-uint64_t(frames)*91/75);
+            return;
+        }
         auto pose=soldier.worldTransform();
         auto view=originalMatrixMultiply(look.cameraRelative(camera),pose);
         if(auto value=soldierParachuteAcceleration(*parachute,open,falling,pose.columns[2].xyz,V3(view.columns[2].xyz)))
@@ -456,7 +511,7 @@ struct SoldierPreview::Impl {
             frame.support.terrain,frame.support.normal,[&]{auto p=soldier.worldPosition();return terrain.collisionNormalAt(p.x,p.z);});
         basis=advanceDeadSoldierOrientation(basis,frame.support.normal);
         for(unsigned n=0;n<3;++n)soldier.world.columns[n].xyz=basis.columns[n];
-        parachuteLandingUpdate();
+        parachuteLandingUpdate(frame.support.hasContact());
         if(cameras)camera=advanceSoldierPoseCamera(camera,cameras->positions[lower?soldierPose(lower->flags()):0]);
         projectileGeometryUpdate(dt);
         recovery.update(dt,soldier.parent!=nullptr);
@@ -509,6 +564,7 @@ struct SoldierPreview::Impl {
                 calls.secondTangentSpeed=[](V3){return V3{0,0,0};};
                 calls.firstPosition=[&]{return soldier.worldPosition();};calls.secondPosition=[&]{return s.node.worldPosition();};
                 calls.firstCollision=[&](const auto& c){
+                    if(sceneryContact&&!dead)sceneryContact(s.objectId);
                     if(s.obstacle){soundContact(c.secondMaterial,c.normal.y);if(obstacleObserver)obstacleObserver(s.objectId,s.node.worldTransform());prepareDamage(soldier.worldPosition());return obstacles.contact(s.objectId?s.objectId:reinterpret_cast<uintptr_t>(&s.node),s.obstacleDamage,soldier.worldPosition());}
                     collisionDamage(c,reinterpret_cast<uintptr_t>(&s.node),{});
                     if(laddersEnabled)ladder.collision(s.ladder?&*s.ladder:nullptr,c.secondMaterial);
@@ -561,12 +617,14 @@ struct SoldierPreview::Impl {
         if(!stopped.empty())throw OutsideTrial{};
     }
     void step(float forward,float strafe,bool walk,float yaw,bool jump,bool crouch,bool prone=false,const SoldierPreviewInput* controls=nullptr) {
+        eagleWalking=forward!=0||strafe!=0;
         demand(!worldGridId||deferPlayerPhysics,"Shared-grid soldier requires the independent cohort phases");
         synchronizeScene();
         if(!stopped.empty())return;
         if(waitingForFirstSpawn){if(worldStep)worldStep();++frames;return;}
         demand(!soldier.parent,"Seated soldier cannot run root movement");
         if(dead){deadStep();return;}
+        frame.angularVelocity={0,0,0}; // BFSoldier::handlePlayerInput, 0xd733c..0xd7374
         demand(std::isfinite(forward)&&std::isfinite(strafe)&&std::isfinite(yaw),"Invalid preview input");
         demand(!crouch||(lower&&cameras&&definitions.find("Lb_StandToCrouch")>=0),"Crouch needs original animations and pose cameras");
         demand(!prone||fixedHeading.has_value(),"Prone requires the fixed-heading native trial");
@@ -582,6 +640,19 @@ struct SoldierPreview::Impl {
         const auto beforeGravity=parameters.gravityModifier;const auto beforeObstacles=obstacles;
         // 0xd737c: captured before handleClimbAction changes either animation.
         const auto originalFlags=lower?lower->flags():0;
+        if(eagleVoice){
+            // 411ef0 selects 10/12 from forward input in water. 41587e
+            // reads downward CE velocity when the airborne player has its shadow.
+            if(originalFlags&8)eagleWaterFall=forward!=0?12:10;
+            else if(frame.support.hasContact()||(frame.support.flags&0x10))eagleWaterFall=0;
+            else{
+                const float down=-frame.physics.velocity.y/(36.4f*.1f);
+                if(down>=7)eagleWaterFall=11;
+                else if(down>5)eagleWaterFall=12;
+                else eagleWaterFall=0;
+            }
+            parameters.gravity=-.11117316782474518f*(eagleWaterFall==12?.08f:.25f)*.1f*36.4f*36.4f;
+        }
         auto rotation=beforeTransform;
         if(!fixedHeading) {
             rotation=transform(V3{0,0,0},V3{yaw*180.0f/3.14159265358979323846f,0,0});
@@ -610,12 +681,12 @@ struct SoldierPreview::Impl {
         if(controls){mouseX+=controls->recoilX;mouseY+=controls->recoilY;}
         const float fire=controls&&controls->fire?1.f:0.f;
         lookForward=forward;lookStrafe=strafe;lookFire=fire;
-        float turn=0,action=0,animationForward=1;
+        float turn=0,action=0,animationForward=1,animationStrafe=1;
         const bool swimInput=swimmingEnabled&&(originalFlags&8);
         if(swimmingEnabled&&lower&&(lower->flags()&8))jump=false; // handleSwimAction reads live flags after climbing.
         demand(!jump||lower.has_value(),"Jump needs the original standing animation profile");
         if(lower) {
-            action=soldierJumpAction(jump?1:0,originalFlags,frame.support,[&]{return soldierSoundTrigger(false,[&]{return upper->sound();},[&]{return lower->sound();});});
+            action=eagleVoice?(jump&&!eagleWaterFall&&frame.support.hasContact()?1.f:0.f):soldierJumpAction(jump?1:0,originalFlags,frame.support,[&]{return soldierSoundTrigger(false,[&]{return upper->sound();},[&]{return lower->sound();});});
             if(parachute) {
                 auto p=soldier.worldPosition();
                 if(soldierStartsParachuteFall(frame.support.flags&0x10,lower->name()=="Lb_ParachuteFall",controls&&controls->overrideAirMovement,
@@ -626,7 +697,8 @@ struct SoldierPreview::Impl {
             }
             bf::AnimationInput input;input.set(3,forward);input.set(0,strafe);input.set(12,walk?1:0);
             if(!equippedItem.empty()){input.set(8,fire);input.set(23,controls&&controls->alternateFire?1.f:0.f);}
-            motion.filterAnimationInput(input);input.set(29,crouch?1:0);
+            if(!definitions.vietnamSoldierPhysics)motion.filterAnimationInput(input);
+            input.set(29,crouch?1:0);
             // Local unmounted/unarmed fixture: the current special-fall state and the
             // upper/weapon branches at 0xd7d34/0xd7e84 are not entered.
             const bool specialFall=parachute&&lower->name()=="Lb_ParachuteFall";
@@ -652,7 +724,10 @@ struct SoldierPreview::Impl {
             auto next=[&]{return random.next();};
             auto scales=lower->checkTransitions(input,next);upper->checkTransitions(input,next);
             demand(scales.has_value(),"Missing standing animation movement scales");
-            animationForward=(*scales)[0];forward*=(*scales)[0];turn*=(*scales)[1];strafe*=(*scales)[2];
+            animationForward=(*scales)[0];animationStrafe=(*scales)[2];turn*=(*scales)[1];
+            if(!definitions.vietnamSoldierPhysics||(originalFlags&0x18)){
+                forward*=animationForward;strafe*=animationStrafe;
+            }
         }
         if(controls) {
             auto basis=look.afterTransitions({rotation.columns[0].xyz,rotation.columns[1].xyz,rotation.columns[2].xyz},
@@ -660,26 +735,46 @@ struct SoldierPreview::Impl {
             for(unsigned i=0;i<3;++i){rotation.columns[i].xyz=basis.columns[i];soldier.world.columns[i].xyz=basis.columns[i];}
         }
         unsigned pose=lower?soldierPose(lower->flags()):0;
-        motion.advance(forward,strafe);const float transientScale=obstacles.consumeMovementScale();
+        motion.advance(forward,strafe,definitions.vietnamSoldierPhysics);
+        const float transientScale=obstacles.consumeMovementScale();
         // Original +3f6 direction bits at0xd8ee8..d8fe8 use filtered signed
         // movement bytes. Prone with no forward movement clears all four.
         frame.support.flags&=~0xfu;
         if(motion.forwardState>0)frame.support.flags|=1;else if(motion.forwardState<0)frame.support.flags|=2;
         if(motion.strafeState>0)frame.support.flags|=8;else if(motion.strafeState<0)frame.support.flags|=4;
         if((originalFlags&0x40)&&motion.forwardState==0)frame.support.flags&=~0xfu;
-        auto velocity=motion.velocity(pose,walk,1,animationForward,transientScale);
-        auto request=rotation.columns[2].xyz*velocity.forward+rotation.columns[0].xyz*velocity.strafe;
-        if(fixedHeading)request=motion.worldVelocity(cachedForward,rotation.columns[0].xyz,pose,walk,1,animationForward,transientScale);
+        V3 request;
+        if(definitions.vietnamSoldierPhysics){
+            request=motion.vietnamWorldVelocity(cachedForward,rotation.columns[0].xyz,pose,walk,originalFlags,
+                transientScale,1.f/parameters.simulationFps);
+        }else if(fixedHeading){
+            request=motion.worldVelocity(cachedForward,rotation.columns[0].xyz,pose,walk,1,animationForward,transientScale);
+        }else{
+            auto velocity=motion.velocity(pose,walk,1,animationForward,transientScale);
+            request=rotation.columns[2].xyz*velocity.forward+rotation.columns[0].xyz*velocity.strafe;
+        }
         if(ladder.target) {
             // handlePlayerInput 0xd8ecc..0xd8ee4 and 0xd8fec..0xd9010.
             parameters.gravityModifier=0;frame.physics.velocity=request;
         } else {
             parameters.gravityModifier=1;
-            if(action!=0){applyRootSoldierJumpRequest(frame,request,parameters.simulationFps);++jumps;}
-            else applyRootSoldierLandRequest(frame,request);
+            if(action!=0){
+                if(eagleVoice){
+                    // CE 414477..4144ad adds the unit contact normal once.
+                    // 46c352..46c430 integrates it as a velocity increment in
+                    // CE units per tick. The host uses metres per second.
+                    const float length=simd_length(frame.support.normal);
+                    if(length>0){
+                        frame.physics.acceleration+=frame.support.normal*(.1f*36.4f*parameters.simulationFps/length);
+                        frame.response.surfaceSpeed={};++jumps;
+                    }
+                }else{applyRootSoldierJumpRequest(frame,request,parameters.simulationFps);++jumps;}
+            }
+            else if(!eagleVoice||!(frame.support.flags&0x10))applyRootSoldierLandRequest(frame,request);
             if(swimInput)applyRootSoldierSwimRequest(frame,request);
         }
         if(controls)frame.physics.acceleration+=originalTransformDirection(soldier.worldTransform(),controls->equipmentAcceleration);
+        const bool supported=frame.support.hasContact();
         frame.support.finishInput(1.0f/parameters.simulationFps);
         // +0x3d8 is the ladder target, not the ordinary ground contact flag.
         // HandFireArms reads the post-transition pose and the gated jump action.
@@ -695,12 +790,13 @@ struct SoldierPreview::Impl {
                 lower->flags(),frame.support.terrain,frame.support.normal,[&]{auto p=soldier.worldPosition();return terrain.collisionNormalAt(p.x,p.z);});
             for(unsigned i=0;i<3;++i)soldier.world.columns[i].xyz=basis.columns[i];
         }
-        parachuteLandingUpdate();
+        parachuteLandingUpdate(supported);
         if(cameras)camera=advanceSoldierPoseCamera(camera,cameras->positions[pose]);
         projectileGeometryUpdate(1.f/parameters.simulationFps);
         recovery.update(1.f/parameters.simulationFps,soldier.parent!=nullptr);
         explosionAnimation();
         swimmingUpdate();
+        advanceSeatLaunch(1.f/parameters.simulationFps);
         parachuteAccelerationUpdate();
         if(deferPlayerPhysics)return;
         SoldierFrameCalls calls;
@@ -824,7 +920,7 @@ void SoldierPreview::stepInput(const SoldierPreviewInput& input) {
     demand(impl->lookLimits.has_value(),"Turning trial lacks original look limits");
     // This adapter currently supplies keyboard axes, not arbitrary analog axes.
     demand((input.forward==0||std::abs(input.forward)==1)&&(input.strafe==0||std::abs(input.strafe)==1),"Unsupported preview analog movement");
-    if(impl->parachute&&soldierDeploysParachute(input.parachute,impl->dead,impl->lower->name()=="Lb_ParachuteFall"))
+    if(!impl->seatLaunch&&impl->parachute&&soldierDeploysParachute(input.parachute,impl->dead,impl->lower->name()=="Lb_ParachuteFall"))
         impl->setParachuting(true);
     impl->step(input.forward,input.strafe,input.walk,*impl->fixedHeading,input.jump,input.crouch,input.prone,&input);
 }
@@ -843,7 +939,7 @@ bool SoldierPreview::beginPlayerSimulation(const SoldierPreviewInput& input){
     demand(std::isfinite(input.forward)&&std::isfinite(input.strafe)&&std::abs(input.forward)<=16&&std::abs(input.strafe)<=16,
         "Independent movement requires decoded original action axes");
     if(i.removed()||!i.stopped.empty())return false;
-    if(i.parachute&&soldierDeploysParachute(input.parachute,i.dead,i.lower->name()=="Lb_ParachuteFall"))i.setParachuting(true);
+    if(!i.seatLaunch&&i.parachute&&soldierDeploysParachute(input.parachute,i.dead,i.lower->name()=="Lb_ParachuteFall"))i.setParachuting(true);
     i.playerPhase=Impl::PlayerPhase::Normal;i.deferPlayerPhysics=true;
     try{i.step(input.forward,input.strafe,input.walk,*i.fixedHeading,input.jump,input.crouch,input.prone,&input);}
     catch(...){i.deferPlayerPhysics=false;i.playerPhase=Impl::PlayerPhase::Idle;throw;}
@@ -966,7 +1062,7 @@ void SoldierPreview::updateMountedLook(const SoldierPreviewInput& controls,const
     AnimationInput input;input.set(3,forward);input.set(0,strafe);input.set(4,rawX);input.set(5,controls.mouseY);
     input.set(8,fire);input.set(23,controls.alternateFire?1.f:0.f);input.set(12,controls.walk?1.f:0.f);
     input.set(9,controls.jump?1.f:0.f);input.set(28,controls.prone?1.f:0.f);input.set(29,controls.crouch?1.f:0.f);
-    i.motion.filterAnimationInput(input);
+    if(!i.definitions.vietnamSoldierPhysics)i.motion.filterAnimationInput(input);
     i.frame.support.flags&=~0xfu;
     const auto limits=seat.limits(*i.lookLimits);const float head=seat.headLimit();
     // Mounted input skips the retained handheld recoil/fire path at0xd7a48,
@@ -975,7 +1071,8 @@ void SoldierPreview::updateMountedLook(const SoldierPreviewInput& controls,const
     auto next=[&]{return i.random.next();};
     auto scales=i.lower->checkTransitions(input,next);i.upper->checkTransitions(input,next);
     demand(scales.has_value(),"Missing mounted animation movement scales");
-    forward*=(*scales)[0];turn*=(*scales)[1];strafe*=(*scales)[2];
+    if(!i.definitions.vietnamSoldierPhysics||(flags&0x18)){forward*=(*scales)[0];strafe*=(*scales)[2];}
+    turn*=(*scales)[1];
     // get/setTransformation choose LOCAL transform for a parented composite.
     auto relative=i.soldier.relativeTransform();
     auto basis=i.look.afterTransitions({relative.columns[0].xyz,relative.columns[1].xyz,relative.columns[2].xyz},
@@ -1031,7 +1128,7 @@ void SoldierPreview::solveRetainedContacts() {
 bool SoldierPreview::exitedVehicle(const ObjectNode& n) const{return impl->exitWindow.matches(n);}
 void SoldierPreview::attachVehicleSeat(ObjectNode& seat,bool seatless) {
     auto& i=*impl;demand(!seated(),"Soldier is already seated");
-    seat.appendChild(i.soldier);i.mountedCollisionGroups|=3;
+    i.seatLaunch.reset();seat.appendChild(i.soldier);i.mountedCollisionGroups|=3;
     i.ladder={};i.parameters.gravityModifier=1;
     // PCO::enter 0x154c20 sets disabled1. updateFlags arguments are set,clear;
     // BCompositeObject 0x7fdb5c computes (flags | set) & ~clear.
@@ -1206,11 +1303,16 @@ void SoldierPreview::triggerReloadAnimation() {
 void SoldierPreview::setItemReady(bool ready){impl->itemReady=ready;}
 const AnimationInstance* SoldierPreview::parachuteAnimation() const{return impl->canopy?&*impl->canopy:nullptr;}
 bool SoldierPreview::parachuteOpen() const{return impl->frame.support.flags&0x10;}
+bool SoldierPreview::openCarriedParachute(){
+    if(!impl->parachute||dead()||seated()||parachuteOpen()||impl->frame.support.hasContact())return false;
+    impl->setParachuting(true);return true;
+}
 void SoldierPreview::configureParachute(const std::string& source) {
     auto& i=*impl;demand(i.lower&&i.lookLimits&&i.swimmingEnabled&&i.definitions.find("Lb_ParachuteOpen")>=0&&
         i.definitions.find("OpenParachute")>=0,"Parachute requires the complete gameplay profile and camera");
     i.parachute=SoldierParachuteSettings::load(source);i.parameters.drag=i.parachute->normalDrag;
 }
+float SoldierPreview::footOffsetY()const{return collisionPoints().points().front().position.y;}
 unsigned SoldierPreview::pose() const{return impl->lower?soldierPose(impl->lower->flags()):0;}
 V3 SoldierPreview::cameraOffset() const{demand(impl->cameras.has_value(),"Preview pose cameras not supplied");return impl->camera;}
 V3 SoldierPreview::aiPoseCameraPosition(int pose) const{
@@ -1265,6 +1367,7 @@ std::unique_ptr<SoldierPreview> SoldierPreview::respawnRetaining(M4 world,V3 inh
         &old.definitions,&*old.cameras,std::atan2(world.columns[2].x,world.columns[2].z),&*old.lookLimits,old.swimmingEnabled);
     next->random=old.random;
     next->damageObserver=old.damageObserver;
+    next->sceneryContact=std::move(old.sceneryContact);
     next->visualFrames=old.visualFrames;
     next->handWeaponInputObserver=old.handWeaponInputObserver;
     next->weaponAnimationObserver=old.weaponAnimationObserver;
@@ -1301,6 +1404,11 @@ void SoldierPreview::finishParatrooperSpawn(){
         "Paratrooper spawn requires a fresh configured root soldier");
     enterParatrooperSpawn();
 }
+void SoldierPreview::beginSeatLaunch(float acceleration,float burnSeconds,float openBy){
+    auto& i=*impl;demand(!dead()&&!seated()&&i.parachute,"Ejection requires a live pilot with a parachute");
+    i.seatLaunch=Impl::SeatLaunch{acceleration,burnSeconds,openBy};
+    setPhysicsAwake();
+}
 void SoldierPreview::enterParatrooperSpawn(){
     auto& i=*impl;
     demand(!dead()&&!seated()&&i.parachute,"Paratrooper transfer requires the living root's parachute");
@@ -1310,6 +1418,10 @@ void SoldierPreview::enterParatrooperSpawn(){
 void SoldierPreview::relocateLiving(const M4& pose){
     auto& i=*impl;demand(!dead()&&!seated(),"reSpawn pose requires the living root soldier");
     i.soldier.setRootAbsoluteTransformation(pose);i.frame.physics.position=pose.columns[3].xyz;
+}
+void SoldierPreview::restoreReplayRootPosition(V3 position){
+    auto& i=*impl;demand(!i.soldier.parent,"A parented replay soldier inherits its vehicle transform");
+    i.soldier.setPhysicsPosition(position);i.frame.physics.position=position;
 }
 void SoldierPreview::respawn(M4 world,V3 inheritedVelocity){respawnRetaining(world,inheritedVelocity);}
 bool SoldierPreview::healthEnabled() const{return impl->damageMaterials!=nullptr;}
@@ -1339,9 +1451,44 @@ void SoldierPreview::damageAt(float amount,V3 point,const std::function<void()>&
     impl->prepareDamage(point);
     armor->damage(amount,fromCollision,onDestroyed);
 }
+void SoldierPreview::observeSceneryContact(std::function<void(uint64_t)> callback){impl->sceneryContact=std::move(callback);}
 void SoldierPreview::observeObstacle(const std::function<void(uint64_t,M4)>& f){impl->obstacleObserver=f;}
 void SoldierPreview::damage(float amount,bool collision){demand(healthEnabled(),"Soldier health is not configured");impl->prepareDamage({0,0,0});impl->obstacles.armor()->damage(amount,collision);}
 void SoldierPreview::observeDamage(const std::function<void(const ObjectNode&,float,V3,float)>& f){impl->damageObserver=f;}
+void SoldierPreview::configureEaglePlayer(std::function<void(bool)> playVoice){
+    auto& i=*impl;
+    auto* armor=i.obstacles.armor();
+    demand(armor&&armor->maxHitpoints>0,"CE soldier requires an initialized health component");
+    if(!i.eagleVoice){
+        const float healthRatio=armor->hitpoints/armor->maxHitpoints;
+        armor->maxHitpoints=armor->parameters.maxHitpoints=armor->parameters.hitpoints=100;
+        armor->hitpoints=std::round(100*healthRatio);
+    }
+    i.eagleVoice=std::move(playVoice);
+    // 4112a0 creates the Tetra at mass 20. The live controller overwrites
+    // its constructor gravity with 1/4 world gravity at 413fa3..413faf.
+    i.parameters.mass=20;
+    i.parameters.gravity=-.11117316782474518f*.25f*.1f*36.4f*36.4f;
+    armor->filterDamage=[&i](float amount){
+        // 416fb7..416fec truncates the signed armor share before subtracting
+        // it in full, including a hit which exhausts the vest.
+        int loss=int(std::min(32767.f,amount));
+        int absorbed=int(loss*i.vestAbsorption);
+        i.vest-=absorbed;
+        if(i.vest<0){i.vest=0;i.vestAbsorption=0;}
+        return float(loss-absorbed);
+    };
+}
+bool SoldierPreview::takeEagleArmor(unsigned points,float absorption){
+    auto& i=*impl;
+    if(!i.eagleVoice||dead()||i.vest>=int(points))return false;
+    i.vest=int(points);i.vestAbsorption=absorption;return true;
+}
+unsigned SoldierPreview::eagleArmor()const{return impl->vest;}
+float SoldierPreview::eagleVestAbsorption()const{return impl->vestAbsorption;}
+bool SoldierPreview::hasEagleMovementInput()const{return impl->eagleWalking;}
+unsigned SoldierPreview::eagleWaterOrFallPose()const{return impl->eagleWaterFall;}
+double SoldierPreview::eagleDeathSeconds()const{return double(impl->frames-impl->eagleDeathFrame)/impl->parameters.simulationFps;}
 void SoldierPreview::heal(float amount){
     demand(healthEnabled(),"Soldier health is not configured");if(impl->dead)return;
     auto* armor=impl->obstacles.armor();armor->heal(amount);

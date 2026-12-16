@@ -305,7 +305,7 @@ void AiServerSoldiers::bindProjectileEvents(std::vector<AiRegisteredBot*> roster
         auto& primary=soldiers.primary();
         if(!targetVehicle&&(!primary.identity(object)||object.parent))return false;
         if(station){
-            if(!station->supportsOrdinaryMountedFire(*own.object))return false;
+            if(!station->supportsOrdinaryMountedFire(gun))return false;
         }else if(!originalAiHostedVirtualHandWeaponSupported(gun))return false;
         // The map is keyed by the target AIObject. Its slot and original BotMain
         // must agree even if the retained plan's target changed equipment.

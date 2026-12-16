@@ -3,11 +3,19 @@
 #include "object_template_registry.hpp"
 #include "active_kit_part.hpp"
 namespace bf {
-struct ObjectKitTemplate151 {
-    int type=6,kitTeam=0,itemType=-1,itemIndex=-1,itemTeam=-1;
-    float timeToLiveAfterDeath=30;
+struct ObjectItemTemplate151 {
+    int itemType=-1,itemIndex=-1,itemTeam=-1;
     // Retail leaves this byte unwritten. Only an explicit 1 enables subsequent team changes.
     std::optional<bool> teamChange;
+};
+struct ObjectFlagTemplate237: ObjectItemTemplate151 {
+    ObjectFlagTemplate237(){itemIndex=7;}
+    std::optional<float> radius; // FlagTemplate 0xf0234 leaves +0x1ac unwritten.
+    float timeToRespawn=-1;
+};
+struct ObjectKitTemplate151: ObjectItemTemplate151 {
+    int type=6,kitTeam=0;
+    float timeToLiveAfterDeath=30;
     std::string healthBarIcon,healthBarFullIcon;
     std::vector<std::string> weaponIcons;
     std::map<int,std::string> icons,names,activeNames;

@@ -29,7 +29,7 @@ Terrain::SurfaceSample collisionFacet(const Terrain& t,float x,float z) {
     // Native API bounds, not original behavior. Runtime Phong mode is outside
     // this explicit faceted query. Require original samples, never reconstruct
     // them from the viewer's already rounded world-space heights.
-    if(side<2||side>4096||(side&(side-1))||heightSamples.size()!=size_t(side)*side||
+    if(side<2||side>8192||(side&(side-1))||heightSamples.size()!=size_t(side)*side||
        !std::isfinite(worldSize)||worldSize<side||worldSize>100000||worldSize!=std::floor(worldSize)||
        !std::isfinite(yScale)||yScale<=0||yScale>1000)
         throw std::invalid_argument("Unsupported collision heightmap");

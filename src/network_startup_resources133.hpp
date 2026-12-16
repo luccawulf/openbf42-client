@@ -2,8 +2,9 @@
 #pragma once
 #include "network_texture_loading132.hpp"
 #include <array>
+#include <memory>
 
-namespace bf {class GameModCatalog;}
+namespace bf {class GameModCatalog;class GameModActivation;}
 namespace bf::net {
 // Setup::initEngine writes this before subsequent startup scripts. It does
 // not reset the working directory, checksum, engine registries or resources.
@@ -68,6 +69,9 @@ struct OriginalMenuPaintResources {
 // Record picture handles from main-menu updates, including the movie node
 // and offscreen list rows. Repeated names within the visit share one handle.
 struct MainMenuListPictures {
+    // Expansion -> base is the original inline cross-game join. Its browser
+    // pictures were requested from the expansion before the map was mounted.
+    std::shared_ptr<const GameModActivation> expansionBrowser;
     std::vector<std::string> requests;
     std::set<std::string> painted;
     bool sawMain=false,sawInternet=false,returningToSkirmish=false;

@@ -35,9 +35,18 @@ bool NetworkClientBridge143::receive(uint64_t generation,std::vector<StartupRece
     for(auto& packet:packets)incoming_.push_back(std::move(packet));
     incomingBytes_+=size;serverTime_=time;return true;
 }
+void NetworkClientBridge143::setConnectionType(uint64_t generation,int type){
+    std::lock_guard lock(mutex_);
+    if(generation==generation_&&open_)pendingConnectionType_=type;
+}
 RemoteClientBatch143 NetworkClientBridge143::takeReceived(uint64_t generation){
-    std::lock_guard lock(mutex_);if(generation!=generation_||!open_)return {};
-    incomingBytes_=0;return {std::exchange(incoming_,{}),serverTime_};
+    RemoteClientBatch143 batch;
+    {
+        std::lock_guard lock(mutex_);if(generation!=generation_||!open_)return {};
+        incomingBytes_=0;batch={std::exchange(incoming_,{}),serverTime_,std::exchange(pendingConnectionType_,std::nullopt)};
+    }
+    if(recordDelivery&&!batch.packets.empty())recordDelivery(batch);
+    return batch;
 }
 std::vector<RemoteClientCommand143> NetworkClientBridge143::takeCommands(uint64_t generation,bool* simulationAdvanced){
     std::lock_guard lock(mutex_);

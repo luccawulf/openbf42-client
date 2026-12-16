@@ -36,6 +36,10 @@ struct RemoteFlagBaseState {
     bool flagAtBase=true;
     ObjectNode* flag=nullptr;
 };
+struct RemoteFlagState {
+    float returnTime=-1;
+    ObjectNode* base=nullptr; // Only the server links a newly created flag to its base.
+};
 struct RemoteControlPointState {
     int32_t team=-1;
     bool enabled=false;
@@ -144,6 +148,8 @@ public:
     const ClientSupplyDepot* supplyDepot()const;
     const ObjectSpawnPoint153* spawnPoint()const;
     const RemoteFlagBaseState* flagBase()const;
+    const RemoteFlagState* flag()const;
+    ObjectKitItem151* flagItem()const;
     VehicleSonarState* sonar()const;
     void playSonar(std::optional<float> modifier);
     PassiveVehicleFloater* floater()const;

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 if(std::getenv("OPENBF42_AUDIT_HUEY_ROTOR_SPEED")){
     auto& blades=flight.engineVisuals.engines;
-    bf::demand(name=="neo_uh1assault"&&blades.size()==2,"Expected the imported pilot's two rotor shafts");
+    bf::demand((name=="neo_uh1assault"||name=="uh1assault")&&blades.size()==2,"Expected the imported pilot's two rotor shafts");
     world.selectCamera(bf::VehicleCameraCommand::Chase);
     std::array<double,2> travel{};
     std::array<unsigned,2> blurred{};
@@ -42,7 +42,7 @@ if(std::getenv("OPENBF42_AUDIT_HUEY_ROTOR_SPEED")){
     std::cout<<std::endl;
     bf::demand(climb>2,"Rotor test did not achieve liftoff");
     for(size_t n=0;n<blades.size();++n){
-        const bool main=flight.graph.model.nodes.at(blades[n].engineNode).name=="neo_uh1_assaultmainengine";
+        const bool main=flight.graph.model.nodes.at(blades[n].engineNode).name.find("uh1_assaultmainengine")!=std::string::npos;
         bf::demand(blades[n].modDriven&&std::abs(travel[n]/30-(main?154.3:114.3))<1&&blurred[n]==(main?30:0),
             "Powered Huey blade speed or authored blur selection is incorrect");
     }

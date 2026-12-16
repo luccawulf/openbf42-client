@@ -8,10 +8,17 @@ struct ObjectLod;
 struct GeometryBinding;
 struct GeometryComponentBinding;
 struct CollisionGeometryCache;
+struct ObjectNode;
+struct RenderLodFrame {
+    std::function<simd::float3(ObjectNode&)> position;
+    const ObjectLod* cameraExterior=nullptr;
+    const ObjectLod* stationExterior=nullptr;
+};
 struct CollisionTraversalContext {
     bool forceHighestLod=false;
     int comparisonLodValue=0; // Shared by all DistCompareSelector2 instances in this world.
     float distanceLodFactor=1;
+    const RenderLodFrame* renderFrame=nullptr;
 };
 struct ObjectNode;
 // Original ObjectManager virtual boundaries. A missing operation is rejected

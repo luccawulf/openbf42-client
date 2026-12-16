@@ -12,9 +12,16 @@ struct PlayerNameTagSubject {
     ObjectNode* controlled;
     simd::float3 offset;
     std::string name;
+    bool carryingFlag=false;
+    int conditionPercent=-1;
 };
 // BFPlayer+194/+198. These belong to the player, and survive soldier respawn.
-struct PlayerNameTagState {float hold=0,exposure=0;};
+struct PlayerNameTagState {
+    float hold=0,exposure=0;
+    double medic=-1,engineer=-1;
+    bool requesting(int kit)const{return kit==3?medic>=0:kit==4&&engineer>=0;}
+};
+int originalTagCondition(int observerKit,bool friendly,bool soldier,float hp,float maximum,float critical=0);
 class PlayerNameTags {
     float elapsed_=0;
     bool drawn_=true;
@@ -25,6 +32,7 @@ public:
     // player (including the occupied positions of an aimed-at vehicle).
     float update(float dt,int localPlayer);
     void expose(int player,float seconds);
+    void request(int player,unsigned message,int observerKit,bool friendly);
     void drew(){drawn_=true;}
 };
 // Normal Setup preferences are75/300, capped by Game's server limits.

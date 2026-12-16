@@ -52,6 +52,44 @@ void icon(GameplayMapFrame& frame,const SpawnMenuMap& m,const GameplayMapState& 
     }
     frame.draws.push_back({corners,rectangle(V2{0,0},V2{1,1}),rgba,texture,false});
 }
+// Clip every marker and the map image to the same four edges. Interpolate
+// texture coordinates when a polygon crosses a compass edge.
+void clipMapDiamond(GameplayMapFrame& frame,V2 position,float side){
+    struct Vertex {V2 position,uv;};
+    const float half=side*.5f;const V2 center=position+V2{half,half};
+    auto source=std::move(frame.draws);frame.draws.clear();
+    for(const auto& draw:source){
+        std::vector<Vertex> poly;
+        for(size_t i=0;i<4;++i)poly.push_back({draw.corners[i],draw.uv[i]});
+        for(V2 normal:{V2{1,1},V2{1,-1},V2{-1,1},V2{-1,-1}}){
+            if(poly.empty())break;
+            std::vector<Vertex> clipped;
+            auto previous=poly.back();auto distance=[&](V2 p){return half-simd_dot(p-center,normal);};
+            float before=distance(previous.position);
+            for(const auto& current:poly){
+                float after=distance(current.position);
+                if((before<0)!=(after<0)){
+                    const float t=before/(before-after);
+                    clipped.push_back({previous.position+t*(current.position-previous.position),
+                                       previous.uv+t*(current.uv-previous.uv)});
+                }
+                if(after>=0)clipped.push_back(current);
+                previous=current;before=after;
+            }
+            poly=std::move(clipped);
+        }
+        if(poly.size()==4){
+            auto cropped=draw;
+            for(size_t j=0;j<4;++j){cropped.corners[j]=poly[j].position;cropped.uv[j]=poly[j].uv;}
+            frame.draws.push_back(std::move(cropped));
+        }else for(size_t i=1;i+1<poly.size();++i){
+            auto triangle=draw;
+            const std::array<size_t,4> indices={0,i,i+1,i+1};
+            for(size_t j=0;j<4;++j){triangle.corners[j]=poly[indices[j]].position;triangle.uv[j]=poly[indices[j]].uv;}
+            frame.draws.push_back(std::move(triangle));
+        }
+    }
+}
 float angleOf(V3 forward){return float(std::atan2(double(forward.x),double(forward.z)));}
 std::array<float,4> teamColor(int team,float alpha){
     return team==1?std::array<float,4>{.9960939884185791f,.31640625f,.31640625f,alpha}:
@@ -67,7 +105,18 @@ void GameplayMapState::update(SpawnMenuMap& map,float dt,V3 position,V3 forward,
 GameplayMapProfile GameplayMapProfile::load(Vfs& v,const std::string& levelPrefix){
     auto asset=[&](const char* name){return SpawnMenuProfile::textureAsset(v,name,levelPrefix);};
     GameplayMapProfile out;out.border=asset("Minimap/Icon_mapbar_small.tga");
+    if(v.contains("menu/compact-map-diamond.layout")){
+        GameplayMapProfile::Diamond d{};
+        std::istringstream in(v.text("menu/compact-map-diamond.layout"));std::string trailing;float x,y;
+        demand(bool(in>>x>>y>>d.side>>d.textureSide>>d.frame)&&!(in>>trailing)&&
+            std::isfinite(x)&&std::isfinite(y)&&d.side>0&&std::isfinite(d.textureSide)&&
+            d.textureSide>=d.side&&v.contains(d.frame),"Invalid compact map diamond");
+        d.position={x,y};out.diamond=d;
+    }
     out.soldier=asset("Minimap/minimap_icon_soldier_16x16.tga");out.localRing=asset("Minimap/minimap_icon_ring_32x32.tga");
+    auto optional=[&](const char* name){return SpawnMenuProfile::textureAsset(v,name,levelPrefix,false);};
+    out.mine=optional("Minimap/minimap_icon_stationary_16x16.tga");
+    out.medic=optional("Minimap/map_medic.tga");out.engineer=optional("Minimap/map_engineer.tga");
     out.scoutCamera=asset("Minimap/artillery_minimap_camview_128x128.tga");
     out.sonarSweep=asset("Submarine/sonar.tga");out.sonarDot=asset("Minimap/map_dot.tga");
     auto read=[&](const std::string& path){std::istringstream lines(v.text(path));std::string line;bool comment=false;
@@ -92,7 +141,20 @@ GameplayMapProfile GameplayMapProfile::load(Vfs& v,const std::string& levelPrefi
     read("bf1942/game/init/menu.con");if(!levelPrefix.empty()){auto prefix=canonical(levelPrefix);while(!prefix.empty()&&prefix.back()=='/')prefix.pop_back();read(prefix+"/menu/init.con");}
     return out;
 }
-std::vector<std::string> GameplayMapProfile::textures() const {return {border,soldier,localRing,scoutCamera,sonarSweep,sonarDot};}
+std::vector<std::string> GameplayMapProfile::textures() const {
+    std::vector<std::string> result{border,soldier,localRing,scoutCamera,sonarSweep,sonarDot};
+    if(diamond)result.push_back(diamond->frame);
+    for(const auto* marker:{&mine,&medic,&engineer})if(!marker->empty())result.push_back(*marker);
+    return result;
+}
+bool GameplayMapPlayer::nearFriendlyMine()const{
+    // MenuMapNode::onPaint 0x558864..0x5589b0. The distance is measured
+    // from the current control object, including a passenger station.
+    if(!alive||!hasControlObject||(onFoot&&kitType!=4))return false;
+    const float radius=onFoot?15.f:30.f;
+    for(const auto& point:friendlyMines)if(simd_distance(point,pose.columns[3].xyz)<=radius)return true;
+    return false;
+}
 void GameplayMapRadioState::receive(const GameplayMapProfile& profile,int sender){
     if(!profile.radioFlashCycles)return;
     // Each call adds another entry to the original flash list. Only membership
@@ -184,11 +246,13 @@ bool originalEmptyVehicleMapAdmission(const GameplayMapPlayer& player,const Game
         (!player.submarinePosition||vehicle.team==player.team);
 }
 GameplayMapFrame paintGameplayMap(const GameplayMapProfile& profile,const SpawnMapProfile& level,
-    const SpawnMenuMap& map,const GameplayMapState& state,const GameplayMapPlayer& player,
+    const SpawnMenuMap& sourceMap,const GameplayMapState& state,const GameplayMapPlayer& player,
     bool spawn,const std::vector<SpawnMenuGroup>& groups,int chosen,const std::vector<GameplayMapVehicle>& vehicles,
     const std::vector<GameplayMapScoutIcon>& scouts,const std::vector<GameplayMapInfantry>& otherInfantry,
     const GameplayMapRadarFrame& radar){
     GameplayMapFrame frame;if(!player.hasControlObject)return frame;
+    auto map=sourceMap;
+    if(profile.diamond){map.compactPosition=profile.diamond->position;map.compactSide=profile.diamond->side;}
     const bool full=state.expanded(spawn);V2 pos=map.position(),size=map.size();
     frame.clip={pos.x,pos.y,size.x,size.y};auto corners=rectangle(pos,size),uv=corners;
     V2 correction=originalGameplayMapCenter(map,state,full)-rawCenter(map);
@@ -222,13 +286,29 @@ GameplayMapFrame paintGameplayMap(const GameplayMapProfile& profile,const SpawnM
              map.mapAngle-angleOf(vehicle.pose.columns[2].xyz),
              color,full);
     }
+    // MenuMapNode::onPaint 0x556ba4 substitutes an unrotated opposing
+    // team flag before filtering ordinary infantry to the local team.
+    auto carrier=[&](int team,V3 position){
+        const auto found=level.teams.find(team);
+        if(team==0||found==level.teams.end())return false;
+        icon(frame,map,state,found->second.teamFlagIcon,position,16,0,{1,1,1,spawn?.45f:.9f},full);
+        return true;
+    };
     // Normal teammate infantry use queue 3, getIconPos and no host distance
     // test. Only the local queue 11 uses translateIconPos's edge clamp.
-    for(const auto& ally:otherInfantry)if(ally.team==player.team)
+    const auto& requestIcon=player.kitType==3?profile.medic:profile.engineer;
+    for(const auto& ally:otherInfantry){
+        if(carrier(ally.carriedFlagTeam,ally.pose.columns[3].xyz)||ally.team!=player.team)continue;
+        if(!requestIcon.empty()&&std::any_of(player.requests.begin(),player.requests.end(),[&](const auto& r){return r.first==ally.playerId;}))continue;
         icon(frame,map,state,profile.soldier,ally.pose.columns[3].xyz,16,map.mapAngle-angleOf(ally.pose.columns[2].xyz),
             playerColor(ally.playerId,ally.team,spawn?.45f:.9f),full);
+    }
     for(const auto& cp:level.controlPoints)
         icon(frame,map,state,cp.icon,cp.position,cp.takeable?16:32,0,{1,1,1,spawn?.5f:1.f},full);
+    for(const auto& request:player.requests)
+        icon(frame,map,state,requestIcon,request.second,16,0,{1,1,1,spawn?.5f:1.f},full);
+    for(const auto& point:player.friendlyMines)
+        icon(frame,map,state,profile.mine,point,16,0,{1,1,1,spawn?.5f:1.f},full);
     // Scout cameras use queue9, after control-point queues and before the
     // local player. Their authored128 size does not receive vehicle zoom scale.
     if(!spawn)for(const auto& scout:scouts)
@@ -240,7 +320,7 @@ GameplayMapFrame paintGameplayMap(const GameplayMapProfile& profile,const SpawnM
         icon(frame,map,state,profile.sonarDot,contact.position,16,0,{1,1,1,contact.alpha},full);
     // Occupied local vehicle and local infantry share paint queue 11. The
     // shared queue uses the PCO/world pose, not first/third-person camera yaw.
-    if(player.alive){
+    if(player.alive&&!carrier(player.carriedFlagTeam,p)){
         if(player.onFoot)icon(frame,map,state,profile.soldier,p,16,map.mapAngle-angleOf(forward),teamColor(player.team,spawn?.45f:.9f),full,true);
         else if(!player.vehicleIcon.empty()&&player.vehicleIconSize>0){
             int side=player.vehicleIconSize;
@@ -255,7 +335,13 @@ GameplayMapFrame paintGameplayMap(const GameplayMapProfile& profile,const SpawnM
         if(group.id==chosen)icon(frame,map,state,level.selectedGroupRing,group.position,16,0,{1,1,1,1},full);
     }
     // The small map frame is painted last, after markers, only below 0.1.
-    if(map.expansion<.1f)frame.draws.push_back({corners,rectangle(V2{0,0},V2{1,1}),{1,1,1,1},profile.border,false});
+    if(map.expansion<.1f){
+        if(profile.diamond){
+            clipMapDiamond(frame,pos,size.x);
+            const float uvEdge=profile.diamond->side/profile.diamond->textureSide;
+            frame.draws.push_back({corners,rectangle(V2{0,0},V2{uvEdge,uvEdge}),{1,1,1,1},profile.diamond->frame,false});
+        }else frame.draws.push_back({corners,rectangle(V2{0,0},V2{1,1}),{1,1,1,1},profile.border,false});
+    }
     return frame;
 }
 }

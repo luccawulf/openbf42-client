@@ -6,6 +6,7 @@ namespace bf {
 // Both preserve the template order when copying into the runtime instance.
 std::vector<float> originalDistanceLodThresholds(const LodSelectorDeclaration&);
 void originalSelectArmorDestroyedLod(ObjectNode& owner,const CollisionTraversalContext&,bool destroyed);
+ObjectLod* originalCameraLod(ObjectNode& station,const CollisionTraversalContext&);
 void originalSelectCameraLod(ObjectNode& station,const CollisionTraversalContext&,bool inside);
 struct ObjectDistanceLodServices {
     std::function<simd::float3()> cameraPosition; // Actual ObjectManager camera.
@@ -14,6 +15,7 @@ struct ObjectDistanceLodServices {
     // means established absence; a present view's FieldOfView getter runs only
     // after the factor multiplication. Missing provider is not headless mode.
     std::function<std::function<float()>()> renderView;
+    const RenderLodFrame* frame=nullptr;
 };
 // PathLodSelector parses the authored path once and follows it on each query.
 struct ObjectLodPathStep {

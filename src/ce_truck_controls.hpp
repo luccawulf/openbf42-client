@@ -29,43 +29,53 @@ public:
         bool ignoreEmptyFuel;    // world override or controller +0x46 bit 6
     };
 
-    void update(const Input& input,float steeringNumerator=.05f,bool independentSteering=false) {
+    void update(const Input& input,float steeringNumerator=.05f,bool independentSteering=false,
+                float steeringLimit=.02f,float reverseLimit=-1.f,bool fuelBeforeInput=false,bool tracked=false,unsigned floats=0,bool burnsFuel=true,bool submarine=false) {
         // Damage processing precedes this routine's early return in CE.
         if (input.disabled) return;
+        auto burnFuel=[&]{
+            if(!burnsFuel)return;
+            fuel = static_cast<float>(double(fuel) - double(std::abs(drive)) * .0001f);
+            if (fuel <= .0001 && !input.ignoreEmptyFuel)fuel=drive=0;
+        };
+        if(fuelBeforeInput)burnFuel();
         const bool powered=input.acceptsInput && input.damageFraction < .8 &&
             (fuel > .0001 || input.ignoreEmptyFuel);
         // The armoured car writes steering before testing its engine, fuel and health.
         if (independentSteering || powered) {
             steering = input.turn;
-            steeringScale = input.speed > 0
-                ? static_cast<float>(std::min(.02, double(steeringNumerator) / (input.speed * std::sqrt(double(input.speed)))))
-                : .02f;
+            if(tracked)steeringScale=.025f;
+            else if(floats==6)steeringScale=steeringLimit;
+            else steeringScale = input.speed > 0
+                ? static_cast<float>(std::min(double(steeringLimit), double(steeringNumerator) / (input.speed * std::sqrt(double(input.speed)))))
+                : steeringLimit;
         } else {
             steering = 0;
         }
         if (powered) {
+            const double increase=tracked||submarine?.027472527472527472:floats==6?.04120879120879121:driveStep;
+            const double coast=submarine?.0027472527472527475:tracked?.006868131868131868:coastStep;
             if (input.throttle > 0 || (input.throttle < 0 && input.forwardSpeed <= 0)) {
-                drive = static_cast<float>(drive + input.throttle * driveStep);
+                drive = static_cast<float>(drive + input.throttle * increase);
             } else if (input.throttle == 0 && input.forwardSpeed >= 0) {
-                drive = std::max(0.f, static_cast<float>(drive - coastStep));
+                drive = std::max(0.f, static_cast<float>(drive - coast));
             } else if (input.throttle == 0) {
-                drive = std::min(0.f, static_cast<float>(drive + driveStep));
+                drive = std::min(0.f, static_cast<float>(drive + (tracked?coast:increase)));
             } else {
                 drive = 0;
             }
-            drive = std::clamp(drive, -1.f, 1.f);
+            drive = std::clamp(drive, reverseLimit, 1.f);
         } else {
             drive = 0;
         }
 
         // 0x44e8d0 debits the pre-shift drive demand even with the override.
-        fuel = static_cast<float>(double(fuel) - double(std::abs(drive)) * .0001f);
-        if (fuel <= .0001 && !input.ignoreEmptyFuel) {
-            fuel = drive = 0;
-        }
+        if(!fuelBeforeInput)burnFuel();
         // The body sound dispatcher is called here, before the two shifts.
-        if (drive > .95 && gear < 3) changeGear(gear + 1);
-        if (drive < .45 && gear > 0) changeGear(gear - 1);
+        if(!tracked&&!floats){
+            if (drive > .95 && gear < 3) changeGear(gear + 1);
+            if (drive < .45 && gear > 0) changeGear(gear - 1);
+        }
     }
 
 private:

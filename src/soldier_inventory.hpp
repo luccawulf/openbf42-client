@@ -3,6 +3,7 @@
 #include "hand_weapon.hpp"
 #include "active_kit_part.hpp"
 #include "bundle_child_variant.hpp"
+#include <set>
 namespace bf {
 struct SoldierKitWorldGeometry;
 struct SoldierKitGeometryCatalog;
@@ -47,6 +48,13 @@ struct SoldierInventoryCatalog {
     static SoldierInventoryCatalog load(Vfs&,const std::vector<std::string>& kitNames);
     VehicleModels weaponProjection() const;
     unsigned startingShells=0;
+    struct EagleEquipment {
+        std::array<int,6> startingAmmo{};
+        std::map<int,unsigned> slotResource,roundCost;
+        std::set<int> startingWeapons;
+        unsigned remoteChargeSlot=0;
+    };
+    std::optional<EagleEquipment> eagle;
 };
 class SoldierInventory {
     const SoldierInventoryCatalog& definitions_;
@@ -54,6 +62,10 @@ class SoldierInventory {
     const SoldierKitDefinition* kit_=nullptr;
     std::map<int,std::unique_ptr<HandWeaponState>> items_;
     unsigned shells_=0;
+    std::array<int,6> eagleAmmo_{};
+    std::set<int> eagleWeapons_;
+    bool eaglePlunger_=false;
+    double eagleChargeModeReady_=0;
     int selected_=-1;
     std::vector<std::string> wornPartNames_;
     struct ActiveWearable {const SoldierKitPartDefinition* definition;ActiveKitState state;};
@@ -90,8 +102,32 @@ public:
     void pickupRetained(double worldTime,uint32_t lowerFlags=0,
         const std::function<uint32_t()>& resetAnimationDefaults={},
         const std::function<void()>& beforeEnable={});
-    bool spendShells(unsigned count){if(count>shells_)return false;shells_-=count;return true;}
-    unsigned shells() const{return shells_;}
+    bool spendShells(unsigned count);
+    bool spendEagleBullet();
+    bool consumeEagleGas(unsigned count){
+        if(!definitions_.eagle||count>unsigned(eagleAmmo_[5]))return false;
+        eagleAmmo_[5]-=int(count);return true;
+    }
+    unsigned shells() const{return definitions_.eagle?unsigned(eagleAmmo_[4]):shells_;}
+    bool collectEagleEquipment(unsigned resource,unsigned amount,unsigned capacity);
+    bool usesEagleEquipment() const{return definitions_.eagle.has_value();}
+    bool hasEagleDetonatorSelected() const{
+        return definitions_.eagle&&selected_>0&&unsigned(selected_)==definitions_.eagle->remoteChargeSlot;
+    }
+    bool eaglePlunger()const{return hasEagleDetonatorSelected()&&eaglePlunger_;}
+    bool eagleChargeModeReady(double time)const{return time>=eagleChargeModeReady_;}
+    void selectEaglePlunger(bool enabled,double time){
+        if(eaglePlunger_!=enabled){eaglePlunger_=enabled;eagleChargeModeReady_=time+1.;}
+    }
+    int eagleReserve(unsigned resource)const{return eagleAmmo_.at(resource);}
+    const std::set<int>& acquiredEagleWeapons() const{return eagleWeapons_;}
+    std::pair<unsigned,unsigned> eagleAmmoReadout() const{
+        if(!definitions_.eagle)return {};
+        auto resource=definitions_.eagle->slotResource.find(selected_);
+        if(resource==definitions_.eagle->slotResource.end())return {};
+        return {resource->second,unsigned(eagleAmmo_.at(resource->second))};
+    }
+    int cycleEagleWeapon(bool forward) const;
     bool select(int index,uint32_t lowerFlags,double worldTime,unsigned recoilRemaining=0);
     // BFSoldier numbered messages 10..17. Message 13 also tries the
     // detonator when enabling slot 4 did not leave the explosive pack active.

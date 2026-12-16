@@ -38,6 +38,7 @@ struct ParticleSprite {
     bool additive=false; // Destination One when true; depth read/no write.
     bool inverseSourceAlpha=false; // Original source blend: InvSourceAlpha or SourceAlpha.
     float viewDepth=0;
+    bool horizontal=false; // Offset a corner along world X/Z before projection.
     bool destinationAlpha=false; // Destination DestAlpha; otherwise InvSourceAlpha unless additive.
 };
 struct ParticleMeshVisual {

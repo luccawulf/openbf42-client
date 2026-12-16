@@ -49,6 +49,7 @@ struct AiServerSeatTail {
     std::function<void(PlayerConstruction&,ObjectNode*)> changedVehicle={};
     std::function<double()> worldTime={};
     std::function<void(PlayerConstruction&)> reenterSoldier={};
+    std::function<void(SoldierPlayerOwner&)> suspendHand={};
 };
 // Supplied placements start unoccupied, then accept canonical server entries.
 // Models, terrain and attached actors must outlive this placement world.

@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "ce_drive_axes.hpp"
+#include "soldier_preview.hpp"
 #include "passive_vehicle_physics.hpp"
 #include "willy_ground_physics.hpp"
 #include "ce_truck_physics.hpp"
 #include "ce_helicopter_physics.hpp"
+#include "ce_airship_physics.hpp"
 #include "ce_fighter_physics.hpp"
 #include "mesh_landscape.hpp"
+#include "finite_water_surface.hpp"
 namespace bf {
 namespace {
 ce::GroundQuery ceHostedGround(const Terrain& terrain) {
@@ -19,18 +22,112 @@ ce::GroundQuery ceHostedGround(const Terrain& terrain) {
         return ce::GroundSurface{face.height,face.normal};
     };
 }
-ce::GroundRay ceHostedRay(const Terrain& terrain) {
+ce::GroundRay ceHostedRay(const Terrain& terrain,VehicleStaticContacts* scenery,V3 center,float radius) {
     if(!terrain.landscape)return {};
-    return [&terrain](V3 start,V3 displacement)->std::optional<ce::GroundHit>{
-        auto hit=terrain.landscape->intersect(start,displacement);
-        if(!hit)return {};
-        return ce::GroundHit{hit->point,hit->normal,hit->penetration};
+    // Gather once per chassis step. Each sprung contact casts from its own
+    // previous centre, including while resting on a static ship or bridge deck.
+    auto surfaces=scenery?scenery->nearbyMeshes(center,radius):GridResults{};
+    return [&terrain,surfaces=std::move(surfaces)](V3 start,V3 movement)->std::optional<ce::GroundHit>{
+        auto land=terrain.landscape->intersect(start,movement);
+        std::optional<ce::GroundHit> result;
+        float nearest=INFINITY;
+        if(land){result=ce::GroundHit{land->point,land->normal,land->penetration};nearest=simd_distance_squared(land->point,start);}
+        for(const auto* candidate:surfaces){
+            auto& object=*candidate->owner;
+            if((object.flags&1)||object.destroyed||object.templateClass)continue;
+            auto* mesh=object.geometry;
+            if(!mesh||!mesh->faces||!mesh->vertices||!mesh->vertices->lodCount())continue;
+            mesh->vertices->setLod(0);
+            const auto hit=mesh->faces->query(object.worldTransform(),start,movement,0);
+            if(!hit)continue;
+            const float distance=simd_distance_squared(start,hit->point);
+            if(distance>=nearest)continue;
+            const float penetration=simd_dot(hit->normal,hit->point-(start+movement));
+            if(penetration<=0)continue;
+            result=ce::GroundHit{hit->point,hit->normal,penetration};nearest=distance;
+        }
+        return result;
     };
 }
 }
 #include "ce_fighter_hosted.inc"
 #include "ce_truck_hosted.inc"
 #include "ce_helicopter_hosted.inc"
+#include "ce_airship_hosted.inc"
+
+void PassiveVehiclePhysics::checkImportedWater(V3 position,bool active){
+    importedControllerActive|=active;
+    if(!importedControllerActive||!eagleWaterDamageDepth||importedSank||!terrain.finiteWater)return;
+    auto* hull=armorFor(0);
+    const auto& root=graph.nodes.front()->object;
+    if(root.parent||root.destroyed||(root.flags&1)||!hull||hull->destroyed||hull->removed)return;
+    const auto surface=terrain.finiteWater->height(position.x,position.z);
+    if(!surface||position.y>=*surface-*eagleWaterDamageDepth)return;
+    // 444d79 passes the water destruction event to DamageVehicle. The
+    // health subtraction at 4370ca–4370d9 uses the low 16 bits of that event.
+    // The destruction listener runs during the damage call.
+    importedSank=true;
+    hull->environmentalDamage(float(0x7306b&0xffff),position);
+    importedSank=hull->destroyed;
+}
+
+int PassiveVehiclePhysics::importedImpactDamage(float speedSquared) const {
+    if(!importedSolidDamage)return 0;
+    if(eagleHullImpactSound&&speedSquared>.5f&&speedSquared<=30.f)eagleHullImpactSound(speedSquared>7.5f?10:11);
+    return ce::RigidBodySolver::solidImpactDamage(speedSquared);
+}
+void PassiveVehiclePhysics::importedTerrainImpact(float speedSquared,V3 point,V3 velocity,V3 angular){
+    importedAngularPerTick=angular;
+    const int damage=importedImpactDamage(speedSquared);
+    if(damage>0)if(auto* hull=armorFor(0))
+        hull->collisionDamage({0,float(damage),point,velocity,body.linear.velocity,{}});
+}
+bool PassiveVehiclePhysics::collision(size_t index,const ObjectContact& contact,uint64_t other,
+                                      const ArmorParameters* attacker,CollisionDamageSource source,bool ownFace){
+    if(!handlesOwnTerrainContacts)return VehicleDynamics::collision(index,contact,other,attacker,source,ownFace);
+    ++collisionNotifications;
+    if(index!=0||!other)return true;
+    if(std::find(importedSolidContacts.begin(),importedSolidContacts.end(),other)!=importedSolidContacts.end())return true;
+    importedSolidContacts.push_back(other);
+    if(collisionSound)collisionSound(contact);
+    if(!importedSolidDamage)return true;
+    // The CE contact callback projects the relative centre velocity plus this
+    // hull's spin about the hit point. The native host supplies metres/second.
+    const V3 peerVelocity=source.vehicle?source.vehicle->body.linear.velocity:source.speed.value_or(V3{});
+    constexpr float sourceScale=ce::RigidBodySolver::scale,rate=float(ce::FighterPhysics::frequency);
+    float share=1;
+    const float peerMass=source.vehicle&&source.vehicle->graph.nodes.front()->mobile?source.vehicle->parameters.mass:
+                         source.soldier?source.soldier->collisionMass():0;
+    if(peerMass>0){
+        const float faceMass=ownFace?parameters.mass:peerMass;
+        const float vertexMass=ownFace?peerMass:parameters.mass;
+        const float vertexShare=ce::RigidBodySolver::vertexImpactShare(vertexMass,faceMass);
+        share=ownFace?1.f-vertexShare:vertexShare;
+    }
+    const V3 relative=(body.linear.velocity-peerVelocity)*share+simd_cross(importedAngularPerTick*rate,contact.relativePoint);
+    const auto projected=ce::RigidBodySolver::project(relative/(sourceScale*rate),contact.normal);
+    const int damage=importedImpactDamage(simd_length_squared(projected));
+    if(damage>0)if(auto* hull=armorFor(0))
+        hull->collisionDamage({0,float(damage),contact.worldPoint,relative,body.linear.velocity,source});
+    return true;
+}
+
+float* PassiveVehiclePhysics::importedFuelStore() const {
+    if(importedTruck)return &importedTruck->physics.fuelLevel();
+    if(importedFighter)return &importedFighter->physics.fuelLevel();
+    if(importedHelicopter)return &importedHelicopter->physics.fuelLevel();
+    return nullptr;
+}
+std::optional<float> PassiveVehiclePhysics::importedFuel() const {
+    const auto* fuel=importedFuelStore();
+    return fuel?std::optional<float>(*fuel):std::nullopt;
+}
+bool PassiveVehiclePhysics::addImportedFuel(float amount){
+    auto* fuel=importedFuelStore();
+    if(!fuel||*fuel>=1.f||!(amount>0))return false;
+    *fuel=std::min(1.f,*fuel+amount);
+    return true;
+}
 namespace {
 float scalar(const VehicleNode& n,const char* name,float fallback){return n.properties.count(name)?n.scalar(name):fallback;}
 CarEngineSettings stoppedGroundEngine(const VehicleNode& n) {
@@ -167,6 +264,10 @@ void PassiveVehiclePhysics::shipInput(bool occupied,const VehicleTurretInput& in
 float PassiveVehiclePhysics::aircraftRPM() const{return aircraftEngines.empty()?0:aircraftEngines.begin()->second.state.rpm;}
 float PassiveVehiclePhysics::aircraftThrottle() const{return aircraftEngines.empty()?0:aircraftEngines.begin()->second.state.settings.throttle.angle/aircraftEngines.begin()->second.state.settings.throttle.maximum;}
 void PassiveVehiclePhysics::controlRotations(std::optional<size_t> owner,const VehicleTurretInput& input) {
+    if(importedAirship){
+        importedAirship->piloted=owner==0&&!destroyed(0);
+        importedAirship->input=input;
+    }
     if(importedHelicopter){
         auto& state=importedHelicopter->input;
         state.occupied=owner==0&&!destroyed(0);
@@ -253,8 +354,9 @@ void PassiveVehiclePhysics::updateInputNode(size_t i,bool occupied,const Aircraf
     }else if(auto engine=aircraftEngines.find(i);engine!=aircraftEngines.end()) {
         auto* a=armorFor(i);auto owner=graph.modelIndex.controlOwner(i);
         bool driver=occupied&&owner&&*owner==0&&!destroyed(0);
+        if(pilotSystems.cruiseEngine&&i!=*pilotSystems.cruiseEngine)driver=false;
         engine->second.input(trackInput,driver,a&&(a->critical||a->destroyed),1.f/30);
-        if(propellerStep&&engine==aircraftEngines.begin())sampledPropellerInput=driver?trackInput:VehicleTurretInput{};
+        if(propellerStep&&(pilotSystems.cruiseEngine?i==*pilotSystems.cruiseEngine:engine==aircraftEngines.begin()))sampledPropellerInput=driver?trackInput:VehicleTurretInput{};
     }else if(auto engine=groundEngines.find(i);engine!=groundEngines.end()) {
         auto& e=engine->second;e.rpm=0;e.running=false;e.braking=false;
         if(e.clutch>0)e.clutch=std::max(0.f,e.clutch-(1.f/30)/e.settings.clutchTime);
@@ -302,9 +404,49 @@ void PassiveVehiclePhysics::integratePlayer(size_t owner) {
     if(removed())return;
     for(auto i:graph.playerPhysicsOrder(owner))if(!(graph.nodes[i]->object.flags&1))integrateNode(i);
 }
+bool PassiveVehiclePhysics::glideDamagedRoot(float dt) {
+    if(pilotSystems.wreckTurnRate<=0)return false;
+    auto* hull=armorFor(0);
+    if(!hull||(!hull->critical&&!hull->destroyed)){wreckPhase=WreckPhase::Ready;return false;}
+    if(wreckPhase==WreckPhase::Impacted)return false;
+    auto& root=graph.nodes.front()->object;
+    const auto pose=root.worldTransform();
+    const auto position=pose.columns[3].xyz;
+    const size_t contacts=contactCount+collisionNotifications;
+    if(wreckPhase==WreckPhase::Ready){
+        if(!wreckStartsAirborne||!wreckStartsAirborne()){wreckPhase=WreckPhase::Impacted;return false;}
+        wreckSpeed=simd_length(body.linear.velocity);
+        if(wreckSpeed<.1f)return false;
+        wreckPhase=WreckPhase::Flying;wreckRoll=0;wreckContacts=contacts;
+    }else if(contacts!=wreckContacts||position.y<=std::max(terrain.waterLevelAt(position),terrain.facetedCollisionSurfaceAt(position.x,position.z).height)){
+        wreckPhase=WreckPhase::Impacted;return false;
+    }
+    constexpr float radians=0.01745329252f;
+    const auto v=body.linear.velocity;
+    V3 flat={v.x,0,v.z};
+    const float pitch=std::atan2(v.y,simd_length(flat));
+    if(simd_length_squared(flat)<1e-8f)flat=V3{pose.columns[2].x,0,pose.columns[2].z};
+    if(simd_length_squared(flat)<1e-8f)flat=V3{0,0,1};
+    flat=simd_normalize(flat);
+    const float turn=std::min(std::max(0.f,pitch+pilotSystems.wreckDescent*radians),dt*pilotSystems.wreckTurnRate*radians);
+    const V3 direction=flat*std::cos(pitch-turn)+V3{0,std::sin(pitch-turn),0};
+    const float roll=std::min(6*radians-wreckRoll,dt*2*radians);
+    wreckRoll+=roll;
+    const auto rotate=simd_mul(simd_quaternion(roll,direction),simd_quaternion(turn,V3{flat.z,0,-flat.x}));
+    for(unsigned column=0;column<3;++column)root.world.columns[column].xyz=simd_act(rotate,pose.columns[column].xyz);
+    root.updatePoseFlags(0x00500020);
+    body.linear.velocity=wreckSpeed*direction;
+    body.linear.position=position+body.linear.velocity*dt;
+    root.setPhysicsPosition(body.linear.position);
+    body.linear.acceleration=body.angular.acceleration=body.angular.velocity=V3{0,0,0};
+    body.sleepiness=parameters.framesBeforeSleep;
+    return true;
+}
 void PassiveVehiclePhysics::integrateNode(size_t i) {
+    if(i==0&&handlesOwnTerrainContacts)importedSolidContacts.clear();
     constexpr float dt=1.f/30;auto& root=graph.nodes.front()->object;
     if(importedHelicopter&&i==0){stepImportedHelicopter(dt);nodeSleepiness[0]=body.sleepiness;return;}
+    if(importedAirship&&i==0){stepImportedAirship(dt);nodeSleepiness[0]=body.sleepiness;return;}
     if(importedFighter&&i==0){stepImportedFighter(dt);nodeSleepiness[0]=body.sleepiness;return;}
     if(importedTruck&&i==0){stepImportedTruck(dt);nodeSleepiness[0]=body.sleepiness;return;}
     auto apply=[&](const PassiveVehicleForce& f){if(stationary())return;if(f.wake)body.sleepiness=parameters.framesBeforeSleep;
@@ -325,7 +467,7 @@ void PassiveVehiclePhysics::integrateNode(size_t i) {
         }
     }else if(wings.count(i)) {
         nodeSleepiness[i]=body.sleepiness;
-        apply(wings.at(i).physics(root.worldTransform(),node.parent->worldTransform(),graph.model.nodes[i].relative,
+        if(!hoverMode)apply(wings.at(i).physics(root.worldTransform(),node.parent->worldTransform(),graph.model.nodes[i].relative,
             node.relativeTransform().columns[3].xyz,body.linear.velocity,body.angular.velocity,parameters.gravity,terrain.waterLevelAt(node.worldPosition()),parameters.wind));
     }else if(floaters.count(i)) {
         const auto parent=graph.index(*node.parent);
@@ -340,8 +482,10 @@ void PassiveVehiclePhysics::integrateNode(size_t i) {
             // PhysicsEngine does not wake a negatively disabled root.
             body.engineWake(e->second.state.rpm,parameters.framesBeforeSleep);
             auto force=e->second.physics(node.worldTransform(),body.linear.velocity,terrain.waterLevelAt(node.worldPosition()));force.wake=false;
-            if(!propellerStep)apply(force);
-            else if(e==aircraftEngines.begin()){
+            if(pilotSystems.cruiseEngine&&!hoverMode){
+                if(i==*pilotSystems.cruiseEngine)apply(force);
+            }else if(!propellerStep)apply(force);
+            else if(pilotSystems.cruiseEngine?i==*pilotSystems.cruiseEngine:e==aircraftEngines.begin()){
                 auto replacement=propellerStep(*this,sampledPropellerInput,e->second.state.running,terrain.waterLevelAt(node.worldPosition()),dt);
                 if(replacement)for(const auto& contribution:*replacement)apply(contribution);
                 else {setPropellerFactory({});apply(force);}
@@ -373,7 +517,7 @@ void PassiveVehiclePhysics::integrateNode(size_t i) {
             body.angular.velocity=body.angular.acceleration=V3{0,0,0};
             return;
         }
-        integrateRoot(dt);
+        if(!glideDamagedRoot(dt))integrateRoot(dt);
         nodeSleepiness[i]=body.sleepiness;
     }else nodeSleepiness[i]=body.sleepiness;
 }
