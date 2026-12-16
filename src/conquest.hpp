@@ -14,6 +14,9 @@ struct ConquestControlPointDefinition {
     simd::float3 position={0,0,0};
     float radius=10,getTime=5,loseTime=5;
     int team=0,spawnGroup=-1,secondSpawnGroup=-1,objectSpawnerGroup=-1;
+    // BFV addSpawnGroupId: more groups that always follow the owner, such as
+    // the bots-only group seated in a base's helicopters and boats.
+    std::vector<int> addedSpawnGroups;
     uint32_t minimumPlayers=1,onlyTakeableByTeam=0;
     std::array<uint32_t,3> areaValue={0,0,0};
     bool disableIfEnemyInside=false,disableWhenLosing=false;
@@ -96,6 +99,7 @@ struct ConquestControlEvent {
 };
 struct ConquestGroupAssignment {int group=-1,team=0;};
 // CPEnable only updates the team-selected group; CPDisable clears both.
+// BFV's list (+0x1e8 in bfv_linded CPEnable 0x87d7790) changes as a whole.
 // Caller checks the original group's unableToChangeTeam inverse (+0x1d).
 std::vector<ConquestGroupAssignment> conquestGroupAssignments(
     const ConquestControlPointDefinition&,const ConquestControlEvent&);

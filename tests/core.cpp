@@ -300,6 +300,7 @@ struct JumpFrameFixture {
 #include "object_spawner_hold.hpp"
 #include "boat_ladders.hpp"
 #include "bfv_vehicle_winch.hpp"
+#include "bfv_local_rounds.hpp"
 #include "explosion.hpp"
 int main() {
     auto path=std::filesystem::temp_directory_path()/("bf1942-tests-"+std::to_string(getpid())+".rfa");
@@ -315,6 +316,7 @@ int main() {
         objectSpawnerHoldTests(test);
         boatLadderTests(test);
         bfvVehicleWinchTests(test);
+        bfvLocalRoundTests(test,write,path);
         vehicleTurretTests(test);
         turretAudioTests(test);
         landSeaControlTests(test);

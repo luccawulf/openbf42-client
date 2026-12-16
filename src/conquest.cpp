@@ -64,6 +64,7 @@ bool ConquestControlPointDefinition::command(const std::string& name,const std::
     else if(n=="timetolosecontrol")loseTime=number<float>(args);
     else if(n=="spawngroupid")spawnGroup=number<int>(args);
     else if(n=="secondspawngroupid")secondSpawnGroup=number<int>(args);
+    else if(n=="addspawngroupid")addedSpawnGroups.push_back(number<int>(args));
     else if(n=="objectspawnerid")objectSpawnerGroup=number<int>(args);
     else if(n=="minnrtotakecontrol")minimumPlayers=number<uint32_t>(args);
     else if(n=="onlytakeablebyteam")onlyTakeableByTeam=number<uint32_t>(args);
@@ -206,7 +207,10 @@ std::vector<ConquestGroupAssignment> conquestGroupAssignments(const ConquestCont
     else if(e.binding==ConquestBindingChange::Enable&&d.spawnGroup!=-1){
         if(d.secondSpawnGroup==-1||e.team==1)result.push_back({d.spawnGroup,e.team});
         else if(e.team==2)result.push_back({d.secondSpawnGroup,e.team});
-    }return result;
+    }
+    if(e.binding!=ConquestBindingChange::None)for(int group:d.addedSpawnGroups)
+        result.push_back({group,e.binding==ConquestBindingChange::Enable?e.team:0});
+    return result;
 }
 std::array<ConquestTeamAvailability,3> conquestAvailability(const std::vector<ConquestSpawnGroupInput>& groups,const std::vector<ConquestPlayer>& players){
     std::array<ConquestTeamAvailability,3> out{};

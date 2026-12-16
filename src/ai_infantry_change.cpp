@@ -360,14 +360,23 @@ namespace {
 struct LandingPositionWeights {
     float current,otherPrimary,otherSecondary;
 };
+// ITAir, ITGround or ITNaval. A BFV passenger seat can name none of them (a
+// Huey's is ITUnit, ITBiological and ITObstructedView). BFV's own server then
+// multiplies by whatever its stack held (bfv_linded 0x8518c31 skips both
+// stores), so there is no original number to keep: use the vehicle's medium.
+uint32_t seatMedium(const AiChangeInformation& own,const AiChangeInformation& hull){
+    constexpr uint32_t media=0x70u;
+    if(const uint32_t seat=View(own).types()&media)return seat;
+    if(const uint32_t vehicle=View(hull).types()&media)return vehicle;
+    return 0x20u;
+}
 LandingPositionWeights landingWeights(const AiChangeInformation& own,const AiChangeInformation& hull,bool atPrimary){
     if(atPrimary)return {1.f,1.f,.25f};
     if(call(hull.unitIsOccupied))return {1.f,.25f,.25f};
-    const uint32_t types=View(own).types();
-    if(types&0x40u)return {.5f,1.f,.25f};
-    if(types&0x20u)return {.25f,1.f,.25f};
-    if(types&0x10u)return {.25f,1.5f,.25f};
-    throw std::runtime_error("Landing craft Change would read unwritten position weights for this secondary type");
+    const uint32_t medium=seatMedium(own,hull);
+    if(medium&0x40u)return {.5f,1.f,.25f};
+    if(medium&0x20u)return {.25f,1.f,.25f};
+    return {.25f,1.5f,.25f};
 }
 bool shouldDisembark(const AiLandingCraftChangeServices& s,const AiChangeInformation& hull,const V3 position){
     const View primary(hull);
@@ -461,10 +470,9 @@ public:
         LandingPositionWeights factors{1.f,1.f,.5f};
         if(!primary){
             if(call(hull->unitIsOccupied))factors={1.f,.5f,.5f};
-            else if(ownTypes&0x40u)factors={.5f,1.f,.65f};
-            else if(ownTypes&0x20u)factors={.5f,1.f,.7f};
-            else if(ownTypes&0x10u)factors={.5f,1.5f,.5f};
-            else throw std::runtime_error("Ship Change would read unwritten position weights");
+            else if(const uint32_t medium=seatMedium(*own,*hull);medium&0x40u)factors={.5f,1.f,.65f};
+            else if(medium&0x20u)factors={.5f,1.f,.7f};
+            else factors={.5f,1.5f,.5f};
         }
         const float radio=1.f-call(s_.radioValue,(ownTypes&0x40u)?53u:42u);
         const uint32_t root=View(*hull).handle();
