@@ -119,33 +119,43 @@ SoldierVisualDefinition SoldierVisualDefinition::load(Vfs& assets,const std::str
     if(auto material=root.properties.find("material");material!=root.properties.end())out.material=integer(material->second);
     if(auto ai=root.properties.find("aitemplate");ai!=root.properties.end())out.aiTemplate=ai->second;
     if(auto offset=root.properties.find("setnametagoffset");offset!=root.properties.end())out.nameTagOffset=vector(offset->second);
-    // Match the existing independent AnimatedBundle visual resolver's unique
-    // declaration lookup, but retain metadata only. Never mutate render/camera
-    // objects or infer absent AI from a missing template. External non-leaves,
-    // includes/active-target changes and other unevaluated commands remain
-    // unresolved until the complete ordered object registry is available.
+    // Retain metadata only. Never mutate render/camera objects or infer absent
+    // AI from a missing template. External non-leaves, and an include or any
+    // other unevaluated command inside the part's own block, remain unresolved
+    // until the complete ordered object registry is available. The rest of the
+    // file belongs to other templates. Several declarations (XPack1's soldiers
+    // wear 1PUSSoldierRightHand, which USSoldier and USMarineSoldier both
+    // declare) resolve only when they agree, so their order cannot matter.
     std::map<std::string,Object> externalAiObjects;
     auto externalLeaf=[&](const std::string& name)->const Object*{
         if(auto cached=externalAiObjects.find(name);cached!=externalAiObjects.end())return &cached->second;
         const auto sources=declarationSources.find(name);
-        if(sources==declarationSources.end()||sources->second.size()!=1)return nullptr;
-        const auto& path=sources->second.front();Object object;object.source=path;
-        std::string active;
-        for(const auto& c:commands(assets.text(path))){
-            const auto w=words(c.args);
-            if(c.key=="objecttemplate.create"){
-                if(w.size()!=2)return nullptr;active=canonical(w[1]);
-                if(active==name)object.type=canonical(w[0]);continue;
+        if(sources==declarationSources.end())return nullptr;
+        std::optional<Object> agreed;
+        for(const auto& path:sources->second){
+            Object object;object.source=path;
+            std::string active;
+            for(const auto& c:commands(assets.text(path))){
+                const auto w=words(c.args);
+                if(c.key=="objecttemplate.create"){
+                    if(w.size()!=2)return nullptr;active=canonical(w[1]);
+                    if(active==name)object.type=canonical(w[0]);continue;
+                }
+                if(c.key=="objecttemplate.active"){
+                    active=canonical(c.args);if(active==name)return nullptr;continue;
+                }
+                if(active!=name)continue;
+                if(c.key.rfind("objecttemplate.",0)!=0)return nullptr;
+                const auto prop=c.key.substr(15);
+                if(prop!="name"&&prop!="geometry"&&prop!="createskeleton"&&prop!="hasdynamicshadow"&&prop!="aitemplate")return nullptr;
+                if(w.size()!=1)return nullptr; // No unresolved query/argument substitution.
+                object.properties[prop]=unquote(c.args);
             }
-            if(c.key=="objecttemplate.active"||c.key.rfind("objecttemplate.",0)!=0)return nullptr;
-            if(active!=name)continue;
-            const auto prop=c.key.substr(15);
-            if(prop!="name"&&prop!="geometry"&&prop!="createskeleton"&&prop!="hasdynamicshadow"&&prop!="aitemplate")return nullptr;
-            if(w.size()!=1)return nullptr; // No unresolved query/argument substitution.
-            object.properties[prop]=unquote(c.args);
+            if(object.type.empty())return nullptr;
+            if(!agreed)agreed=std::move(object);
+            else if(agreed->type!=object.type||agreed->properties!=object.properties)return nullptr;
         }
-        if(object.type.empty())return nullptr;
-        return &externalAiObjects.emplace(name,std::move(object)).first->second;
+        return &externalAiObjects.emplace(name,std::move(*agreed)).first->second;
     };
     std::set<std::string> aiStack;
     std::function<void(const std::string&,size_t,const std::string&,size_t,unsigned,unsigned)> aiChildren;

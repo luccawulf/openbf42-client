@@ -5,11 +5,16 @@
 
 namespace bf { namespace {
 uint32_t power(uint32_t n) {demand(n<31,"AI map shift outside native range");return 1u<<n;}
+// A level whose cells are larger than its world holds none of them. XPack2's
+// Hellendoorn ships one (boats, level 5), with -1 for both header counts. The
+// original reader's loop bound (1<<xCells)<<zCells (1942 server 0x85f8822) is
+// then never positive: it reads no reference and returns success.
+bool empty(const AiCellMapLayout& p) {return p.cellBits>p.worldXBits||p.cellBits>p.worldZBits;}
+uint32_t cellTableSize(const AiCellMapLayout& p) {return empty(p)?0:power(p.worldXBits+p.worldZBits-2*p.cellBits);}
 void validate(const AiCellMapLayout& p) {
-    demand(p.logPixelBits<=5 && p.level<=p.cellBits && p.cellBits<=p.worldXBits &&
-        p.cellBits<=p.worldZBits,"Invalid AI CellMap layout");
+    demand(p.logPixelBits<=5 && p.level<=p.cellBits,"Invalid AI CellMap layout");
     demand(p.worldXBits<=20 && p.worldZBits<=20,"AI map dimensions exceed native allocation limit");
-    demand(p.worldXBits+p.worldZBits-2*p.cellBits<=24,"AI cell table exceeds native allocation limit");
+    demand(empty(p)||p.worldXBits+p.worldZBits-2*p.cellBits<=24,"AI cell table exceeds native allocation limit");
     demand(p.logPixelBits+2*(p.cellBits-p.level)<=29,"AI cell storage exceeds native allocation limit");
 }
 std::string directory(const std::string& p) {return p.empty()||p.back()=='/'?p:p+'/';}
@@ -26,7 +31,7 @@ AiCellMap AiCellMap::constructed(const AiCellMapLayout& p){
     // assigns every cell reference to the former (0x64d13c..0x64d1ac).
     const size_t words=power(std::max(1,int(p.logPixelBits+2*(p.cellBits-p.level))-5));
     out.cells_={std::vector<uint32_t>(words,0),std::vector<uint32_t>(words,UINT32_MAX)};
-    out.references_.assign(power(p.worldXBits+p.worldZBits-2*p.cellBits),0);return out;
+    out.references_.assign(cellTableSize(p),0);return out;
 }
 AiCellMap AiCellMap::decode(const Bytes& bytes,const AiCellMapLayout& p) {
     validate(p);Reader r{bytes};AiCellMap out;out.layout_=p;
@@ -34,7 +39,7 @@ AiCellMap AiCellMap::decode(const Bytes& bytes,const AiCellMapLayout& p) {
     const std::array<uint32_t,5> expected{xCells,zCells,p.cellBits,p.level,p.logPixelBits};
     for(auto v:expected)demand(r.u32()==v,"AI CellMap header disagrees with authored layout");
     const uint32_t wordBits=std::max(1,int(p.logPixelBits+2*(p.cellBits-p.level))-5);
-    const size_t words=power(wordBits),count=power(xCells+zCells);
+    const size_t words=power(wordBits),count=cellTableSize(p);
     const uint32_t special=r.u32();
     demand(special<=(bytes.size()-r.p)/4,"Truncated AI special cell table");
     for(uint32_t i=0;i<special;++i) {
@@ -68,6 +73,7 @@ AiCellMap AiCellMap::load(Vfs& v,const std::string& path,const AiCellMapLayout& 
 uint32_t AiCellMap::pixel(uint32_t x,uint32_t z) const {
     const auto& p=layout_;validate(p);
     demand(x<power(p.worldXBits)&&z<power(p.worldZBits),"AI map query outside bounds");
+    if(empty(p))return 1; // Blocked. The original would read past its empty table.
     const uint32_t mask=power(p.cellBits)-1;
     const uint32_t localX=(x&mask)>>p.level,localZ=(z&mask)>>p.level;
     const uint32_t linear=localX+(localZ<<(p.cellBits-p.level));
