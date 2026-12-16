@@ -20,6 +20,27 @@ static void vehicleProjectileWorldTests(const std::function<void(const char*,con
         shot.damageTemplate="DifferentVehicle"; // Later control changes cannot relabel an in-flight shot.
         world.updateNormal(1.f/30,1./30);world.integrate();world.gatherWorld();world.solveWorld();world.finishFrame();check(hits==1);
     });
+    test("A bot's torpedo is set up with its floaters, as the one a player fires",[=]{
+        // BF1942's AircraftTorpedo: two FloatingBundles, an Engine and a Wing. Midway's SBD-T bot needs it.
+        auto t=terrain();ContactMaterials materials;VehicleWeaponCatalog catalog;auto d=definition();d.pointPhysics=false;
+        auto part=[&](const char* type,float y,float z){auto& n=d.model.nodes.emplace_back();n.name=n.type=type;n.parent=0;n.model.columns[3]={0,y,z,1};n.relative=n.model;return &n;};
+        for(float z:{-2.f,2.f})part("floatingbundle",3,z)->properties={{"sethullheight","4.3"},{"setfloatmaxlift","5.9"},{"setfloatminlift","5.9"}};
+        part("wing",0,-3);
+        catalog.projectiles[d.name]=d;VehicleWeaponDefinition rack;rack.name="rack";rack.projectile=d.name;
+        VehicleProjectileWorld world(catalog,t,materials);
+        const auto made=world.initializeAiWeaponProjectile(rack,0,0);
+        // The size a bot aims with reaches the floaters: sqrt(3*3+2*2), not the wing's 3.
+        check(made&&std::abs(made->boundingRadius-std::sqrt(13.f))<1e-5f);
+        world.finishFrame();check(world.activeCount()==0);
+        // A part with a shape or a sound of its own is still refused.
+        for(const char* field:{"mesh","sound"}){
+            auto other=catalog;auto& floater=other.projectiles[d.name].model.nodes[1];
+            if(field[0]=='m')floater.mesh="torpedo";else floater.soundScripts={"torpedo.ssc"};
+            VehicleProjectileWorld strict(other,t,materials);bool refused=false;
+            try{strict.initializeAiWeaponProjectile(rack,0,0);}catch(const std::exception& e){refused=std::string(e.what()).find("unsupported child")!=std::string::npos;}
+            check(refused);
+        }
+    });
     test("Projectile expiry follows ordinary update and precedes physics without explosion",[=]{
         auto t=terrain();ContactMaterials materials;VehicleWeaponCatalog catalog;auto d=definition();d.lifetime.first=1.f/30;d.model.nodes[0].soundScripts={"test.ssc"};d.tracerScale=50;
         VehicleProjectileWorld world(catalog,t,materials);std::vector<int> order;

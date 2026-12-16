@@ -402,10 +402,12 @@ std::optional<VehicleProjectileWorld::AiInitialization> VehicleProjectileWorld::
     // shared component graph as actual firing; its complete bounds walk reads
     // those real nodes before any normal/physics update.
     // Point roots retain their Engine/Wing hierarchy too; omitted effects need independent bounds proof.
+    // A torpedo's FloatingBundles are the same shapeless nodes of that graph, as
+    // supportsLocalPooledProjectileBody already takes them: each one counts by its distance.
     demand(!d.model.nodes.empty(),"AI projectile has no root");
     for(size_t n=1;n<d.model.nodes.size();++n){
         const auto& part=d.model.nodes[n];
-        demand(part.parent==0&&(part.type=="wing"||part.type=="engine")&&part.mesh.empty()&&
+        demand(part.parent==0&&(part.type=="wing"||part.type=="engine"||part.type=="floatingbundle")&&part.mesh.empty()&&
             (part.soundScripts.empty()||part.type=="engine"),
             "AI projectile requires unsupported child initialization");
     }

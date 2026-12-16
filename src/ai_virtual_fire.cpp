@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "ai_virtual_fire.hpp"
+#include "ai_bot_firing_state.hpp"
 #include "ai_bot_sensing.hpp"
 #include "ai_spotted_counter.hpp"
 #include "ai_information_unit.hpp"
@@ -30,7 +31,10 @@ bool originalAiRegisterVirtualShot(AiBotRuntime& manager,uint32_t shooterSlot,in
     const float base=.1f*(strength/defence);
     if(!seen)return false; // Retail compares zero score and zero roll.
     auto& forecast=seen->estimates.at(activeSlot);
-    seen->field28=true;
+    // Retail only sets +0x28 here, and VisionMemoryObject's constructor leaves
+    // +0x2c and +0x30 as the pool had them (1942 server 0x8521b80): zero in fresh
+    // memory. Start them as createPlan does, or BBFire reads an unwritten word.
+    originalAiInitializeFireObservation(*seen);
     addSpottedCounter(seen->notificationCount,1);
     forecast+=strength;
     const float roll=sharedUniform();

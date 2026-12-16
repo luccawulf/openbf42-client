@@ -387,12 +387,14 @@ VehicleWeaponCatalog VehicleWeaponCatalog::load(Vfs& assets,const VehicleModels&
         for(const auto& child:object.children)it->second.children.push_back(child.name);
     }
     auto aiVisualChildRadius=[&](const Definition& source)->std::optional<float>{
-        const std::set<std::string> bundleKeys{"saveinseparatefile","timetolive"};
+        // The water settings wait for an effect that runs: both original servers read
+        // them in handleMessage/handleUpdate and never in init, so not before the bounds.
+        const std::set<std::string> bundleKeys{"saveinseparatefile","timetolive","mindistanceunderwatersurface","maxdistanceunderwatersurface"};
         const std::set<std::string> emitterKeys{"template","looping","startatcreation","addemitterspeed","emitterspeedscale",
             "startprobability","loddistance","delay","timetolive","intensity","intensityovertime","intensityatspeed",
             "relativepositionindof","relativepositioninup","relativepositioninright","positionalspeedindof",
             "positionalspeedinup","positionalspeedinright","rotationalspeedindof","rotationalspeedinup",
-            "rotationalspeedinright","startrotation"};
+            "rotationalspeedinright","startrotation","movetowatersurface"};
         auto inert=[&](const Definition& value,const std::set<std::string>& keys){
             if(!value.geometry.empty()||!value.sounds.empty()||invalid.count(value.name))return false;
             return std::all_of(value.properties.begin(),value.properties.end(),[&](const auto& p){return keys.count(p.first);});
@@ -414,7 +416,7 @@ VehicleWeaponCatalog VehicleWeaponCatalog::load(Vfs& assets,const VehicleModels&
             const auto& bundle=objects.at(placement.name);
             // These physical children are present in the actual shared graph
             // and bounds traversal; this proof concerns omitted visual nodes.
-            if(bundle.type=="wing"||bundle.type=="engine")continue;
+            if(bundle.type=="wing"||bundle.type=="engine"||bundle.type=="floatingbundle")continue;
             if(!rigid(placement)||bundle.type!="effectbundle"||!inert(bundle,bundleKeys))return {};
             // EffectBundle construction samples TTL even without a creation
             // message. Omitted inactive children must not skip a random draw.
