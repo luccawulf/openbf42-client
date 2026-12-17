@@ -174,20 +174,24 @@ void RoyaleHost::layLoot(size_t count){
     for(size_t i=0;i<rooms_.size();++i)houses[rooms_[i].house].push_back(i);
     std::vector<size_t> order(houses.size()),taken(houses.size(),0);for(size_t i=0;i<order.size();++i)order[i]=i;
     std::vector<V3> laid;
-    for(size_t round=0;round<8&&laid.size()<count;++round){
-        for(size_t i=order.size();i>1;--i)std::swap(order[i-1],order[size_t(uniform()*float(i))%i]);
-        for(const size_t h:order){
-            if(laid.size()>=count)break;
-            if(taken[h]>=std::max<size_t>(1,houses[h].size()/4))continue; // a shed holds one
-            for(int tries=0;tries<12;++tries){
-                const size_t r=houses[h][size_t(uniform()*float(houses[h].size()))%houses[h].size()];
-                if(std::any_of(laid.begin(),laid.end(),[&](V3 o){return simd::distance_squared(o,rooms_[r].at)<4.5f*4.5f;}))continue;
-                laid_[lay(rooms_[r].at,true)]=r;laid.push_back(rooms_[r].at);++taken[h];break;
+    const auto fill=[&](size_t wanted,size_t share,float apart){ // one for so many places of a house, so many metres apart
+        for(size_t round=0;round<16&&laid.size()<wanted;++round){
+            for(size_t i=order.size();i>1;--i)std::swap(order[i-1],order[size_t(uniform()*float(i))%i]);
+            for(const size_t h:order){
+                if(laid.size()>=wanted)break;
+                if(taken[h]>=std::max<size_t>(1,houses[h].size()/share))continue; // a shed holds one
+                for(int tries=0;tries<20;++tries){
+                    const size_t r=houses[h][size_t(uniform()*float(houses[h].size()))%houses[h].size()];
+                    if(std::any_of(laid.begin(),laid.end(),[&](V3 o){return simd::distance_squared(o,rooms_[r].at)<apart*apart;}))continue;
+                    laid_[lay(rooms_[r].at,true)]=r;laid.push_back(rooms_[r].at);++taken[h];break;
+                }
             }
         }
-    }
-    // A map with next to no buildings: the rest in the open, or half the players would never find one.
-    for(size_t tries=0;laid.size()<count/2&&tries<count*40;++tries){
+    };
+    fill(count,4,4.5f);
+    fill(count*5/8,2,2.4f); // few buildings: fuller ones, so that every second player at least finds a weapon
+    // Only where there are next to no buildings at all does anything lie in the open.
+    for(size_t tries=0;laid.size()<std::min<size_t>(count/2,8)&&tries<count*40;++tries){
         const auto p=land_[size_t(uniform()*float(land_.size()))%land_.size()];const V3 at{p.x,terrain_.facetedCollisionSurfaceAt(p.x,p.y).height,p.y};
         if(std::any_of(laid.begin(),laid.end(),[&](V3 o){return simd::distance_squared(o,at)<25*25;}))continue;
         lay(at,false);laid.push_back(at);
