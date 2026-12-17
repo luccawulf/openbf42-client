@@ -35,6 +35,19 @@ SoldierInventoryCatalog SoldierInventoryCatalog::load(Vfs& assets,const std::vec
     }
     for(const auto& name:light)add(name.substr(0,name.size()-mark.size()));
     auto out=loadAuthoredInventory(assets,authored);
+    // Not every kit's first weapon is a plain knife: some are thrown, and then gone, others are rifles with a bayonet.
+    const auto plain=[&](const std::string& item){
+        const auto i=out.items.find(canonical(item));if(i==out.items.end())return false;
+        const auto rounds=i->second.properties.find("magsize");return rounds!=i->second.properties.end()&&rounds->second=="-1";
+    };
+    const auto knife=[&]{
+        for(const auto& [name,kit]:out.kits){(void)name;if(const auto i=kit.items.find(1);i!=kit.items.end()&&plain(i->second))return i->second;}
+        return std::string{};
+    };
+    std::string spare=light.empty()?std::string{}:knife();
+    if(!light.empty()&&spare.empty())for(const char* known:{"US_Assault","German_Assault"})try{ // the first game's
+        auto more=authored;more.push_back(known);auto with=loadAuthoredInventory(assets,more);out=std::move(with);spare=knife();if(!spare.empty())break;
+    }catch(const std::exception&){}
     for(const auto& name:light){
         const auto found=out.kits.find(canonical(name.substr(0,name.size()-mark.size())));if(found==out.kits.end())continue;
         auto kit=found->second;kit.name=name;
@@ -42,6 +55,7 @@ SoldierInventoryCatalog SoldierInventoryCatalog::load(Vfs& assets,const std::vec
         for(auto i=kit.items.begin();i!=kit.items.end();)i=i->first!=1?kit.items.erase(i):std::next(i);
         for(auto& part:kit.kitParts)part.precedingItems=std::min(part.precedingItems,kit.priority.size());
         if(kit.weaponIcons.size()>1)kit.weaponIcons.resize(1);
+        if(const auto own=kit.items.find(1);own!=kit.items.end()&&!spare.empty()&&!plain(own->second))own->second=spare;
         if(!kit.priority.empty())out.kits.insert_or_assign(canonical(name),std::move(kit));
     }
     return out;

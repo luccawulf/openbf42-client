@@ -255,7 +255,8 @@ bool AiHostedRound::pickUpKit(size_t bot,float reach){
     if(owner.hand.inventory.get()==before)return false;
     // His plan may still be to fire the weapon he just put down, which is gone in half a minute. As when the
     // original's bots change vehicle: think again.
-    impl_->controller(bot).plan.invalid=true;
+    auto& mind=impl_->controller(bot);mind.plan.invalid=true;
+    mind.decisions().resetSelector();mind.decisions().memory.reset(); // nor which of them he would have used on whom
     return true;
 }
 bool AiHostedRound::walkable(float x,float z)const{return impl_->walkable(x,z);}

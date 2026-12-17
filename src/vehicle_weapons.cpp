@@ -314,11 +314,12 @@ VehicleWeaponCatalog VehicleWeaponCatalog::load(Vfs& assets,const VehicleModels&
                     prop=="mindevstanding"||prop=="mindevcrouching"||prop=="mindevlying"||
                     prop=="subdevstanding"||prop=="subdevcrouching"||prop=="subdevlying"||prop=="subdev"||
                     prop=="projectilevisible"||prop=="setinputid"||prop=="startoneffects"||
-                    prop=="mindeviation"||prop=="maxdeviation"||(o.type=="handfirearms"&&prop=="forceonexplosion")){
+                    prop=="mindeviation"||prop=="maxdeviation"||(o.type=="handfirearms"&&(prop=="forceonexplosion"||prop=="setstartoneffects"))){
                     // This executable has no legacy addDev*/minDevStanding/
                     // subDev* or projectileVisible/template setInputId
                     // binding (the last exists only in a script output string); startOnEffects
-                    // is not setStartOnEffects (which is EffectBundle-only).
+                    // is not setStartOnEffects (which is EffectBundle-only: Secret
+                    // Weapons sets it on two rifles, whose method is not active).
                     // Console lookup does not add a set prefix, and script
                     // execution continues after its unknown-method result.
                     // min/maxDeviation have no bindings; forceOnExplosion's
