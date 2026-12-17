@@ -48,7 +48,7 @@
         if(weather!=bf::Weather::Clear)std::cout<<"[sea] "<<terrain.name<<": may rise "<<std::lround(seaLimit*100)<<" cm"<<(wanted?"":" (Rising sea: Off)")<<std::endl;
     }
     seaMotion.limit=own&&wanted?seaLimit:0;seaMotion.drawnOnly=!own&&wanted;seaMotion.step(weatherLook,seconds);
-    surfaceState.w=own?seaMotion.swell:.5f*seaMotion.swell;
+    surfaceState.w=!bf::clientSwitches().swell?0:own?seaMotion.swell:.5f*seaMotion.swell;
     if(!own)return;
     if(seaMotion.rise<=0&&seaMotion.swell<=0&&!terrain.seaMoves)return;
     terrain.raiseSea(seaMotion.rise,seaMotion.swell,surfaceState.x);

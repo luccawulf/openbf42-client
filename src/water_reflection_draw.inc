@@ -44,7 +44,7 @@
     [trace dispatchThreadgroups:MTLSizeMake((size.width+7)/8,(size.height+7)/8,1) threadsPerThreadgroup:MTLSizeMake(8,8,1)];
     [trace endEncoding];
     id<MTLBlitCommandEncoder> mips=[command blitCommandEncoder];[mips generateMipmapsForTexture:reflectionPicture];[mips endEncoding];
-    [command addCompletedHandler:^(id<MTLCommandBuffer> done){openbf42ReflectionGpu(done.GPUEndTime-done.GPUStartTime);}];
+    [command addCompletedHandler:^(id<MTLCommandBuffer> done){openbf42ReflectionGpu(done.GPUStartTime,done.GPUEndTime);}];
     [command commit];
     return YES;
 }

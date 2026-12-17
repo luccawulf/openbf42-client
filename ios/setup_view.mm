@@ -39,6 +39,7 @@ void openbf42ApplyTextureSet();
     UISegmentedControl* lensFlare;
     UISegmentedControl* sunRays;
     UISegmentedControl* wetLook;
+    UISegmentedControl* steady;
     UISegmentedControl* batterySaver;
     UISegmentedControl* touchControls;
     UISegmentedControl* spatialAudio;
@@ -89,7 +90,7 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
     [NSUserDefaults.standardUserDefaults setInteger:control.selectedSegmentIndex forKey:control.accessibilityIdentifier];
     if(control==textureSet){openbf42ApplyTextureSet();return;} // content, not speed: Automatic stays
     if(control==gyro){[self refreshGyroChoices];return;}
-    if(control==cloudSky||control==cloudMaps||control==weather||control==risingSea||control==timeOfDay||control==lensFlare||control==wetLook)return; // the look, not speed: Automatic stays
+    if(control==cloudSky||control==cloudMaps||control==weather||control==risingSea||control==timeOfDay||control==lensFlare||control==wetLook||control==steady)return; // the look, not speed: Automatic stays
     if(control==clouds)[self refreshCloudChoices];
     if(control==shadows)[self refreshShadowChoices];
     if(control==metalHud){openbf42ApplyMetalHud();return;}
@@ -175,6 +176,7 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
     lensFlare=[self choice:@[@"Off",@"On"] key:@"iosLensFlare" fallback:1];
     sunRays=[self choice:@[@"Off",@"On"] key:@"iosSunRays" fallback:1];
     wetLook=[self choice:@[@"Off",@"On"] key:@"iosWetLook" fallback:1];
+    steady=[self choice:@[@"Off",@"On"] key:@"iosSteady" fallback:openbf42SteadyByDefault()?1:0];
     batterySaver=[self choice:@[@"Off",@"On"] key:@"iosBatterySaver" fallback:0];
     textureSet=[self choice:@[@"Original",@"HD"] key:@"iosTextureSet" fallback:0];
     textureSize=[self choice:@[@"1K",@"2K",@"Full"] key:@"iosTextureSize" fallback:openbf42LargestTextureSize()];
@@ -206,6 +208,7 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
 #endif
     NSMutableArray<UIView*>* settings=[NSMutableArray arrayWithObjects:[self setting:@"Settings" control:mode],[self setting:@"Graphics" control:graphics],[self setting:@"Resolution" control:resolutions],nil];
     if(rates)[settings addObject:[self setting:@"Frame rate" control:rates]];
+    [settings addObject:[self setting:@"Hold 60 fps (lowers the resolution when it has to)" control:steady]];
     [settings addObject:[self setting:@"Shadows" control:shadows]];
     [settings addObject:[self setting:@"Long shadows (planes overhead too)" control:longShadows]];
     [settings addObject:[self setting:@"Water (from the next map)" control:water]];

@@ -13,11 +13,13 @@
 namespace bf {
 struct ClientSwitches {
     bool cloudHoles=true,wetLook=true,sunRays=true,lensFlare=true,cloudShadows=true,rain=true,volumetricClouds=true,shadows=true,
-         reflections=true; // the ray-traced water reflections, where they are built (0.19.0)
+         reflections=true, // the ray-traced water reflections, where they are built (0.19.0)
+         swell=true,rainRings=true,mist=true,roofs=true,enhancedWater=true,plainSeaBed=true; // 0.24.1: the storm sea's parts
     struct Switch {const char* name;bool* value;};
     std::vector<Switch> all(){
         return {{"cloudHoles",&cloudHoles},{"wetLook",&wetLook},{"sunRays",&sunRays},{"lensFlare",&lensFlare},
-                {"cloudShadows",&cloudShadows},{"rain",&rain},{"volumetricClouds",&volumetricClouds},{"shadows",&shadows},{"reflections",&reflections}};
+                {"cloudShadows",&cloudShadows},{"rain",&rain},{"volumetricClouds",&volumetricClouds},{"shadows",&shadows},{"reflections",&reflections},
+                {"swell",&swell},{"rainRings",&rainRings},{"mist",&mist},{"roofs",&roofs},{"enhancedWater",&enhancedWater},{"plainSeaBed",&plainSeaBed}};
     }
     // The ones turned off, for the log: "cloudHoles,rain", or empty.
     std::string offList(){

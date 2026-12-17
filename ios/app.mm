@@ -56,6 +56,8 @@ extern "C" void openbf42CloseReplays(void);
 #include <unistd.h>
 #include <atomic>
 #include <exception>
+#include <mutex>
+#include "steady_rate.hpp"
 
 std::array<uint32_t,2> openbf42DisplayPixels{1334,750};
 
@@ -76,13 +78,16 @@ std::array<uint32_t,2> openbf42DisplayPixels{1334,750};
 @end
 
 static std::atomic<uint64_t> gpuMicroseconds{0},gpuFrames{0};
-void openbf42GpuFrame(double seconds){gpuMicroseconds+=uint64_t(std::max(0.,seconds)*1e6);++gpuFrames;}
+static std::mutex gpuBusyLock;static bf::GpuBusy gpuBusy; // the passes overlap: their time counted once (steady_rate.hpp)
+static void countGpu(double start,double end){std::lock_guard<std::mutex> lock(gpuBusyLock);gpuBusy.add(start,end);}
+static double takeGpuBusy(){std::lock_guard<std::mutex> lock(gpuBusyLock);return gpuBusy.take();}
+void openbf42GpuFrame(double start,double end){countGpu(start,end);gpuMicroseconds+=uint64_t(std::max(0.,end-start)*1e6);++gpuFrames;}
 static std::atomic<uint64_t> cloudMicroseconds{0},cloudFrames{0}; // the volumetric clouds' own pass
 static std::atomic<int> cloudFewestSteps{1<<20}; // the fewest steps the clouds took this second
-void openbf42CloudGpu(double seconds,int steps){cloudMicroseconds+=uint64_t(std::max(0.,seconds)*1e6);++cloudFrames;
+void openbf42CloudGpu(double start,double end,int steps){const double seconds=end-start;countGpu(start,end);cloudMicroseconds+=uint64_t(std::max(0.,seconds)*1e6);++cloudFrames;
     for(int seen=cloudFewestSteps.load();steps<seen&&!cloudFewestSteps.compare_exchange_weak(seen,steps););}
 static std::atomic<uint64_t> reflectionMicroseconds{0},reflectionFrames{0}; // the ray-traced water reflections' pass (0.19.0)
-void openbf42ReflectionGpu(double seconds){reflectionMicroseconds+=uint64_t(std::max(0.,seconds)*1e6);++reflectionFrames;}
+void openbf42ReflectionGpu(double start,double end){const double seconds=end-start;countGpu(start,end);reflectionMicroseconds+=uint64_t(std::max(0.,seconds)*1e6);++reflectionFrames;}
 static double megabytes(uint64_t bytes){return double(bytes)/(1024*1024);}
 static uint64_t footprintBytes(){
     task_vm_info_data_t info{};mach_msg_type_number_t count=TASK_VM_INFO_COUNT;
@@ -123,10 +128,11 @@ static NSInteger savedChoice(NSString* key,NSInteger fallback,NSInteger count){
 static float savedResolution(){const float choices[]={.5f,.75f,1.f};return choices[savedChoice(@"iosResolution",2,3)];}
 int openbf42GraphicsQuality(){return int(savedChoice(@"iosGraphicsQuality",2,3))+1;}
 // Read every frame, so kept here instead of asking the defaults each time.
-static bool lightmapsOn=true,shadowsOn=true,longShadowsOn=false,lensFlareOn=true,sunRaysOn=true,wetLookOn=true,risingSeaOn=true;
+static bool lightmapsOn=true,shadowsOn=true,longShadowsOn=false,lensFlareOn=true,sunRaysOn=true,wetLookOn=true,risingSeaOn=true,steadyOn=false;
 static void loadLightChoices(){
     lightmapsOn=savedChoice(@"iosLightmaps",1,2)==1;shadowsOn=savedChoice(@"iosShadows",1,2)==1;longShadowsOn=savedChoice(@"iosLongShadows",0,2)==1;
     lensFlareOn=savedChoice(@"iosLensFlare",1,2)==1;sunRaysOn=savedChoice(@"iosSunRays",1,2)==1;wetLookOn=savedChoice(@"iosWetLook",1,2)==1;risingSeaOn=savedChoice(@"iosRisingSea",1,2)==1;
+    steadyOn=savedChoice(@"iosSteady",openbf42SteadyByDefault()?1:0,2)==1;
 }
 bool openbf42LensFlare(){return lensFlareOn;}
 bool openbf42SunRays(){return sunRaysOn;}
@@ -227,7 +233,8 @@ std::vector<bf::MoreVideoRow> openbf42MoreVideoRows(){
         {"OpenBF42/Video/TimeOfDay","TIME OF DAY:",{"DAY","DAWN","RANDOM","DUSK"},int(savedChoice(@"iosTimeOfDay",0,4)),true,true,true},
         {"OpenBF42/Video/LensFlare","LENS FLARE:",{"OFF","ON"},int(savedChoice(@"iosLensFlare",1,2)),true,false},
         {"OpenBF42/Video/SunRays","SUN RAYS:",{"OFF","ON"},int(savedChoice(@"iosSunRays",1,2)),true,false},
-        {"OpenBF42/Video/WetLook","WET LOOK:",{"OFF","ON"},int(savedChoice(@"iosWetLook",1,2)),true,false}};
+        {"OpenBF42/Video/WetLook","WET LOOK:",{"OFF","ON"},int(savedChoice(@"iosWetLook",1,2)),true,false},
+        {"OpenBF42/Video/Steady","HOLD 60 FPS:",{"OFF","ON"},int(steadyOn),true,false}};
     if(openbf42RayTracedReflectionsAvailable()) // 0.19.0: only where the GPU traces in hardware, after Enhanced water
         rows.insert(rows.begin()+3,{"OpenBF42/Video/Reflections","REFLECTIONS:",{"SKY","RAY-TRACED"},int(savedChoice(@"iosReflections",0,2)),openbf42EnhancedWater(),true});
     return rows;
@@ -248,6 +255,7 @@ void openbf42SetMoreVideo(const std::string& binding,float value){
     else if(binding=="OpenBF42/Video/LensFlare"){[defaults setInteger:on forKey:@"iosLensFlare"];loadLightChoices();} // the look
     else if(binding=="OpenBF42/Video/WetLook"){[defaults setInteger:on forKey:@"iosWetLook"];loadLightChoices();} // the look
     else if(binding=="OpenBF42/Video/SunRays"){[defaults setInteger:on forKey:@"iosSunRays"];loadLightChoices();markCustomGraphics();}
+    else if(binding=="OpenBF42/Video/Steady"){[defaults setInteger:on forKey:@"iosSteady"];loadLightChoices();} // 0.24.1
     else if(binding=="OpenBF42/Video/LongShadows"){[defaults setInteger:on forKey:@"iosLongShadows"];loadLightChoices();markCustomGraphics();}
 }
 bool openbf42VolumetricClouds(){return savedChoice(@"iosClouds",0,3)==1;}
@@ -275,6 +283,7 @@ static bf::ios::DeviceFacts currentDeviceFacts(){
     return {NSProcessInfo.processInfo.physicalMemory,highestAppleGpuFamily(),openbf42MainScreenIsFast(),bcTextures,
             UIDevice.currentDevice.userInterfaceIdiom==UIUserInterfaceIdiomPhone,rayTracing};
 }
+bool openbf42SteadyByDefault(){return bf::ios::deviceClass(currentDeviceFacts())==bf::ios::DeviceClass::Older;}
 bool openbf42RayTracedReflectionsAvailable(){return bf::ios::rayTracedReflectionsAvailable(currentDeviceFacts());}
 int openbf42ReflectionChoice(){return openbf42RayTracedReflectionsAvailable()?int(savedChoice(@"iosReflections",0,2)):0;}
 // The Texture size choice, never above what the device can hold.
@@ -476,6 +485,7 @@ void openbf42UseAutomaticGraphics(bool automatic){
 - (size_t)displayMode;
 - (void)setDisplayMode:(size_t)mode;
 - (void)showMatchReplays;
+- (void)startProfile; // openbf42.profile
 - (CAMetalLayer*)gameLayer; // nil until a game view exists
 @end
 static __weak GameViewController* gameController;
@@ -523,6 +533,8 @@ void openbf42ShowMatchReplays(){[gameController showMatchReplays];}
     NSUInteger modifiers;
     CFTimeInterval lastTick,lastPoll,windowStart;
     unsigned windowFrames,windowMoves,windowHovers,windowTouches;float lastStickX,lastStickY;
+    bf::SteadyRate steadyRate; // the picture's size while the GPU can't keep up (0.24.1)
+    struct {bool on=false;int seconds=0,count=0;double sum=0;std::vector<bf::ClientSwitches::Switch> list;std::vector<double> ms;} profile;
     double windowWorst,windowBusy;
     NSString* shownDetail;
 }
@@ -954,7 +966,7 @@ void openbf42ShowMatchReplays(){[gameController showMatchReplays];}
 }
 - (void)sizeDrawable {
     if(!gameView)return;
-    const CGFloat scale=openbf42DisplayScale(self.view);
+    const CGFloat scale=openbf42DisplayScale(self.view)*steadyRate.scale(); // smaller while the GPU can't keep up (0.24.1)
 #if TARGET_OS_VISION
     // A stretched headset window drew up to 5400x2720 at 50 fps (0.20.3): stop at 2560x1440's pixels.
     const auto size=bf::ios::cappedDrawable(gameView.bounds.size.width*scale*savedResolution(),gameView.bounds.size.height*scale*savedResolution(),2560.*1440.);
@@ -962,6 +974,34 @@ void openbf42ShowMatchReplays(){[gameController showMatchReplays];}
 #else
     gameView.drawableSize=CGSizeMake(std::floor(gameView.bounds.size.width*scale*savedResolution()),std::floor(gameView.bounds.size.height*scale*savedResolution()));
 #endif
+}
+// Steady 60 fps (0.24.1, steady_rate.hpp): once a second in a game, not in the menus.
+- (void)keepSteady:(int)frames busy:(double)busy {
+    auto* r=gameView.renderer;const bool playing=r&&(r->jeepWorld||r->remoteLevel);
+    if(!steadyOn||!playing){if(steadyRate.scale()<1){steadyRate.reset();[self sizeDrawable];}return;}
+    if(profile.on||!steadyRate.second(frames,float(busy)))return;
+    std::cout<<"[graphics] drawn at "<<std::lround(steadyRate.scale()*100)<<"% of the resolution (the GPU took "<<std::lround(busy*10)/10.<<" ms a frame)"<<std::endl;
+    [self sizeDrawable];
+}
+// openbf42.profile (0.24.1): each of the test switches off in turn, three seconds each, and what each costs in
+// the log and the console. Stand still while it runs.
+- (void)stepProfile:(double)busy {
+    if(!profile.on)return;
+    if(profile.seconds++>0){profile.sum+=busy;++profile.count;} // the first second still has the last one's
+    if(profile.seconds<3)return;
+    profile.ms.push_back(profile.count?profile.sum/profile.count:0);profile.seconds=profile.count=0;profile.sum=0;
+    const size_t n=profile.list.size(),done=profile.ms.size(); // everything on, then each off, then everything on again
+    if(done>=2&&done<=n+1)*profile.list[done-2].value=true;
+    if(done<=n){*profile.list[done-1].value=false;return;}
+    if(done<n+2)return;
+    profile.on=false;const double whole=(profile.ms.front()+profile.ms.back())/2;
+    auto say=[](const std::string& text){std::cout<<"[profile] "<<text<<std::endl;bf::theGameConsole().print(text);};
+    char text[160];std::snprintf(text,sizeof text,"GPU %.1f ms a frame with everything on (%.1f at the start, %.1f at the end)",whole,profile.ms.front(),profile.ms.back());say(text);
+    for(size_t i=0;i<n;++i){std::snprintf(text,sizeof text,"  %s: %.1f ms",profile.list[i].name,whole-profile.ms[i+1]);say(text);}
+}
+- (void)startProfile {
+    profile={};for(const auto& s:bf::clientSwitches().all())if(*s.value)profile.list.push_back(s);
+    profile.on=true;std::cout<<"[profile] started"<<std::endl;
 }
 - (BOOL)fastScreen {
 #if TARGET_OS_VISION
@@ -1456,8 +1496,10 @@ static GCController* gyroController(){
     const double elapsed=now-windowStart;if(elapsed<1)return;
     const uint64_t finished=gpuFrames.exchange(0),gpuTime=gpuMicroseconds.exchange(0);
     const double wait=gameView.drawableWait;gameView.drawableWait=0;
-    NSString* line=[NSString stringWithFormat:@"%.0f fps  game %.1f ms  gpu %.1f ms  wait %.1f ms  worst %.0f ms  memory %.0f MB  (%.0f MB left)  %.0fx%.0f",
-        windowFrames/elapsed,1000*(windowBusy-wait)/windowFrames,finished?gpuTime/1000./finished:0.,1000*wait/windowFrames,
+    const double busy=windowFrames?1000*takeGpuBusy()/windowFrames:0; // what a frame really costs the GPU
+    [self keepSteady:windowFrames busy:busy];[self stepProfile:busy];
+    NSString* line=[NSString stringWithFormat:@"%.0f fps  game %.1f ms  gpu %.1f ms (busy %.1f)  wait %.1f ms  worst %.0f ms  memory %.0f MB  (%.0f MB left)  %.0fx%.0f",
+        windowFrames/elapsed,1000*(windowBusy-wait)/windowFrames,finished?gpuTime/1000./finished:0.,busy,1000*wait/windowFrames,
         1000*windowWorst,megabytes(footprintBytes()),megabytes(os_proc_available_memory()),gameView.drawableSize.width,gameView.drawableSize.height];
     if(const uint64_t passes=cloudFrames.exchange(0),cloudTime=cloudMicroseconds.exchange(0);passes)
         line=[line stringByAppendingFormat:@"  clouds %.1f ms (%d steps)",cloudTime/1000./passes,cloudFewestSteps.exchange(1<<20)];
@@ -1481,6 +1523,8 @@ static GCController* gyroController(){
 @interface SceneDelegate : UIResponder<UIWindowSceneDelegate>
 @property(nonatomic,strong) UIWindow* window;
 @end
+void openbf42StartProfile(){[gameController startProfile];}
+
 @implementation SceneDelegate
 - (void)scene:(UIScene*)scene willConnectToSession:(UISceneSession*)session options:(UISceneConnectionOptions*)options {
     (void)session;(void)options;

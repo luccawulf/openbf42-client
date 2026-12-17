@@ -13,9 +13,9 @@
 extern std::array<uint32_t,2> openbf42DisplayPixels;
 
 // Called on a Metal thread with the GPU time of each finished frame, in seconds.
-void openbf42GpuFrame(double seconds);
-void openbf42CloudGpu(double seconds,int steps); // the volumetric clouds' pass and its steps (0.19.1), in the [frame] line
-void openbf42ReflectionGpu(double seconds); // the ray-traced water reflections' pass (0.19.0), in the [frame] line
+void openbf42GpuFrame(double start,double end); // each pass's times on the GPU's clock: they overlap, and are counted once
+void openbf42CloudGpu(double start,double end,int steps); // the volumetric clouds' pass and its steps (0.19.1), in the [frame] line
+void openbf42ReflectionGpu(double start,double end); // the ray-traced water reflections' pass (0.19.0), in the [frame] line
 
 // The original menu's Video page. A display mode is a resolution and a frame rate.
 std::vector<std::string> openbf42DisplayModes();
@@ -30,6 +30,8 @@ bool openbf42LongShadows();                  // long shadows (planes overhead to
 // and wind loops at these strengths (0 to 1; all 0 falls silent); and a thunder of kind 0 close, 1
 // distant, 2 in the clouds, heard after `delay` seconds, at `volume`, panned -1 left to 1 right.
 int openbf42WeatherChoice();
+bool openbf42SteadyByDefault();              // Hold 60 fps is on until chosen otherwise: the older GPUs (0.24.1)
+void openbf42StartProfile();                  // openbf42.profile: what each effect costs the GPU here (0.24.1)
 bool openbf42RisingSea();                    // storms raise the sea and its swell (0.24.0, sea_state.hpp), read every frame
 // 0.15.0: the time of day (0 Day, the map's own; 1 Dawn; 2 Random; 3 Dusk, 0.18.0), read when a map loads; the lens
 // flare and the sun rays, read every frame.

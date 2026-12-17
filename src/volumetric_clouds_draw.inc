@@ -286,7 +286,7 @@ static void cloudRows(int count,const std::function<void(int)>& work){
     [resolve setFragmentTexture:cloudTargets[cloudTarget] atIndex:2];[resolve setFragmentTexture:cloudDistances[cloudTarget] atIndex:3];
     [resolve drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];[resolve endEncoding];
     const auto passMs=cloudPassMs;const int steps=cloudSteps;
-    [command addCompletedHandler:^(id<MTLCommandBuffer> done){const double s=done.GPUEndTime-done.GPUStartTime;passMs->store(float(s*1000));openbf42CloudGpu(s,steps);}];
+    [command addCompletedHandler:^(id<MTLCommandBuffer> done){const double s=done.GPUEndTime-done.GPUStartTime;passMs->store(float(s*1000));openbf42CloudGpu(done.GPUStartTime,done.GPUEndTime,steps);}];
     cloudFrameCommand=command;
     [command commit];
     cloudTarget=write;cloudHistoryValid=true;

@@ -13,7 +13,7 @@ static const char* current="";
 static void everythingStartsOn(){
     ClientSwitches s;CHECK(s.offList().empty());
     for(const auto& sw:s.all())CHECK(*sw.value);
-    CHECK(s.all().size()==9); // reflections (0.19.0)
+    CHECK(s.all().size()==15); // the storm sea's parts (0.24.1)
 }
 static void theLogNamesWhatIsOff(){
     ClientSwitches s;s.cloudHoles=false;s.rain=false;CHECK(s.offList()=="cloudHoles,rain");

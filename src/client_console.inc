@@ -143,6 +143,12 @@
             *flag=a[0]=="1";return ok({});
         }});
     }
+#if TARGET_OS_IPHONE
+    c.add({"openbf42.profile","",[weakSelf,ok,bad](const Args&)->Result{
+        TerrainView* view=weakSelf;auto* r=view?view.renderer:nil;if(!r||(!r->jeepWorld&&!r->remoteLevel))return bad("No round running");
+        openbf42StartProfile();return ok("Measuring what each effect costs: stand still and look the same way for a minute");
+    }});
+#endif
     c.add({"openbf42.hud","<0|1>",[weakSelf,ok,bad](const Args& a)->Result{
         TerrainView* view=weakSelf;auto* r=view?view.renderer:nil;if(!r)return bad("No game running");
         if(a.empty())return ok("openbf42.hud "+std::string(r->hudHidden?"0":"1"));
