@@ -90,7 +90,7 @@ inline SpawnMenuFrame royaleInventory(const RoyaleMine& mine,const RoyaleInvento
     for(size_t n=0;n<stock.size();++n){
         const auto kind=stock[n].first;const int have=pack.supply(kind);const Box r{x+6+float(n%2)*(half+6),stockTop+float(n/2)*42,half,38};
         box(r,have?row:none);const bool heals=kind>=RoyaleSupply::Bandage;
-        text({r[0]+8,r[1]+3,half-(heals?112.f:70.f),16},royaleSupplyTitle(kind),have?white:grey);text({r[0]+8,r[1]+19,60,16},std::to_string(have),have?gold:grey);
+        text({r[0]+8,r[1]+3,half-(heals?112.f:70.f),16},kind==RoyaleSupply::FirstAid?"First aid":royaleSupplyTitle(kind),have?white:grey);text({r[0]+8,r[1]+19,60,16},std::to_string(have),have?gold:grey);
         if(!have)continue;
         if(heals)button({r[0]+half-106,r[1]+5,44,29},"Use",royaleAction(W::Mend,int(kind)),!mine.mending.going()&&RoyaleHealing::helps(kind,look.health));
         button({r[0]+half-(heals?58.f:62.f),r[1]+5,heals?52.f:56.f,29},"Drop",royaleAction(W::PutSupply,int(kind),stock[n].second));
@@ -103,7 +103,7 @@ inline SpawnMenuFrame royaleInventory(const RoyaleMine& mine,const RoyaleInvento
         box({x+70+(wide-150)*look.health,foot+5,(wide-150)*std::max(0.f,to-look.health),8},{.55f,.9f,.5f,.4f});
         char left[16];std::snprintf(left,sizeof(left),"%.1f s",double(std::max(0.f,mine.mending.left)));
         text({x+10,foot+21,wide-20,16},std::string(royaleSupplyTitle(mine.mending.with))+": "+left,green);
-    }else text({x+10,foot+21,wide-20,16},"Tap a thing to take it.  You can be shot while you look!",grey);
+    }else text({x+10,foot+21,wide-20,16},"Tap a thing to take it.  The match goes on!",grey);
     return out;
 }
 // While one plays: what protects him and what could mend him, and how far the mending is.
