@@ -34,6 +34,7 @@ void openbf42ApplyTextureSet();
     UISegmentedControl* cloudSky;
     UISegmentedControl* cloudMaps;
     UISegmentedControl* weather;
+    UISegmentedControl* risingSea;
     UISegmentedControl* timeOfDay;
     UISegmentedControl* lensFlare;
     UISegmentedControl* sunRays;
@@ -88,7 +89,7 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
     [NSUserDefaults.standardUserDefaults setInteger:control.selectedSegmentIndex forKey:control.accessibilityIdentifier];
     if(control==textureSet){openbf42ApplyTextureSet();return;} // content, not speed: Automatic stays
     if(control==gyro){[self refreshGyroChoices];return;}
-    if(control==cloudSky||control==cloudMaps||control==weather||control==timeOfDay||control==lensFlare||control==wetLook)return; // the look, not speed: Automatic stays
+    if(control==cloudSky||control==cloudMaps||control==weather||control==risingSea||control==timeOfDay||control==lensFlare||control==wetLook)return; // the look, not speed: Automatic stays
     if(control==clouds)[self refreshCloudChoices];
     if(control==shadows)[self refreshShadowChoices];
     if(control==metalHud){openbf42ApplyMetalHud();return;}
@@ -167,7 +168,9 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
     clouds=[self choice:@[@"Original",@"Volumetric",@"Off"] key:@"iosClouds" fallback:0]; // saved 0, 1, 2: Off came later (0.15.0)
     cloudSky=[self choice:@[@"Painted",@"Clean"] key:@"iosCloudSky" fallback:0];
     cloudMaps=[self choice:@[@"Cloud maps",@"Every map"] key:@"iosCloudMaps" fallback:0];
-    weather=[self choice:@[@"Clear",@"Rain",@"Storm",@"Random"] key:@"iosWeather" fallback:0];
+    weather=[self choice:@[@"Clear",@"Rain",@"Storm",@"Random",@"Changing",@"Snow"] key:@"iosWeather" fallback:0]; // saved 0-5: the last two came in 0.24.0
+    weather.apportionsSegmentWidthsByContent=YES; // six names on a phone
+    risingSea=[self choice:@[@"Off",@"On"] key:@"iosRisingSea" fallback:1];
     timeOfDay=[self choice:@[@"Day",@"Dawn",@"Random",@"Dusk"] key:@"iosTimeOfDay" fallback:0]; // saved 0-3: Dusk came last (0.18.0)
     lensFlare=[self choice:@[@"Off",@"On"] key:@"iosLensFlare" fallback:1];
     sunRays=[self choice:@[@"Off",@"On"] key:@"iosSunRays" fallback:1];
@@ -211,6 +214,7 @@ static UIColor* khaki(){return [UIColor colorWithRed:.83 green:.74 blue:.47 alph
     [settings addObject:[self setting:@"Volumetric sky" control:cloudSky]];
     [settings addObject:[self setting:@"Volumetric clouds on" control:cloudMaps]];
     [settings addObject:[self setting:@"Weather (from the next map)" control:weather]];
+    [settings addObject:[self setting:@"Rising sea in storms (your own games)" control:risingSea]];
     [settings addObject:[self setting:@"Time of day (from the next map)" control:timeOfDay]];
     [settings addObject:[self setting:@"Lens flare" control:lensFlare]];
     [settings addObject:[self setting:@"Sun rays" control:sunRays]];

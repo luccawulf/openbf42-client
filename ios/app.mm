@@ -123,14 +123,15 @@ static NSInteger savedChoice(NSString* key,NSInteger fallback,NSInteger count){
 static float savedResolution(){const float choices[]={.5f,.75f,1.f};return choices[savedChoice(@"iosResolution",2,3)];}
 int openbf42GraphicsQuality(){return int(savedChoice(@"iosGraphicsQuality",2,3))+1;}
 // Read every frame, so kept here instead of asking the defaults each time.
-static bool lightmapsOn=true,shadowsOn=true,longShadowsOn=false,lensFlareOn=true,sunRaysOn=true,wetLookOn=true;
+static bool lightmapsOn=true,shadowsOn=true,longShadowsOn=false,lensFlareOn=true,sunRaysOn=true,wetLookOn=true,risingSeaOn=true;
 static void loadLightChoices(){
     lightmapsOn=savedChoice(@"iosLightmaps",1,2)==1;shadowsOn=savedChoice(@"iosShadows",1,2)==1;longShadowsOn=savedChoice(@"iosLongShadows",0,2)==1;
-    lensFlareOn=savedChoice(@"iosLensFlare",1,2)==1;sunRaysOn=savedChoice(@"iosSunRays",1,2)==1;wetLookOn=savedChoice(@"iosWetLook",1,2)==1;
+    lensFlareOn=savedChoice(@"iosLensFlare",1,2)==1;sunRaysOn=savedChoice(@"iosSunRays",1,2)==1;wetLookOn=savedChoice(@"iosWetLook",1,2)==1;risingSeaOn=savedChoice(@"iosRisingSea",1,2)==1;
 }
 bool openbf42LensFlare(){return lensFlareOn;}
 bool openbf42SunRays(){return sunRaysOn;}
 bool openbf42WetLook(){return wetLookOn;}
+bool openbf42RisingSea(){return risingSeaOn;}
 static float safeEdgeShareNow=0;
 float openbf42SafeEdgeShare(){return safeEdgeShareNow;}
 bool openbf42ObjectLightmaps(){return lightmapsOn;}
@@ -143,7 +144,7 @@ void openbf42SetLight(bool lightmaps,bool shadows){
     loadLightChoices();markCustomGraphics();
 }
 bool openbf42EnhancedWater(){return savedChoice(@"iosWater",0,2)==1;}
-int openbf42WeatherChoice(){return int(savedChoice(@"iosWeather",0,4));}
+int openbf42WeatherChoice(){return int(savedChoice(@"iosWeather",0,6));}
 int openbf42TimeOfDayChoice(){return int(savedChoice(@"iosTimeOfDay",0,4));} // 0 Day, 1 Dawn, 2 Random, 3 Dusk (0.18.0)
 // The weather's sounds: ThatZaliaSGuy's (ZaliaS's) recordings for Battlefield 1943 Reborn (CC0), in the
 // app as weather_*.m4a, each loop's end faded into its start (ios/weather/LICENSE.txt). The loops
@@ -158,11 +159,13 @@ static AVAudioPlayer* weatherPlayer(NSString* name,bool loop){
 static float weatherGain(){return std::clamp(bf::NativeVehicleAudio::outputLevelNow()*.75f,0.f,1.f);} // the effects volume
 // The loops, the thunder on its way (each kept until it has played), and when the world last asked:
 // the world asks every frame it is drawn, so in the menus, while loading and away it falls silent.
-static struct {AVAudioPlayer *loops[4];float sent[4]={-1,-1,-1,-1};double asked=0;bool quiet=true;
-    NSMutableArray<AVAudioPlayer*>* thunder;std::vector<double> thunderEnds;NSData* strikes[3];} weatherSounds;
+// 0.24.0: light rain, the rain close by and the wind's whistle beside the first four; five close strikes.
+static constexpr int weatherLoops=7,weatherStrikes=7;
+static struct {AVAudioPlayer *loops[weatherLoops];float sent[weatherLoops]={-1,-1,-1,-1,-1,-1,-1};double asked=0;bool quiet=true;
+    NSMutableArray<AVAudioPlayer*>* thunder;std::vector<double> thunderEnds;NSData* strikes[weatherStrikes];int lastClose=0;} weatherSounds;
 static void quietWeather(){ // everything faded out, the thunder on its way stopped
     auto& w=weatherSounds;if(w.quiet)return;w.quiet=true;
-    for(int i=0;i<4;++i)if(w.loops[i]){[w.loops[i] setVolume:0 fadeDuration:.3];w.sent[i]=0;}
+    for(int i=0;i<weatherLoops;++i)if(w.loops[i]){[w.loops[i] setVolume:0 fadeDuration:.3];w.sent[i]=0;}
     for(AVAudioPlayer* player in w.thunder)[player stop];[w.thunder removeAllObjects];w.thunderEnds.clear();
 }
 void openbf42WeatherAudio(float rain,float storm,float wind,float covered){
@@ -172,12 +175,15 @@ void openbf42WeatherAudio(float rain,float storm,float wind,float covered){
         if(!wanted)return; // a clear map loads nothing
         w.loops[0]=weatherPlayer(@"weather_rain",true);w.loops[1]=weatherPlayer(@"weather_rain_storm",true);
         w.loops[2]=weatherPlayer(@"weather_wind",true);w.loops[3]=weatherPlayer(@"weather_thunder_rumble",true);
+        w.loops[4]=weatherPlayer(@"weather_rain_light",true);w.loops[5]=weatherPlayer(@"weather_rain_close",true);w.loops[6]=weatherPlayer(@"weather_wind_whistle",true);
     }
     w.quiet=!wanted;
     const float gain=weatherGain();
     const float rainHeard=gain*(1-.55f*std::clamp(covered,0.f,1.f)),windHeard=gain*(1-.35f*std::clamp(covered,0.f,1.f)); // muffled inside
-    const float target[4]={rain*(1-storm)*.7f*rainHeard,rain*storm*.8f*rainHeard,wind*(.12f+.25f*storm)*windHeard,storm*.3f*gain};
-    for(int i=0;i<4;++i)if(AVAudioPlayer* loop=w.loops[i]){
+    const float shower=std::clamp(rain*2.2f,0.f,1.f)*(1-std::clamp((rain-.3f)/.35f,0.f,1.f)); // the first and the last of the rain
+    const float target[weatherLoops]={rain*(1-storm)*(1-.7f*shower)*.7f*rainHeard,rain*storm*.8f*rainHeard,wind*(.12f+.25f*std::max(storm,wind*wind))*windHeard,storm*.3f*gain,
+        shower*.6f*rainHeard,rain*.35f*gain*std::max(0.f,1-1.6f*covered),std::clamp((wind-.55f)/.45f,0.f,1.f)*.22f*windHeard};
+    for(int i=0;i<weatherLoops;++i)if(AVAudioPlayer* loop=w.loops[i]){
         if(target[i]>0&&!loop.playing)[loop play]; // started again after iOS stopped it (the app away, a call)
         if(std::fabs(target[i]-w.sent[i])>.01f){[loop setVolume:target[i] fadeDuration:1.5];w.sent[i]=target[i];}
     }
@@ -188,7 +194,10 @@ void openbf42Thunder(int kind,double delay,float volume,float pan){
     auto& w=weatherSounds;if(!w.thunder)w.thunder=[NSMutableArray new];
     const double now=CACurrentMediaTime();
     for(size_t i=w.thunderEnds.size();i-->0;)if(w.thunderEnds[i]<now){[w.thunder removeObjectAtIndex:i];w.thunderEnds.erase(w.thunderEnds.begin()+long(i));}
-    NSString* names[3]={@"weather_strike_close",@"weather_strike_distant",@"weather_strike_clouds"};const int which=std::clamp(kind,0,2);
+    NSString* names[weatherStrikes]={@"weather_strike_close",@"weather_strike_distant",@"weather_strike_clouds",
+        @"weather_strike_close2",@"weather_strike_close3",@"weather_strike_close4",@"weather_strike_close5"};
+    int which=std::clamp(kind,0,2);
+    if(which==0){const int close[5]={0,3,4,5,6};w.lastClose=(w.lastClose+1+int(arc4random_uniform(4)))%5;which=close[w.lastClose];} // never the same one twice running
     if(!w.strikes[which]){NSURL* url=[NSBundle.mainBundle URLForResource:names[which] withExtension:@"m4a"];if(url)w.strikes[which]=[NSData dataWithContentsOfURL:url];}
     if(!w.strikes[which])return; // read once; each strike plays from memory
     AVAudioPlayer* player=[[AVAudioPlayer alloc] initWithData:w.strikes[which] error:nil];if(!player)return;
@@ -213,7 +222,8 @@ std::vector<bf::MoreVideoRow> openbf42MoreVideoRows(){
         {"OpenBF42/Video/CleanSky","CLEAN SKY:",{"OFF","ON"},int(savedChoice(@"iosCloudSky",0,2)),volumetric,true},
         {"OpenBF42/Video/EveryMap","CLOUDS ON EVERY MAP:",{"OFF","ON"},int(savedChoice(@"iosCloudMaps",0,2)),volumetric,true},
         {"OpenBF42/Video/LongShadows","LONG SHADOWS:",{"OFF","ON"},int(savedChoice(@"iosLongShadows",0,2)),openbf42Shadows(),false},
-        {"OpenBF42/Video/Weather","WEATHER:",{"CLEAR","RAIN","STORM","RANDOM"},int(savedChoice(@"iosWeather",0,4)),true,true,true},
+        {"OpenBF42/Video/Weather","WEATHER:",{"CLEAR","RAIN","STORM","RANDOM","CHANGING","SNOW"},int(savedChoice(@"iosWeather",0,6)),true,true,true},
+        {"OpenBF42/Video/RisingSea","RISING SEA:",{"OFF","ON"},int(savedChoice(@"iosRisingSea",1,2)),true,false},
         {"OpenBF42/Video/TimeOfDay","TIME OF DAY:",{"DAY","DAWN","RANDOM","DUSK"},int(savedChoice(@"iosTimeOfDay",0,4)),true,true,true},
         {"OpenBF42/Video/LensFlare","LENS FLARE:",{"OFF","ON"},int(savedChoice(@"iosLensFlare",1,2)),true,false},
         {"OpenBF42/Video/SunRays","SUN RAYS:",{"OFF","ON"},int(savedChoice(@"iosSunRays",1,2)),true,false},
@@ -232,7 +242,8 @@ void openbf42SetMoreVideo(const std::string& binding,float value){
     else if(binding=="OpenBF42/Video/Clouds"){[defaults setInteger:std::clamp<NSInteger>(NSInteger(std::lround(value)),0,2) forKey:@"iosClouds"];markCustomGraphics();} // 0 Original, 1 Volumetric, 2 Off
     else if(binding=="OpenBF42/Video/CleanSky")[defaults setInteger:on forKey:@"iosCloudSky"];
     else if(binding=="OpenBF42/Video/EveryMap")[defaults setInteger:on forKey:@"iosCloudMaps"];
-    else if(binding=="OpenBF42/Video/Weather")[defaults setInteger:std::clamp<NSInteger>(NSInteger(std::lround(value)),0,3) forKey:@"iosWeather"]; // the look, not speed
+    else if(binding=="OpenBF42/Video/Weather")[defaults setInteger:std::clamp<NSInteger>(NSInteger(std::lround(value)),0,5) forKey:@"iosWeather"]; // the look, not speed
+    else if(binding=="OpenBF42/Video/RisingSea"){[defaults setInteger:on forKey:@"iosRisingSea"];loadLightChoices();} // 0.24.0
     else if(binding=="OpenBF42/Video/TimeOfDay")[defaults setInteger:std::clamp<NSInteger>(NSInteger(std::lround(value)),0,3) forKey:@"iosTimeOfDay"]; // the look
     else if(binding=="OpenBF42/Video/LensFlare"){[defaults setInteger:on forKey:@"iosLensFlare"];loadLightChoices();} // the look
     else if(binding=="OpenBF42/Video/WetLook"){[defaults setInteger:on forKey:@"iosWetLook"];loadLightChoices();} // the look

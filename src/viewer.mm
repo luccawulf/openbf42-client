@@ -36,6 +36,10 @@ static bf::SystemExactTime clientSystemClock(bf::nativeAiPerformanceCounter());
 #include "photo_mode.hpp"
 #include "explosion_flash.hpp"
 #include "splashes.hpp"
+#include "sea_dry_places.hpp"
+#include "shelter_roofs.hpp"
+#include "snow_tile.hpp"
+#include "rough_air.hpp"
 #include "texture_budget.hpp"
 #include "player_feedback.hpp"
 #include "dds.hpp"
@@ -458,7 +462,10 @@ R"METAL(
 // on the map (x, z), 1 over the map's size, half a slope texel (0.16.0; z 0: no slopes). All neutral on a
 // dry day.
 // flash: up to four explosions' flashes (view-space place, reach), flashPower their strengths (0.18.0).
-struct AtmosphereFrame {float4 screen,up,mist,mistColour,wet,sky,tint,east,north,ground;float4 flash[4];float4 flashPower;};
+// snow (0.24.0): how deep it lies, how light it is in the darkest shade, the sea's height (none under it);
+// snowColour; shelter: the roofs' corner on the map (x, z), 1 over their size (0: none made), the height
+// their texture starts at.
+struct AtmosphereFrame {float4 screen,up,mist,mistColour,wet,sky,tint,east,north,ground;float4 flash[4];float4 flashPower;float4 snow,snowColour,shelter;};
 float3 airPlace(float4 pixel,float depth,constant AtmosphereFrame& air){return float3(pixel.xy*air.screen.xy+air.screen.zw,1)*depth;}
 float3 airFlash(float3 c,float4 pixel,float depth,constant AtmosphereFrame& air){ // the explosions' warm light on what's near them
     if(air.flashPower.x<=0)return c;
@@ -482,17 +489,57 @@ float3 airSurface(float3 c,float4 pixel,float depth,constant AtmosphereFrame& ai
 }
 // The ground's (terrain shaders, 0.16.0): its smooth slope from the map's slope texture (groundNormals),
 // so the shine follows the hills rather than each triangle.
-float3 airSurfaceGround(float3 c,float4 pixel,float depth,constant AtmosphereFrame& air,texture2d<float> slopes){
-    if(air.ground.z<=0)return airSurface(c,pixel,depth,air,true);
+float3 airWeathered(float3 c,float3 p,float3 n,constant AtmosphereFrame& air,texture2d<float> roofs,texture2d<float> patches);
+float3 airSurfaceStatic(float3 c,float4 pixel,float depth,constant AtmosphereFrame& air,texture2d<float> roofs,texture2d<float> patches);
+float3 airSurfaceGround(float3 c,float4 pixel,float depth,constant AtmosphereFrame& air,texture2d<float> slopes,texture2d<float> roofs,texture2d<float> patches){
+    if(air.ground.z<=0)return airSurfaceStatic(c,pixel,depth,air,roofs,patches);
     c=airFlash(c*air.tint.rgb,pixel,depth,air);
-    if(air.wet.x>0){
+    if(air.wet.x>0||air.snow.x>0){
         constexpr sampler smooth(coord::normalized,address::repeat,filter::linear,mip_filter::linear); // the ground repeats past the edge
         const float3 p=airPlace(pixel,depth,air);
         const float2 at=float2(air.ground.x+dot(p,air.east.xyz),air.ground.y+dot(p,air.north.xyz))*air.ground.z+air.ground.w;
         const float3 w=slopes.sample(smooth,at).xyz*2-1;
-        c=airWet(c,p,normalize(w.x*air.east.xyz+w.y*air.up.xyz+w.z*air.north.xyz),air);
+        c=airWeathered(c,p,normalize(w.x*air.east.xyz+w.y*air.up.xyz+w.z*air.north.xyz),air,roofs,patches);
     }
     return c;
+}
+// How much of a place lies under a roof (0.24.0, shelter_map.hpp), 0 open sky to 1, smooth across its edge.
+float airSheltered(float3 world,constant AtmosphereFrame& air,texture2d<float> roofs){
+    if(air.shelter.z<=0)return 0;
+    const float2 uv=(world.xz-air.shelter.xy)*air.shelter.z;
+    if(any(uv<=0)||any(uv>=1))return 0;
+    constexpr sampler cells(coord::normalized,address::clamp_to_edge,filter::linear);
+    const float4 over=step(float4(world.y+1.1f),roofs.gather(cells,uv)*1023.f+air.shelter.w); // shelterClearance, shelterRange
+    const float2 f=fract(uv*float(roofs.get_width())-.5f);
+    return mix(mix(over.w,over.z,f.x),mix(over.x,over.y,f.x),f.y);
+}
+// What never moves, in rain and snow: wet, or under lying snow, but not under a roof. n: its normal in
+// view space. patches: the snow's unevenness, a tile every 12 m in r and g, read again every 170 m.
+float3 airWeathered(float3 c,float3 p,float3 n,constant AtmosphereFrame& air,texture2d<float> roofs,texture2d<float> patches){
+    const float3 world=float3(air.ground.x+dot(p,air.east.xyz),air.up.w+dot(p,air.up.xyz),air.ground.y+dot(p,air.north.xyz));
+    const float open=1-airSheltered(world,air,roofs);if(open<=0)return c;
+    if(air.wet.x>0)c=mix(c,airWet(c,p,n,air),open);
+    if(air.snow.x>0&&world.y>air.snow.z){
+        constexpr sampler tiled(coord::normalized,address::repeat,filter::linear,mip_filter::linear);
+        const float uneven=.7f*patches.sample(tiled,world.xz*.0833f).r+.3f*patches.sample(tiled,world.xz*.0059f).g;
+        const float lies=airSnowLies(air.snow.x,dot(n,air.up.xyz),uneven)*open*saturate((world.y-air.snow.z)*4);
+        c=mix(c,air.snowColour.rgb*airSnowLight(dot(c,float3(.30f,.59f,.11f)),air.snow.y),lies*.95f);
+    }
+    return c;
+}
+float3 airSurfaceStatic(float3 c,float4 pixel,float depth,constant AtmosphereFrame& air,texture2d<float> roofs,texture2d<float> patches){
+    c=airFlash(c*air.tint.rgb,pixel,depth,air);
+    if(air.wet.x>0||air.snow.x>0){
+        const float3 p=airPlace(pixel,depth,air);float3 n=cross(dfdx(p),dfdy(p));
+        n*=rsqrt(max(dot(n,n),1e-12f));if(dot(n,p)>0)n=-n;
+        c=airWeathered(c,p,n,air,roofs,patches);
+    }
+    return c;
+}
+// Grass and leaves under snow: dusted, whichever way they face.
+float3 airDusted(float3 c,constant AtmosphereFrame& air){
+    if(air.snow.x<=0)return c;
+    return mix(c,air.snowColour.rgb*airSnowLight(dot(c,float3(.30f,.59f,.11f)),air.snow.y),.55f*saturate(air.snow.x*1.2f));
 }
 // The ground mist between the eye and the pixel.
 float3 airMist(float3 c,float4 pixel,float depth,constant AtmosphereFrame& air){
@@ -515,8 +562,12 @@ float4 worldFogWith(float4 color,float4 pixel,float depth,float4 range,float4 fo
     color.rgb=airSurface(color.rgb,pixel,depth,air,wet);return worldFogAfter(color,pixel,depth,range,fogColor,air);
 }
 float4 worldFog(float4 color,float4 pixel,float depth,float4 range,float4 fogColor,constant AtmosphereFrame& air){return worldFogWith(color,pixel,depth,range,fogColor,air,true);}
-float4 worldFogGround(float4 color,float4 pixel,float depth,float4 range,float4 fogColor,constant AtmosphereFrame& air,texture2d<float> slopes){
-    color.rgb=airSurfaceGround(color.rgb,pixel,depth,air,slopes);return worldFogAfter(color,pixel,depth,range,fogColor,air);
+float4 worldFogGround(float4 color,float4 pixel,float depth,float4 range,float4 fogColor,constant AtmosphereFrame& air,texture2d<float> slopes,texture2d<float> roofs,texture2d<float> patches){
+    color.rgb=airSurfaceGround(color.rgb,pixel,depth,air,slopes,roofs,patches);return worldFogAfter(color,pixel,depth,range,fogColor,air);
+}
+// Buildings and trees (0.24.0): what never moves, so snow lies on it and roofs keep it dry.
+float4 worldFogStatic(float4 color,float4 pixel,float depth,float4 range,float4 fogColor,constant AtmosphereFrame& air,texture2d<float> roofs,texture2d<float> patches){
+    color.rgb=airSurfaceStatic(color.rgb,pixel,depth,air,roofs,patches);return worldFogAfter(color,pixel,depth,range,fogColor,air);
 }
 // Light added onto the picture (a water highlight, a glowing particle): the mist only dims it.
 float4 worldFogAdditive(float4 color,float4 pixel,float depth,float4 range,float4 fogColor,constant AtmosphereFrame& air){
@@ -597,7 +648,7 @@ fragment float4 terrainFragment(Out in [[stage_in]], texture2d<float> tex [[text
     return worldFog(color,in.position,in.fogDepth,fogRange,fogColor,air);
 }
 // The ground itself (0.16.0): as terrainFragment, with its smooth slope for the wet look.
-fragment float4 groundFragment(Out in [[stage_in]], texture2d<float> tex [[texture(0)]], texture2d<float> detail [[texture(1)]], constant float& objectOpacity [[buffer(2)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]], sampler sampleFilter [[sampler(0)]],sampler repeatFilter [[sampler(1)]],device const NightFrame& night [[buffer(12)]],constant AtmosphereFrame& air [[buffer(17)]],texture2d<float> groundSlopes [[texture(10)]]) {
+fragment float4 groundFragment(Out in [[stage_in]], texture2d<float> tex [[texture(0)]], texture2d<float> detail [[texture(1)]], constant float& objectOpacity [[buffer(2)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]], sampler sampleFilter [[sampler(0)]],sampler repeatFilter [[sampler(1)]],device const NightFrame& night [[buffer(12)]],constant AtmosphereFrame& air [[buffer(17)]],texture2d<float> groundSlopes [[texture(10)]],texture2d<float> roofs [[texture(12)]],texture2d<float> patches [[texture(13)]]) {
 
     float4 color=tex.sample(sampleFilter,in.uv.xy);
     const bool ground=in.uv.z>0.5f;
@@ -608,7 +659,7 @@ fragment float4 groundFragment(Out in [[stage_in]], texture2d<float> tex [[textu
     if(color.a<0.45) discard_fragment();
     color.a*=objectOpacity;
     color=nightShade(color,in.position,in.fogDepth,night,ground?in.color.xyz:float3(0));
-    return worldFogGround(color,in.position,in.fogDepth,fogRange,fogColor,air,groundSlopes);
+    return worldFogGround(color,in.position,in.fogDepth,fogRange,fogColor,air,groundSlopes,roofs,patches);
 }
 // The active BFV undergrowth pass uses the terrain color map in a Modulate4x
 // stage. Its opacity and alpha-test reference both come from the patch.
@@ -632,7 +683,7 @@ fragment float4 undergrowthFragment(Out in [[stage_in]],texture2d<float> atlas [
     float4 c=atlas.sample(leaves,in.uv.xy);
     c.a*=coverage.x;
     if(c.a<=coverage.y)discard_fragment();
-    c.rgb=saturate(c.rgb*terrain.sample(ground,in.uv.zw).rgb*4.f);
+    c.rgb=airDusted(saturate(c.rgb*terrain.sample(ground,in.uv.zw).rgb*4.f),air);
     return worldFog(nightShade(c,in.position,in.fogDepth,night),in.position,in.fogDepth,fogRange,fogColor,air);
 }
 fragment float4 solidSceneryFragment(Out in [[stage_in]], texture2d<float> tex [[texture(0)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]], sampler sampleFilter [[sampler(0)]],device const NightFrame& night [[buffer(12)]],constant AtmosphereFrame& air [[buffer(17)]]) {
@@ -722,29 +773,31 @@ float sunlight(float4 at,float depth,constant ShadowView& view,depth2d<float> ma
 }
 fragment float4 lightmapFragment(Out in [[stage_in]], texture2d<float> tex [[texture(0)]],texture2d_array<float> lightmaps [[texture(2)]],
     texture2d<float> palette [[texture(3)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],
-    constant float& alphaReference [[buffer(5)]], sampler sampleFilter [[sampler(0)]],constant AtmosphereFrame& air [[buffer(17)]]) {
+    constant float& alphaReference [[buffer(5)]], sampler sampleFilter [[sampler(0)]],constant AtmosphereFrame& air [[buffer(17)]],
+    texture2d<float> roofs [[texture(12)]],texture2d<float> patches [[texture(13)]]) {
     float4 color=tex.sample(sampleFilter,in.uv.xy);
     if(color.a<=alphaReference)discard_fragment();
-    return worldFog(float4(color.rgb*bakedLight(in,lightmaps,palette),1),in.position,in.fogDepth,fogRange,fogColor,air);
+    return worldFogStatic(float4(color.rgb*bakedLight(in,lightmaps,palette),1),in.position,in.fogDepth,fogRange,fogColor,air,roofs,patches);
 }
 fragment float4 lightmapShadowFragment(Out in [[stage_in]], texture2d<float> tex [[texture(0)]],texture2d_array<float> lightmaps [[texture(2)]],
     texture2d<float> palette [[texture(3)]],depth2d<float> shadows [[texture(4)]],depth2d<float> farShadows [[texture(5)]],
     texture2d<float> cloudHills [[texture(8)]],texture3d<float> cloudNoise [[texture(9)]],constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],
-    constant float& alphaReference [[buffer(5)]],constant ShadowView& shadowView [[buffer(15)]], sampler sampleFilter [[sampler(0)]],constant AtmosphereFrame& air [[buffer(17)]]) {
+    constant float& alphaReference [[buffer(5)]],constant ShadowView& shadowView [[buffer(15)]], sampler sampleFilter [[sampler(0)]],constant AtmosphereFrame& air [[buffer(17)]],
+    texture2d<float> roofs [[texture(12)]],texture2d<float> patches [[texture(13)]]) {
     float4 color=tex.sample(sampleFilter,in.uv.xy);
     if(color.a<=alphaReference)discard_fragment();
-    return worldFog(float4(color.rgb*bakedLight(in,lightmaps,palette)*sunlight(in.position,in.fogDepth,shadowView,shadows,farShadows,cloudHills,cloudNoise),1),in.position,in.fogDepth,fogRange,fogColor,air);
+    return worldFogStatic(float4(color.rgb*bakedLight(in,lightmaps,palette)*sunlight(in.position,in.fogDepth,shadowView,shadows,farShadows,cloudHills,cloudNoise),1),in.position,in.fogDepth,fogRange,fogColor,air,roofs,patches);
 }
 fragment float4 terrainShadowFragment(Out in [[stage_in]], texture2d<float> tex [[texture(0)]], texture2d<float> detail [[texture(1)]],depth2d<float> shadows [[texture(4)]],depth2d<float> farShadows [[texture(5)]],
     texture2d<float> cloudHills [[texture(8)]],texture3d<float> cloudNoise [[texture(9)]],
-    constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],constant ShadowView& shadowView [[buffer(15)]], sampler sampleFilter [[sampler(0)]],sampler repeatFilter [[sampler(1)]],constant AtmosphereFrame& air [[buffer(17)]],texture2d<float> groundSlopes [[texture(10)]]) {
+    constant float4& fogRange [[buffer(3)]],constant float4& fogColor [[buffer(4)]],constant ShadowView& shadowView [[buffer(15)]], sampler sampleFilter [[sampler(0)]],sampler repeatFilter [[sampler(1)]],constant AtmosphereFrame& air [[buffer(17)]],texture2d<float> groundSlopes [[texture(10)]],texture2d<float> roofs [[texture(12)]],texture2d<float> patches [[texture(13)]]) {
     float4 color=tex.sample(sampleFilter,in.uv.xy);
     if(in.uv.z>0.5f){ // the ground's colour holds its normal and, in w, its daylight (terrainVertex)
         color.rgb*=in.color.w;
         color.rgb*=detail.sample(repeatFilter,in.uv.xy*in.uv.w).rgb*2;
     }else color*=in.color;
     color.rgb*=sunlight(in.position,in.fogDepth,shadowView,shadows,farShadows,cloudHills,cloudNoise);
-    return worldFogGround(float4(color.rgb,1),in.position,in.fogDepth,fogRange,fogColor,air,groundSlopes);
+    return worldFogGround(float4(color.rgb,1),in.position,in.fogDepth,fogRange,fogColor,air,groundSlopes,roofs,patches);
 }
 fragment float4 solidShadowFragment(Out in [[stage_in]], texture2d<float> tex [[texture(0)]],depth2d<float> shadows [[texture(4)]],depth2d<float> farShadows [[texture(5)]],
     texture2d<float> cloudHills [[texture(8)]],texture3d<float> cloudNoise [[texture(9)]],
@@ -891,6 +944,9 @@ fragment float4 finiteWaterFragment(WaterOut in [[stage_in]],texture2d<float> ba
 #define OPENBF42_WATER_WAVES(...) #__VA_ARGS__
 #include "water_waves.inc"
 #undef OPENBF42_WATER_WAVES
+#define OPENBF42_SEA_SWELL(...) #__VA_ARGS__
+#include "sea_swell.inc"
+#undef OPENBF42_SEA_SWELL
 R"METAL(
 inline float2 waterVec2(float x,float y){return float2(x,y);}
 inline float3 waterVec3(float x,float y,float z){return float3(x,y,z);}
@@ -907,23 +963,42 @@ inline float3 cloudVec3(float x,float y,float z){return float3(x,y,z);}
 #include "volumetric_clouds.inc"
 #undef OPENBF42_VOLUMETRIC_CLOUDS
 R"METAL(
-float3 surfacePoint(Vertex v,float4x4 world,float4 seaState){
+// A storm's sea (0.24.0, sea_state.hpp). shallow: the map's shallow colour, w how far the sea has risen
+// above where the corners' colours and depths were worked out; deep: its deep colour, w its colour depth;
+// info: its alpha depth, its shallow alpha, 1 when clear water starts at that alpha (Battlefield Vietnam's),
+// w the swell's height. All zero: the sea as the map has it.
+struct SeaRise {float4 shallow,deep,info;};
+Vertex seaRisen(Vertex v,constant SeaRise& sea){ // WaterAppearance::vertexColor at the new depth
+    if(sea.shallow.w<=0)return v;
+    v.uv.w+=sea.shallow.w;const float depth=v.uv.w;
+    if(depth<0){v.color=float4(sea.shallow.rgb,sea.info.y);return v;}
+    const float share=sea.info.x<=0?(depth>0?1.f:0.f):min(depth/sea.info.x,1.f);
+    v.color=float4(mix(sea.shallow.rgb,sea.deep.rgb,min(depth/max(sea.deep.w,.01f),1.f)),sea.info.z>0?mix(sea.info.y,1.f,share):share);
+    return v;
+}
+float3 surfacePoint(Vertex v,float4x4 world,float4 seaState,constant SeaRise& sea){
     float3 p=v.position.xyz;
     if(seaState.y>0||seaState.z>0)
         p.y+=waterWaveOffset((world*v.position).xz,v.uv.z,v.uv.w,seaState);
+    if(sea.info.w>0){
+        const float2 at=(world*v.position).xz;
+        p.y+=sea.info.w*seaSwellDepth(v.uv.w)*seaSwellAt(at.x,at.y,seaState.x);
+    }
     return p;
 }
 vertex WaterOut waterVertex(uint id [[vertex_id]],const device Vertex* vertices [[buffer(0)]],
     constant float4x4& mvp [[buffer(1)]],constant float4x4& modelView [[buffer(6)]],
-    constant float4x4& world [[buffer(7)]],constant float4& seaState [[buffer(8)]]){
-    Vertex v=vertices[id];float4 p=float4(surfacePoint(v,world,seaState),1);
+    constant float4x4& world [[buffer(7)]],constant float4& seaState [[buffer(8)]],constant SeaRise& sea [[buffer(13)]]){
+    Vertex v=seaRisen(vertices[id],sea);float4 p=float4(surfacePoint(v,world,seaState,sea),1);
     WaterOut out;out.position=mvp*p;out.color=v.color;out.uv=v.uv;out.world=(world*p).xyz;out.fogDepth=(modelView*p).z;return out;
 }
 struct BfvWaterOut {float4 position [[position]],color;float2 uv;float3 eyeDirection;float fogDepth;};
 vertex BfvWaterOut bfvWaterVertex(uint id [[vertex_id]],const device Vertex* vertices [[buffer(0)]],
     constant float4x4& mvp [[buffer(1)]],constant float4& eye [[buffer(3)]],constant float4& material [[buffer(4)]],
-    constant float4& scroll [[buffer(5)]],constant float4x4& modelView [[buffer(6)]],constant float4x4& world [[buffer(7)]]) {
-    Vertex v=vertices[id];BfvWaterOut out;out.position=mvp*v.position;
+    constant float4& scroll [[buffer(5)]],constant float4x4& modelView [[buffer(6)]],constant float4x4& world [[buffer(7)]],
+    constant float4& seaState [[buffer(8)]],constant SeaRise& sea [[buffer(13)]]) {
+    Vertex v=seaRisen(vertices[id],sea);if(sea.info.w>0)v.position.xyz=surfacePoint(v,world,float4(seaState.x,0,0,0),sea);
+    BfvWaterOut out;out.position=mvp*v.position;
     float3 p=(world*v.position).xyz;float3 toEye=eye.xyz-p;float distanceToEye=max(length(toEye),1e-6f);
     out.eyeDirection=toEye/distanceToEye;
     out.uv=(p.xz+eye.w)/material.x+scroll.xy*scroll.w;
@@ -955,6 +1030,13 @@ fragment float4 waterFragment(WaterOut in [[stage_in]], texture2d<float> layer1 
     }
     float4 c=in.color*layer1.sample(waterSampler,uv*settings.x+offset.xy)*layer2.sample(waterSampler,uv*settings.y+offset.zw);
     c.rgb*=1.f+ripples;
+    if(seaState.w>0){ // a storm's swell: the side turned to the light brighter, foam breaking on the highest crests
+        const float2 slope=seaSwellSlope(in.world.xz,seaState.x)*seaState.w*seaSwellDepth(in.uv.w);
+        c.rgb*=1.f+clamp(dot(slope,float2(.8f,.6f))*6.f,-.3f,.3f);
+        const float crest=smoothstep(.72f,1.f,seaSwellWave(in.world.x,in.world.z,seaState.x))*seaSwellDepth(in.uv.w)*saturate(seaState.w*2.f);
+        const float torn=.5f+.5f*sin(dot(in.world.xz,float2(1.7f,-.9f))+3.f*sin(dot(in.world.xz,float2(.31f,.83f))));
+        c.rgb=mix(c.rgb,float3(.72f,.77f,.76f),.45f*crest*torn*(1.f-smoothstep(1.f,5.f,fwidth(in.world.x)+fwidth(in.world.z))));
+    }
     if(seaState.z>0){
         float phase=surfPhase(in.world.xz,in.uv.z,seaState.x);
         float crest=smoothstep(.58f,.98f,sin(phase))*(1.f-smoothstep(.6f,2.5f,fwidth(phase)));
@@ -1018,6 +1100,10 @@ fragment float4 enhancedWaterFragment(WaterOut in [[stage_in]],constant float4& 
     const float4 t3=waveTile.sample(tileSampler,waterLayerUV(xz,eyeTime.w,wind,3),bias(waterTileBias()));
     const float2 weather=weatherTile.sample(tileSampler,waterWeatherUV(xz)).xy;
     float4 surface=waterSurfaceFrom(t0,t1,t2,t3,wind);const float3 view=normalize(eyeTime.xyz-in.world);
+    if(look.wind.w>0){ // a storm's swell under the small waves
+        const float2 slope=seaSwellSlope(xz,eyeTime.w)*look.wind.w*seaSwellDepth(in.uv.w);
+        surface.y+=slope.x;surface.z+=slope.y;surface.x+=look.wind.w*.6f*seaSwellWave(xz.x,xz.y,eyeTime.w);
+    }
     if(look.reflect.w>0){ // rain: rings where the drops land, near enough to see
         const float2 rings=waterRainRings(xz,eyeTime.w,look.reflect.w)*(1-smoothstep(.006f,.015f,footprint)); // gone before they would shimmer
         surface.y+=rings.x;surface.z+=rings.y;
@@ -1041,8 +1127,8 @@ fragment float4 enhancedWaterFragment(WaterOut in [[stage_in]],constant float4& 
 struct WaterHighlight { float4 position [[position]]; float4 color; float2 uv; float3 lookup; float fogDepth; };
 vertex WaterHighlight waterHighlightVertex(uint id [[vertex_id]], const device Vertex* vertices [[buffer(0)]],
     constant float4x4& mvp [[buffer(1)]], constant float4& eye [[buffer(3)]], constant float4x4& lookupRotation [[buffer(4)]],
-    constant float4x4& modelView [[buffer(6)]],constant float4x4& world [[buffer(7)]],constant float4& seaState [[buffer(8)]]) {
-    Vertex v=vertices[id];v.position.xyz=surfacePoint(v,world,seaState);WaterHighlight out;out.position=mvp*v.position;out.color=v.color;out.uv=v.uv.xy;
+    constant float4x4& modelView [[buffer(6)]],constant float4x4& world [[buffer(7)]],constant float4& seaState [[buffer(8)]],constant SeaRise& sea [[buffer(13)]]) {
+    Vertex v=seaRisen(vertices[id],sea);v.position.xyz=surfacePoint(v,world,seaState,sea);WaterHighlight out;out.position=mvp*v.position;out.color=v.color;out.uv=v.uv.xy;
     // Zero-wave water: camera-space reflection, inverse view rotation, then
     // retail Y rotation 180 degrees. Compute at vertices, as fixed-function did.
     float3 incident=normalize((world*v.position).xyz-eye.xyz);out.fogDepth=(modelView*v.position).z;
@@ -1536,6 +1622,13 @@ struct StereoEyePass{bool active=false;simd::float4x4 headEye=matrix_identity_fl
     // The weather (weather.hpp, weather_draw.inc), chosen when the map loads; the lightning's flash this
     // frame, the strike whose thunder was sent, and the bolt drawn.
     bf::Weather weather;bf::WeatherLook weatherLook;double weatherStart,thunderAnnounced;float weatherFlash;
+    // 0.24.0: the map's plan, and the game's clock it runs by (paused with it); the lightning's strength by slot;
+    // how wet the ground is and how deep the snow lies; the sea under it all, the map's own level and whether its
+    // limit is worked out; the roofs, those round the player, and the snow's unevenness.
+    bf::WeatherPlan weatherPlan;double weatherSeconds;bf::LightningStrength lightningStrength;float groundWet,snowCover,lowestGround;
+    bf::SeaState seaMotion;float seaBase,seaLimit;bool seaMeasured,seaShown;
+    std::shared_ptr<const bf::ShelterRoofs> shelterRoofs;bf::ShelterWindow shelterNow;id<MTLTexture> shelterTexture,snowPatches;bool shelterMaking;
+    id<MTLRenderPipelineState> snowPipeline;
     bf::TimeOfDay timeOfDay;bf::AtmosphereLook airLook;float mistFloor;bf::WorldFog weatherBaseFog;bf::BoatWakes boatWakes;id<MTLRenderPipelineState> dawnSkyPipeline; // dawn and the wet (0.15.0) (and 0.18.0: the boats' wakes)
     // Sun rays (0.15.0, sun_rays_draw.inc): the pipelines, the sky's mark and the rays, this frame's state.
     id<MTLRenderPipelineState> sunRayMaskPipeline,sunRayPipeline,sunRayCompositePipeline;id<MTLDepthStencilState> sunRayMaskDepthState;
@@ -2039,6 +2132,9 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
         descriptor.vertexFunction=[lib newFunctionWithName:@"rainVertex"];descriptor.fragmentFunction=[lib newFunctionWithName:@"rainFragment"]; // the weather's rain
         rainPipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
         if(!rainPipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
+        descriptor.vertexFunction=[lib newFunctionWithName:@"snowVertex"];descriptor.fragmentFunction=[lib newFunctionWithName:@"snowFragment"]; // and its snow (0.24.0)
+        snowPipeline=[device newRenderPipelineStateWithDescriptor:descriptor error:&error];
+        if(!snowPipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
         auto always=[MTLDepthStencilDescriptor new];always.depthCompareFunction=MTLCompareFunctionAlways;always.depthWriteEnabled=NO;
         flashDepthState=[device newDepthStencilStateWithDescriptor:always]; // the lightning's flash over everything
         auto volume=[MTLTextureDescriptor new];volume.textureType=MTLTextureType3D;volume.pixelFormat=MTLPixelFormatR8Unorm;volume.width=volume.height=volume.depth=1;
@@ -2684,6 +2780,9 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     }
 #if TARGET_OS_IPHONE
     enhancedWater=visibleWater&&openbf42EnhancedWater();
+    const float seaMayRise=visibleWater&&!remoteWorld?bf::seaHighestRise:0.f; // the cells a storm's sea can reach too (0.24.0)
+#else
+    const float seaMayRise=0;
 #endif
     if(t.finiteWater) {
         if(!t.finiteWater->parts.empty())finiteWaterDetail=retailTexture(t.prefix+"/texture/ce_water/noise.dds");
@@ -2703,12 +2802,12 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
             batch.texture=retailTexture(t.prefix+"/"+part.texture);batch.count=surface.size();
             finiteWaterDraws.push_back(batch);
         }
-    } else waterSurface=bf::WaterSurface::load(terrain,waterAppearance,surfaceState.z>0||enhancedWater); // the foam needs the distance to land
+    } else waterSurface=bf::WaterSurface::load(terrain,waterAppearance,surfaceState.z>0||enhancedWater,false,seaMayRise); // the foam needs the distance to land
     fog=bf::WorldFog::load(assets.text(t.prefix+"/init.con"));
     authoredEnvironment=bf::AuthoredEnvironmentMap::load(assets,t.prefix);
     standardMeshLighting=bf::StandardMeshLighting::load(assets,t.prefix);
 #if TARGET_OS_IPHONE
-    [self chooseWeatherFor:t.name]; // the map's light and fog under it
+    [self chooseWeatherFor:t assets:assets]; // the map's light and fog under it
 #endif
     if(!authoredEnvironment.texture2D.empty()){
         environmentTexture=retailTexture(authoredEnvironment.texture2D);
@@ -5347,6 +5446,9 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     }
     waterScroll.advance(float(dt),waterAppearance);surfaceState.x+=float(dt);
     if(terrain.finiteWater)terrain.finiteWater->setWaveTime(surfaceState.x);
+#if TARGET_OS_IPHONE
+    [self advanceWeather:dt];
+#endif
     if(remoteWorld){[self updateRemoteMenu:dt];return;}
     if(infantryEncounter) {
         encounterFrameSeconds=0;
@@ -5448,6 +5550,12 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
                     }
                     const auto& channels=controls.channels;
                     sample.aircraft={channels.throttle,channels.yaw,channels.pitch,channels.roll};
+#if TARGET_OS_IPHONE
+                    if(*map==bf::VehicleControlMap::Air){ // rough air in clouds and storms (0.24.0)
+                        const auto bump=bf::roughAirBump(weatherSeconds,[self airRoughness]);
+                        sample.aircraft.pitch=std::clamp(sample.aircraft.pitch+bump.pitch,-1.f,1.f);sample.aircraft.roll=std::clamp(sample.aircraft.roll+bump.roll,-1.f,1.f);
+                    }
+#endif
                     sample.landSea=channels;sample.freeLook=controls.freeLook;
                     sample.soldier.forward=channels.throttle;sample.soldier.strafe=channels.yaw;
                     sample.soldier.mouseX=channels.lookX;sample.soldier.mouseY=channels.lookY;
@@ -6095,9 +6203,10 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
 #if TARGET_OS_IPHONE
     if(gameplay&&!snapshotCamera){ // close thunder shakes the view (only the picture: the game's camera stays put)
         const double now=CACurrentMediaTime();
-        const float shake=std::max(bf::thunderShake(now-weatherStart,weatherLook.lightning),bf::explosionFlashes().shake(bf::explosionClock(),cameraWorldPosition)); // thunder, or a close explosion
-        if(shake>0){
-            const auto turn=bf::thunderShakeAngles(shake,now);
+        const float shake=std::max(bf::thunderShake(now-weatherStart,lightningStrength),bf::explosionFlashes().shake(bf::explosionClock(),cameraWorldPosition)); // thunder, or a close explosion
+        const float rough=.4f*[self airRoughness]; // a plane in a cloud or a storm trembles (0.24.0)
+        if(std::max(shake,rough)>0){
+            const auto turn=bf::thunderShakeAngles(std::max(shake,rough),now);
             const auto turnView=simd_matrix4x4(simd_quaternion(turn.x,simd::float3{1,0,0}))*simd_matrix4x4(simd_quaternion(turn.y,simd::float3{0,1,0}));
             view=turnView*view;viewFromCamera=turnView*viewFromCamera;
         }
@@ -6160,7 +6269,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
 #endif
     [enc setFragmentBytes:&fogRange length:sizeof(fogRange) atIndex:3];[enc setFragmentBytes:&fogColor length:sizeof(fogColor) atIndex:4];
     { // the air (worldFog's buffer 17): dawn's light and mist, the wet look of rain; neutral otherwise
-        struct {float4 screen,up,mist,mistColour,wet,sky,tint,east,north,ground;float4 flash[4];float4 flashPower;} air={};
+        struct {float4 screen,up,mist,mistColour,wet,sky,tint,east,north,ground;float4 flash[4];float4 flashPower;float4 snow,snowColour,shelter;} air={};
         for(auto& f:air.flash)f.w=1; // an empty slot's reach (its power is 0): never a division by 0 in the shader
         if(gameplay){ // the four nearest explosions' flashes (explosion_flash.hpp), in view space
             const auto lit=bf::explosionFlashes().lit(bf::explosionClock(),cameraWorldPosition);
@@ -6175,8 +6284,18 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
 #if TARGET_OS_IPHONE
         if(gameplay){
             air.tint={airLook.tint.x,airLook.tint.y,airLook.tint.z,1};
-            if(airLook.wet>0&&immersion<=0&&openbf42WetLook()&&bf::clientSwitches().wetLook){
-                air.wet={airLook.wet,airLook.sheen,0,0};air.sky={fogColor.x,fogColor.y,fogColor.z,1};
+            air.ground={cameraWorldPosition.x,cameraWorldPosition.z,0,0};
+            const bool wetted=airLook.wet>0&&immersion<=0&&openbf42WetLook()&&bf::clientSwitches().wetLook,snowy=snowCover>0&&immersion<=0;
+            if(wetted){air.wet={airLook.wet,airLook.sheen,0,0};air.sky={fogColor.x,fogColor.y,fogColor.z,1};}
+            if(snowy){ // lying snow (0.24.0), as light as the map is
+                const float3 shade=standardMeshLighting.globalAmbient+standardMeshLighting.ambient+standardMeshLighting.diffuse*.6f;
+                const float light=std::clamp(.2126f*shade.x+.7152f*shade.y+.0722f*shade.z,.12f,1.f)*(night?.2f:1.f);
+                const float3 white=airLook.tint*float3{.95f,.97f,1}*(night?.5f:1.f);
+                air.snow={snowCover,.34f*light,terrain.waterLevel==0?-1e6f:terrain.waterLevel+.1f,0};air.snowColour={white.x,white.y,white.z,1};
+                if(!snowPatches)[self makeSnowPatches];
+            }
+            if(wetted||snowy){
+                if(shelterTexture&&shelterNow.made())air.shelter={shelterNow.corner.x,shelterNow.corner.y,1/bf::ShelterWindow::size,shelterNow.low};
                 if(!groundSlopes&&!terrain.landscape&&!terrain.heights.empty()&&terrain.side>1&&terrain.worldSize>0){ // once a map
                     const auto levels=bf::groundNormalLevels(terrain.heights,terrain.side,terrain.worldSize); // with a halving for each distance
                     const NSUInteger finest=bf::groundNormalSide(terrain.side);
@@ -6192,15 +6311,18 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
             }
             if(airLook.mistDensity>0&&immersion<=0){
                 if(!(mistFloor==mistFloor)){ // the lowest ground, once a map
-                    float lowest=terrain.waterLevel;if(!terrain.heights.empty())lowest=*std::min_element(terrain.heights.begin(),terrain.heights.end());
-                    mistFloor=bf::mistBase(terrain.waterLevel,lowest);
+                    lowestGround=terrain.waterLevel;if(!terrain.heights.empty())lowestGround=*std::min_element(terrain.heights.begin(),terrain.heights.end());
                 }
+                mistFloor=bf::mistBase(terrain.waterLevel,lowestGround); // it rises with a storm's sea (0.24.0)
                 air.mist={mistFloor,airLook.mistDensity,airLook.mistFalloff,0};
                 const auto mist=simd_min(fogColor.xyz*airLook.mistTint,simd::float3{1,1,1});air.mistColour={mist.x,mist.y,mist.z,1};
             }
         }
 #endif
         [enc setFragmentBytes:&air length:sizeof(air) atIndex:17];[enc setFragmentTexture:(groundSlopes?:whiteTexture) atIndex:10]; // the ground's slopes
+#if TARGET_OS_IPHONE
+        [enc setFragmentTexture:(shelterTexture?:whiteTexture) atIndex:12];[enc setFragmentTexture:(snowPatches?:whiteTexture) atIndex:13]; // the roofs, the snow's unevenness
+#endif
     }
     [enc setVertexBytes:&view length:sizeof(view) atIndex:6];
     float objectOpacity=1;[enc setFragmentBytes:&objectOpacity length:sizeof(objectOpacity) atIndex:2];
@@ -6430,10 +6552,10 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         [enc setCullMode:batch.twoSided?MTLCullModeNone:MTLCullModeBack];
         [enc setDepthStencilState:batch.depthWrite?depthState:transparentDepthState];
 #if TARGET_OS_IPHONE
-        const bool baked=(objectLightmaps||shaded)&&!batch.transparent;const auto bakedPipeline=batch.treeSway?(shaded?treeLightmapShadowPipeline:treeLightmapPipeline):shaded?lightmapShadowPipeline:lightmapPipeline;
+        const bool snowed=snowCover>0,baked=(objectLightmaps||shaded||snowed)&&!batch.transparent;const auto bakedPipeline=batch.treeSway?(shaded?treeLightmapShadowPipeline:treeLightmapPipeline):shaded?lightmapShadowPipeline:lightmapPipeline;
         const id<MTLTexture> bakedLayers=objectLightmaps?:emptyLayers,bakedPalette=lightmapPalette?:whiteTexture;
 #else
-        const bool baked=false;const id<MTLRenderPipelineState> bakedPipeline=nil;const id<MTLTexture> bakedLayers=nil,bakedPalette=nil;
+        const bool snowed=false,baked=false;const id<MTLRenderPipelineState> bakedPipeline=nil;const id<MTLTexture> bakedLayers=nil,bakedPalette=nil;
 #endif
         if(batch.treeSway){
             [enc setRenderPipelineState:baked?bakedPipeline:directionalMeshLighting?treeLandscapePipeline:batch.transparent?treeTransparentPipeline:batch.alphaTest?treeCutoutPipeline:treeSolidPipeline];
@@ -6446,7 +6568,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         const float opacity=1;[enc setFragmentBytes:&opacity length:sizeof(opacity) atIndex:2];
         const float reference=(directionalMeshLighting||baked)&&!batch.alphaTest?-1.f:batch.alphaTestRef;
         [enc setFragmentBytes:&reference length:sizeof(reference) atIndex:5];
-        if(normalMapping&&batch.normalFrame)bindNormalMapping(batch,view,batch.transparent,0);
+        if(normalMapping&&batch.normalFrame&&!(baked&&snowed))bindNormalMapping(batch,view,batch.transparent,0); // snow lies on the plain shader's
         [enc setVertexBuffer:batch.vertices offset:0 atIndex:0];[enc setFragmentTexture:batch.texture atIndex:0];
         [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:batch.count indexType:MTLIndexTypeUInt32 indexBuffer:batch.indices indexBufferOffset:0];
     };
@@ -7156,9 +7278,10 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
     moveWith=nullptr;
     [enc setCullMode:MTLCullModeNone];
     objectOpacity=1;[enc setFragmentBytes:&objectOpacity length:sizeof(objectOpacity) atIndex:2];
+    const float seaRise=waterSurface.side()&&!terrain.finiteWater?terrain.waterLevel-waterSurface.level():0.f; // a storm's (0.24.0)
     auto waterInstances=[&](const bf::WaterSurface& surface){
         return surface.side()?surface.instances(eye+float3{extent/2,0,extent/2},fieldOfView,width/height,
-            gameplay?displayFog.viewDistance:extent*1.5f):std::vector<bf::WaterSurfaceInstance>{};
+            gameplay?displayFog.viewDistance:extent*1.5f,&surface==&waterSurface?seaRise:0.f):std::vector<bf::WaterSurfaceInstance>{};
     };
     // PatchTerrain::drawWater temporarily raises a shorter far plane to200.
     auto waterProjection=waterFar>worldFar?bf::metalReversedProjectionMatrix(width/height,fieldOfView,worldNear,waterFar):projection;
@@ -7176,7 +7299,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
     float4 waterFogColor={waterFog.x,waterFog.y,waterFog.z,fogColor.w};
     [enc setFragmentBytes:&waterFogColor length:sizeof(waterFogColor) atIndex:4];
     struct WaterDraw { size_t sourceCell;float4x4 world,modelView,clip; };
-    const float displacement=surfaceState.y+surfaceState.z;
+    const float displacement=surfaceState.y+surfaceState.z+surfaceState.w;
     const bf::GeometryBounds waterBounds{{0,-displacement,0},{256,displacement,256}};
     waterCellsAvailable=waterCellsDrawn=0;
     auto visibleWaterCells=[&](const bf::WaterSurface& surface){
@@ -7221,7 +7344,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         WaterLook look{{sun.x,sun.y,sun.z,0},{glint.x,glint.y,glint.z,1},{sunlight.x,sunlight.y,sunlight.z,1},{ambient.x,ambient.y,ambient.z,1},
             {fog.color.x,fog.color.y,fog.color.z,1},{skyZenith.x,skyZenith.y,skyZenith.z,1},{waterHue.x,waterHue.y,waterHue.z,1},
             {shallow.x,shallow.y,shallow.z,1},{deep.x,deep.y,deep.z,1},
-            {waterAppearance.colorDepth,waterAppearance.alphaDepth,waterAppearance.shallowAlpha,0},{wind.x,wind.y,1,0},
+            {waterAppearance.colorDepth,waterAppearance.alphaDepth,waterAppearance.shallowAlpha,0},{wind.x,wind.y,1+1.6f*surfaceState.w,surfaceState.w}, // rougher in a storm
             {0,0,float(bf::waterSkyWidth),0},{},{},{}};
         id<MTLTexture> skyPicture=waterWaveTexture,cloudPicture=waterWaveTexture; // stand-ins where there is none
 #if TARGET_OS_IPHONE
@@ -7261,9 +7384,16 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         const auto distortion=normalMapping?gpu.frames.at(m.frameAt(surfaceState.x)):whiteTexture;
         [enc setFragmentTexture:distortion atIndex:0];[enc setFragmentTexture:gpu.cube atIndex:1];
     };
+    struct {float4 shallow,deep,info;} risen={};[enc setVertexBytes:&risen length:sizeof(risen) atIndex:13]; // SeaRise: the water under the ground never moves
     if(belowWaterSurface.side()){
         bindBfvWater(*waterAppearance.bfvBelow,belowWaterTextures);
         drawWater(visibleWaterCells(belowWaterSurface),belowWaterSurface,belowWaterCells);
+    }
+    if(seaRise>0||surfaceState.w>0){
+        const auto& w=waterAppearance;
+        const float clear=float(uint8_t(int(w.shallowAlpha*255.f)))/255.f; // the original keeps a byte of it
+        risen={{w.shallow.x,w.shallow.y,w.shallow.z,seaRise},{w.deep.x,w.deep.y,w.deep.z,w.colorDepth},{w.alphaDepth,clear,w.bfv?1.f:0.f,surfaceState.w}};
+        [enc setVertexBytes:&risen length:sizeof(risen) atIndex:13];
     }
     if(waterAppearance.bfv)bindBfvWater(*waterAppearance.bfv,bfvWaterTextures);
     drawWater(visibleWater,waterSurface,waterCells);

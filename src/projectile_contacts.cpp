@@ -60,13 +60,13 @@ std::optional<float> PointProjectileContacts::considerTerrain(const PointProject
         if(!(distance<=distance_)){distance_=distance;hit_=PointProjectileHit{0,hit->point,hit->normal,f.velocity,f.position,V3{0,0,0},distance,hit->normalDistance,hit->material};}
         // Water is not queried after a terrain intersection above its level,
         // even when another object had already won the distance comparison.
-        if(!terrain.finiteWater&&hit->point.y>terrain.waterLevel)return immersion;
+        if(!terrain.finiteWater&&hit->point.y>terrain.waterLevelAt(hit->point.x,hit->point.z))return immersion;
     }
     float currentY=f.position.y;
     std::optional<float> crossing;
     float fromWater=currentY-terrain.waterLevelAt(f.position);
     if(terrain.finiteWater)crossing=terrain.finiteWater->entryFraction(start,f.position);
-    else if(currentY<=terrain.waterLevel&&terrain.waterLevel<=start.y)crossing=1.f-fromWater/(currentY-start.y);
+    else if(const float surface=terrain.waterLevelAt(f.position.x,f.position.z);currentY<=surface&&surface<=start.y)crossing=1.f-fromWater/(currentY-start.y);
     if(crossing){
         float fraction=*crossing;V3 point;
         for(unsigned axis=0;axis<3;++axis){float advance=displacement[axis]*fraction;point[axis]=start[axis]+advance;}

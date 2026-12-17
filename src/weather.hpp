@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The weather (0.13.0): clear, rain or a storm, chosen for each map as it loads (Weather: Clear,
 // Rain, Storm or Random). BF1942's maps have none, so it is this client's own and shows only on
-// this screen. After ThatZaliaSGuy's (ZaliaS's) weather for Battlefield 1943 Reborn, used with his
+// this screen. Since 0.24.0 it can also change during the match (calm, building to a storm, easing off
+// again) or snow. After ThatZaliaSGuy's (ZaliaS's) weather for Battlefield 1943 Reborn, used with his
 // permission: its lightning timed by the clock alone and its bolts (NativeXRenderer's sky.cpp, MIT)
 // and its sounds (CC0), made far lighter for the iPad.
 #pragma once
@@ -9,11 +10,12 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <utility>
 #include <vector>
 
 namespace bf {
-enum class Weather {Clear,Rain,Storm};
+enum class Weather {Clear,Rain,Storm,Snow,Blizzard};
 inline uint32_t weatherHash(uint32_t x){x^=x>>16;x*=0x7feb352du;x^=x>>15;x*=0x846ca68bu;x^=x>>16;return x;}
 // The setting: 0 Clear, 1 Rain, 2 Storm, 3 Random, which picks with `seed` (a new one for each map):
 // about half clear, three in ten rain, the rest a storm.
@@ -24,25 +26,87 @@ inline Weather chooseWeather(int setting,uint32_t seed){
     const uint32_t roll=weatherHash(seed*2654435761u+12345u)%100;
     return roll<50?Weather::Clear:roll<80?Weather::Rain:Weather::Storm;
 }
-inline const char* weatherName(Weather w){return w==Weather::Rain?"rain":w==Weather::Storm?"a storm":"clear";}
+inline const char* weatherName(Weather w){
+    return w==Weather::Rain?"rain":w==Weather::Storm?"a storm":w==Weather::Snow?"snow":w==Weather::Blizzard?"a blizzard":"clear";
+}
+// What a map gets: its weather, and whether it comes and goes during the match. The setting as above,
+// and 4 Changing (calm at first, building to a storm, a blizzard on a map that is snowy already), 5 Snow.
+// Random's rain and storms come and go on about half the maps, and are snow and blizzards on a winter map.
+struct WeatherPlan {Weather weather=Weather::Clear;bool changing=false;uint32_t seed=0;};
+inline WeatherPlan planWeather(int setting,uint32_t seed,bool winter){
+    if(setting==4)return {winter?Weather::Blizzard:Weather::Storm,true,seed};
+    if(setting==5)return {Weather::Snow,false,seed};
+    WeatherPlan p{chooseWeather(setting,seed),false,seed};
+    if(setting==3&&p.weather!=Weather::Clear){
+        p.changing=(weatherHash(seed^0x2c1b3c6du)&1)!=0;
+        if(winter)p.weather=p.weather==Weather::Storm||p.changing?Weather::Blizzard:Weather::Snow;
+    }
+    return p;
+}
 struct WeatherLook {
     float overcast=0;    // 0 to 1: how much sun the clouds take and how grey the sky goes
     float rain=0;        // 0 to 1: how much rain falls
     float wind=0;        // 0 to 1: how far the rain leans
     float lightning=0;   // 0 to 1: how often lightning strikes (0: never)
     float cloudCover=-1; // the cover the volumetric clouds are made for (cloudAmount); below 0, the map's own
+    float snow=0;        // 0 to 1: how much snow falls
+    bool cold=false;     // what falls is snow, and what lies stays
+    float cloudNow=-1;   // in changing weather, the cover now (the clouds are made for its height); below 0, as made
 };
 inline WeatherLook weatherLook(Weather w){
     if(w==Weather::Rain)return {.6f,.6f,.3f,0,.75f};
     if(w==Weather::Storm)return {1,1,.8f,1,1};
+    if(w==Weather::Snow)return {.5f,0,.2f,0,.7f,.35f,true};
+    if(w==Weather::Blizzard)return {.95f,0,1,0,1,1,true};
     return {};
+}
+inline float weatherRamp(float low,float high,float x){const float t=std::clamp((x-low)/(high-low),0.f,1.f);return t*t*(3-2*t);}
+// Changing weather (0.24.0, after the dynamic storm of ZaliaS's Battlefield 1943 Reborn): how much of its
+// height it has `seconds` into the map, 0 to 1. Calm for one to two minutes, four and a half minutes to
+// build, four to seven at its height, three and a half to ease off, then calm for two to four and round
+// again, each round a little different, from the seed alone.
+inline float weatherIntensity(const WeatherPlan& p,double seconds){
+    if(!p.changing)return 1;
+    double t=std::max(seconds,0.);
+    for(uint32_t round=0;round<1000;++round){
+        auto unit=[&](uint32_t salt){return double(weatherHash(p.seed*2654435761u^(round*7919u+salt)*747796405u)&0xffff)/65535.;};
+        const double calm=round?120+120*unit(1):60+60*unit(1),build=270,hold=240+180*unit(2),ease=210;
+        if(t<calm)return 0;t-=calm;
+        if(t<build)return weatherRamp(0,1,float(t/build));t-=build;
+        if(t<hold)return 1;t-=hold;
+        if(t<ease)return 1-weatherRamp(0,1,float(t/ease));t-=ease;
+    }
+    return 0;
+}
+// The look then: the clouds and the wind first, the rain or the snow once it is a third of the way, the
+// lightning last.
+inline WeatherLook weatherLookAt(const WeatherPlan& p,double seconds){
+    const WeatherLook full=weatherLook(p.weather);if(!p.changing)return full;
+    const float s=weatherIntensity(p,seconds);WeatherLook l=full;
+    l.overcast=full.overcast*s;l.wind=full.wind*s;l.lightning=full.lightning*weatherRamp(.7f,1,s);
+    l.rain=full.rain*weatherRamp(.3f,1,s);l.snow=full.snow*weatherRamp(.2f,1,s);
+    l.cloudNow=.35f+(full.cloudCover-.35f)*s;
+    return l;
+}
+// How wet the ground is: soaked within a minute of the rain, dry some minutes after it.
+inline float groundWetStep(float wet,float rain,float seconds){
+    const float to=std::clamp(rain,0.f,1.f);
+    return wet<to?std::min(to,wet+seconds/55):std::max(to,wet-seconds/200);
+}
+// How much snow lies: some from the start (the weather was there before the match), more the harder it
+// falls, gone in a minute and a half of rain.
+inline float snowCoverStart(const WeatherPlan& p){return p.weather==Weather::Snow?.6f:p.weather==Weather::Blizzard?(p.changing?.35f:.7f):0.f;}
+inline float snowCoverStep(float cover,const WeatherLook& l,float seconds){
+    if(l.snow>0)cover+=.0075f*l.snow*seconds;else if(!l.cold)cover-=seconds/90;
+    return std::clamp(cover,0.f,1.f);
 }
 // The map's own light and fog under the weather: the sun dimmed, the shade a little, the fog nearer
 // and greyer. Multipliers, 1 for a clear day.
 struct WeatherLight {float sun=1,shade=1,fogStart=1,fogEnd=1,fogGrey=0;};
 inline WeatherLight weatherLight(const WeatherLook& l){
     const float o=std::clamp(l.overcast,0.f,1.f);
-    return {1-.65f*o,1-.3f*o,1-.6f*o,1-.45f*o,.7f*o};
+    const float s=std::clamp(l.snow,0.f,1.f); // falling snow hides more than rain
+    return {1-.65f*o,1-.3f*o,(1-.6f*o)*(1-.5f*s),(1-.45f*o)*(1-.4f*s),.7f*o};
 }
 // A colour moved towards a grey of its own brightness (a little darker), by `amount`.
 inline simd::float3 greyed(simd::float3 c,float amount){
@@ -50,8 +114,8 @@ inline simd::float3 greyed(simd::float3 c,float amount){
     return simd::float3{c.x+(g-c.x)*t,c.y+(g-c.y)*t,c.z+(g-c.z)*t};
 }
 // How bright the whole world is drawn under it (terrain, lightmapped buildings, soldiers, vehicles,
-// water): a storm at 55%, rain about 73%.
-inline float weatherDim(const WeatherLook& l){return 1-.45f*std::clamp(l.overcast,0.f,1.f);}
+// water): a storm at 55%, rain about 73%, a blizzard (all that white) about 81%.
+inline float weatherDim(const WeatherLook& l){return 1-(l.cold?.2f:.45f)*std::clamp(l.overcast,0.f,1.f);}
 // Storm wind in the trees (0.14.0): their sway's angle as the map has it on a clear day, further as
 // the wind and the cloud rise (a storm about 2.3 times). At the map's own pace: a faster clock would
 // reach the game's sway clamp sooner and leave the trees frozen bent.
@@ -81,12 +145,24 @@ inline LightningStrike lightningInSlot(int64_t slot,float lightning){
     s.strokes=1+int(unit(5)*3.999f);s.bolt=unit(6)<.7f;
     return s;
 }
+// In changing weather each slot keeps the strength it began with, so no strike starts or ends halfway.
+struct LightningStrength {
+    int64_t slot=INT64_MIN;float now=0,before=0;
+    void update(double clock,float lightning){
+        const int64_t s=int64_t(std::floor(clock/lightningSlot));
+        if(s!=slot){before=slot==s-1?now:0;now=lightning;slot=s;}
+    }
+    float at(int64_t s) const{return s==slot?now:s==slot-1?before:0;}
+    float operator()(int64_t s) const{return at(s);}
+};
 // The strike flashing now, or the last one within two seconds (its thunder still to come); none otherwise.
-inline LightningStrike lightningNear(double clock,float lightning){
+// strength: how strong the lightning is in a slot.
+template<class Strength,class=decltype(std::declval<Strength>()(int64_t()))> LightningStrike lightningNear(double clock,const Strength& strength){
     const int64_t slot=int64_t(std::floor(clock/lightningSlot));
-    for(int64_t at:{slot,slot-1}){const auto s=lightningInSlot(at,lightning);if(s.any&&s.start<=clock&&clock-s.start<2)return s;}
+    for(int64_t at:{slot,slot-1}){const auto s=lightningInSlot(at,strength(at));if(s.any&&s.start<=clock&&clock-s.start<2)return s;}
     return {};
 }
+inline LightningStrike lightningNear(double clock,float lightning){return lightningNear(clock,[&](int64_t){return lightning;});}
 // How bright the strike's flash is now, 0 to 1: its strokes, fainter far off (a third at 7 km).
 inline float lightningFlash(const LightningStrike& s,double clock){
     if(!s.any)return 0;
@@ -103,16 +179,16 @@ inline Thunder thunderKind(const LightningStrike& s){return !s.bolt?Thunder::Clo
 // Close thunder shakes the view (0.15.0, after the storm shake of ZaliaS's Battlefield 1943 Reborn):
 // when a strike's sound arrives, from within 1.5 km, stronger the nearer (a flash in the clouds half as
 // much), dying away over 0.8 s. 0 to 1. A strike's thunder arrives within the slot after its own.
-inline float thunderShake(double clock,float lightning){
-    if(lightning<=0)return 0;
+template<class Strength,class=decltype(std::declval<Strength>()(int64_t()))> float thunderShake(double clock,const Strength& strength){
     const int64_t slot=int64_t(std::floor(clock/lightningSlot));float most=0;
     for(int64_t at:{slot,slot-1}){
-        const auto s=lightningInSlot(at,lightning);if(!s.any||s.distance>=1500)continue;
+        const auto s=lightningInSlot(at,strength(at));if(!s.any||s.distance>=1500)continue;
         const double since=clock-s.start-thunderDelay(s.distance);if(since<0||since>.8)continue;
         most=std::max(most,(1-s.distance/1500)*(s.bolt?1.f:.5f)*float(1-since/.8));
     }
     return most;
 }
+inline float thunderShake(double clock,float lightning){return thunderShake(clock,[&](int64_t){return lightning;});}
 // The shake: small uneven turns of the view, pitch and yaw in radians, at most about 1.2 degrees.
 inline simd::float2 thunderShakeAngles(float shake,double clock){
     const float a=.02f*std::clamp(shake,0.f,1.f)*std::clamp(shake,0.f,1.f);

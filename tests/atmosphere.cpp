@@ -35,6 +35,7 @@ static void dawnIsWarmLowAndMisty(){
 static void rainWetsTheWorld(){
     const auto rain=atmosphereLook(TimeOfDay::Day,weatherLook(Weather::Rain)),storm=atmosphereLook(TimeOfDay::Day,weatherLook(Weather::Storm));
     CHECK(rain.wet>0&&rain.sheen>0);CHECK(storm.wet>rain.wet&&storm.sheen>rain.sheen);
+    const auto after=atmosphereLook(TimeOfDay::Day,weatherLook(Weather::Clear),.5f);CHECK(after.wet==.5f&&after.sheen>0); // the rain gone, still wet
 }
 // The mist lies in the low ground: thick along the water, thin up a hill, the same either way along a line.
 static void theMistIsThickestLow(){
@@ -50,6 +51,12 @@ static void aWetRoadShinesAtAGrazingLook(){
     CHECK(air::airSheen(1,.05f,1,.6f)>air::airSheen(1,.95f,1,.6f));CHECK(air::airSheen(1,.95f,1,.6f)>0);
     CHECK(air::airSheen(0,.05f,1,.6f)==0);CHECK(air::airSheen(1,.05f,0,.6f)==0);CHECK(air::airSheen(1,0,1,1)<=1);
     CHECK(air::airDarken(0)==1&&air::airDarken(1)<1&&air::airDarken(1)>.5f);
+}
+static void snowLiesFlatAndInPatches(){
+    CHECK(air::airSnowLies(0,1,0)==0);CHECK(air::airSnowLies(1,1,1)==1&&air::airSnowLies(1,1,0)==1); // whole at the end
+    CHECK(air::airSnowLies(1,0,0)==0&&air::airSnowLies(1,.3f,0)==0); // never on a wall
+    CHECK(air::airSnowLies(.4f,1,.2f)==1&&air::airSnowLies(.4f,1,.9f)==0); // the hollows first
+    CHECK(air::airSnowLight(.1f,.3f)<air::airSnowLight(.4f,.3f)&&air::airSnowLight(1,.3f)==1);
 }
 static void theMistLiesOnTheWaterOrTheLowestGround(){
     CHECK(mistBase(12,-40)==12);CHECK(mistBase(-100,30)==30);
@@ -100,6 +107,7 @@ static void stormsLayGroundFog(){
     CHECK(atmosphereLook(TimeOfDay::Day,weatherLook(Weather::Clear)).mistDensity==0);
     const auto rain=atmosphereLook(TimeOfDay::Day,weatherLook(Weather::Rain)),storm=atmosphereLook(TimeOfDay::Day,weatherLook(Weather::Storm));
     CHECK(storm.mistDensity>rain.mistDensity&&rain.mistDensity>0);CHECK(storm.mistTint.x==storm.mistTint.z); // grey
+    WeatherLook first=weatherLook(Weather::Rain);first.rain=.01f;CHECK(atmosphereLook(TimeOfDay::Day,first).mistDensity<.0005f); // it comes with the rain, not all at once
 }
 int main(){
 #define RUN(test) current=#test;test()
@@ -110,6 +118,7 @@ int main(){
     RUN(theMistIsThickestLow);
     RUN(aWetRoadShinesAtAGrazingLook);
     RUN(theMistLiesOnTheWaterOrTheLowestGround);
+    RUN(snowLiesFlatAndInPatches);
     RUN(theGroundsSlopesComeFromItsHeights);
     RUN(theSlopesHaveAHalvingForEachDistance);
     RUN(aFineMapStartsAtAHalving);

@@ -98,6 +98,82 @@ static void closeThunderShakesTheView(){
     const auto still=thunderShakeAngles(0,12.3);CHECK(still.x==0&&still.y==0);
     for(double t=0;t<2;t+=.01){const auto a=thunderShakeAngles(1,t);CHECK(std::fabs(a.x)<=.021f&&std::fabs(a.y)<=.021f);}
 }
+// 0.24.0: weather that changes during the match, and snow.
+static void theNewSettingsChooseTheirWeather(){
+    CHECK(planWeather(0,7,false).weather==Weather::Clear&&!planWeather(0,7,false).changing);
+    CHECK(planWeather(2,7,false).weather==Weather::Storm&&!planWeather(2,7,false).changing);
+    const auto changing=planWeather(4,7,false);CHECK(changing.weather==Weather::Storm&&changing.changing);
+    CHECK(planWeather(4,7,true).weather==Weather::Blizzard); // a winter map builds to a blizzard
+    CHECK(planWeather(5,7,false).weather==Weather::Snow&&!planWeather(5,7,false).changing);
+    CHECK(planWeather(1,7,true).weather==Weather::Rain); // what the player chose, whatever the map
+    int changes=0,wet=0,cold=0;
+    for(uint32_t seed=0;seed<3000;++seed){
+        const auto p=planWeather(3,seed,false),w=planWeather(3,seed,true);CHECK(p.weather==chooseWeather(3,seed));
+        if(p.weather!=Weather::Clear){++wet;changes+=p.changing;}
+        CHECK(w.weather==Weather::Clear||w.weather==Weather::Snow||w.weather==Weather::Blizzard);cold+=w.weather!=Weather::Clear;
+    }
+    CHECK(changes>wet/3&&changes<wet*2/3);CHECK(cold==wet);
+}
+static void steadyWeatherStaysAsItIs(){
+    for(auto w:{Weather::Clear,Weather::Rain,Weather::Storm,Weather::Snow,Weather::Blizzard})for(double t:{0.,100.,3000.}){
+        const auto a=weatherLook(w),b=weatherLookAt({w,false,5},t);
+        CHECK(a.overcast==b.overcast&&a.rain==b.rain&&a.snow==b.snow&&a.wind==b.wind&&a.lightning==b.lightning&&a.cloudCover==b.cloudCover);
+    }
+}
+static void aChangingStormBuildsHoldsAndEases(){
+    for(uint32_t seed:{1u,77u,4000000000u}){
+        const WeatherPlan plan{Weather::Storm,true,seed};CHECK(weatherIntensity(plan,0)==0);CHECK(weatherIntensity(plan,30)==0); // calm first
+        float most=0,last=0;double peakAt=0,calmAgain=0;
+        for(double t=0;t<1800;t+=1){
+            const float now=weatherIntensity(plan,t);CHECK(now>=0&&now<=1);CHECK(std::fabs(now-last)<.012f);last=now; // never a jump
+            if(now>most){most=now;peakAt=t;}if(peakAt>0&&most==1&&now==0&&calmAgain==0)calmAgain=t;
+        }
+        CHECK(most==1);CHECK(peakAt>240&&peakAt<420);CHECK(calmAgain>peakAt+300&&calmAgain<1200);
+        CHECK(weatherIntensity(plan,700)==weatherIntensity({Weather::Storm,true,seed},700));
+    }
+}
+// Cloud and wind come first; the rain follows, then the lightning. All of a full storm at its height.
+static void theRainLagsTheClouds(){
+    const WeatherPlan plan{Weather::Storm,true,9};bool cloudedDry=false,wetNoLightning=false;
+    for(double t=0;t<600;++t){
+        const auto l=weatherLookAt(plan,t);const float s=weatherIntensity(plan,t);
+        if(l.overcast>.2f&&l.rain==0)cloudedDry=true;if(l.rain>.3f&&l.lightning==0)wetNoLightning=true;
+        if(s==0)CHECK(l.overcast==0&&l.rain==0&&l.wind==0&&l.lightning==0);
+        if(s==1){const auto full=weatherLook(Weather::Storm);CHECK(l.overcast==full.overcast&&l.rain==full.rain&&l.lightning==full.lightning);}
+        CHECK(l.cloudCover==1); // the clouds are made for the storm at its height
+        CHECK(l.cloudNow>=.3f&&l.cloudNow<=1);
+    }
+    CHECK(cloudedDry&&wetNoLightning);
+}
+static void snowFallsInsteadOfRain(){
+    const auto snow=weatherLook(Weather::Snow),blizzard=weatherLook(Weather::Blizzard);
+    CHECK(snow.rain==0&&blizzard.rain==0&&snow.lightning==0&&blizzard.lightning==0);
+    CHECK(blizzard.snow>snow.snow&&snow.snow>0&&blizzard.wind>snow.wind);CHECK(snow.cold&&blizzard.cold&&!weatherLook(Weather::Storm).cold);
+    CHECK(weatherDim(blizzard)>weatherDim(weatherLook(Weather::Storm))); // white, not dark
+    CHECK(weatherLight(blizzard).fogEnd<weatherLight(weatherLook(Weather::Storm)).fogEnd); // and harder to see through
+}
+static void theGroundWetsInAMinuteAndDriesInMinutes(){
+    float wet=0;for(int i=0;i<60;++i)wet=groundWetStep(wet,1,1);CHECK(wet>.9f);
+    for(int i=0;i<60;++i)wet=groundWetStep(wet,0,1);CHECK(wet>.5f);
+    for(int i=0;i<600;++i)wet=groundWetStep(wet,0,1);CHECK(wet==0);
+    CHECK(near(groundWetStep(.6f,.6f,1),.6f));
+}
+static void snowLiesDeeperTheLongerItFalls(){
+    const WeatherPlan steady{Weather::Snow,false,1},changing{Weather::Blizzard,true,1};
+    CHECK(snowCoverStart(steady)>snowCoverStart(changing)&&snowCoverStart(changing)>0);CHECK(snowCoverStart({Weather::Storm,true,1})==0);
+    float cover=snowCoverStart(changing);const float first=cover;
+    for(int i=0;i<30;++i)cover=snowCoverStep(cover,weatherLook(Weather::Blizzard),1);CHECK(cover>first+.1f);
+    for(int i=0;i<3000;++i)cover=snowCoverStep(cover,weatherLook(Weather::Blizzard),1);CHECK(cover<=1&&cover>.95f);
+    const float deep=cover;WeatherLook calm;calm.cold=true;cover=snowCoverStep(cover,calm,60);CHECK(cover==deep); // stays in the cold
+    for(int i=0;i<200;++i)cover=snowCoverStep(cover,weatherLook(Weather::Rain),1);CHECK(cover==0); // rain melts it
+}
+// Lightning's strength changes only between its 8 second slots, so no strike starts or ends halfway.
+static void lightningKeepsEachSlotsStrength(){
+    LightningStrength l;l.update(3,0);CHECK(l.at(0)==0);l.update(5,1);CHECK(l.at(0)==0); // same slot: as it began
+    l.update(9,1);CHECK(l.at(1)==1&&l.at(0)==0);l.update(17,.5f);CHECK(l.at(2)==.5f&&l.at(1)==1);
+    for(double t=0;t<600;t+=.5){const auto a=lightningNear(t,1),b=lightningNear(t,[](int64_t){return 1.f;});CHECK(a.any==b.any&&a.start==b.start);}
+    CHECK(thunderShake(123,0)==0&&thunderShake(123,[](int64_t){return 0.f;})==0);
+}
 int main(){
 #define RUN(test) current=#test;test()
     RUN(theSettingChoosesTheWeather);
@@ -113,5 +189,13 @@ int main(){
     RUN(aBoltRunsFromTheCloudsToTheGround);
     RUN(stormsBendTheTrees);
     RUN(closeThunderShakesTheView);
+    RUN(theNewSettingsChooseTheirWeather);
+    RUN(steadyWeatherStaysAsItIs);
+    RUN(aChangingStormBuildsHoldsAndEases);
+    RUN(theRainLagsTheClouds);
+    RUN(snowFallsInsteadOfRain);
+    RUN(theGroundWetsInAMinuteAndDriesInMinutes);
+    RUN(snowLiesDeeperTheLongerItFalls);
+    RUN(lightningKeepsEachSlotsStrength);
     std::cout<<"weather tests passed"<<std::endl;
 }

@@ -129,6 +129,9 @@ private:
     void stepImportedTruck(float seconds);
     std::map<size_t,PassiveVehicleWing> wings;
     std::map<size_t,PassiveVehicleFloater> floaters;
+    // A moving sea (0.24.0): the water each floater last had, and this hull's share of the swell.
+    std::map<size_t,float> floaterWater;float swellShare=-1;
+    float waterFor(V3 point);
     std::map<size_t,ShipVehicleEngine> shipEngines;
     // Autonomous projectile engines must not make their root a player ship.
     std::map<size_t,ShipVehicleEngine> torpedoEngines;

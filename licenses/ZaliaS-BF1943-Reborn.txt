@@ -25,6 +25,13 @@ What in OpenBF42 comes from his work
   lightning, rain and lens passes in Battlefield 1943 Reborn's
   bf/third_party/native-x-renderer/src/sky.cpp, sky.h and storm.h, and the decisions
   they record (D184, D189, D192, D211, D214, D234 and others).
+- From 0.24.0: weather that builds to a storm and eases off during the match (after its
+  dynamic storm, D209), snow falling and lying on the ground (after D302 and D306),
+  roofs that keep rain and snow off (after its cover map, D304) and rough air for
+  planes in cloud (D269, D286: src/rough_air.hpp has the wander and the bumps of
+  WeatherSphere's buffet.rs). From WeatherSphere as published on 8 December 2026
+  (https://github.com/ThatZaliaSGuy/WeatherSphere, 023dc55a), under its MIT License
+  then (4. below); nothing is from its later versions, which are all rights reserved.
 - The weather's sounds (ios/weather: rain, storm rain, wind, a distant rumble, and
   close, distant and in-cloud thunder): his own recordings, looped (each loop's end
   faded into its start, as his weather_audio.cpp does) and re-encoded as AAC.
@@ -63,10 +70,46 @@ Their licences
    https://creativecommons.org/publicdomain/zero/1.0/
    (Battlefield 1943 Reborn's bf/data/sounds/weather/LICENSE.txt.)
 
+   From 0.24.0 also the public domain recordings (CC0 1.0) in WeatherSphere's
+   data/sounds/weather (ios/weather/LICENSE.txt names them).
+
 3. Battlefield 1943 Reborn's own code is under the GNU General Public License
    version 3 only, with an additional permission (its LICENSE-EXCEPTION.md). No
    code was copied from it into OpenBF42, which is itself under the GNU General
    Public License version 3 or later (LICENSE).
+
+4. WeatherSphere's versions published before 13 December 2026 are under the MIT
+   License or the Apache License 2.0, at the user's choice. OpenBF42 uses the MIT
+   License:
+
+   WeatherSphere
+   Copyright (c) 2026 Bryan J. Amrein (ZALIAS(TM))
+
+   Weather, clouds, atmosphere and lighting for real-time games: the sky and its
+   tables, volumetric clouds, fog and ground fog, rain, snow, lightning and wind, with
+   their sounds and sync.
+
+   Licensed under either of the MIT License (LICENSE-MIT) or the Apache License,
+   Version 2.0 (LICENSE-APACHE), at your option. Keep this notice, and the licence
+   you use, with any copy or substantial portion of WeatherSphere.
+
+   Permission is hereby granted, free of charge, to any person obtaining a copy
+   of this software and associated documentation files (the "Software"), to deal
+   in the Software without restriction, including without limitation the rights
+   to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+   copies of the Software, and to permit persons to whom the Software is
+   furnished to do so, subject to the following conditions:
+
+   The above copyright notice and this permission notice shall be included in all
+   copies or substantial portions of the Software.
+
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+   AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+   SOFTWARE.
 
 Battlefield and Battlefield 1943 are trademarks of Electronic Arts Inc. Nothing of
 EA's games is in OpenBF42: it uses the player's own game files.

@@ -24,6 +24,7 @@ class WillyGroundPhysics : public VehicleDynamics {
     std::map<size_t,AircraftEngine> airEngines;
     std::map<size_t,PassiveVehicleWing> wings;
     std::map<size_t,PassiveVehicleFloater> floaters;
+    std::map<size_t,float> floaterWater; // the water each last had, on a moving sea (0.24.0)
     std::map<size_t,float> wingInputs;
 public:
     static bool hasCarEngine(const VehicleModel&);

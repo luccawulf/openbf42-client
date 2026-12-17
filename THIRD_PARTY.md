@@ -29,6 +29,11 @@ for Metal. The weather's sounds in ios/weather are ZaliaS's recordings, released
 under CC0 1.0 (ios/weather/LICENSE.txt). The full credit, his permission and the licences are in
 licenses/ZaliaS-BF1943-Reborn.txt, which the app also shows (Credits and licences…).
 
+From 0.24.0 the changing weather, the snow, the roofs and the rough air (src/weather.hpp, src/shelter_map.hpp,
+src/rough_air.hpp, src/atmosphere.inc) follow WeatherSphere by Bryan J. Amrein (ZALIAS) as published on
+8 December 2026 under the MIT License (https://github.com/ThatZaliaSGuy/WeatherSphere, 023dc55a); its notice and
+licence are in the same file. The rising sea (src/sea_state.hpp, src/sea_swell.inc) is this client's own.
+
 The community server browser in `src/server_discovery.cpp` adapts the GSMSALG
 challenge and encshare stream algorithms by Luigi Auriemma, copyright
 2004–2008, under GPL-2.0-or-later. The native implementation uses bounded C++

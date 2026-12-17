@@ -42,9 +42,10 @@ struct AtmosphereLook {
     simd::float3 sunTint{1,1,1};       // the sun's light on the clouds, the rain and the flare
     float wet=0,sheen=0;               // how wet the world is, and how much its upward faces show the sky
 };
-inline AtmosphereLook atmosphereLook(TimeOfDay t,const WeatherLook& w){
+// wet: how wet the ground is by now (groundWetStep); below 0, as wet as the rain makes it.
+inline AtmosphereLook atmosphereLook(TimeOfDay t,const WeatherLook& w,float wet=-1){
     AtmosphereLook a;
-    a.wet=std::clamp(w.rain,0.f,1.f);a.sheen=a.wet>0?.35f+.3f*std::clamp(w.overcast,0.f,1.f):0.f;
+    a.wet=std::clamp(wet<0?w.rain:wet,0.f,1.f);a.sheen=a.wet>0?.35f+.3f*std::clamp(w.overcast,0.f,1.f):0.f;
     if(t==TimeOfDay::Dawn){
         a.tint={.95f,.78f,.66f};
         a.fogTint={1.f,.66f,.5f};a.fogTintAmount=.55f;a.fogNear=.75f;
@@ -60,7 +61,7 @@ inline AtmosphereLook atmosphereLook(TimeOfDay t,const WeatherLook& w){
         a.sunTint={1.f,.6f,.4f};
     }
     if(a.mistDensity==0&&w.rain>0){ // ground fog under rain and storms, grey (0.18.0)
-        a.mistDensity=.004f+.008f*std::clamp(w.overcast,0.f,1.f)*std::clamp(w.rain,0.f,1.f);a.mistFalloff=12;a.mistTint={1.05f,1.05f,1.05f};
+        a.mistDensity=.004f*std::min(1.f,w.rain/.6f)+.008f*std::clamp(w.overcast,0.f,1.f)*std::clamp(w.rain,0.f,1.f);a.mistFalloff=12;a.mistTint={1.05f,1.05f,1.05f};
     }
     return a;
 }

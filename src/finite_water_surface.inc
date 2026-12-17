@@ -96,10 +96,13 @@ std::optional<float> FiniteWaterSurface::entryFraction(simd::float3 from,simd::f
     const auto hit=intersect(from,to);
     return hit?std::optional<float>(hit->fraction):std::nullopt;
 }
-float Terrain::waterLevelAt(float x,float z) const {
-    return finiteWater?finiteWater->height(x,z).value_or(-1.f):waterLevel;
+float Terrain::waterLevelAt(float x,float z,float swellShare) const {
+    if(finiteWater)return finiteWater->height(x,z).value_or(-1.f);
+    if(!(seaSwell>0)||!std::isfinite(x)||!std::isfinite(z))return waterLevel;
+    const float deep=swellmaths::seaSwellDepth(waterLevel-facetedCollisionSurfaceAt(x,z).height);
+    return deep<=0?waterLevel:waterLevel+seaSwell*swellShare*deep*swellmaths::seaSwellAt(x-worldSize*.5f,z-worldSize*.5f,float(seaTime));
 }
-float Terrain::waterLevelAt(simd::float3 p) const {
+float Terrain::waterLevelAt(simd::float3 p,float swellShare) const {
     if(std::isfinite(waterBelowLevel)&&p.y<facetedCollisionSurfaceAt(p.x,p.z).height)return waterBelowLevel;
-    return waterLevelAt(p.x,p.z);
+    return waterLevelAt(p.x,p.z,swellShare);
 }

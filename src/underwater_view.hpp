@@ -3,6 +3,7 @@
 #include "environment.hpp"
 #include "finite_water_surface.hpp"
 #include "front_music.hpp"
+#include "sea_state.hpp"
 #include <fstream>
 
 namespace bf {
@@ -43,14 +44,15 @@ inline float cameraWaterDepth(const Terrain& terrain,const WaterSurface& water,s
         const auto height=terrain.finiteWater->height(eye.x,eye.z);
         return height?std::max(0.f,*height-eye.y):0.f;
     }
-    if(!water.side()||!terrain.waterLevel||eye.y>=terrain.waterLevel+sea.y+sea.z)return 0;
+    const float rise=terrain.waterLevel-water.level();
+    if(!water.side()||!terrain.waterLevel||eye.y>=terrain.waterLevel+sea.y+sea.z+terrain.seaSwell)return 0;
     // The grid starts half a cell from the world origin. Wrap the source
     // cell, but evaluate its waves at the actual unwrapped render position.
     const auto grid=(eye.xz-128.f)/256.f;
     const auto gx=int(std::floor(grid.x)),gz=int(std::floor(grid.y));
     const unsigned mask=water.side()-1;
     const auto& cell=water.cells[(unsigned(gz)&mask)*water.side()+(unsigned(gx)&mask)];
-    if(!cell.visible)return 0;
+    if(!water.shows(cell,rise))return 0;
     const unsigned n=cell.divisions;
     const auto p=(grid-simd::float2{float(gx),float(gz)})*float(n);
     const unsigned i=std::min(unsigned(p.x),n-1),j=std::min(unsigned(p.y),n-1);
@@ -58,7 +60,9 @@ inline float cameraWaterDepth(const Terrain& terrain,const WaterSurface& water,s
     const auto origin=simd::float2{float(gx)*256,float(gz)*256}+(128.f-terrain.worldSize*.5f);
     auto offset=[&](unsigned x,unsigned z){
         const auto& vertex=cell.vertices[z*(n+1)+x];
-        return waterWaves::waterWaveOffset(origin+vertex.position.xz,vertex.shoreDistance,vertex.depth,sea);
+        const auto at=origin+vertex.position.xz;const float depth=vertex.depth+rise;
+        return waterWaves::waterWaveOffset(at,vertex.shoreDistance,depth,sea)
+            +(terrain.seaSwell>0?terrain.seaSwell*swellmaths::seaSwellDepth(depth)*swellmaths::seaSwellAt(at.x,at.y,float(terrain.seaTime)):0.f);
     };
     // The renderer draws (d,b,c) and (c,b,a), split across b--c.
     const float b=offset(i+1,j),c=offset(i,j+1);

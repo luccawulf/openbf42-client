@@ -9,6 +9,7 @@
 #include "ce_fighter_physics.hpp"
 #include "mesh_landscape.hpp"
 #include "finite_water_surface.hpp"
+#include "sea_state.hpp"
 namespace bf {
 namespace {
 ce::GroundQuery ceHostedGround(const Terrain& terrain) {
@@ -442,6 +443,12 @@ bool PassiveVehiclePhysics::glideDamagedRoot(float dt) {
     body.sleepiness=parameters.framesBeforeSleep;
     return true;
 }
+// The water at a point as this craft feels it: the swell by the size of its hull (seaSwellShare).
+float PassiveVehiclePhysics::waterFor(V3 point) {
+    if(terrain.seaSwell<=0)return terrain.waterLevelAt(point);
+    if(swellShare<0)swellShare=floaters.empty()?1.f:seaSwellShare(graph.nodes.front()->object.boundingRadius(graph.context));
+    return terrain.waterLevelAt(point,swellShare);
+}
 void PassiveVehiclePhysics::integrateNode(size_t i) {
     if(i==0&&handlesOwnTerrainContacts)importedSolidContacts.clear();
     constexpr float dt=1.f/30;auto& root=graph.nodes.front()->object;
@@ -468,11 +475,18 @@ void PassiveVehiclePhysics::integrateNode(size_t i) {
     }else if(wings.count(i)) {
         nodeSleepiness[i]=body.sleepiness;
         if(!hoverMode)apply(wings.at(i).physics(root.worldTransform(),node.parent->worldTransform(),graph.model.nodes[i].relative,
-            node.relativeTransform().columns[3].xyz,body.linear.velocity,body.angular.velocity,parameters.gravity,terrain.waterLevelAt(node.worldPosition()),parameters.wind));
+            node.relativeTransform().columns[3].xyz,body.linear.velocity,body.angular.velocity,parameters.gravity,waterFor(node.worldPosition()),parameters.wind));
     }else if(floaters.count(i)) {
         const auto parent=graph.index(*node.parent);
         const auto& p=graph.model.nodes[parent];
-        apply(floaters.at(i).physics(node.worldPosition(),terrain.waterLevelAt(node.worldPosition()),body.sleepiness,[&]{return graph.physicsBounds(parent);},
+        if(terrain.seaMoves){ // the water under a craft at rest rose, fell or swelled: it floats again
+            const float water=waterFor(node.worldPosition());const auto [last,first]=floaterWater.emplace(i,water);
+            if(!first&&std::fabs(water-last->second)>.01f){
+                if(floaters.at(i).reaches(node.worldPosition().y,std::max(water,last->second))&&body.sleepiness>=0)body.sleepiness=parameters.framesBeforeSleep;
+                last->second=water;
+            }
+        }
+        apply(floaters.at(i).physics(node.worldPosition(),waterFor(node.worldPosition()),body.sleepiness,[&]{return graph.physicsBounds(parent);},
             scalar(p,"drag",parameters.drag),scalar(p,"mass",parameters.mass),
             rootTangentSpeed(node.worldPosition(),root.worldPosition(),body.linear.velocity,body.angular.velocity).y,parameters.gravity));
         nodeSleepiness[i]=body.sleepiness;
@@ -481,28 +495,28 @@ void PassiveVehiclePhysics::integrateNode(size_t i) {
         if(auto e=aircraftEngines.find(i);e!=aircraftEngines.end()) {
             // PhysicsEngine does not wake a negatively disabled root.
             body.engineWake(e->second.state.rpm,parameters.framesBeforeSleep);
-            auto force=e->second.physics(node.worldTransform(),body.linear.velocity,terrain.waterLevelAt(node.worldPosition()));force.wake=false;
+            auto force=e->second.physics(node.worldTransform(),body.linear.velocity,waterFor(node.worldPosition()));force.wake=false;
             if(pilotSystems.cruiseEngine&&!hoverMode){
                 if(i==*pilotSystems.cruiseEngine)apply(force);
             }else if(!propellerStep)apply(force);
             else if(pilotSystems.cruiseEngine?i==*pilotSystems.cruiseEngine:e==aircraftEngines.begin()){
-                auto replacement=propellerStep(*this,sampledPropellerInput,e->second.state.running,terrain.waterLevelAt(node.worldPosition()),dt);
+                auto replacement=propellerStep(*this,sampledPropellerInput,e->second.state.running,waterFor(node.worldPosition()),dt);
                 if(replacement)for(const auto& contribution:*replacement)apply(contribution);
                 else {setPropellerFactory({});apply(force);}
             }
         }else if(auto e=rocketEngines.find(i);e!=rocketEngines.end()) {
             body.engineWake(e->second.state.rpm,parameters.framesBeforeSleep);
-            auto force=e->second.physics(node.worldTransform(),body.linear.velocity,terrain.waterLevelAt(node.worldPosition()));force.wake=false;apply(force);
+            auto force=e->second.physics(node.worldTransform(),body.linear.velocity,waterFor(node.worldPosition()));force.wake=false;apply(force);
         }else if(auto e=trackedEngines.find(i);e!=trackedEngines.end()) {
             // c_ETTank has no propeller force. PhysicsEngine's common
             // wake branch runs before its non-propeller early return.
             body.engineWake(e->second.drive.rpm,parameters.framesBeforeSleep);
         }else if(auto e=shipEngines.find(i);e!=shipEngines.end()) {
             body.engineWake(e->second.state.rpm,parameters.framesBeforeSleep);
-            auto force=e->second.physics(node.worldTransform(),body.linear.velocity,terrain.waterLevelAt(node.worldPosition()));force.wake=false;apply(force);
+            auto force=e->second.physics(node.worldTransform(),body.linear.velocity,waterFor(node.worldPosition()));force.wake=false;apply(force);
         }else if(auto e=torpedoEngines.find(i);e!=torpedoEngines.end()) {
             body.engineWake(e->second.state.rpm,parameters.framesBeforeSleep);
-            auto force=e->second.physics(node.worldTransform(),body.linear.velocity,terrain.waterLevelAt(node.worldPosition()));force.wake=false;apply(force);
+            auto force=e->second.physics(node.worldTransform(),body.linear.velocity,waterFor(node.worldPosition()));force.wake=false;apply(force);
         }
         // PhysicsEngine's visual branch follows force and underwater RPM
         // changes, only for plane/ship engines. It has no sleep/running gate.

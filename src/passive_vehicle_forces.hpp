@@ -44,6 +44,7 @@ struct PassiveVehicleFloater {
     // Constructor initializes this to zero. The template setWaterHeight value
     // does not initialize the live field; normal update publishes -pitch.
     float waterHeightControl=0,sinkingOffset=0,sinkingStep=0;
+    bool reaches(float own,float water) const{return own-hullHeight<water;} // its hull is in this water
     static PassiveVehicleFloater load(const VehicleNode&);
     void input(const VehicleTurretInput&,bool critical=false);
     void normalUpdate(float seconds,bool parented);

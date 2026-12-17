@@ -29,7 +29,7 @@ fragment float4 bfvForestFragment(Out in [[stage_in]],texture2d<float> tex [[tex
     float4 color=tex.sample(filter,in.uv.xy);
     color.a*=in.color.a;
     if(color.a<=max(0.f,alphaRef))discard_fragment();
-    return worldFog(nightShade(float4(color.rgb*in.color.rgb,color.a),in.position,in.fogDepth,night),in.position,in.fogDepth,fogRange,fogColor,air);
+    return worldFog(nightShade(float4(airDusted(color.rgb*in.color.rgb,air),color.a),in.position,in.fogDepth,night),in.position,in.fogDepth,fogRange,fogColor,air);
 }
 struct BfvForestNormalFrame {float4 x,y,z;};
 struct BfvForestLitOut {
@@ -67,6 +67,6 @@ fragment float4 bfvMappedForestFragment(BfvForestLitOut in [[stage_in]],texture2
     float4 material=normalMap.sample(filter,in.uv);
     if(hasGloss!=0)material.a=glossMap.sample(filter,in.uv).a;
     const float3 lit=mappedMeshColor(albedo.rgb,material,in.axisX,in.axisY,in.axisZ,in.toEye,light);
-    return worldFog(nightShade(float4(lit,alpha),in.position,in.fogDepth,night),in.position,in.fogDepth,fogRange,fogColor,air);
+    return worldFog(nightShade(float4(airDusted(lit,air),alpha),in.position,in.fogDepth,night),in.position,in.fogDepth,fogRange,fogColor,air);
 }
 )METAL"

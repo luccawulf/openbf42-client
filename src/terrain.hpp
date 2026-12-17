@@ -26,8 +26,11 @@ struct Terrain {
     float materialScale=0;
     void loadMaterialMap(const Bytes& raw,uint32_t size);
     std::shared_ptr<const FiniteWaterSurface> finiteWater;
-    float waterLevelAt(float x,float z) const;
-    float waterLevelAt(simd::float3 point) const;
+    // The weather's swell over the sea (0.24.0, sea_state.hpp): metres each side of waterLevel, which a
+    // storm itself raises. seaMoves: either has ever moved on this map, so floating things must not doze.
+    float seaSwell=0;double seaTime=0;bool seaMoves=false;
+    float waterLevelAt(float x,float z,float swellShare=1) const;
+    float waterLevelAt(simd::float3 point,float swellShare=1) const;
     unsigned materialAt(float x,float z) const;
     static Terrain load(Archive& archive);
     static Terrain load(Vfs& assets, const std::string& level);
@@ -47,6 +50,9 @@ struct Terrain {
     simd::float3 collisionNormalAt(float x,float z) const;
     std::shared_ptr<const MeshLandscape> landscape;
     Image textureAtlas(Vfs& assets) const;
+    // Whether the dry ground is painted snowy (0.24.0): an eighth of it or more near white. Of the game's
+    // own maps the Bulge, Telemark, Hellendoorn and Eagle's Nest are, by far; no other reaches 6%.
+    bool winterGround(Vfs& assets) const;
     std::string detailTextureAsset(Vfs& assets) const;
 };
 // A deliberate subset: literal GeometryTemplate properties only, not a CON VM.

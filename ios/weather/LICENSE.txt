@@ -3,5 +3,9 @@ for Battlefield 1943 Reborn (https://github.com/TekRantGaming/Battlefield-1943-R
 released there under Creative Commons Zero (CC0 1.0 Universal): no rights reserved.
 https://creativecommons.org/publicdomain/zero/1.0/
 
-For OpenBF42 each loop's last two seconds are faded into its start, and all are re-encoded as AAC.
+From 0.24.0 also, from WeatherSphere's data/sounds/weather in the same project (its NOTICE.md: CC0 1.0, from
+AtmosphereKit's samples): weather_rain_light (LightRain_1 and _2), weather_rain_close (CloseRainLoop),
+weather_wind_whistle (Wind_Whistling) and weather_strike_close2 to 5 (CloseThunder_1, 3, 4 and 6).
+
+For OpenBF42 each loop's last seconds are faded into its start, and all are re-encoded as AAC.
 The full credit to ZaliaS and the licences of his work: licenses/ZaliaS-BF1943-Reborn.txt.

@@ -232,6 +232,13 @@ void WillyGroundPhysics::integrateNode(size_t index) {
     }else if(auto it=floaters.find(index);it!=floaters.end()) {
         const auto parent=graph.index(*node.parent);
         const auto& p=graph.model.nodes[parent];
+        if(terrain.seaMoves){ // as PassiveVehiclePhysics: an amphibious car left in the water floats with it
+            const float water=terrain.waterLevelAt(node.worldPosition());const auto [last,first]=floaterWater.emplace(index,water);
+            if(!first&&std::fabs(water-last->second)>.01f){
+                if(it->second.reaches(node.worldPosition().y,std::max(water,last->second))&&body.sleepiness>=0)body.sleepiness=parameters.framesBeforeSleep;
+                last->second=water;
+            }
+        }
         apply(it->second.physics(node.worldPosition(),terrain.waterLevelAt(node.worldPosition()),body.sleepiness,[&]{return graph.physicsBounds(parent);},
             scalar(p,"drag",parameters.drag),scalar(p,"mass",parameters.mass),
             rootTangentSpeed(node.worldPosition(),root.worldPosition(),body.linear.velocity,body.angular.velocity).y,parameters.gravity));

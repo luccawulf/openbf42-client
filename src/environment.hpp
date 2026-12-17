@@ -2,6 +2,7 @@
 #pragma once
 #include "scene.hpp"
 #include "terrain.hpp"
+#include <limits>
 #include "ai_startup.hpp"
 #include "console_arguments.hpp"
 #include <array>
@@ -103,6 +104,7 @@ struct WaterSurfaceVertex {
 struct WaterSurfaceCell {
     unsigned divisions=16;
     bool visible=false;
+    float lowest=std::numeric_limits<float>::infinity(); // its lowest ground: it shows once a risen sea is over that
     std::vector<WaterSurfaceVertex> vertices;
 };
 struct WaterSurfaceInstance {
@@ -117,12 +119,15 @@ class WaterSurface {
 public:
     std::vector<WaterSurfaceCell> cells;
     static bool hasVisibleCells(const Terrain&);
-    static WaterSurface load(const Terrain&,const WaterAppearance&,bool shorelineDetail=false,bool belowTerrain=false);
+    // highest: how far above its level the sea may rise (0.24.0), so the cells it can reach are there.
+    static WaterSurface load(const Terrain&,const WaterAppearance&,bool shorelineDetail=false,bool belowTerrain=false,float highest=0);
     unsigned side() const{return side_;}
+    float level() const{return level_;} // as the map has it: each corner's colour, depth and distance to land are from here
+    bool shows(const WaterSurfaceCell& c,float rise) const{return c.visible||(rise>0&&c.lowest<=level_+rise);}
     static float visibleRadius(float fieldOfView,float aspect,float farPlane);
     // Conservative original camera range; renderer clipping may remove extra
     // cells. This avoids re-creating color vertices when the camera moves.
     std::vector<WaterSurfaceInstance> instances(simd::float3 camera,
-        float fieldOfView,float aspect,float farPlane) const;
+        float fieldOfView,float aspect,float farPlane,float rise=0) const;
 };
 }

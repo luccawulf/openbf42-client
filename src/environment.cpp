@@ -458,7 +458,7 @@ bool WaterSurface::hasVisibleCells(const Terrain& terrain){
             if(terrain.facetedCollisionSurfaceAt(128.f+float(x*256+vx*16),128.f+float(z*256+vz*16)).height<=terrain.waterLevel)return true;
     return false;
 }
-WaterSurface WaterSurface::load(const Terrain& terrain,const WaterAppearance& appearance,bool shorelineDetail,bool belowTerrain) {
+WaterSurface WaterSurface::load(const Terrain& terrain,const WaterAppearance& appearance,bool shorelineDetail,bool belowTerrain,float highest) {
     WaterSurface out;
     float count=terrain.worldSize*(1.f/256.f);
     demand(std::isfinite(count)&&count>=1&&count<=256&&count==std::floor(count),"Unsupported original water grid");
@@ -490,7 +490,7 @@ WaterSurface WaterSurface::load(const Terrain& terrain,const WaterAppearance& ap
                 const auto h=groundAt((i-halo)*4.f,(j-halo)*4.f);
                 heights[j*sampleSide+i]=h;
                 if(h>out.level_)dry=true;
-                else if(i>=halo&&i<=fine+halo&&j>=halo&&j<=fine+halo)wet=true;
+                if(h<=out.level_+highest&&i>=halo&&i<=fine+halo&&j>=halo&&j<=fine+halo)wet=true;
             }
             if(!wet)continue;
             if(dry)cell.divisions=fine;
@@ -507,6 +507,7 @@ WaterSurface WaterSurface::load(const Terrain& terrain,const WaterAppearance& ap
             // BFV's underground patch uses the complementary cell test
             // (0x750a83..0x750ab9), including the terrain's zero sentinel.
             cell.visible|=belowTerrain?(ground<=0||ground>=out.level_):ground<=out.level_;
+            if(!belowTerrain)cell.lowest=std::min(cell.lowest,ground);
             cell.vertices.push_back({{localX,0,localZ},appearance.vertexColor(out.level_,ground),
                 {localX/16,localZ/16},shore,out.level_-ground});
         }
@@ -524,7 +525,7 @@ float WaterSurface::visibleRadius(float fov,float aspect,float farPlane) {
     float diagonal=float(std::sqrt(double(square)));
     return std::max(farPlane,200.f)*diagonal;
 }
-std::vector<WaterSurfaceInstance> WaterSurface::instances(simd::float3 eye,float fov,float aspect,float farPlane) const {
+std::vector<WaterSurfaceInstance> WaterSurface::instances(simd::float3 eye,float fov,float aspect,float farPlane,float rise) const {
     demand(side_>0&&std::isfinite(eye.x)&&std::isfinite(eye.z),"Invalid water instance query");
     std::vector<WaterSurfaceInstance> result;if(level_==0)return result;
     float radius=visibleRadius(fov,aspect,farPlane);
@@ -533,7 +534,7 @@ std::vector<WaterSurfaceInstance> WaterSurface::instances(simd::float3 eye,float
     demand(int64_t(maxX-minX+1)*(maxZ-minZ+1)<=65536,"Water instance range too large");
     for(int z=minZ;z<=maxZ;++z)for(int x=minX;x<=maxX;++x) {
         size_t source=(unsigned(x)&(side_-1))+(unsigned(z)&(side_-1))*side_;
-        if(cells[source].visible)result.push_back({source,{256.f*(float(x)+.5f),level_,256.f*(float(z)+.5f)}});
+        if(shows(cells[source],rise))result.push_back({source,{256.f*(float(x)+.5f),level_+rise,256.f*(float(z)+.5f)}});
     }
     return result;
 }

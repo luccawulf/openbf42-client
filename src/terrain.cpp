@@ -6,6 +6,7 @@
 #include "terrain_patch_textures.hpp"
 #include "binary.hpp"
 #include "level_textures.hpp"
+#include "sea_state.hpp"
 #include <cmath>
 #include <algorithm>
 #include <functional>
@@ -214,6 +215,24 @@ static void filterDarkBC1Patch(Image& tile){
         const int c=std::clamp(int(std::round(co*gain*.5f)),lo,hi);
         p[0]+=c-g;p[1]+=g;p[2]-=c+g;
     }
+}
+bool Terrain::winterGround(Vfs& assets) const {
+    const uint32_t cells=side/64;if(cells<1||landscape||textureBase.empty())return false;
+    const float cell=worldSize/float(cells);size_t seen=0,white=0;
+    visitTerrainPatchTextures(cells,terrainTextureOffset(texOffsetX),terrainTextureOffset(texOffsetY),textureBase,[&](auto dx,auto dz,const auto& name){
+        const auto path=name+".dds";if(!assets.contains(path))return;
+        try{
+            const auto image=decodeDDS(assets.read(path),32); // its small copy is enough
+            for(uint32_t y=0;y<image.height;++y)for(uint32_t x=0;x<image.width;++x){
+                const float wx=(float(dx)+(float(x)+.5f)/float(image.width))*cell,wz=(float(dz)+(float(y)+.5f)/float(image.height))*cell;
+                if(heightAt(wx,wz)<waterLevel&&heightAt(wx,worldSize-wz)<waterLevel)continue; // the sea bed
+                const auto* c=image.rgba.data()+(size_t(y)*image.width+x)*4;
+                const int high=std::max({c[0],c[1],c[2]}),low=std::min({c[0],c[1],c[2]});
+                ++seen;white+=high>125&&high-low<32;
+            }
+        }catch(const std::exception&){} // a tile it can't read says nothing
+    });
+    return seen>0&&white*8>=seen;
 }
 Image Terrain::textureAtlas(Vfs& assets) const {
     // PatchTerrain::init divides the height map sample count by 64. World
