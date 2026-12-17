@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The unevenness lying snow fills (0.24.0): a 2-channel tile that repeats without a seam. r has detail down
-// to a few centimetres of its 12 m, g only broad shapes, for a second read 170 m across that keeps the first
-// from showing its repeats. Each 0 to 255, spread evenly.
+// to a few centimetres of its 19 m, g only broad shapes, read 83 m across and turned, so the two together never
+// show their repeats. Each 0 to 255, spread evenly.
 #pragma once
 #include <algorithm>
 #include <cmath>

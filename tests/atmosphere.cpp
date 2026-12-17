@@ -53,9 +53,13 @@ static void aWetRoadShinesAtAGrazingLook(){
     CHECK(air::airDarken(0)==1&&air::airDarken(1)<1&&air::airDarken(1)>.5f);
 }
 static void snowLiesFlatAndInPatches(){
-    CHECK(air::airSnowLies(0,1,0)==0);CHECK(air::airSnowLies(1,1,1)==1&&air::airSnowLies(1,1,0)==1); // whole at the end
-    CHECK(air::airSnowLies(1,0,0)==0&&air::airSnowLies(1,.3f,0)==0); // never on a wall
-    CHECK(air::airSnowLies(.4f,1,.2f)==1&&air::airSnowLies(.4f,1,.9f)==0); // the hollows first
+    CHECK(air::airSnowLies(0,1,0,0)==0);CHECK(air::airSnowLies(1,1,1,0)==1&&air::airSnowLies(1,1,0,0)==1); // whole at the end
+    CHECK(air::airSnowLies(1,0,0,0)==0&&air::airSnowLies(1,.3f,0,1)==0); // never on a wall
+    CHECK(air::airSnowLies(.4f,1,.2f,0)==1&&air::airSnowLies(.4f,1,.9f,0)==0); // the hollows first
+    for(float cover:{.15f,.35f,.6f,.8f,1.f}){ // far off the patches' average: as white as near
+        double sum=0;int n=0;for(int a=0;a<100;++a)for(int b=0;b<100;++b,++n)sum+=air::airSnowLies(cover,1,.45f*(float(a)+.5f)/100+.55f*(float(b)+.5f)/100,0);
+        CHECK(near(float(sum/n),air::airSnowLies(cover,1,.5f,1),.08f));
+    }
     CHECK(air::airSnowLight(.1f,.3f)<air::airSnowLight(.4f,.3f)&&air::airSnowLight(1,.3f)==1);
 }
 static void theMistLiesOnTheWaterOrTheLowestGround(){

@@ -114,8 +114,8 @@ inline simd::float3 greyed(simd::float3 c,float amount){
     return simd::float3{c.x+(g-c.x)*t,c.y+(g-c.y)*t,c.z+(g-c.z)*t};
 }
 // How bright the whole world is drawn under it (terrain, lightmapped buildings, soldiers, vehicles,
-// water): a storm at 55%, rain about 73%, a blizzard (all that white) about 81%.
-inline float weatherDim(const WeatherLook& l){return 1-(l.cold?.2f:.45f)*std::clamp(l.overcast,0.f,1.f);}
+// water): a storm at 55%, rain about 73%, a blizzard (all that white) about 89%.
+inline float weatherDim(const WeatherLook& l){return 1-(l.cold?.12f:.45f)*std::clamp(l.overcast,0.f,1.f);}
 // Storm wind in the trees (0.14.0): their sway's angle as the map has it on a clear day, further as
 // the wind and the cloud rise (a storm about 2.3 times). At the map's own pace: a faster clock would
 // reach the game's sway clamp sooner and leave the trees frozen bent.

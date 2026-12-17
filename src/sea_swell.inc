@@ -17,8 +17,10 @@ inline float seaSwellAt(float x,float z,float time){
     float x0=gx*16.f;
     float z0=gz*16.f;
     float near0=seaSwellWave(x0,z0,time);
+    if(u>0.f)near0+=(seaSwellWave(x0+16.f,z0,time)-near0)*u;
+    if(v<=0.f)return near0;
     float far0=seaSwellWave(x0,z0+16.f,time);
-    if(u>0.f){near0+=(seaSwellWave(x0+16.f,z0,time)-near0)*u;far0+=(seaSwellWave(x0+16.f,z0+16.f,time)-far0)*u;}
+    if(u>0.f)far0+=(seaSwellWave(x0+16.f,z0+16.f,time)-far0)*u;
     return near0+(far0-near0)*v;
 }
 // None where the water is under 30 cm deep, all of it from 4 m.

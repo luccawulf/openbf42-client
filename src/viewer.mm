@@ -514,15 +514,20 @@ float airSheltered(float3 world,constant AtmosphereFrame& air,texture2d<float> r
     return mix(mix(over.w,over.z,f.x),mix(over.x,over.y,f.x),f.y);
 }
 // What never moves, in rain and snow: wet, or under lying snow, but not under a roof. n: its normal in
-// view space. patches: the snow's unevenness, a tile every 12 m in r and g, read again every 170 m.
+// view space. patches: the snow's unevenness, its fine channel every 19 m and its broad one every 83 m.
 float3 airWeathered(float3 c,float3 p,float3 n,constant AtmosphereFrame& air,texture2d<float> roofs,texture2d<float> patches){
     const float3 world=float3(air.ground.x+dot(p,air.east.xyz),air.up.w+dot(p,air.up.xyz),air.ground.y+dot(p,air.north.xyz));
+    float uneven=0,far=0;
+    if(air.snow.x>0){ // read before anything that differs from pixel to pixel: the mipmaps need their neighbours
+        constexpr sampler tiled(coord::normalized,address::repeat,filter::linear,mip_filter::linear);
+        const float2 turned=float2(world.x*.8f-world.z*.6f,world.x*.6f+world.z*.8f); // so the two never repeat together
+        uneven=.45f*patches.sample(tiled,world.xz*.0527f).r+.55f*patches.sample(tiled,turned*.01203f).g;
+        far=saturate(length(fwidth(world.xz))*.5f);
+    }
     const float open=1-airSheltered(world,air,roofs);if(open<=0)return c;
     if(air.wet.x>0)c=mix(c,airWet(c,p,n,air),open);
     if(air.snow.x>0&&world.y>air.snow.z){
-        constexpr sampler tiled(coord::normalized,address::repeat,filter::linear,mip_filter::linear);
-        const float uneven=.7f*patches.sample(tiled,world.xz*.0833f).r+.3f*patches.sample(tiled,world.xz*.0059f).g;
-        const float lies=airSnowLies(air.snow.x,dot(n,air.up.xyz),uneven)*open*saturate((world.y-air.snow.z)*4);
+        const float lies=airSnowLies(air.snow.x,dot(n,air.up.xyz),uneven,far)*open*saturate((world.y-air.snow.z)*4);
         c=mix(c,air.snowColour.rgb*airSnowLight(dot(c,float3(.30f,.59f,.11f)),air.snow.y),lies*.95f);
     }
     return c;
@@ -980,9 +985,10 @@ float3 surfacePoint(Vertex v,float4x4 world,float4 seaState,constant SeaRise& se
     float3 p=v.position.xyz;
     if(seaState.y>0||seaState.z>0)
         p.y+=waterWaveOffset((world*v.position).xz,v.uv.z,v.uv.w,seaState);
-    if(sea.info.w>0){
+    const float deep=sea.info.w>0?seaSwellDepth(v.uv.w):0.f;
+    if(deep>0){
         const float2 at=(world*v.position).xz;
-        p.y+=sea.info.w*seaSwellDepth(v.uv.w)*seaSwellAt(at.x,at.y,seaState.x);
+        p.y+=sea.info.w*deep*seaSwellAt(at.x,at.y,seaState.x);
     }
     return p;
 }
@@ -6289,9 +6295,9 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
             if(wetted){air.wet={airLook.wet,airLook.sheen,0,0};air.sky={fogColor.x,fogColor.y,fogColor.z,1};}
             if(snowy){ // lying snow (0.24.0), as light as the map is
                 const float3 shade=standardMeshLighting.globalAmbient+standardMeshLighting.ambient+standardMeshLighting.diffuse*.6f;
-                const float light=std::clamp(.2126f*shade.x+.7152f*shade.y+.0722f*shade.z,.12f,1.f)*(night?.2f:1.f);
+                const float light=(.45f+.55f*std::clamp(.2126f*shade.x+.7152f*shade.y+.0722f*shade.z,0.f,1.f))*(night?.15f:1.f); // the ground's own light is in its picture: half of this holds on a dim map
                 const float3 white=airLook.tint*float3{.95f,.97f,1}*(night?.5f:1.f);
-                air.snow={snowCover,.34f*light,terrain.waterLevel==0?-1e6f:terrain.waterLevel+.1f,0};air.snowColour={white.x,white.y,white.z,1};
+                air.snow={snowCover,.74f*light,terrain.waterLevel==0?-1e6f:terrain.waterLevel+.1f,0};air.snowColour={white.x,white.y,white.z,1};
                 if(!snowPatches)[self makeSnowPatches];
             }
             if(wetted||snowy){
@@ -7289,7 +7295,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
     // PatchShaderBuilder::beginDrawMesh halves and byte-packs fog RGB for
     // its two water passes; endDrawMesh restores the surrounding world state.
     // Enhanced water by day and from above; night and the view from below keep the original water.
-    const bool enhanced=enhancedWater&&enhancedWaterPipeline&&waterWaveTexture&&waterWeatherTexture&&!night&&!waterAppearance.bfv&&immersion<=0&&eye.y>=terrain.waterLevel;
+    const bool enhanced=enhancedWater&&enhancedWaterPipeline&&waterWaveTexture&&waterWeatherTexture&&!night&&!waterAppearance.bfv&&immersion<=0&&eye.y>=(terrain.seaSwell>0?terrain.waterLevelAt(cameraWorldPosition.x,cameraWorldPosition.z):terrain.waterLevel);
     // The original fogs water to half the colour and its highlight pass adds the other half.
     // Enhanced water has no highlight pass, so it fogs to the whole colour.
     auto waterFog= displayFog.waterColor(waterAppearance.specularEnabled&&!enhanced);

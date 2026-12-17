@@ -26,14 +26,17 @@ inline float airSheen(float up,float facing,float wet,float strength){
 }
 // Lying snow (0.24.0): how much of a place it covers. cover: how deep it lies by now, 0 to 1; up: the
 // upward part of the surface's normal; uneven: the ground's own unevenness there, 0 to 1, which it fills
-// from the hollows up, so it spreads in patches and is whole at the end. None on walls.
-inline float airSnowLies(float cover,float up,float uneven){
+// from the hollows up, so it spreads in patches and is whole at the end. None on walls. far: 1 where the
+// patches are too small to see, which then take their average, so far ground is as white as near.
+inline float airSnowLies(float cover,float up,float uneven,float far){
     if(cover<=0.f)return 0.f;
-    return airSaturate((cover*1.5f-uneven)*3.f)*airSmooth(.42f,.78f,up);
+    float patches=airSaturate((cover*1.5f-uneven)*3.f);
+    float average=airSmooth(.08f,.8f,cover);
+    return (patches+(average-patches)*far)*airSmooth(.42f,.78f,up);
 }
 // How bright the snow is where the surface under it was drawn this bright: it keeps the shade of things
 // and the slopes' light. least: how light it is in the darkest shade.
-inline float airSnowLight(float bright,float least){float l=least+1.5f*bright;return l<1.f?l:1.f;}
+inline float airSnowLight(float bright,float least){float l=least+bright;return l<1.f?l:1.f;}
 // Soaked surfaces are darker.
 inline float airDarken(float wet){return 1.f-.3f*airSaturate(wet);}
 )
