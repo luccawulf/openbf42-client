@@ -11,7 +11,7 @@
         localId=local->identity().id();localTeam=local->team();
         observerKit=remote->observerKitType();subjects=remote->nameTagSubjects();
     }else if(jeepWorld){
-        const auto& local=jeepWorld->playerState();localId=local.id;localTeam=local.team;
+        const auto& local=jeepWorld->playerState();localId=local.id;localTeam=local.side();
         if(const auto* inv=jeepWorld->soldierInventory();inv&&inv->kit()&&!jeepWorld->driving())observerKit=bf::originalAiKitType(inv->kit()->type);
         std::vector<const bf::SoldierPlayerOwner*> owners=jeepWorld->hostedDamagePlayers;
         if(owners.empty())for(const auto& owner:jeepWorld->playerOwners().records())owners.push_back(owner.get());
@@ -33,9 +33,9 @@
                 auto model=soldierModels.find(player.team);
                 if(model!=soldierModels.end())offset=model->second.model->definition.nameTagOffset;
             }else if(auto authored=jeepWorld->playerObjectNameTagOffset(*object))offset=*authored;
-            subjects.push_back({player.id,player.team,object,offset,name->second});
+            subjects.push_back({player.id,player.side(),object,offset,name->second});
             const bool infantry=object->templateClass==0x9493;
-            if(localTeam!=player.team||observerKit!=(infantry?3:4))continue;
+            if(localTeam!=player.side()||observerKit!=(infantry?3:4))continue;
             const bf::ArmorState* armor=nullptr;
             if(infantry&&owner->soldier())armor=owner->soldier()->obstacleArmor();
             if(!infantry)if(auto model=jeepWorld->modelForObject(*object)){

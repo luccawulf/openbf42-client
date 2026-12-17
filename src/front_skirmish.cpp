@@ -240,7 +240,8 @@ bool FrontCreateSettings::editable(const std::string& key){
 }
 FrontMatchSettings FrontCreateSettings::match(int team)const{
     FrontMatchSettings out;out.team=team;
-    out.players=unsigned(numbers.at("Host/Create/MaxPlayers"));out.cooperative=numbers.at("Host/Create/GameType")==4;out.versusAI=out.cooperative;
+    out.players=unsigned(numbers.at("Host/Create/MaxPlayers"));out.cooperative=coopRules();out.versusAI=out.cooperative;
+    out.royale=numbers.at("Host/Create/GameType")==royaleMode;
     out.captureTheFlag=numbers.at("Host/Create/GameType")==1;
     out.scoreLimit=unsigned(numbers.at("Host/Create/ScoreLimit"));
     out.soldierSplashRatio=soldierSplashRatio;out.vehicleSplashRatio=vehicleSplashRatio;

@@ -32,7 +32,8 @@ inline const char* weatherName(Weather w){
 // What a map gets: its weather, and whether it comes and goes during the match. The setting as above,
 // and 4 Changing (calm at first, building to a storm, a blizzard on a map that is snowy already), 5 Snow.
 // Random's rain and storms come and go on about half the maps, and are snow and blizzards on a winter map.
-struct WeatherPlan {Weather weather=Weather::Clear;bool changing=false;uint32_t seed=0;};
+// held: how strong it is now, where a match decides that (Battle Royale); below 0 it follows its own clock.
+struct WeatherPlan {Weather weather=Weather::Clear;bool changing=false;uint32_t seed=0;float held=-1;};
 inline WeatherPlan planWeather(int setting,uint32_t seed,bool winter){
     if(setting==4)return {winter?Weather::Blizzard:Weather::Storm,true,seed};
     if(setting==5)return {Weather::Snow,false,seed};
@@ -67,6 +68,7 @@ inline float weatherRamp(float low,float high,float x){const float t=std::clamp(
 // again, each round a little different, from the seed alone.
 inline float weatherIntensity(const WeatherPlan& p,double seconds){
     if(!p.changing)return 1;
+    if(p.held>=0)return p.held;
     double t=std::max(seconds,0.);
     for(uint32_t round=0;round<1000;++round){
         auto unit=[&](uint32_t salt){return double(weatherHash(p.seed*2654435761u^(round*7919u+salt)*747796405u)&0xffff)/65535.;};

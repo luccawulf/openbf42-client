@@ -25,6 +25,10 @@
 // Each step of the game's clock (0.24.0): the weather as it is by now, and what it leaves behind.
 - (void)advanceWeather:(double)dt {
     const float seconds=float(std::clamp(dt,0.,.25));weatherSeconds+=seconds;
+    if(royale&&weatherPlan.changing){ // it builds with the circle, not with the clock
+        const float to=royale->match().storm();auto& held=weatherPlan.held;held=std::max(held,0.f);
+        held=to>held?std::min(to,held+seconds/45):std::max(to,held-seconds/45);
+    }
     const auto before=weatherLook;weatherLook=bf::weatherLookAt(weatherPlan,weatherSeconds);
     lightningStrength.update(CACurrentMediaTime()-weatherStart,weatherLook.lightning);
     groundWet=bf::groundWetStep(groundWet,weatherLook.rain,seconds);snowCover=bf::snowCoverStep(snowCover,weatherLook,seconds);
@@ -144,6 +148,19 @@
     id<MTLBuffer> buffer=[device newBufferWithBytes:tris.data() length:tris.size()*sizeof(HudVertex) options:MTLResourceStorageModeShared];
     [enc setRenderPipelineState:crosshairPipeline];[enc setDepthStencilState:transparentDepthState];[enc setCullMode:MTLCullModeNone];
     [enc setVertexBuffer:buffer offset:0 atIndex:0];[enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:tris.size()];
+}
+// Battle Royale's wall (royale_screen.hpp), drawn as the splashes are.
+- (void)drawRoyaleWall:(id<MTLRenderCommandEncoder>)enc view:(const float4x4&)view projection:(const float4x4&)projection eye:(simd::float3)eye {
+    if(!royale||royale->view().phase==bf::RoyalePhase::Drop)return;
+    const simd::float3 half={extent/2,0,extent/2};const float4x4 viewProjection=projection*view;
+    const auto wall=bf::royaleWall(royale->view().circle,eye+half,fog.viewDistance,CACurrentMediaTime()-weatherStart,
+        [&](float x,float z){return x<0||z<0||x>=terrain.worldSize||z>=terrain.worldSize?terrain.waterLevel:std::max(terrain.heightAt(x,z),terrain.waterLevel);});
+    if(wall.empty())return;
+    std::vector<HudVertex> points;points.reserve(wall.size());
+    for(const auto& p:wall){const simd::float3 r=p.at-half;points.push_back({viewProjection*simd::float4{r.x,r.y,r.z,1},simd::float4{.22f,.5f,1,p.strength}});}
+    id<MTLBuffer> buffer=[device newBufferWithBytes:points.data() length:points.size()*sizeof(HudVertex) options:MTLResourceStorageModeShared];
+    [enc setRenderPipelineState:crosshairPipeline];[enc setDepthStencilState:transparentDepthState];[enc setCullMode:MTLCullModeNone];
+    [enc setVertexBuffer:buffer offset:0 atIndex:0];[enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:points.size()];
 }
 - (void)drawWeather:(id<MTLRenderCommandEncoder>)enc view:(const float4x4&)view projection:(const float4x4&)projection eye:(simd::float3)eye active:(bool)active {
     const double clock=CACurrentMediaTime()-weatherStart;

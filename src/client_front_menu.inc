@@ -101,7 +101,7 @@
     if(frontCatalog.empty())frontCatalog=bf::FrontLevel::catalog(*frontMod);
     const bool instant=frontPage==bf::RetailFrontPage::InstantBattle;
     const int type=int(frontCreate->numbers.at("Host/Create/GameType"));
-    const std::string mode=type==1?"ctf":type==4&&!frontEagle?"coop":"conquest";
+    const std::string mode=type==1?"ctf":(type==4||type==bf::FrontCreateSettings::royaleMode)&&!frontEagle?"coop":"conquest";
     if(instant)frontLevels=bf::FrontLevel::skirmishRows(frontCatalog,*frontResources,*frontLexicon);
     else for(const auto& level:frontCatalog){
         const bool available=std::any_of(level.modes.begin(),level.modes.end(),[&](const auto& name){return bf::canonical(name)==mode;});
@@ -566,7 +566,7 @@
     }
     if(frontCreate){
         frontCreate->bind(state);
-        state.numbers["Host/Create/Coop/IsCoopGame"]=frontCreate->numbers.at("Host/Create/GameType")==4;
+        state.numbers["Host/Create/Coop/IsCoopGame"]=frontCreate->coopRules();
         state.numbers["Host/Create/SelectedGameMode"]=2;
     }
     if(frontPage==Page::GeneralOptions)frontSettings->bind(state);
@@ -630,7 +630,7 @@
             const auto people=1+(r->wakeRoster?r->wakeRoster->botCount():0);
             bf::SpawnMenuListCell icon,name,players,ping,mode,map;
             name.text=frontHostedName;players.text=std::to_string(people)+"/"+std::to_string(r->conquestCatalog.settings.maxPlayers);
-            ping.text="0";mode.text=r->frontMatchSettings&&r->frontMatchSettings->captureTheFlag?"CTF":r->rosterMode?"Coop":"Conquest";map.text=r->terrain.name;
+            ping.text="0";mode.text=r->frontMatchSettings&&r->frontMatchSettings->royale?"Battle Royale":r->frontMatchSettings&&r->frontMatchSettings->captureTheFlag?"CTF":r->rosterMode?"Coop":"Conquest";map.text=r->terrain.name;
             servers.rows.push_back({icon,name,players,ping,mode,map});servers.selectedRow=0;
             state.numbers["Join/NumPlayers"]=people;
         }else state.numbers["Join/NumPlayers"]=0;
@@ -690,7 +690,7 @@
                 if(auto t=frontLexicon->find(key))return bf::menuUTF8(*t);
                 return std::string(key);
             };
-            state.strings["InfoMenu/InfoMenuGameType"]=gameLabel(gameType==1?"CTF":gameType==4?"COOP":"CONQUEST");
+            state.strings["InfoMenu/InfoMenuGameType"]=gameType==bf::FrontCreateSettings::royaleMode?std::string("BATTLE ROYALE"):gameLabel(gameType==1?"CTF":gameType==4?"COOP":"CONQUEST");
             if(gameType!=1&&!level.conquestType.empty())state.strings["InfoMenu/InfoMenuGameType"]+=" "+label(level.conquestType);
             state.strings["InfoMenu/InfoMenuObjectives"]=gameType==1?gameLabel("MULTIPLAYER_BRIEFING_CAPTURE_THE_FLAG"):label(level.conquestObjectives);
             const std::optional<float> hostedRatio=frontCreateLoading?std::optional<float>(frontNext?

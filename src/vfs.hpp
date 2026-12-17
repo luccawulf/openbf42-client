@@ -12,6 +12,7 @@ struct LevelScriptMode {
     enum class Role {Single,Client,Server,ClientServer};
     Role role=Role::ClientServer;
     uint32_t gameplay=2;
+    bool royale=false; // Battle Royale on this level (royale_host.hpp)
     std::optional<std::string> readProperty(const std::string& lowerName)const;
 };
 class Vfs {

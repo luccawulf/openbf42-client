@@ -617,10 +617,13 @@ AiHostedLifetime openAiHostedRound(Setup& setup,Vfs& assets,const std::filesyste
         }
         return type>=0&&paths.isValidPosition(type,{x,z});
     };
-    const auto sendBot=[&](size_t slot,V3 place,float radius){
+    const auto sendBot=[&](size_t slot,V3 place,float radius,bool hurry){
         auto& record=*registered.at(slot);
         if(originalAiLiveBotIsDead(record.lifecycle().player())||record.lifecycle().player().aiLifecycle.inTransition)return false;
-        return royaleSendBot(record.bot(),strategicWorld.orders,place,radius,[&]{return random.uniform();});
+        if(!royaleSendBot(record.bot(),strategicWorld.orders,place,radius,[&]{return random.uniform();}))return false;
+        // The strategic layer's own four orders: idle, move there, fire, and move there but fire first.
+        (void)record.bot().orders().receive(main.strategicSide(1)->orders()[hurry?1:3]);
+        return true;
     };
     std::list<AiStrategicMembershipObject> membership;
     std::vector<AiStrategicMembershipObject*> areas;

@@ -893,6 +893,7 @@ bool JeepLiveWorld::closedSeat() const {
     return !seat.seatless&&(occupiedDynamics().graph.model.nodes.at(seat.seat).seatFlags&8)==0;
 }
 M4 JeepLiveWorld::playerCamera(SoldierPreview& soldier) {
+    if(deathCamera.active&&watchCamera)if(const auto view=watchCamera(deathCamera.elapsed))return *view;
     if(deathCamera.active)return deathCamera.transformation(terrain.waterLevel,[&](float x,float z){return terrain.facetedCollisionSurfaceAt(x,z).height;});
     return driving()?cameraWorld():soldier.cameraWorld();
 }
@@ -1286,6 +1287,7 @@ void JeepLiveWorld::step(SoldierPreview& soldier,const JeepLiveInput& requested)
     advanceConquestTickets(soldier,1.f/30);
     if(!hostedVehicleStep)for(auto* p:bodies)p->finishFrame();
     projectileFinish();++ticks;
+    if(roundRules)roundRules(soldier,requested);
 
 }
 void JeepLiveWorld::update(double dt,SoldierPreview& soldier,const std::function<JeepLiveInput(bool)>& sample) {

@@ -50,7 +50,9 @@ struct FrontSkirmishSettings {
 // saved CON settings share one producer. Network-only fields stay read-only.
 struct FrontCreateSettings {
     struct Mode { int value;const char* label; };
-    inline static constexpr Mode modes[]={{2,"CONQUEST"},{4,"COOP"},{1,"CTF"}};
+    static constexpr int royaleMode=5; // ours: after the original's own
+    bool coopRules()const{const int type=int(numbers.at("Host/Create/GameType"));return type==4||type==royaleMode;}
+    inline static constexpr Mode modes[]={{2,"CONQUEST"},{4,"COOP"},{1,"CTF"},{royaleMode,"BATTLE ROYALE"}};
     float spawnDelay=3,roundDelay=10,soldierSplashRatio=1,vehicleSplashRatio=1;
     std::map<std::string,float> numbers;
     std::map<std::string,std::string> strings;

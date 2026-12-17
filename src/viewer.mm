@@ -151,6 +151,8 @@ static bf::SystemExactTime clientSystemClock(bf::nativeAiPerformanceCounter());
 #include "spawn_menu_state.hpp"
 #include "menu_font.hpp"
 #include "player_nametags.hpp"
+#include "royale_host.hpp"
+#include "royale_screen.hpp"
 #include "spawn_map.hpp"
 #include "ui_viewport.hpp"
 #include "gameplay_hud_layout.hpp"
@@ -1583,6 +1585,7 @@ struct StereoEyePass{bool active=false;simd::float4x4 headEye=matrix_identity_fl
     std::unique_ptr<bf::SoldierPreview> physicsPreview;
     std::unique_ptr<bf::JeepLiveWorld> jeepWorld;
     std::unique_ptr<bf::AiHostedRound> wakeRoster;
+    std::unique_ptr<bf::RoyaleHost> royale; // Battle Royale: goes before the world and the bots it runs
     std::map<uint32_t,RosterSoldierDraw> rosterDraws;
     size_t rosterDrawnBodies;
     std::unique_ptr<bf::NativeVehicleAudio> vehicleAudio;
@@ -2363,6 +2366,7 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     }
     for(const auto& [id,issue]:sceneAnimation->unsupported)std::cerr<<"Scenery animation "<<id<<": "<<issue<<'\n';
     conquestCatalog=bf::ConquestCatalog::loadScript(assets,t.prefix,levelScript,!remoteWorld);
+    if(assets.levelScriptMode.royale)bf::RoyaleHost::prepare(conquestCatalog);
     const std::string placementMode=conquestCatalog.captureTheFlag?"Ctf":singleplayer?"SinglePlayer":remoteWorld?bf::onlineModeDirectory(levelScript):"Conquest"; // online CTF has its own layout too (0.20.0)
     vehicleModels=bf::VehicleModels::load(assets,t.prefix,placementMode,conquestCatalog,!remoteWorld);
     for(const auto& warning:vehicleModels.consoleWarnings)std::clog<<"Vehicle console: "<<warning<<'\n';
@@ -2396,6 +2400,7 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     for(const auto& [name,object]:vehicleModels.spawnTemplates)
         if(!object.nodes.empty()&&object.nodes.front().type=="kit"&&std::find(kitNames.begin(),kitNames.end(),name)==kitNames.end())
             kitNames.push_back(name);
+    if(assets.levelScriptMode.royale)for(size_t i=0,whole=kitNames.size();i<whole;++i)kitNames.push_back(kitNames[i]+bf::SoldierInventoryCatalog::lightKit);
     soldierInventoryCatalog=bf::SoldierInventoryCatalog::load(assets,kitNames);
     for(const auto& warning:soldierInventoryCatalog.consoleWarnings)std::clog<<"Kit console: "<<warning<<'\n';
     for(const auto& issue:soldierInventoryCatalog.issues)std::cout<<"Kit import: "<<issue<<'\n';
@@ -2452,6 +2457,7 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
 #endif
     damageProfile=bf::DamageMaterials::load(assets);
     spawnCatalog=bf::SoldierSpawnCatalog::load(assets,t.prefix,vehicleModels,placementMode);
+    if(assets.levelScriptMode.royale)bf::RoyaleHost::prepare(spawnCatalog);
     // Temporary Wake playtest setting, shared by deployment, HUD and Replay.
     if(!remoteWorld&&!conquestCatalog.captureTheFlag&&bf::canonical(t.name)=="wake")conquestCatalog.settings.authoredTickets={0,300,300};
     conquestRoundText=bf::ConquestRoundText::load(assets,t.prefix);deploymentTeam=2;
@@ -3965,7 +3971,9 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
             auto* r=(__bridge Renderer*)owner;
             r->equippedAppearance=r->selectedAppearances[r->jeepWorld->playerState().team].slot();
             [r configureSoldierSounds];r->equippedKitIndex=r->kitInteraction.selectedKit;
-            r->jeepWorld->chooseSoldierKit(r->kitProfile.teams.at(r->jeepWorld->playerState().team).at(r->equippedKitIndex).objectTemplate);
+            auto kit=r->kitProfile.teams.at(r->jeepWorld->playerState().team).at(r->equippedKitIndex).objectTemplate;
+            if(r->modelAssets->levelScriptMode.royale)kit+=bf::SoldierInventoryCatalog::lightKit;
+            r->jeepWorld->chooseSoldierKit(kit);
         };
         [self configureWorldLifecycle];
         [self configureRetainedSoldiers];
@@ -4043,6 +4051,12 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     spawnMap={};spawnMap.configureWorld(int(terrain.worldSize),combatAreaSettings);
     if(group&&jeepWorld->chooseSpawnGroup(*group)){spawnMenu.chosenGroup=*group;spawnMenu.submittedGroup=*group;}
     if(rosterMode)[self configureWakeRoster];
+    if(modelAssets->levelScriptMode.royale&&wakeRoster){
+        royale=std::make_unique<bf::RoyaleHost>(*jeepWorld,*wakeRoster,terrain,scene,combatAreaSettings,hostedSpawnRandomState);
+        std::cout<<"[royale] "<<terrain.name<<": "<<wakeRoster->botCount()+1<<" players, "<<royale->landPlaces()<<" places to stand, "<<royale->housePlaces()<<" by houses, "<<jeepWorld->retainedSoldierKits()<<" kits laid"<<std::endl;
+        if(weatherPlan.changing)weatherPlan.held=0;
+        spawnMenu={};spawnMenu.wasAlive=true;spawnMenu.showSpawnText=false;
+    }
     [self updateSpawnMenu:0];[self syncMenuVisibility:false];
     previous=std::chrono::steady_clock::now();
 }
@@ -4139,7 +4153,7 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     bool wasVisible=spawnMenu.visible,wasAlive=spawnMenu.wasAlive;
     auto p=[self menuPlayer];radioControls.updatePlayerVisibility(p.alive);
     radioControls.updateSpawnMenuVisibility(spawnMenu.visible,spawnMap.expansion);
-    if(spawnCatalog.teamDeployment)spawnMenu.wasAlive=p.alive;
+    if(spawnCatalog.teamDeployment||royale)spawnMenu.wasAlive=p.alive; // nobody comes back
     else spawnMenu.update(dt,p,jeepWorld->spawnMenuGroups());
     // Original BfMenu clears fullscreen map on the first alive-to-dead update.
     if(wasAlive&&!p.alive)gameplayMap.fullscreen=false;
@@ -4325,6 +4339,25 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     hit.numbers["CrossHair/CrossHairAlpha"]=crosshair.rgba[3];
     return hitIndicationProfile.paint(hit);
 }
+// Battle Royale's words over the picture (royale_screen.hpp): how many are left, the circle's clock, and one line
+// for what matters just now.
+- (bf::RoyaleWords)royaleWords {
+    std::string winner;const int id=royale->winner();
+    if(id>=0)if(const auto* record=personalScores.player(id))winner=record->name;
+    return bf::royaleWords(royale->view(),royale->myPlace(),royale->outside(),winner,id>=0&&id==jeepWorld->playerState().id,
+        bf::menuByteStringUTF8(royale->watchedName()));
+}
+- (void)addRoyaleWords:(bf::SpawnMenuFrame&)frame {
+    if(radioWheelFont.empty())return;
+    const auto words=[self royaleWords];
+    auto line=[&](const std::string& text,float y,std::array<float,4> colour){
+        if(text.empty())return;
+        bf::SpawnMenuDraw d;d.kind=bf::SpawnMenuDraw::Kind::Text;d.rectangle={150,y,500,20};d.style="CenterAlignedStyle";
+        d.font=radioWheelFont;d.textOutline=true;d.rgba=colour;d.text=text;frame.draws.push_back(std::move(d));
+    };
+    line(words.alive,10,{1,1,1,1});line(words.circle,28,{.72f,.86f,1,1});
+    line(words.notice,words.danger?150:120,words.danger?std::array<float,4>{1,.35f,.25f,1}:std::array<float,4>{1,.9f,.55f,1});
+}
 - (bf::SpawnMenuFrame)menuFrame {
     if(remoteLevel)return [self remoteMenuFrame];
     if(!jeepWorld)return {};
@@ -4333,6 +4366,12 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
         bf::SpawnMenuView result;result.numbers=debriefingNumbers;result.mouseX=menuMouse.x;result.mouseY=menuMouse.y;
         bf::bindConquestDebriefing(result,*game,p.team,lexicon,conquestRoundText,spawnMapProfile.teams.at(2).teamFlagIcon,spawnMapProfile.teams.at(1).teamFlagIcon);
         bf::bindLocalPlayerDebriefing(result,personalScores,jeepWorld->playerState().id,spawnMapProfile.teams.at(2).teamFlagIcon,spawnMapProfile.teams.at(1).teamFlagIcon);
+        if(royale){ // no side won: one player did
+            const auto words=[self royaleWords];
+            for(auto& [key,text]:result.strings)if(key.find("Heading")!=std::string::npos&&!text.empty())text=words.notice;
+            result.strings["Debriefing/DebriefingText"]=royale->myPlace()>1?"You came "+bf::royalePlace(royale->myPlace())+" of "+std::to_string(royale->view().players)+".":"";
+            result.strings["AlliedTicket"]=result.strings["AxisTicket"]="";
+        }
         return debriefingProfile.paint(result);
     }
     if(spawnCatalog.teamDeployment&&!demoReader)return {};
@@ -4427,6 +4466,7 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
         if(demoReader&&jeepWorld->deploymentTeamChosen())spawnMenu.activate(!wasVisible);
         [self syncMenuVisibility:wasVisible];return;
     }
+    if(royale)return;
     auto selected=spawnMenu.enter(jeepWorld->playerState().alive);
     if(selected)jeepWorld->chooseSpawnGroup(*selected);
     [self syncMenuVisibility:wasVisible];
@@ -4443,7 +4483,7 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
         marker.team=model.spawnPlacement&&model.spawnPlacement->teamOnVehicle?int(model.team):0;
         if(const auto* crew=jeepWorld->mapVehicleOccupant(index)){
             marker.occupied=true;marker.iconPlayer=crew->player.id;
-            if(!localVehicle)marker.remoteOccupantTeam=crew->player.team; // Local root uses queue 11.
+            if(!localVehicle&&crew->player.side()==jeepWorld->playerState().side())marker.remoteOccupantTeam=crew->player.team; // Local root uses queue 11.
         }
         if(auto* armor=body.armorFor(0))marker.hitPoints=armor->hitpoints;
         if(definition.properties.count("setminimapiconsize"))marker.iconSize=int(definition.scalar("setminimapiconsize"));
@@ -4833,6 +4873,7 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
             currentMap.controlPoints.push_back({base.flag,{},flagIcon,
                 base.world.columns[3].xyz,base.team});
     }
+    if(royale)currentMap.controlPoints.clear();
     std::vector<bf::GameplayMapInfantry> otherInfantry;
     if(wakeRoster)for(size_t i=0;i<wakeRoster->botCount();++i){
         const auto& bot=wakeRoster->bot(i);
@@ -4840,10 +4881,16 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
         if(!bot.player.alive||!actor||bot.controlledObject()!=&actor->state().object)continue;
         const auto* armor=actor->obstacleArmor();
         if(armor&&armor->hitpoints==0)continue;
+        if(royale&&bot.player.side()!=jeepWorld->playerState().side())continue;
         otherInfantry.push_back({bot.player.team,actor->state().object.worldTransform(),bot.player.id});
     }
     auto mapFrame=bf::paintGameplayMap(gameplayMapProfile,currentMap,displayMap,gameplayMap,local,spawnMenu.visible,
         jeepWorld->spawnMenuGroups(),spawnMenu.chosenGroup,mapVehicles,scoutMapIcons,otherInfantry,radarMapFrame);
+    if(royale){ // the circles, over the map and under nothing
+        const bool full=gameplayMap.expanded(spawnMenu.visible);const auto& v=royale->view();
+        if(v.announced)bf::royaleMapRing(mapFrame,displayMap,gameplayMap,full,v.next,{1,1,1,.95f},full?2.2f:1.6f);
+        if(v.phase!=bf::RoyalePhase::Drop)bf::royaleMapRing(mapFrame,displayMap,gameplayMap,full,v.circle,{.25f,.55f,1,.95f},full?3.f:2.2f);
+    }
     paintMap(mapFrame);
     auto health=[self healthHudWithForward:forward];
     health.nearFriendlyMine=local.nearFriendlyMine();
@@ -4885,7 +4932,7 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
         bf::SpawnMenuView score;score.numbers=conquestHudNumbers;score.alive=local.alive;score.team=local.team;score.shown=spawnMenu.visible;
         bf::bindConquestHud(score,*game,spawnMapProfile.teams.at(2).teamFlagIcon,spawnMapProfile.teams.at(1).teamFlagIcon,scoreHudFullscreen,conquestFeedback.blink());
         spawnMapProfile.bindTicketPictures(score);
-        auto tickets=alignMapScore(conquestHudProfile.paint(score));frame.draws.insert(frame.draws.end(),tickets.draws.begin(),tickets.draws.end());
+        auto tickets=alignMapScore(conquestHudProfile.paint(score));if(!royale)frame.draws.insert(frame.draws.end(),tickets.draws.begin(),tickets.draws.end());
         auto clock=alignMapScore([self roundClockFrame]);
         frame.draws.insert(frame.draws.end(),clock.draws.begin(),clock.draws.end());
         bf::SpawnMenuView messages;messages.numbers=messageProfile.numericDefaults();messages.alive=local.alive;messages.shown=spawnMenu.visible;
@@ -4903,6 +4950,7 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
         auto radioFrame=bf::moveHudPanel(radioMenuProfile.paint([self radioMenuView]),-ui.rightGutter());
         frame.draws.insert(frame.draws.end(),radioFrame.draws.begin(),radioFrame.draws.end());
     }
+    if(royale&&(!game||game->playing()))[self addRoyaleWords:frame];
     if(const auto* game=jeepWorld->conquestState())if(!game->playing())frame=[self menuFrame];
     if(scoreboardHeld&&game&&game->playing()){
         auto board=[self scoreboardFrame];frame.draws.insert(frame.draws.end(),board.draws.begin(),board.draws.end());
@@ -6105,6 +6153,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
             if(anchor){const auto hung=bf::PrecisePose(anchor->second).on(bf::PrecisePose(anchor->first));if(hung.agrees(camera))steppedCamera=hung;}
         }
         viewCamera=steppedCamera;
+        if(royale&&!snapshotCamera)if(const auto watched=royale->shownCamera(jeepWorld->stepPart())){camera=*watched;viewCamera=bf::PrecisePose(camera);}
 #if TARGET_OS_IPHONE
         if([self smoothsFootView]&&!snapshotCamera){
             camera=viewMatrix4(footView.apply(viewPose([self steppedFootCamera]),jeepWorld->stepPart()));
@@ -7485,6 +7534,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
     [self drawWeather:enc view:view projection:projection eye:eye active:gameplay&&immersion<=0&&!eyePass]; // rain, lightning, the weather's sounds
     if(!eyePass)[self laySunRays:enc]; // last frame's, moved with the sun
     [self drawSplashesAndWakes:enc view:view projection:projection eye:eye active:gameplay&&immersion<=0&&!eyePass]; // 0.18.0
+    [self drawRoyaleWall:enc view:view projection:projection eye:eye];
 #endif
     // StandardMeshRenderer's transparent world phase follows water for static
     // scenery as well as vehicles. Material state remains authored per batch.
@@ -7949,6 +7999,7 @@ static Renderer* loadMapRenderer(const bf::Terrain& terrain,bf::Vfs& assets,cons
     else if(match&&match->captureTheFlag)assets.levelScriptMode={Role::ClientServer,1};
     else if(match&&match->versusAI&&!match->cooperative)assets.levelScriptMode={Role::Single,2};
     else assets.levelScriptMode={Role::ClientServer,(match?match->cooperative:hosted||skirmish)?4u:2u};
+    assets.levelScriptMode.royale=match&&match->royale&&hosted;
     Renderer* renderer=[[Renderer alloc] initWithTerrain:terrain assets:assets rosterMode:hosted singleplayer:hosted||skirmish levelScript:levelScript remoteJoin:remote!=nullptr activeGame:mod];
     renderer->remoteWorld=remote!=nullptr;
     if(match)renderer->frontMatchSettings=*match;

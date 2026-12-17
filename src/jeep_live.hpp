@@ -321,6 +321,9 @@ public:
     std::function<void()> hostedRoundPlayers;
     // The hosted roster appends its canonical players to the local server poll.
     std::function<void(std::vector<RespawnPlayer*>,const RespawnClock::SpawnAttempt&)> hostedSpawnPoll;
+    // A match with rules of its own (royale_host.hpp): after every step of the world, and whom the dead watch.
+    std::function<void(SoldierPreview&,const JeepLiveInput&)> roundRules;
+    std::function<std::optional<M4>(float secondsDead)> watchCamera;
     std::function<void(float)> hostedPregameCountdown;
     RespawnClock& spawnClock(){return respawnClock;}
     std::function<std::vector<SoldierPreview*>()> hostedSoldiers;
@@ -459,7 +462,7 @@ public:
     // Emitted ordinary mobile objects join the later physics phase.
     // Parent soldier message 9, shared by input and automatic AI resupply.
     void reloadIndependentHand(SoldierPlayerOwner&);
-    void pickupIndependentItem(SoldierPlayerOwner&);
+    void pickupIndependentItem(SoldierPlayerOwner&,float reach=0); // 0: as far as the original reaches
     std::function<void(float)> effectsIntegrated;
     // Bind the actual ordinary emitted-object owner, before effects update.
     // Replacing a scene unregisters its detached bodies safely.

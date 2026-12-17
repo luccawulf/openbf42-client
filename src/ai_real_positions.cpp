@@ -80,7 +80,7 @@ void AiRealPositions::change(Position& position,int side,const SideOwner& source
 }
 void AiRealPositions::setSide(Position& position,int side,const SideOwner& source)const{
     demand(find(position.object)==&position,"AI side assignment received a different position owner");
-    demand(side>=0&&side<3,"Native guard: original Real side exceeds Information slots");
+    demand(side>=0&&side<=256,"Native guard: Real side exceeds Information slots");
     change(position,side,source,0);
 }
 }

@@ -60,6 +60,7 @@
     previous=std::chrono::steady_clock::now();
 }
 - (void)clearWakeRoster {
+    royale.reset();
     if(!wakeRoster)return;
     if(jeepWorld){
         jeepWorld->hostedVehicleStep={};

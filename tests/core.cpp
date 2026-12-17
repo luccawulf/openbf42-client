@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "../src/royale_screen.hpp"
+#include "../src/weather.hpp"
+#include "../src/vehicle_entry.hpp"
 #include "sound_panning.hpp"
 #include "rfa.hpp"
 #include "terrain.hpp"
@@ -2723,6 +2726,30 @@ int main() {
                 check(lower->name()=="Lb_SitInVehicle"&&lower->flags()==2&&lower->phase==100);
                 check(!lower->hasActiveClipReference()&&!lower->previousAnimationClip()&&!lower->canSample(0));
             }
+        });
+        test("Battle Royale gives every player a side of his own",[&] {
+            bf::RespawnPlayer a,b;a.team=b.team=1;check(a.side()==1&&a.side()==b.side(),"a team is a side in every other mode");
+            a.squad=bf::firstSquad;b.squad=bf::firstSquad+1;check(a.side()!=b.side());
+            check(bf::vehicleEntryTeamPermits(a.side(),1)&&bf::vehicleEntryTeamPermits(a.side(),2)&&bf::vehicleEntryTeamPermits(a.side(),0),"a level's vehicles are anybody's");
+            check(bf::vehicleEntryTeamPermits(a.side(),a.side())&&!bf::vehicleEntryTeamPermits(a.side(),b.side()),"but not while somebody else sits inside");
+            check(!bf::vehicleEntryTeamPermits(1,2)&&bf::vehicleEntryTeamPermits(1,0));
+            bf::WeatherPlan plan{bf::Weather::Storm,true,5};plan.held=0;check(bf::weatherIntensity(plan,900)==0);plan.held=1;check(bf::weatherIntensity(plan,0)==1);
+        });
+        test("Battle Royale's words, ring and wall come from its view alone",[&] {
+            bf::RoyaleView v;v.players=32;v.alive=12;v.phase=bf::RoyalePhase::Wait;v.remaining=64.2f;
+            auto w=bf::royaleWords(v,0,false,"",false,"");check(w.alive=="12 players left"&&w.circle=="The circle closes in 1:05"&&w.notice.empty());
+            check(bf::royaleWords(v,0,true,"",false,"").danger);
+            check(bf::royaleWords(v,22,false,"",false,"Otto").notice=="You came 22nd of 32.  Watching Otto"&&bf::royalePlace(11)=="11th"&&bf::royalePlace(3)=="3rd");
+            v.phase=bf::RoyalePhase::Over;v.alive=1;check(bf::royaleWords(v,0,false,"Otto",false,"").notice=="Otto is the last one standing");
+            check(bf::royaleWords(v,1,false,"Me",true,"").alive=="1 player left"&&bf::royaleWords(v,1,false,"Me",true,"").notice=="You are the last one standing!");
+            const bf::RoyaleCircle c{{500,500},100};
+            const auto wall=bf::royaleWall(c,{500,10,500},1000,0,[](float,float){return 5.f;});
+            check(!wall.empty()&&wall.size()%3==0);
+            for(const auto& p:wall){check(std::fabs(std::hypot(p.at.x-500,p.at.z-500)-100)<.1f&&p.at.y>=3.9f&&p.strength>=0&&p.strength<1);}
+            check(bf::royaleWall(c,{3000,0,3000},200,0,[](float,float){return 0.f;}).empty(),"nothing out of sight");
+            bf::SpawnMenuMap map;map.configureWorld(2048,{});bf::GameplayMapState state;bf::GameplayMapFrame frame;frame.clip={0,0,800,600};
+            bf::royaleMapRing(frame,map,state,true,{{1024,1024},300},{1,1,1,1},2);check(frame.draws.size()>30);
+            for(const auto& d:frame.draws)for(const auto& p:d.corners)check(std::isfinite(p.x)&&std::isfinite(p.y));
         });
         test("a Vietnam crew member's legs stay still while he steers",[&] {
             // BFV handlePlayerInput 0x87c71d8..0x87c71f0 clears forward, strafe and jump of every

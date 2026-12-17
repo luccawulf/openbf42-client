@@ -52,6 +52,8 @@ jobs:
           ./build/ios_performance
           clang++ -std=c++17 -Wall -Wextra -Isrc tests/sound_panning.cpp -o build/sound_panning
           ./build/sound_panning
+          clang++ -std=c++17 -Wall -Wextra -Isrc tests/royale.cpp -o build/royale
+          build/royale
           clang++ -std=c++17 -Wall -Wextra -Isrc tests/stereo_view.cpp -o build/stereo_view
           ./build/stereo_view
           clang++ -std=c++17 -Wall -Wextra -Isrc tests/front_device_settings.cpp -o build/front_device_settings

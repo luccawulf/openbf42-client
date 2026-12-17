@@ -559,7 +559,7 @@ struct JeepLiveWorld::Weapons {
         laid.root->updateCollisionFlags(ObjectNode::boundsDirty|ObjectNode::gridDirty);
         droppedKits.emplace(owner,std::move(laid));
     }
-    bool pickupKit(SoldierPlayerOwner& player,Weapons& presenter) {
+    bool pickupKit(SoldierPlayerOwner& player,Weapons& presenter,float reach=0) {
         auto* soldier=player.soldier();
         if(!soldier||soldier->seated()||soldier->dead())return false;
         auto& held=player.hand;
@@ -568,7 +568,7 @@ struct JeepLiveWorld::Weapons {
         CollisionTraversalContext context;
         auto& actor=*soldier;
         const auto origin=actor.state().object.worldPosition();
-        const auto radius=held.inventory?world.itemPickupRadius(*held.inventory):1.100000023841858f;
+        const auto radius=std::max(reach,held.inventory?world.itemPickupRadius(*held.inventory):1.100000023841858f);
         auto* found=originalFindKitObject(origin,world.scenery.collisionBinaryRoot(),world.scenery.collisionQuadGrid(),context,radius);
         // Map ObjectSpawners own their unclaimed Kits in the vehicle-object grid.
         // Dropped Kits live in the scenery grid; compare their original root distances.
@@ -1652,9 +1652,9 @@ void JeepLiveWorld::fireIndependentHand(SoldierPlayerOwner& owner,bool pressed,s
         host.alternateHand(owner);
     }
 }
-void JeepLiveWorld::pickupIndependentItem(SoldierPlayerOwner& owner){
+void JeepLiveWorld::pickupIndependentItem(SoldierPlayerOwner& owner,float reach){
     auto& storage=weapons->hostedKitWorld?*weapons->hostedKitWorld:*weapons;
-    storage.pickupKit(owner,*weapons);
+    storage.pickupKit(owner,*weapons,reach);
 }
 void JeepLiveWorld::reloadIndependentHand(SoldierPlayerOwner& owner){
     auto* item=owner.hand.inventory->selectedItem();

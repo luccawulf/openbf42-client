@@ -48,7 +48,8 @@ AiCommandResult AiKitRegistry::command(const std::string& name,const std::vector
 const AiKitTemplate* AiKitRegistry::named(const std::string& name)const{auto i=names_.find(name);return i==names_.end()?nullptr:i->second.get();}
 std::array<const AiKitTemplate*,6> AiKitRegistry::byType()const{std::array<const AiKitTemplate*,6> out{};for(unsigned i=0;i<6;++i)out[i]=types_[i].get();return out;}
 bool AiKitRegistry::initializeFromUnit(int type,const std::array<int,6>& battle){
-    demand(type>=0&&type<6&&types_[size_t(type)],"Original Kit initialization requires an actual KitType registry entry");
+    demand(type>=0&&type<=6,"Kit initialization outside the original types");
+    if(type==6||!types_[size_t(type)])return false; // the bots were never told about this kind, such as the rocket pack
     auto& kit=*types_[size_t(type)];if(kit.initialized)return false;
     kit.battleStrength=battle;kit.initialized=true;return true; // 66be7c..66bf0c
 }

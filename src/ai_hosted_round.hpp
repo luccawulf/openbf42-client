@@ -52,9 +52,11 @@ public:
     void applyControlEvent(const ConquestControlEvent&);
     size_t botCount() const;
     // Battle Royale: send a bot to a place. False while he is dead or between seats.
-    bool sendBot(size_t bot,simd::float3 place,float radius);
-    // Takes the nearest kit within the original's reach, as pressing the pickup key would.
-    bool pickUpKit(size_t bot);
+    // In a hurry he puts getting there first; otherwise fighting comes first on the way.
+    bool sendBot(size_t bot,simd::float3 place,float radius,bool hurry=false);
+    // Takes the nearest kit within reach, as pressing the pickup key would. The original's move order ends some five
+    // metres short of a place, its pickup key reaches one.
+    bool pickUpKit(size_t bot,float reach);
     // Whether the level's own navigation lets a soldier stand here.
     bool walkable(float x,float z)const;
     struct SetupObservation {float botSkill;double cpuQuotient;int maximumPlayers;std::array<float,2> teamRatio;std::string levelScript;std::array<float,2> scriptedTicketLossPerMinute;};

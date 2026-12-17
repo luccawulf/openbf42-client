@@ -102,6 +102,7 @@ template<class A>void io(A& a,Header& v){
         if(a.version>=4)fields(a,v.settings.captureTheFlag,v.settings.scoreLimit,
                               v.settings.soldierSplashRatio,v.settings.vehicleSplashRatio);
         if(a.version>=5)io(a,v.weather);
+        if(a.version>=6)io(a,v.settings.royale);
         return;
     }
     // A same-map restart can retain a deployment group before its first tick.
@@ -142,13 +143,13 @@ constexpr char magic[]="OBF42DEMO";
 Writer::Writer(const std::filesystem::path& path,Header h):file(path,std::ios::binary){
     demand(bool(file),"Cannot create match replay");file.write(magic,sizeof(magic)-1);
     const bool extended=h.settings.captureTheFlag||h.settings.cooperative||h.settings.soldierSplashRatio!=1||h.settings.vehicleSplashRatio!=1;
-    const uint8_t version=h.weather?5:extended?4:h.settings.eagleCaptureTheFlag?3:2;
+    const uint8_t version=h.settings.royale?6:h.weather?5:extended?4:h.settings.eagleCaptureTheFlag?3:2;
     file.put(version);write(file,h,version);file.flush();
 }
 void Writer::append(Frame& f){write(file,f);}
 Reader::Reader(const std::filesystem::path& p):file(p,std::ios::binary){
     char m[sizeof(magic)-1];file.read(m,sizeof(m));demand(file&&std::memcmp(m,magic,sizeof(m))==0,"Unrecognized match replay");
-    version=uint8_t(file.get());demand(version>=1&&version<=5,"Unsupported match replay version");
+    version=uint8_t(file.get());demand(version>=1&&version<=6,"Unsupported match replay version");
     demand(read(file,header,nullptr,version),"Missing replay header");
     auto validId=[](const std::string& id){return !id.empty()&&id.size()<=255&&id!="."&&id!=".."&&
         id.find_first_of("/\\:")==std::string::npos&&std::all_of(id.begin(),id.end(),[](unsigned char c){return c>=32&&c!=127;});};

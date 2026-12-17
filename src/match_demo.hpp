@@ -24,7 +24,7 @@ struct Header {
     std::optional<net::SetLevelEvent> remote;
     std::optional<net::ServerGameRulesEvent> rules;
     std::optional<uint8_t> status;
-    std::optional<WeatherStart> weather; // only where there was any: such a recording is version 5
+    std::optional<WeatherStart> weather; // only where there was any: such a recording is version 5; Battle Royale is 6
 };
 enum class Gesture:uint8_t {MenuClick,MenuEnter,VehicleCamera,NightToggle,ToggleGear,ToggleHover,MusicToggle,MusicClose,MusicStop,MusicTrack,CycleSupply,UseSupply};
 struct Action {Gesture kind{};float x=0,y=0;int32_t value=0;};
