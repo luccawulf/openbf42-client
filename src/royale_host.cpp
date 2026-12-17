@@ -12,6 +12,7 @@
 namespace bf {
 namespace {
 constexpr float arm=8;          // where a bot stops for a kit, and so from where he takes it
+constexpr float kitReach=2.6f;  // and from where the player does
 constexpr float onFoot=3.6f;    // metres a second a bot makes good, with the way round things
 bool light(const std::string& kit){
     const std::string mark=SoldierInventoryCatalog::lightKit;
@@ -33,7 +34,7 @@ float RoyaleHost::uniform(){return float(originalSpawnRandom(random_))/32768.f;}
 RoyaleHost::RoyaleHost(JeepLiveWorld& world,AiHostedRound& bots,const Terrain& terrain,const Scene& scene,
         const CombatAreaSettings& area,uint32_t seed):world_(world),bots_(bots),terrain_(terrain),random_(seed^0x5bd1e995u){
     demand(world.conquestState(),"Battle Royale needs the level's round");
-    world.conquestState()->useExternalObjective(true);
+    world.conquestState()->useExternalObjective(true);world.soldierKitReach=kitReach;
     findLand(scene,area);
     RoyaleGround ground;ground.land=land_;ground.world=terrain.worldSize;
     match_=std::make_unique<RoyaleMatch>(std::move(ground),seed,bots.botCount()+1);
@@ -45,7 +46,7 @@ RoyaleHost::RoyaleHost(JeepLiveWorld& world,AiHostedRound& bots,const Terrain& t
     world.roundRules=[this](SoldierPreview& human,const JeepLiveInput& in){step(human,1/30.f);watch(in.fire);};
     world.watchCamera=[this](float)->std::optional<M4>{if(!watching_)return {};return view(watch_);};
 }
-RoyaleHost::~RoyaleHost(){world_.roundRules={};world_.watchCamera={};}
+RoyaleHost::~RoyaleHost(){world_.roundRules={};world_.watchCamera={};world_.soldierKitReach=0;}
 M4 RoyaleHost::view(const Watch& w){
     const V3 forward=simd::normalize(w.at-w.eye),right=simd::normalize(simd::cross(V3{0,1,0},forward));
     M4 m=matrix_identity_float4x4;m.columns[0].xyz=right;m.columns[1].xyz=simd::cross(forward,right);
@@ -218,6 +219,7 @@ void RoyaleHost::think(size_t bot){
     if(!seated&&(!kit||light(kit->name))&&match_->hurtAt(me.place)<=0){
         const Loot* nearest=nullptr;float best=220;
         for(const auto& laid:loot_){
+            if(canonical(laid.kind)=="rocketpack")continue; // they can't fly one
             const float away=simd::distance(laid.place,me.place);if(away>=best)continue;
             if(std::any_of(minds_.begin(),minds_.end(),[&](const Mind& o){ // somebody nearer is on his way
                 return &o!=&mind&&o.kit==laid.id&&simd::distance(players_[size_t(&o-minds_.data())+1].place,laid.place)<away;}))continue;
@@ -267,8 +269,13 @@ void RoyaleHost::step(SoldierPreview& human,float seconds){
     }
     if(tick_%15==0){
         loot_.clear();
-        for(const auto& laid:world_.droppedSoldierKits())if(laid.definition&&!light(laid.definition->name)&&canonical(laid.definition->type)!="rocketpack")
-            loot_.push_back({laid.identity,flat(laid.world.columns[3].xyz)});
+        for(const auto& laid:world_.droppedSoldierKits())if(laid.definition&&!light(laid.definition->name))
+            loot_.push_back({laid.identity,flat(laid.world.columns[3].xyz),laid.definition->type});
+    }
+    kitNear_.clear();
+    if(players_[0].alive&&!human.seated()&&!human.parachuteOpen()){
+        float best=kitReach*kitReach;
+        for(const auto& laid:loot_)if(const float away=simd::distance_squared(laid.place,players_[0].place);away<best){best=away;kitNear_=laid.kind;}
     }
     hurt(human);
     for(size_t i=0;i<minds_.size();++i)if((tick_+i)%15==0)think(i);

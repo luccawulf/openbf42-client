@@ -172,6 +172,7 @@ public:
     // object with the soldier to choose retained versus destroyed dropped kit.
     void dropSoldierKit(bool controlledObjectDiffers);
     void clearRoundKits();
+    float soldierKitReach=0; // more than the original's 1.1 m where a match lives by finding kits
     // Lays a fresh kit on the ground at this place, for anybody to take. It stays until the round ends.
     void placeSoldierKit(const std::string& kit,V3 place,float heading);
     size_t retainedSoldierKits() const;

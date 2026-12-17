@@ -28,9 +28,9 @@ class RoyaleHost {
     float after_=0;
     struct Mind {simd::float2 goal={0,0};float since=0,patience=0,eager=1;uint64_t kit=0;bool ordered=false;};
     std::vector<Mind> minds_;
-    struct Loot {uint64_t id;simd::float2 place;}; // what bots may take: they can't fly a rocket pack
+    struct Loot {uint64_t id;simd::float2 place;std::string kind;}; // what bots may take: they can't fly a rocket pack
     float spacing_=8; // metres between the places looked at
-    std::vector<Loot> loot_;
+    std::vector<Loot> loot_;std::string kitNear_;
     std::vector<RoyalePlayer> players_;
     float uniform();
     void findLand(const Scene&,const CombatAreaSettings&);
@@ -57,6 +57,8 @@ public:
     // somebody else.
     std::optional<M4> shownCamera(float part)const; // between two steps, for drawing
     std::string watchedName()const;
+    // The kind of kit the player at this machine could take from where he stands; empty if none.
+    const std::string& kitNear()const{return kitNear_;}
     int myPlace()const{return match_->place(0);}
     bool outside()const{return players_[0].alive&&match_->hurtAt(players_[0].place)>0;}
     int winner()const; // a player id, -1 if none

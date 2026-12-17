@@ -4345,7 +4345,7 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     std::string winner;const int id=royale->winner();
     if(id>=0)if(const auto* record=personalScores.player(id))winner=record->name;
     return bf::royaleWords(royale->view(),royale->myPlace(),royale->outside(),winner,id>=0&&id==jeepWorld->playerState().id,
-        bf::menuByteStringUTF8(royale->watchedName()));
+        bf::menuByteStringUTF8(royale->watchedName()),royale->kitNear());
 }
 - (void)addRoyaleWords:(bf::SpawnMenuFrame&)frame {
     if(radioWheelFont.empty())return;
@@ -4356,6 +4356,7 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
         d.font=radioWheelFont;d.textOutline=true;d.rgba=colour;d.text=text;frame.draws.push_back(std::move(d));
     };
     line(words.alive,10,{1,1,1,1});line(words.circle,28,{.72f,.86f,1,1});
+    line(words.hint,430,{1,1,1,1});
     line(words.notice,words.danger?150:120,words.danger?std::array<float,4>{1,.35f,.25f,1}:std::array<float,4>{1,.9f,.55f,1});
 }
 - (bf::SpawnMenuFrame)menuFrame {
@@ -5678,6 +5679,7 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
                     }
                 }
                 sample.use=!vehicleMusic.visible()&&keys.count(14)!=0;sample.pickup=keys.count(5)!=0;
+                if(royale&&sample.use&&!jeepWorld->driving()&&!royale->kitNear().empty()){sample.use=false;sample.pickup=true;} // one button for both
                 sample.cancelPilotUse=spawnMenu.visible||ingameChat.active()||vehicleMusic.visible()||!mouseCaptured;
                 if(hardwareInputs&&driving&&!devicePresses.empty())
                     for(const auto& pressed:devicePresses)

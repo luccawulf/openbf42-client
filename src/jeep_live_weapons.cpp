@@ -568,7 +568,7 @@ struct JeepLiveWorld::Weapons {
         CollisionTraversalContext context;
         auto& actor=*soldier;
         const auto origin=actor.state().object.worldPosition();
-        const auto radius=std::max(reach,held.inventory?world.itemPickupRadius(*held.inventory):1.100000023841858f);
+        const auto radius=std::max(std::max(reach,world.soldierKitReach),held.inventory?world.itemPickupRadius(*held.inventory):1.100000023841858f);
         auto* found=originalFindKitObject(origin,world.scenery.collisionBinaryRoot(),world.scenery.collisionQuadGrid(),context,radius);
         // Map ObjectSpawners own their unclaimed Kits in the vehicle-object grid.
         // Dropped Kits live in the scenery grid; compare their original root distances.

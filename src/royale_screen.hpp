@@ -16,9 +16,9 @@ inline std::string royalePlace(int place){
     const char* end=place%100>=11&&place%100<=13?"th":place%10==1?"st":place%10==2?"nd":place%10==3?"rd":"th";
     return std::to_string(place)+end;
 }
-struct RoyaleWords {std::string alive,circle,notice;bool danger=false;};
+struct RoyaleWords {std::string alive,circle,notice,hint;bool danger=false;};
 // place: the local player's, 0 while he lives; outside: he is past the circle and it hurts.
-inline RoyaleWords royaleWords(const RoyaleView& v,int place,bool outside,const std::string& winner,bool won,const std::string& watching){
+inline RoyaleWords royaleWords(const RoyaleView& v,int place,bool outside,const std::string& winner,bool won,const std::string& watching,const std::string& kit={}){
     RoyaleWords w;w.alive=std::to_string(v.alive)+(v.alive==1?" player left":" players left");
     switch(v.phase){
         case RoyalePhase::Drop:w.circle="Find a weapon";break;
@@ -30,6 +30,7 @@ inline RoyaleWords royaleWords(const RoyaleView& v,int place,bool outside,const 
     if(v.phase==RoyalePhase::Over)w.notice=won?"You are the last one standing!":winner.empty()?"Nobody is left standing":winner+" is the last one standing";
     else if(place>0)w.notice="You came "+royalePlace(place)+" of "+std::to_string(v.players)+(watching.empty()?"":".  Watching "+watching);
     else if(outside){w.notice="You are outside the circle!";w.danger=true;}
+    if(v.phase!=RoyalePhase::Over&&!kit.empty())w.hint="Use: take the "+kit+" kit";
     return w;
 }
 // A circle on the map: a ring of short bars, cut off at the map's edge by the map's own clip.
