@@ -58,6 +58,8 @@ class SkinnedMesh {
     std::vector<M4> lastWorld_;
     bool lastFirstInfluenceOnly_=false;
     uint64_t revision_=0;
+    struct Bent {V3 position;uint32_t pass=0;};
+    std::vector<Bent> bent_;uint32_t pass_=0; // this pose's skin vertices
 public:
     Mesh mesh;
     size_t matchedVertices=0,unmatchedVertices=0;

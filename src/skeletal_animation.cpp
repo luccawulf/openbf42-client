@@ -14,6 +14,12 @@ std::string boneName(Reader& r) {
     demand(s.find('\0')==std::string::npos,"Embedded skeleton name terminator");
     while(!s.empty()&&s.back()==' ')s.pop_back();return canonical(s);
 }
+// originalTransformPoint, here to be inlined: it runs some hundred thousand times a frame.
+inline V3 skinnedPoint(const M4& m,V3 v){
+    const simd::float4 x=m.columns[0],y=m.columns[1],z=m.columns[2],at=m.columns[3];
+    return V3{std::fma(z.x,v.z,std::fma(x.x,v.x,y.x*v.y))+at.x,std::fma(z.y,v.z,std::fma(x.y,v.x,y.y*v.y))+at.y,
+        std::fma(z.z,v.z,std::fma(x.z,v.x,y.z*v.y))+at.z};
+}
 float dotQuaternion(simd::float4 a,simd::float4 b) {
     return std::fma(a.w,b.w,std::fma(a.z,b.z,std::fma(a.x,b.x,a.y*b.y)));
 }
@@ -212,15 +218,26 @@ void SkinnedMesh::update(const SkeletalPose& pose,bool firstInfluenceOnly) {
     demand(pose.world.size()==pose.bones.size(),"Skeleton world transforms not computed");
     if(revision_&&lastFirstInfluenceOnly_==firstInfluenceOnly&&lastWorld_.size()==pose.world.size()&&
        std::memcmp(lastWorld_.data(),pose.world.data(),pose.world.size()*sizeof(M4))==0)return;
-    for(size_t p=0;p<mesh.parts.size();++p)for(size_t v=0;v<mesh.parts[p].vertices.size();++v) {
-        int match=matches[p][v];if(match<0)continue;
-        const auto& influences=skin.vertices[size_t(match)].influences;V3 position={0,0,0};
-        if(firstInfluenceOnly||influences.size()==1)position=originalTransformPoint(pose.world.at(influences[0].bone),influences[0].local);
-        else for(auto i=influences.rbegin();i!=influences.rend();++i) {
-            auto transformed=originalTransformPoint(pose.world.at(i->bone),i->local);
-            for(unsigned a=0;a<3;++a)position[a]=std::fma(transformed[a],i->weight,position[a]);
+    // A skin vertex is shared by several of the mesh, one for each corner of the picture: bend it once.
+    ++pass_;bent_.resize(skin.vertices.size());
+    const M4* bones=pose.world.data();const size_t boneCount=pose.world.size();
+    for(size_t p=0;p<mesh.parts.size();++p){
+        auto* out=mesh.parts[p].vertices.data();const auto& part=matches[p];
+        for(size_t v=0,count=mesh.parts[p].vertices.size();v<count;++v){
+            const int match=part[v];if(match<0)continue;
+            auto& bent=bent_[size_t(match)];
+            if(bent.pass!=pass_){
+                const auto& influences=skin.vertices[size_t(match)].influences;V3 position={0,0,0};
+                const auto moved=[&](const TrackInfluence& i){demand(i.bone<boneCount,"Skin bone outside its skeleton");return skinnedPoint(bones[i.bone],i.local);};
+                if(firstInfluenceOnly||influences.size()==1)position=moved(influences[0]);
+                else for(auto i=influences.rbegin();i!=influences.rend();++i){
+                    const auto transformed=moved(*i);
+                    for(unsigned a=0;a<3;++a)position[a]=std::fma(transformed[a],i->weight,position[a]);
+                }
+                bent={position,pass_};
+            }
+            out[v].position=bent.position;
         }
-        mesh.parts[p].vertices[v].position=position;
     }
     lastWorld_=pose.world;lastFirstInfluenceOnly_=firstInfluenceOnly;++revision_;
 }

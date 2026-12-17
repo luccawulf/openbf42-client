@@ -15,6 +15,8 @@
 #include "barbed_wire.hpp"
 #include "explosion.hpp"
 #include "soldier_skeleton_collision.hpp"
+#include <cstring>
+#include <mutex>
 #include <cmath>
 #include <sstream>
 #include <deque>
@@ -31,25 +33,126 @@ SoldierPreviewSettings SoldierPreviewSettings::load(const std::string& script) {
     }
     demand(seen==3&&result.mass>0&&result.drag>=0,"Missing or unsupported soldier mass/drag setting");return result;
 }
-struct SoldierPreview::Impl {
+namespace {
+// What the map's own objects are to a soldier who runs into them. They are the same for everybody, so there is one
+// set for all soldiers of a map: on the big ones each copy was 14 MB and took as long to make as several frames.
+struct SceneShapes {
+    struct Shape;
+    struct ShapeGrid:GridObject {Shape* shape=nullptr;};
     struct Shape {
         ObjectNode node;
         std::unique_ptr<MeshCollisionBinding> binding;
         CollisionGeometryCache cache;
-        GridObject grid;
+        ShapeGrid grid;
         GridUpdateEntry entry;
         float radius;
         std::optional<SoldierLadderGeometry> ladder;
         bool obstacle=false;uint64_t objectId=0;float obstacleDamage=5;uint32_t collisionGroups=0;
         const Instance* sceneInstance=nullptr;V3 scale={1,1,1};uint64_t poseRevision=0;bool tree=false;
     };
+    std::map<std::string,uint32_t> selections;
+    std::vector<std::unique_ptr<Shape>> shapes;
+    std::vector<Shape*> movingShapes;
+    BinSphereGrid binary,otherBinary;
+    QuadSphereGrid quad,otherQuad;
+    GridUpdateSchedule schedule{false};
+    ObjectGridRouting routing;
+    uint32_t nextId=1;
+    SceneShapes(const Terrain& t,const Scene& scene):quad(V3{t.worldSize*.5f,0,t.worldSize*.5f},32,t.worldSize*2),
+        otherQuad(V3{t.worldSize*.5f,0,t.worldSize*.5f},32,t.worldSize*2),routing(schedule,binary,quad,otherBinary,otherQuad) {
+        // Supplied test graph/IDs and grid dimensions. Do not mistake these for
+        // a reconstruction of ObjectTemplate::createObject or initGrid callers.
+        uint32_t& id=nextId;
+        for(const auto& instance:scene.instances) {
+            const auto& mesh=scene.meshes.at(instance.mesh);if(mesh.collisionLods.empty())continue;
+            auto shape=std::make_unique<Shape>();auto& s=*shape;
+            s.obstacle=instance.type=="obstacle";s.objectId=instance.objectId;
+            s.obstacleDamage=instance.obstacleDamage;s.collisionGroups=instance.collisionGroups;
+            s.node.flags=collisionCandidateFlags|0x802;s.node.world=instance.matrix;
+            // Represent the viewer's existing affine placement as rigid pose
+            // plus mesh scale. This is a preview adapter, not original CON scale
+            // semantics. Reject shear instead of silently changing geometry.
+            V3 scale;
+            for(unsigned i=0;i<3;++i) {
+                scale[i]=simd::length(s.node.world.columns[i].xyz);
+                demand(std::isfinite(scale[i])&&scale[i]>0,"Preview scene contains invalid scale");
+                s.node.world.columns[i].xyz/=scale[i];
+            }
+            demand(std::fabs(simd::dot(s.node.world.columns[0].xyz,s.node.world.columns[1].xyz))<.0001f&&
+                std::fabs(simd::dot(s.node.world.columns[0].xyz,s.node.world.columns[2].xyz))<.0001f&&
+                std::fabs(simd::dot(s.node.world.columns[1].xyz,s.node.world.columns[2].xyz))<.0001f,"Preview scene contains unresolved shear");
+            bool tree=instance.mesh.rfind("treemesh/",0)==0;
+            s.scale=scale;s.tree=tree;
+            if(instance.moving){s.sceneInstance=&instance;s.poseRevision=instance.poseRevision;movingShapes.push_back(&s);}
+            s.binding=std::make_unique<MeshCollisionBinding>(mesh.collisionLods,selections[instance.mesh],
+                tree?MeshCollisionBinding::Kind::Tree:MeshCollisionBinding::Kind::Standard);
+            if(tree)s.binding->treeWorld=treeCollisionTransform(s.node.world,scale);
+            else s.binding->standardScale=scale;
+            GeometryBounds scaled{mesh.bounds.minimum*scale,mesh.bounds.maximum*scale};s.radius=scaled.originRadius();
+            if(instance.ladder) {
+                // StandardMesh::setScale0x870a80 scales both cached box
+                // corners; ladder queries0xe06fc read that box through+1c.
+                // The object pose and fixed body offsets remain unscaled.
+                demand(!tree,"Unresolved tree ladder geometry");
+                s.ladder=SoldierLadderGeometry{s.node.world,scaled};
+            }
+            s.node.geometry=&s.binding->geometry;s.cache.owner=&s.node;
+            s.binding->geometry.radius=[p=&s]{return p->radius;};
+            s.binding->geometry.queryScale=[scale]()->std::optional<V3>{return scale;};
+            s.grid.owner=&s.node;s.grid.radius=[p=&s]{return p->radius;};s.grid.shape=&s;s.entry={&s.grid,0,0,id++};
+            routing.bindFlagRouting(s.entry);routing.registerObject(s.entry);schedule.refresh(s.entry);
+            shapes.push_back(std::move(shape));
+        }
+        schedule.drain(routing.calls());
+    }
+    SceneShapes(const SceneShapes&)=delete;
+    void synchronize() {
+        for(auto* shape:movingShapes) {
+            auto& s=*shape;const auto& instance=*s.sceneInstance;if(s.poseRevision==instance.poseRevision)continue;
+            auto world=instance.matrix;
+            for(unsigned axis=0;axis<3;++axis) {
+                demand(std::fabs(simd::length(world.columns[axis].xyz)-s.scale[axis])<.0001f,"Animated scenery changed collision scale");
+                world.columns[axis].xyz/=s.scale[axis];
+            }
+            s.node.world=world;if(s.tree)s.binding->treeWorld=treeCollisionTransform(world,s.scale);
+            if(s.ladder)s.ladder->world=world;
+            s.node.updatePoseFlags(0x00500020);s.poseRevision=instance.poseRevision;
+        }
+        // Only the poses of the few that move can be waiting here.
+        if(!schedule.queued.empty())schedule.drainQueued(routing.calls());
+    }
+    // The set of this map as it is now; what moves is kept up by synchronize().
+    static std::shared_ptr<SceneShapes> of(const Terrain& terrain,const Scene& scene){
+        uint64_t mark=1469598103934665603ull;
+        const auto mix=[&](uint64_t v){mark=(mark^v)*1099511628211ull;mark^=mark>>29;};
+        mix(uintptr_t(&scene));mix(uintptr_t(scene.instances.data()));mix(scene.instances.size());mix(scene.meshes.size());
+        mix(uint64_t(double(terrain.worldSize)*16));
+        for(const auto& [name,mesh]:scene.meshes){
+            mix(std::hash<std::string>{}(name));mix(uintptr_t(mesh.collisionLods.data()));mix(mesh.collisionLods.size());
+            for(int a=0;a<3;++a)mix(uint64_t(int64_t(double(mesh.bounds.minimum[a])*4096))^uint64_t(int64_t(double(mesh.bounds.maximum[a])*4096))<<20);
+        }
+        for(const auto& i:scene.instances){
+            mix(std::hash<std::string>{}(i.mesh));mix(i.type=="obstacle");mix(i.objectId);mix(i.collisionGroups);mix(uint64_t(i.ladder)<<1|uint64_t(i.moving));
+            mix(uint64_t(double(i.obstacleDamage)*1024));
+            if(!i.moving){uint32_t words[16];static_assert(sizeof(words)==sizeof(i.matrix));std::memcpy(words,&i.matrix,sizeof(words));
+                for(int w=0;w<16;w+=2)mix(uint64_t(words[w])<<32|words[w+1]);}
+        }
+        static std::mutex lock;static std::map<uint64_t,std::weak_ptr<SceneShapes>> made;
+        const std::lock_guard<std::mutex> guard(lock);
+        for(auto i=made.begin();i!=made.end();)i=i->second.expired()?made.erase(i):std::next(i);
+        auto& kept=made[mark];auto out=kept.lock();
+        if(!out)kept=out=std::make_shared<SceneShapes>(terrain,scene);
+        out->synchronize();return out;
+    }
+};
+}
+struct SoldierPreview::Impl {
+    using Shape=SceneShapes::Shape;
     const Terrain& terrain;
     const Scene& scene;
     std::string healthScript;
     const ContactMaterials& materials;
-    std::map<std::string,uint32_t> selections;
-    std::vector<std::unique_ptr<Shape>> shapes;
-    std::vector<Shape*> movingShapes;
+    std::shared_ptr<SceneShapes> statics; // the map's, shared
     ObjectNode soldier;
     std::shared_ptr<bool> destructionComplete=std::make_shared<bool>(false);
     RootSoldierFrame frame{soldier,1,100};
@@ -153,55 +256,13 @@ struct SoldierPreview::Impl {
     std::string stopped;
     ~Impl(){if(soldier.parent)soldier.parent->removeChild(soldier);}
     Impl(const Terrain& t,const Scene& scene,const ContactMaterials& m,float mass,float drag,V3 spawn,const AnimationStates* animations,const SoldierPoseCameras* poseCameras,std::optional<float> heading,const SoldierLookLimits* limits,bool swimming):
-        terrain(t),scene(scene),materials(m),fixedHeading(heading),parameters{30,-14.729999542236328f,1,drag,mass,{0,0,0},100},
+        terrain(t),scene(scene),materials(m),statics(SceneShapes::of(t,scene)),fixedHeading(heading),parameters{30,-14.729999542236328f,1,drag,mass,{0,0,0},100},
         quad(V3{t.worldSize*.5f,0,t.worldSize*.5f},32,t.worldSize*2),
         otherQuad(V3{t.worldSize*.5f,0,t.worldSize*.5f},32,t.worldSize*2),routing(schedule,binary,quad,otherBinary,otherQuad) {
         swimmingEnabled=swimming;
         if(swimming){demand(animations&&poseCameras&&limits,"Swimming requires land/swim animations and full camera");parameters.dragBounds=GeometryBounds{{-.4f,-1,-.4f},{.4f,.8f,.4f}};}
         if(limits){demand(heading.has_value(),"Look trial needs an initial heading");lookLimits=*limits;}
-        // Supplied test graph/IDs and grid dimensions. Do not mistake these for
-        // a reconstruction of ObjectTemplate::createObject or initGrid callers.
-        uint32_t id=1;
-        for(const auto& instance:scene.instances) {
-            const auto& mesh=scene.meshes.at(instance.mesh);if(mesh.collisionLods.empty())continue;
-            auto shape=std::make_unique<Shape>();auto& s=*shape;
-            s.obstacle=instance.type=="obstacle";s.objectId=instance.objectId;
-            s.obstacleDamage=instance.obstacleDamage;s.collisionGroups=instance.collisionGroups;
-            s.node.flags=collisionCandidateFlags|0x802;s.node.world=instance.matrix;
-            // Represent the viewer's existing affine placement as rigid pose
-            // plus mesh scale. This is a preview adapter, not original CON scale
-            // semantics. Reject shear instead of silently changing geometry.
-            V3 scale;
-            for(unsigned i=0;i<3;++i) {
-                scale[i]=simd::length(s.node.world.columns[i].xyz);
-                demand(std::isfinite(scale[i])&&scale[i]>0,"Preview scene contains invalid scale");
-                s.node.world.columns[i].xyz/=scale[i];
-            }
-            demand(std::fabs(simd::dot(s.node.world.columns[0].xyz,s.node.world.columns[1].xyz))<.0001f&&
-                std::fabs(simd::dot(s.node.world.columns[0].xyz,s.node.world.columns[2].xyz))<.0001f&&
-                std::fabs(simd::dot(s.node.world.columns[1].xyz,s.node.world.columns[2].xyz))<.0001f,"Preview scene contains unresolved shear");
-            bool tree=instance.mesh.rfind("treemesh/",0)==0;
-            s.scale=scale;s.tree=tree;
-            if(instance.moving){s.sceneInstance=&instance;s.poseRevision=instance.poseRevision;movingShapes.push_back(&s);}
-            s.binding=std::make_unique<MeshCollisionBinding>(mesh.collisionLods,selections[instance.mesh],
-                tree?MeshCollisionBinding::Kind::Tree:MeshCollisionBinding::Kind::Standard);
-            if(tree)s.binding->treeWorld=treeCollisionTransform(s.node.world,scale);
-            else s.binding->standardScale=scale;
-            GeometryBounds scaled{mesh.bounds.minimum*scale,mesh.bounds.maximum*scale};s.radius=scaled.originRadius();
-            if(instance.ladder) {
-                // StandardMesh::setScale0x870a80 scales both cached box
-                // corners; ladder queries0xe06fc read that box through+1c.
-                // The object pose and fixed body offsets remain unscaled.
-                demand(!tree,"Unresolved tree ladder geometry");
-                s.ladder=SoldierLadderGeometry{s.node.world,scaled};
-            }
-            s.node.geometry=&s.binding->geometry;s.cache.owner=&s.node;
-            s.binding->geometry.radius=[p=&s]{return p->radius;};
-            s.binding->geometry.queryScale=[scale]()->std::optional<V3>{return scale;};
-            s.grid={&s.node,[p=&s]{return p->radius;}};s.entry={&s.grid,0,0,id++};
-            routing.bindFlagRouting(s.entry);routing.registerObject(s.entry);schedule.refresh(s.entry);
-            shapes.push_back(std::move(shape));
-        }
+        uint32_t id=statics->nextId;
         soldier.templateClass=0x9493;
         soldier.flags=collisionCandidateFlags|(swimming?0x0000082au:0x0400082au);soldier.world.columns[3]={spawn.x,spawn.y,spawn.z,1};
         // SkeletonCollisionMeshTemplate computes max vertex-origin length = 1;
@@ -490,17 +551,7 @@ struct SoldierPreview::Impl {
     }
     bool removed()const{return obstacles.armor()&&obstacles.armor()->removed;}
     void synchronizeScene() {
-        for(auto* shape:movingShapes) {
-            auto& s=*shape;const auto& instance=*s.sceneInstance;if(s.poseRevision==instance.poseRevision)continue;
-            auto world=instance.matrix;
-            for(unsigned axis=0;axis<3;++axis) {
-                demand(std::fabs(simd::length(world.columns[axis].xyz)-s.scale[axis])<.0001f,"Animated scenery changed collision scale");
-                world.columns[axis].xyz/=s.scale[axis];
-            }
-            s.node.world=world;if(s.tree)s.binding->treeWorld=treeCollisionTransform(world,s.scale);
-            if(s.ladder)s.ladder->world=world;
-            s.node.updatePoseFlags(0x00500020);s.poseRevision=instance.poseRevision;
-        }
+        statics->synchronize();
     }
     void deadNormal(bool updateHealth=true) {
         synchronizeScene();
@@ -537,11 +588,10 @@ struct SoldierPreview::Impl {
     }
     void contacts(float dt) {
         auto request=collisionCandidateRequest(soldier.worldPosition(),1,frame.physics.velocity,dt,false);
-        reuse.prepare(&soldier,false,[&](auto& out){queryCollisionSphereGrid(binary.root(),quad,*request,out);});
+        reuse.prepare(&soldier,false,[&](auto& out){queryCollisionSphereGrid(statics->binary.root(),quad,*request,out);});
         for(auto* entry:candidates.objects) {
             if(entry->owner==&soldier)continue;
-            Shape* shape=nullptr;for(auto& s:shapes)if(&s->grid==entry){shape=s.get();break;}
-            demand(shape,"Unknown preview collision object");auto& s=*shape;
+            auto& s=*static_cast<SceneShapes::ShapeGrid*>(entry)->shape; // the soldier's own grid holds nobody but him
             CollisionObjectState target;target.identity=reinterpret_cast<uintptr_t>(&s.node);target.position=s.node.worldPosition();target.radius=s.radius;
             target.root={target.identity,s.radius,false,true,false,false,{0,0,0}};target.flags=s.node.flags;target.staticResponse=true;
             target.groups=s.collisionGroups;

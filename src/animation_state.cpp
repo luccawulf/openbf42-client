@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "animation_state.hpp"
 #include "binary.hpp"
+#include <unordered_set>
 #include <cmath>
 #pragma STDC FP_CONTRACT OFF
 namespace bf {
@@ -25,8 +26,11 @@ int AnimationStates::find(const std::string& name) const {
 void AnimationStates::validate() const {
     demand(!states.empty()&&states.size()<65535,"Invalid animation state count");
     auto target=[&](int id){return id<0||id==65535||size_t(id)<states.size();};
+    // Every soldier who appears comes by here, and Vietnam has thousands of states: one pass, not one for each.
+    std::unordered_set<std::string> names;names.reserve(states.size());
     for(size_t i=0;i<states.size();++i) {
-        const auto& s=states[i];demand(find(s.name)==int(i),"Duplicate animation state");
+        const auto& s=states[i];auto name=s.name;if(caseInsensitiveNames)for(char& c:name)if(c>='A'&&c<='Z')c=char(c+'a'-'A');
+        demand(names.insert(std::move(name)).second,"Duplicate animation state");
         demand(std::isfinite(s.morph)&&s.clips.size()<=2&&target(s.returnState)&&target(s.doneState),"Invalid resolved animation state");
         for(auto x:s.movement)demand(std::isfinite(x),"Invalid animation movement scale");
         for(const auto& c:s.clips)demand(std::isfinite(c.speed),"Invalid animation clip speed");
