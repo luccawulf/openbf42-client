@@ -7,13 +7,19 @@
 - (void)chooseWeatherFor:(const bf::Terrain&)map assets:(bf::Vfs&)assets {
     const int choice=openbf42WeatherChoice();
     const bool winter=(choice==3||choice==4)&&map.winterGround(assets); // Random and Changing bring snow to a snowy map
-    weatherPlan=bf::planWeather(choice,replayWeatherSeed.value_or(arc4random()),winter);weather=weatherPlan.weather;
-    weatherSeconds=0;weatherLook=bf::weatherLookAt(weatherPlan,0);groundWet=weatherLook.rain;snowCover=bf::snowCoverStart(weatherPlan);lightningStrength={};
+    weatherPlan=replayWeather?bf::WeatherPlan{bf::Weather(replayWeather->weather),replayWeather->changing,replayWeather->seed}
+                             :bf::planWeather(choice,replayWeatherSeed.value_or(arc4random()),winter);
+    weather=weatherPlan.weather;weatherSeconds=replayWeather?replayWeather->seconds:0;weatherLook=bf::weatherLookAt(weatherPlan,weatherSeconds);lightningStrength={};
+    groundWet=replayWeather?replayWeather->wet:weatherLook.rain;snowCover=replayWeather?replayWeather->snow:bf::snowCoverStart(weatherPlan);
     timeOfDay=bf::chooseTimeOfDay(openbf42TimeOfDayChoice(),replayWeatherSeed?*replayWeatherSeed/7:arc4random(),bool(night));airLook=bf::atmosphereLook(timeOfDay,weatherLook,groundWet);mistFloor=NAN;
     weatherStart=CACurrentMediaTime();weatherFlash=0;thunderAnnounced=-1;boltSeed=0;boltPoints={};
     cloudWakes={}; // a new map's planes
     weatherBaseFog=fog;[self applyWeatherFog];
-    seaBase=map.waterLevel;seaMotion={};seaMeasured=seaShown=false;seaLimit=0;
+    seaBase=map.waterLevel;seaMotion={};seaMeasured=seaShown=false;seaLimit=0;demoWeather=false;
+    if(replayWeather){ // a match recorded here: its own weather from where it was, the sea with it
+        const auto& w=*replayWeather;demoWeather=true;demoSea=w.sea;surfaceState.x=w.clock;seaMotion.rise=w.rise;seaMotion.swell=w.swell;
+        if(w.rise>0||w.swell>0){terrain.seaMoves=true;terrain.waterLevel=seaBase+w.rise;terrain.seaSwell=w.swell;terrain.seaTime=w.clock;}
+    }
     std::cout<<"[weather] "<<map.name<<": "<<(weatherPlan.changing?"changing, up to ":"")<<bf::weatherName(weather)<<(winter?" (a snowy map)":"")<<", "<<bf::timeOfDayName(timeOfDay)<<std::endl;
 }
 // Each step of the game's clock (0.24.0): the weather as it is by now, and what it leaves behind.
@@ -31,10 +37,12 @@
 }
 // The sea under it (sea_state.hpp). In a game made here the water itself moves: the terrain's own level,
 // which boats, swimmers, shots and bots all read, and its swell. Online the server has the water: only a
-// lower swell is drawn. Off, or on a match being recorded or played back: the map's own.
+// lower swell is drawn. Off: the map's own. A match being recorded keeps the setting it began with, and its
+// playback has that too, so the same inputs meet the same water.
 - (void)moveSea:(float)seconds {
     if(!waterSurface.side()||terrain.finiteWater||seaBase==0)return;
-    const bool wanted=openbf42RisingSea(),own=jeepWorld&&!remoteWorld&&!remoteLevel&&!demoReader&&!demoWriter;
+    const bool wanted=demoReader?demoWeather&&demoSea:demoWriter&&!remoteWorld&&weather!=bf::Weather::Clear?demoSea:openbf42RisingSea();
+    const bool own=jeepWorld&&!remoteWorld&&!remoteLevel;
     if(own&&!seaMeasured){
         seaMeasured=true;seaLimit=bf::seaRiseLimit(bf::seaDryHeights(terrain,spawnCatalog,&conquestCatalog,vehicleModels));
         if(weather!=bf::Weather::Clear)std::cout<<"[sea] "<<terrain.name<<": may rise "<<std::lround(seaLimit*100)<<" cm"<<(wanted?"":" (Rising sea: Off)")<<std::endl;

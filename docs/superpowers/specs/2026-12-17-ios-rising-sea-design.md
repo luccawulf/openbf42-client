@@ -39,7 +39,10 @@ together and approved ("Build it all").
   out the first two again for the new depth (`SeaRise`), and cells the sea can only reach when it has risen are made
   too and drawn once it does.
 - **Only in games made on this device.** Online the server says where the water is: the level stays, and a lower swell
-  is only drawn. Off with **Rising sea: Off**, and for a match being recorded or played back by its inputs.
+  is only drawn. Off with **Rising sea: Off**.
+- **Recorded matches** replay the player's inputs, so they need the same water: a recording of a local match under any
+  weather keeps its plan, its clock and where the sea stood (`demo::WeatherStart`, format version 5; the Mac client
+  reads up to 4). A match without weather is recorded as before.
 
 ## ZaliaS's work
 

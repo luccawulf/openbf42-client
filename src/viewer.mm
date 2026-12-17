@@ -194,6 +194,7 @@ using namespace simd;
 static uint32_t hostedSpawnRandomState=uint32_t(std::time(nullptr));
 #if TARGET_OS_IPHONE
 static std::optional<uint32_t> replayWeatherSeed; // while a replay's map loads (weather_draw.inc)
+static std::optional<bf::demo::WeatherStart> replayWeather; // and the weather it was recorded under, if it has any (0.24.0)
 #endif
 struct Vertex { float4 position, color, uv, sprite; };
 #include "bfv_undergrowth_render.inc"
@@ -1632,7 +1633,7 @@ struct StereoEyePass{bool active=false;simd::float4x4 headEye=matrix_identity_fl
     // how wet the ground is and how deep the snow lies; the sea under it all, the map's own level and whether its
     // limit is worked out; the roofs, those round the player, and the snow's unevenness.
     bf::WeatherPlan weatherPlan;double weatherSeconds;bf::LightningStrength lightningStrength;float groundWet,snowCover,lowestGround;
-    bf::SeaState seaMotion;float seaBase,seaLimit;bool seaMeasured,seaShown;
+    bf::SeaState seaMotion;float seaBase,seaLimit;bool seaMeasured,seaShown,demoWeather,demoSea; // demo...: a replay that has its weather; its sea, or the recording's
     std::shared_ptr<const bf::ShelterRoofs> shelterRoofs;bf::ShelterWindow shelterNow;id<MTLTexture> shelterTexture,snowPatches;bool shelterMaking;
     id<MTLRenderPipelineState> snowPipeline;
     bf::TimeOfDay timeOfDay;bf::AtmosphereLook airLook;float mistFloor;bf::WorldFog weatherBaseFog;bf::BoatWakes boatWakes;id<MTLRenderPipelineState> dawnSkyPipeline; // dawn and the wet (0.15.0) (and 0.18.0: the boats' wakes)

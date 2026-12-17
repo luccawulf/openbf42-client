@@ -68,6 +68,13 @@
         NSString* filename=[NSString stringWithFormat:@"%@ %@ %@.obf42demo",[date stringFromDate:[NSDate date]],
             [NSString stringWithUTF8String:head.map.c_str()],[NSUUID.UUID.UUIDString substringToIndex:8]];
         demoOutput=directory/filename.fileSystemRepresentation;
+#if TARGET_OS_IPHONE
+        if(!head.remote&&weather!=bf::Weather::Clear){ // the playback gets the same weather, and the sea where it is now (0.24.0)
+            demoSea=openbf42RisingSea();
+            head.weather=bf::demo::WeatherStart{uint8_t(weather),weatherPlan.changing,weatherPlan.seed,weatherSeconds,groundWet,snowCover,
+                demoSea,seaMotion.rise,seaMotion.swell,surfaceState.x};
+        }
+#endif
         demoWriter=std::make_unique<bf::demo::Writer>(demoOutput,std::move(head));demoFrame={};
     }catch(const std::exception& e){demoError=e.what();demoWriter.reset();NSApp.keyWindow.subtitle=[NSString stringWithUTF8String:demoError.c_str()];}
 }

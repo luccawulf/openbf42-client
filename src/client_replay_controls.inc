@@ -202,7 +202,8 @@
     auto terrain=bf::Terrain::load(*files,archive.stem().string());
 #if TARGET_OS_IPHONE
     replayWeatherSeed=uint32_t(std::hash<std::string>{}(path.filename().string()));
-    struct SeedEnds{~SeedEnds(){replayWeatherSeed.reset();}} seedEnds;
+    replayWeather=h.weather;
+    struct SeedEnds{~SeedEnds(){replayWeatherSeed.reset();replayWeather.reset();}} seedEnds;
 #endif
     auto r=loadMapRenderer(terrain,*files,archive,h.bots!=0,h.settings.cooperative||h.settings.versusAI,
         &mod,remote?nullptr:&h.settings,remote?&*remote:nullptr);

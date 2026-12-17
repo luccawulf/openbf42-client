@@ -94,12 +94,14 @@ DEMO_FIELDS(NetworkGhostControl,v.inputSequence,v.feedbackFlag,v.compressionOrig
 DEMO_FIELDS(NetworkGhostRecord,v.action,v.networkId,v.initial,v.state)
 DEMO_FIELDS(NetworkGhostBatch,v.simulationFrame,v.control,v.records,v.bitCount)
 DEMO_FIELDS(StartupReceiveResult,v.events,v.ghosts)
+DEMO_FIELDS(WeatherStart,v.weather,v.changing,v.seed,v.seconds,v.wet,v.snow,v.sea,v.rise,v.swell,v.clock)
 template<class A>void io(A& a,Header& v){
     fields(a,v.mod,v.map,v.playerName,v.settings,v.bots,v.seed,v.remote,v.rules,v.status);
     if(a.version>=3){
         fields(a,v.restartGroup,v.settings.eagleCaptureTheFlag);
         if(a.version>=4)fields(a,v.settings.captureTheFlag,v.settings.scoreLimit,
                               v.settings.soldierSplashRatio,v.settings.vehicleSplashRatio);
+        if(a.version>=5)io(a,v.weather);
         return;
     }
     // A same-map restart can retain a deployment group before its first tick.
@@ -140,18 +142,22 @@ constexpr char magic[]="OBF42DEMO";
 Writer::Writer(const std::filesystem::path& path,Header h):file(path,std::ios::binary){
     demand(bool(file),"Cannot create match replay");file.write(magic,sizeof(magic)-1);
     const bool extended=h.settings.captureTheFlag||h.settings.cooperative||h.settings.soldierSplashRatio!=1||h.settings.vehicleSplashRatio!=1;
-    const uint8_t version=extended?4:h.settings.eagleCaptureTheFlag?3:2;
+    const uint8_t version=h.weather?5:extended?4:h.settings.eagleCaptureTheFlag?3:2;
     file.put(version);write(file,h,version);file.flush();
 }
 void Writer::append(Frame& f){write(file,f);}
 Reader::Reader(const std::filesystem::path& p):file(p,std::ios::binary){
     char m[sizeof(magic)-1];file.read(m,sizeof(m));demand(file&&std::memcmp(m,magic,sizeof(m))==0,"Unrecognized match replay");
-    version=uint8_t(file.get());demand(version>=1&&version<=4,"Unsupported match replay version");
+    version=uint8_t(file.get());demand(version>=1&&version<=5,"Unsupported match replay version");
     demand(read(file,header,nullptr,version),"Missing replay header");
     auto validId=[](const std::string& id){return !id.empty()&&id.size()<=255&&id!="."&&id!=".."&&
         id.find_first_of("/\\:")==std::string::npos&&std::all_of(id.begin(),id.end(),[](unsigned char c){return c>=32&&c!=127;});};
     demand(validId(header.mod)&&validId(header.map),"Invalid replay map or mod");
     demand(header.bots<256&&header.settings.players<=256&&(header.settings.team==1||header.settings.team==2),"Invalid match replay settings");
+    if(header.weather){
+        const auto& w=*header.weather;
+        demand(w.weather<=4&&w.seconds>=0&&w.seconds<864000&&w.wet>=0&&w.wet<=1&&w.snow>=0&&w.snow<=1&&w.rise>=0&&w.rise<=10&&w.swell>=0&&w.swell<=5&&w.clock>=0,"Invalid match replay weather");
+    }
 }
 bool Reader::next(Frame& f){
     f=Frame{};if(!read(file,f,&incompleteTail))return false;

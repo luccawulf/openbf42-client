@@ -303,6 +303,7 @@ struct JumpFrameFixture {
 #include "bfv_local_rounds.hpp"
 #include "midway_bots.hpp"
 #include "expansion_coop.hpp"
+#include "match_demo_weather.hpp"
 #include "explosion.hpp"
 int main() {
     auto path=std::filesystem::temp_directory_path()/("bf1942-tests-"+std::to_string(getpid())+".rfa");
@@ -320,6 +321,7 @@ int main() {
         bfvVehicleWinchTests(test);
         bfvLocalRoundTests(test,write,path);
         midwayBotTests(test,write,path);
+        matchDemoWeatherTests(test,[](bool ok){check(ok);});
         expansionCoopTests(test,write,path);
         vehicleTurretTests(test);
         turretAudioTests(test);
