@@ -1062,6 +1062,10 @@ void SoldierPreview::updateMountedLook(const SoldierPreviewInput& controls,const
     AnimationInput input;input.set(3,forward);input.set(0,strafe);input.set(4,rawX);input.set(5,controls.mouseY);
     input.set(8,fire);input.set(23,controls.alternateFire?1.f:0.f);input.set(12,controls.walk?1.f:0.f);
     input.set(9,controls.jump?1.f:0.f);input.set(28,controls.prone?1.f:0.f);input.set(29,controls.crouch?1.f:0.f);
+    // BFV's handlePlayerInput clears forward and strafe of every parented soldier (Linux 0x87c71d8..0x87c71f0).
+    // BF1942 needs no such line: it scales them by the sitting animation's speed, which is zero. Without it a
+    // Huey's rudder twisted its pilot's hips as if he were strafing on foot.
+    if(i.definitions.vietnamSoldierPhysics)forward=strafe=0;
     if(!i.definitions.vietnamSoldierPhysics)i.motion.filterAnimationInput(input);
     i.frame.support.flags&=~0xfu;
     const auto limits=seat.limits(*i.lookLimits);const float head=seat.headLimit();

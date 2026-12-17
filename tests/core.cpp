@@ -2724,6 +2724,26 @@ int main() {
                 check(!lower->hasActiveClipReference()&&!lower->previousAnimationClip()&&!lower->canSample(0));
             }
         });
+        test("a Vietnam crew member's legs stay still while he steers",[&] {
+            // BFV handlePlayerInput 0x87c71d8..0x87c71f0 clears forward, strafe and jump of every
+            // parented soldier, so the rudder never reaches the strafing twist of his hips.
+            for(const bool vietnam:{true,false}){
+                auto t=previewTerrain();bf::Scene scene;bf::ContactMaterials materials;auto states=previewProneFixture();
+                states.vietnamSoldierPhysics=vietnam;
+                auto& lower=states.states.emplace_back();lower.name="Lb_SitInVehicle";lower.flags=2;lower.movement={0,0,0};
+                auto& upper=states.states.emplace_back();upper.name="Ub_SitInVehicle";upper.flags=2;upper.movement={0,0,0};
+                const bf::SoldierLookLimits limits{20,14,38,38};auto cameras=previewCameraFixture();
+                bf::ObjectNode seat;seat.flags|=bf::ObjectNode::rootFlag;
+                bf::SoldierPreview soldier(t,scene,materials,100,1,bf::V3{100,11,100},&states,&cameras,0,&limits);
+                soldier.attachVehicleSeat(seat);soldier.setSeatAnimation(0,"","");
+                for(const float rudder:{1.f,-1.f}){
+                    bf::SoldierPreviewInput input;input.strafe=rudder;input.forward=rudder;
+                    for(unsigned i=0;i<15;++i)soldier.updateMountedLook(input);
+                    check((soldier.state().support.flags&0xf)==0,"steering moved the seated soldier's legs");
+                }
+                soldier.detachVehicleSeat(matrix_identity_float4x4,{0,0,0});
+            }
+        });
         test("held jump waits for animation completion even after landing",[&] {
             auto t=previewTerrain();bf::Scene scene;bf::ContactMaterials m;auto d=previewAnimationFixture();
             bf::SoldierPreview p(t,scene,m,100,1,bf::V3{100,11,100},&d);

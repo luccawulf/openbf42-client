@@ -7,14 +7,20 @@
 static void vehicleEngineVisualTests(const std::function<void(const char*,const std::function<void()>&)>& test) {
     using namespace bf;
     auto definition=[] {
-        VehicleEngineRender d;d.engineNode=2;d.lodNode=3;d.comparisons={.07f};
+        VehicleEngineRender d;d.engineNode=2;d.lodNode=3;d.comparisons={.25f};
         VehicleNode a,b;a.relative.columns[3].xyz={1,2,3};b.relative.columns[3].xyz={4,5,6};d.levels={{a},{b}};return d;
     };
     auto same=[](M4 a,M4 b){return std::memcmp(&a,&b,sizeof(a))==0;};
-    test("Propeller uses strict authored comparison and distinct speed threshold",[=]{
-        VehicleEngineVisual s(definition());s.update(.07f);check(s.selected==0);
-        s.update(std::nextafter(.07f,1.f));check(s.selected==1);
-        s.update(-.07f);check(s.selected==0);
+    test("Propeller uses the squared authored comparison and distinct speed threshold",[=]{
+        // CompareLodSelector::init squares what addLodComparison declares (BF1942 Linux 0x8212d2c,
+        // Vietnam 0x82c0632); the revs it is asked about are not squared.
+        auto d=definition();d.comparisons={.07f};const float threshold=.07f*.07f;
+        VehicleEngineVisual s(d);s.update(threshold);check(s.selected==0);
+        s.update(std::nextafter(threshold,1.f));check(s.selected==1);
+        s.update(-threshold);check(s.selected==0);
+        // A hovering Huey's tail rotor settles at .572 of its revs under an authored .6: a blurred disc.
+        d.comparisons={.6f};VehicleEngineVisual tail(d);tail.update(.572f);check(tail.selected==1,"The Huey's tail rotor kept its still blades");
+        tail.update(.35f);check(tail.selected==0);
         check(VehicleEngineVisual::increment(.08f)==.08f*400.f,"Float .08 lies below original double threshold");
         float next=std::nextafter(.08f,1.f);check(VehicleEngineVisual::increment(next)==next*20.f);
         check(VehicleEngineVisual::increment(-next)==-next*20.f);

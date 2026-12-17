@@ -8,6 +8,10 @@ namespace bf {
 VehicleEngineVisual::VehicleEngineVisual(const VehicleEngineRender& definition):
     engineNode(definition.engineNode),lodNode(definition.lodNode),comparisons(definition.comparisons) {
     demand(definition.levels.size()==comparisons.size()+1&&std::is_sorted(comparisons.begin(),comparisons.end()),"Invalid engine visual selector");
+    // CompareLodSelector::init squares the authored comparisons while copying them (BF1942 Linux 0x8212d2c,
+    // Vietnam 0x82c0632). lower_bound then looks up |revs| itself, so the blurred disc takes over early:
+    // a Huey's tail rotor settles at .572, above .6 squared and below .6.
+    for(float& comparison:comparisons)comparison*=comparison;
     for(const auto& level:definition.levels){demand(!level.empty(),"Empty engine visual tree");relative.push_back(level.front().relative);}
 }
 float VehicleEngineVisual::increment(float rpm) {
