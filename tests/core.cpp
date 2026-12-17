@@ -2,6 +2,7 @@
 #include "../src/royale_screen.hpp"
 #include "../src/weather.hpp"
 #include "../src/vehicle_entry.hpp"
+#include "../src/ai_object_declarations.hpp"
 #include "sound_panning.hpp"
 #include "rfa.hpp"
 #include "terrain.hpp"
@@ -2750,6 +2751,10 @@ int main() {
             bf::SpawnMenuMap map;map.configureWorld(2048,{});bf::GameplayMapState state;bf::GameplayMapFrame frame;frame.clip={0,0,800,600};
             bf::royaleMapRing(frame,map,state,true,{{1024,1024},300},{1,1,1,1},2);check(frame.draws.size()>30);
             for(const auto& d:frame.draws)for(const auto& p:d.corners)check(std::isfinite(p.x)&&std::isfinite(p.y));
+        });
+        test("bots' weapon data is found where each game keeps it",[&] {
+            check(bf::isAiDeclarationFile("objects/handweapons/k98/ai/weapons.con")&&bf::isAiDeclarationFile("objects/handweapons/common/aitemplates.con"));
+            check(!bf::isAiDeclarationFile("objects/handweapons/k98/objects.con")&&!bf::isAiDeclarationFile("ai/aitemplates.con")&&!bf::isAiDeclarationFile("objects/x/notaitemplates.con"));
         });
         test("a Vietnam crew member's legs stay still while he steers",[&] {
             // BFV handlePlayerInput 0x87c71d8..0x87c71f0 clears forward, strafe and jump of every

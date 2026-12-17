@@ -3,10 +3,15 @@
 #include "binary.hpp"
 #include "level_object_scripts.hpp"
 namespace bf {
+bool isAiDeclarationFile(const std::string& path){
+    static const std::string vietnam="/aitemplates.con";
+    return path.rfind("objects/",0)==0&&(path.find("/ai/")!=std::string::npos||
+        (path.size()>vietnam.size()&&path.compare(path.size()-vietnam.size(),vietnam.size(),vietnam)==0));
+}
 std::vector<AiStartupDiagnostic> loadAiObjectDeclarations(Vfs& assets,AiTemplateRegistry& objects,AiWeaponTemplateRegistry* weapons){
     std::vector<AiObjectConEntry> files;
     for(const auto& path:assets.names()){
-        if(path.rfind("objects/",0)==0&&path.find("/ai/")!=std::string::npos)files.push_back({path,true});
+        if(isAiDeclarationFile(path))files.push_back({path,true});
     }
     AiStartupConsole console([&](const std::string& file)->std::optional<std::string>{
         if(!assets.contains(file))return {};
