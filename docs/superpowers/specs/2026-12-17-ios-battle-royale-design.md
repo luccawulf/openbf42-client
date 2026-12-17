@@ -11,7 +11,7 @@ this game, but it is made of tricks in the object files (a parked object losing 
 with tickets), and none of its maps get through a bot match in OpenBF42. So the mode is part of the engine and needs
 no mod: it runs on the player's own maps that have co-op data, because bots need those maps' navigation.
 
-**Not now:** online play, new maps, armour or attachments, an inventory screen, squads (the code allows them).
+**Not now:** online play, new maps, attachments, squads (the code allows them). (Armour and an inventory came in 0.28.0.)
 **Never:** PUBG's name, catchphrases, art or sounds.
 
 ## Approaches
@@ -63,3 +63,24 @@ it was. Then the user plays it.
 - **Loot** lies only in rooms that can be reached on foot, by stairs or by ladder (`royale_rooms`), 1.25 weapons a player.
 - **Bots** jump when they are abreast of the weapon they want, keep out of each other's way while everybody loots, and hunt once the circles begin.
 - **0.27.0.** Everybody jumps with a knife and nothing else. The level's vehicles are its cars only, with a car where an armoured vehicle would stand. Eight circles and a last closing in place, after PUBG's published table: each stage shorter and deadlier, the wall itself slower. The wall is 420 m high and seen from everywhere.
+
+## The inventory (0.28.0)
+
+The user asked for "an actual inventory system like the actual PUBG game has". Two ways were open: a mod with its own
+kits, or single things in the engine. A mod can only swap whole kits, as the original does; so it is the engine.
+
+- **Rules alone** in `royale_pack.hpp`: two guns, a pistol, one kind of thing to throw, rounds by four kinds, bandages,
+  first aid kits, a vest and a helmet (two grades each). What is better is taken, what gives way is put back. No world,
+  no screen; tested by itself.
+- **In the world** (`royale_host_things.cpp`): every weapon of the level's kits lies about as the game's own model of it
+  from afar, supplies as models the games have (ammunition box, medic's bag, helmets, a canvas bag as the vest). They are
+  kits of nothing in the world's eyes, so drawing and lifetime are the game's. Each soldier's kit is built from his pack
+  whenever that changes (`equipSoldierPack`), through the game's own way of handing out a kit, so bots notice.
+- **Rounds** are loose and shared by all guns of a kind; the magazines behind the one in the gun only show them, and
+  reloading tops up (`carryRounds`). Guns made for another key get a twin for keys 3 and 5; bots keep the game's own keys.
+- **Armour** takes a share off bullets, knives and blasts only (30 % or 45 %, helmets for the head's material), and wears
+  out. Falls, the sea and the zone go past it.
+- **Requests** (`RoyaleAsk`) are part of the recorded input, so replays hold them and one day the network can carry them.
+  `RoyaleMine` is all the screen needs, as with `RoyaleView`.
+- Walking over supplies picks them up if they are of use; weapons only on request. What one has put down oneself stays.
+- Left out: weight, attachments, splitting by number, dragging.
