@@ -18,7 +18,7 @@
     seaBase=map.waterLevel;seaMotion={};seaMeasured=seaShown=false;seaLimit=0;demoWeather=false;
     if(replayWeather){ // a match recorded here: its own weather from where it was, the sea with it
         const auto& w=*replayWeather;demoWeather=true;demoSea=w.sea;surfaceState.x=w.clock;seaMotion.rise=w.rise;seaMotion.swell=w.swell;
-        if(w.rise>0||w.swell>0){terrain.seaMoves=true;terrain.waterLevel=seaBase+w.rise;terrain.seaSwell=w.swell;terrain.seaTime=w.clock;}
+        if(w.rise>0||w.swell>0)terrain.raiseSea(w.rise,w.swell,w.clock);
     }
     std::cout<<"[weather] "<<map.name<<": "<<(weatherPlan.changing?"changing, up to ":"")<<bf::weatherName(weather)<<(winter?" (a snowy map)":"")<<", "<<bf::timeOfDayName(timeOfDay)<<std::endl;
 }
@@ -51,7 +51,8 @@
     surfaceState.w=own?seaMotion.swell:.5f*seaMotion.swell;
     if(!own)return;
     if(seaMotion.rise<=0&&seaMotion.swell<=0&&!terrain.seaMoves)return;
-    terrain.seaMoves=true;terrain.waterLevel=sea=seaBase+seaMotion.rise;terrain.seaSwell=seaMotion.swell;terrain.seaTime=surfaceState.x;
+    terrain.raiseSea(seaMotion.rise,seaMotion.swell,surfaceState.x);
+    sea=terrain.waterLevel;
     if(particles){
         particles->setWaterLevel(terrain.waterLevel);
         if(!seaShown){seaShown=true;const bf::Terrain* water=&terrain;particles->setWaterSurface([water](bf::V3 p){return water->waterLevelAt(p.x,p.z);});} // splashes and torpedo tracks ride it

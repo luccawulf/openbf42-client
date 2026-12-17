@@ -8254,7 +8254,7 @@ static NSURL* onlineMovementDirectory(){
     self.window.subtitle=@"Loading Wake Island…";
     [self.window displayIfNeeded];
     try {
-        auto owner=old->levelAssetsOwner;auto* assets=old->modelAssets;auto terrain=old->terrain;
+        auto owner=old->levelAssetsOwner;auto* assets=old->modelAssets;auto terrain=old->terrain;terrain.settleSea(); // not where the last game's storm left it
         if(old->menuOnly){
             owner=std::make_shared<bf::Vfs>();old->gameMod->mountLevel(*owner,old->levelArchive);assets=owner.get();
             terrain=bf::Terrain::load(*assets,old->levelArchive.stem().string());

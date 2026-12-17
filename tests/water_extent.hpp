@@ -74,6 +74,24 @@ template<class Test> void waterExtentTests(Test&& test) {
     auto terrain=[](bool land=false){Terrain t;t.worldSize=512;t.side=128;t.yScale=1;t.waterLevel=6;t.seaFloorLevel=5;
         t.heightSamples.assign(128*128,land?2560:0);t.heights.assign(128*128,land?10.f:0.f);return t;};
     auto appearance=[](){WaterAppearance w{};w.shallow={1,1,1};w.deep={.5f,.5f,.5f};w.alphaDepth=3;w.colorDepth=6;w.shallowAlpha=.1f;return w;};
+    test("A storm's sea rises, swells and settles where the map has it",[=]{
+        auto t=terrain();const float own=t.waterLevel;check(t.waterLevelAt(200,200)==own);
+        for(int i=1;i<=1000;++i)t.raiseSea(1.5f*float(i)/1000,0,i);check(t.waterLevel==own+1.5f&&t.waterLevelAt(200,200)==own+1.5f);
+        t.raiseSea(1.5f,.5f,12);float low=1e9f,high=-1e9f,small=0; // 7.5 m deep: the whole swell
+        for(float x=8;x<500;x+=7){const float h=t.waterLevelAt(x,100)-t.waterLevel;low=std::min(low,h);high=std::max(high,h);small=std::max(small,std::fabs(t.waterLevelAt(x,100,.1f)-t.waterLevel));}
+        check(low<-.2f&&low>=-.5f&&high>.2f&&high<=.5f);check(small>0&&small<=.051f); // a big ship's share
+        auto copy=t;copy.settleSea();check(copy.waterLevel==own&&copy.waterLevelAt(200,200)==own&&t.waterLevel==own+1.5f);
+        auto dry=terrain(true);dry.raiseSea(1,.5f,12);check(dry.waterLevelAt(200,200)==own+1); // nothing swells under the ground
+    });
+    test("The drawn sea has the cells a storm can reach, and shows them once it does",[=]{
+        auto t=terrain();for(int z=0;z<128;++z)for(int x=0;x<128;++x)if(x>=32&&x<96&&z>=32&&z<96){t.heights[size_t(z)*128+size_t(x)]=7;t.heightSamples[size_t(z)*128+size_t(x)]=7*256;}
+        const auto as=WaterSurface::load(t,appearance(),true),may=WaterSurface::load(t,appearance(),true,false,1.5f);
+        size_t shown=0,made=0,reached=0;for(const auto& c:as.cells)shown+=c.visible;
+        for(const auto& c:may.cells){made+=!c.vertices.empty();check(may.shows(c,0)==c.visible);reached+=may.shows(c,1.2f);}
+        check(shown==size_t(std::count_if(may.cells.begin(),may.cells.end(),[](const auto& c){return c.visible;})));check(reached==made&&made>=shown);
+        const auto up=may.instances({128,10,128},.65f,1,500,1.2f);check(!up.empty()&&up.front().origin.y==may.level()+1.2f);
+        check(may.instances({128,10,128},.65f,1,500).front().origin.y==t.waterLevel);
+    });
     test("Widescreen water and terrain range covers the projected far corners", [=]{
         const float fov=1.5707963f, distance=500;
         const auto water=WaterSurface::load(terrain(),appearance());
