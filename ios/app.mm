@@ -1339,7 +1339,10 @@ static std::array<bool,size_t(bf::ios::PadButton::Count)> padButtonsDown(GCExten
         case bf::ios::TapOrHold::Result::None:break;
     }
     lastStickX=pad.leftThumbstick.xAxis.value;lastStickY=pad.leftThumbstick.yAxis.value; // for the status line
+    // What opened Battle Royale's inventory closes it too; asked for each time, so that the opening press is not the closing one.
+    const bool packButton=[self pressedNow:"pack" down:held(bf::ios::PadAction::Kit)||held(bf::ios::PadAction::Scoreboard)];
     if(menu){
+        if(packButton&&world&&world->royalePack)[self tapKey:34];
         [self look:CGVectorMake(curve(pad.leftThumbstick.xAxis.value)*dt*900,-curve(pad.leftThumbstick.yAxis.value)*dt*900)];
         if(pad.buttonA.pressed!=padFire){padFire=pad.buttonA.pressed;[self button:0 source:1 down:padFire];}
         if(b)[self tapKey:53];

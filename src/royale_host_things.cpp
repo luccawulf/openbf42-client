@@ -8,6 +8,7 @@
 #include "terrain.hpp"
 #include <algorithm>
 #include <cmath>
+#include <iostream>
 namespace bf {
 namespace {
 constexpr float reachAcross=2.6f,reachUp=1.7f; // what one gets at from where one stands: not through the ceiling
@@ -136,7 +137,7 @@ bool RoyaleHost::take(size_t player,uint32_t number){
         if(arm->second.use==RoyaleArm::Use::Throw){for(const auto p:{RoyalePack::First,RoyalePack::Pistol})if(!c.pack.held[p].arm.empty()&&slotOf(player,p)==arm->second.slot)return false;}
         else if(!c.pack.held[RoyalePack::Throw].arm.empty()&&slotOf(player,RoyalePack::Throw)==arm->second.slot)spread(*soldier,{c.pack.put(RoyalePack::Throw)},player);
     }
-    const auto index=size_t(found-things_.begin());const V3 at=found->at;const std::string arm=found->thing.arm;const auto before=c.pack.held;
+    const auto index=size_t(found-things_.begin());const V3 at=found->at;const std::string arm=found->thing.arm;const auto what=found->thing.supply;const auto before=c.pack.held;
     const auto taken=c.pack.take(found->thing,arms(),hand);if(taken.took<=0)return false;
     for(size_t p=0;p<before.size();++p)if(c.pack.held[p].arm!=before[p].arm||c.pack.held[p].count!=before[p].count){
         c.inHands[p]=false; // what the world has there is another one, until it is built anew
@@ -147,7 +148,10 @@ bool RoyaleHost::take(size_t player,uint32_t number){
     else forget(index);
     for(const auto& back:taken.back)lay(back,at,nullptr,player); // in exchange, where the other lay
     if(taken.rearmed)c.changed=true;
-    if(!player)soldier->triggerRefillAmmoSound();
+    if(!player){
+        soldier->triggerRefillAmmoSound();
+        std::cout<<"[pack] took "<<(arm.empty()?royaleSupplyTitle(what):arms().at(arm).title)<<" x"<<taken.took<<(taken.back.empty()?"":", put "+std::to_string(taken.back.size())+" back")<<std::endl;
+    }
     return true;
 }
 bool RoyaleHost::within(const SoldierPreview& soldier,const Lying& l,float across)const{

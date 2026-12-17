@@ -4067,7 +4067,7 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     if(rosterMode)[self configureWakeRoster];
     if(modelAssets->levelScriptMode.royale&&wakeRoster){
         royale=std::make_unique<bf::RoyaleHost>(*jeepWorld,*wakeRoster,terrain,scene,combatAreaSettings,hostedSpawnRandomState);
-        std::cout<<"[royale] "<<terrain.name<<": "<<wakeRoster->botCount()+1<<" players, "<<royale->landPlaces()<<" places to stand, "<<royale->housePlaces()<<" in "<<royale->houses()<<" buildings, "<<jeepWorld->retainedSoldierKits()<<" kits laid"<<std::endl;
+        std::cout<<"[royale] "<<terrain.name<<": "<<wakeRoster->botCount()+1<<" players, "<<royale->landPlaces()<<" places to stand, "<<royale->housePlaces()<<" in "<<royale->houses()<<" buildings, "<<jeepWorld->retainedSoldierKits()<<" things laid"<<std::endl;
 #if TARGET_OS_IPHONE
         if(weatherPlan.changing)weatherPlan.held=0; // it builds with the circle
 #endif
