@@ -94,6 +94,15 @@ static void theStepsFollowTheCloudsCost(){
     CHECK(bf::cloudStepsAfter(31,3.f,32)==32);  // never above the full count
     CHECK(bf::cloudStepsAfter(28,-1.f,32)==28); // no new measurement: held
 }
+// 0.27.1: still slow at the fewest steps, they are drawn coarser, and finer again after three quick seconds.
+static void thePictureFollowsTheCloudsCost(){
+    bf::CloudPace p;for(int i=0;i<7;++i)p.after(24,50.f,32);CHECK(p.divisor==4);p.after(24,50.f,32);CHECK(p.divisor==6);
+    for(int i=0;i<8;++i)p.after(24,20.f,32);CHECK(p.divisor==8);for(int i=0;i<40;++i)p.after(24,20.f,32);CHECK(p.divisor==8);
+    for(int i=0;i<179;++i)p.after(32,2.f,32);CHECK(p.divisor==8);p.after(32,-1.f,32);p.after(32,2.f,32);CHECK(p.divisor==6);
+    for(int i=0;i<400;++i)p.after(32,5.f,32);CHECK(p.divisor==6);for(int i=0;i<400;++i)p.after(32,2.f,32);CHECK(p.divisor==4);
+    for(int i=0;i<100;++i)p.after(30,50.f,32);CHECK(p.divisor==4); // the steps go first
+    const auto s=bf::cloudBuffer(2388,1668,8);CHECK(s.width==298&&s.height==208);
+}
 static void fogInsideACloud(){const bf::CloudFogValues map{75,450,.7f,.7f,.8f};const float white[3]={.9f,.9f,.9f};
     auto f=bf::fogInsideCloud(map,0,white);CHECK(f.start==75&&f.end==450&&f.r==.7f);
     f=bf::fogInsideCloud(map,1,white);CHECK(f.start==0&&f.end<=60&&near(f.r,.9f));
@@ -222,6 +231,7 @@ int main(){
     RUN(aFillMakesCloudBetweenPatches);
     RUN(theBufferFollowsTheScreen);
     RUN(theStepsFollowTheCloudsCost);
+    RUN(thePictureFollowsTheCloudsCost);
     RUN(fogInsideACloud);
     RUN(aLargePictureIsShrunkFirst);
     RUN(theRunningPictureKeepsMostOfTheLastFrames);

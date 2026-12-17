@@ -268,9 +268,21 @@ inline std::array<float,3> cloudInsideColour(const float lit[3],const float sun[
 struct CloudBuffer {int width,height,steps;};
 // A quarter of the screen with 32 steps on every device (0.19.0): the half-size, 48-step clouds took 25-50 ms
 // on an iPhone 15 Pro Max and 7-90 ms on the Vision Pro's M2.
-inline CloudBuffer cloudBuffer(int drawableWidth,int drawableHeight){
-    return {std::max(1,drawableWidth/4),std::max(1,drawableHeight/4),32};
+inline CloudBuffer cloudBuffer(int drawableWidth,int drawableHeight,int divisor=4){
+    return {std::max(1,drawableWidth/divisor),std::max(1,drawableHeight/divisor),32};
 }
+// Just below the layer, as in Battle Royale's plane, nearly every ray runs through it for kilometres and even the
+// fewest steps took an iPad Pro 10.5 25 to 58 ms (0.27.1). While the pass stays over 12 ms at the fewest steps the
+// buffer goes to a sixth and then an eighth of the screen, and comes back once it has been quick for a while.
+struct CloudPace {
+    int divisor=4,slow=0,quick=0;
+    void after(int steps,float lastPassMs,int full){
+        if(lastPassMs<0)return; // no new measurement
+        slow=lastPassMs>12.f&&steps<=std::min(24,full)?slow+1:0;quick=lastPassMs<3.f?quick+1:0;
+        if(slow>=8&&divisor<8){divisor+=2;slow=quick=0;}
+        else if(quick>=180&&divisor>4){divisor-=2;slow=quick=0;}
+    }
+};
 // The steps for the next frame, from this frame's and the last cloud pass's time in ms (below 0: none
 // measured since): two fewer while it is over 9 ms (half a 60 fps frame), never below 24; two more once it is
 // under 6 ms, never above `full`; held in between (0.19.1).

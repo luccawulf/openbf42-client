@@ -1678,6 +1678,7 @@ struct StereoEyePass{bool active=false;simd::float4x4 headEye=matrix_identity_fl
     // The clouds' steps now (0: not yet chosen) and the last pass's GPU time in ms, written when it finishes
     // (-1 once read): fewer steps while the pass is slow (bf::cloudStepsAfter, 0.19.1).
     int cloudSteps;std::shared_ptr<std::atomic<float>> cloudPassMs;
+    bf::CloudPace cloudPace; // and how coarse a picture they are drawn into
 #endif
     struct SunQuery {id<MTLBuffer> buffer;id<MTLCommandBuffer> command;bf::V3 eye;uint64_t sequence;bool issued;bf::V3 forward;bool goggles;std::array<float,bf::goggleExposureBands> exposure;};
     std::array<SunQuery,3> sunQueries;

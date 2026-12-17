@@ -209,7 +209,9 @@ static void cloudRows(int count,const std::function<void(int)>& work){
 - (void)drawVolumetricClouds:(id<MTLRenderCommandEncoder>)enc camera:(const bf::M4&)camera projection:(const bf::M4&)proj width:(float)w height:(float)h {
     id<MTLCommandQueue> frameQueue=cloudQueue?:queue;cloudQueue=nil; // handed over for this one draw only
     if(!cloudHillsTexture||!cloudNoiseTexture||!cloudMarchPipeline||!cloudResolvePipeline||!cloudCompositePipeline)return;
-    const auto size=bf::cloudBuffer(int(w),int(h)); // the lighter clouds on every device (0.19.0)
+    const float lastMs=cloudPassMs?cloudPassMs->exchange(-1.f):-1.f;
+    cloudPace.after(cloudSteps<=0?32:cloudSteps,lastMs,32);
+    const auto size=bf::cloudBuffer(int(w),int(h),cloudPace.divisor); // the lighter clouds on every device (0.19.0)
     if(!cloudTargets[0]||cloudTargets[0].width!=NSUInteger(size.width)||cloudTargets[0].height!=NSUInteger(size.height)){
         auto td=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float width:size.width height:size.height mipmapped:NO];
         td.storageMode=MTLStorageModePrivate;td.usage=MTLTextureUsageShaderRead|MTLTextureUsageRenderTarget;
@@ -219,7 +221,7 @@ static void cloudRows(int count,const std::function<void(int)>& work){
         cloudCurrentDistance=[device newTextureWithDescriptor:td];td.pixelFormat=MTLPixelFormatRGBA16Float;cloudCurrent=[device newTextureWithDescriptor:td]; // this frame's raw clouds
         if(!cloudTargets[0]||!cloudTargets[1]||!cloudDistances[0]||!cloudDistances[1]||!cloudCurrent||!cloudCurrentDistance){cloudTargets[0]=cloudTargets[1]=nil;return;}
         cloudTarget=0;cloudHistoryValid=false; // a new size starts afresh, never stretched
-        std::cout<<"[clouds] buffer "<<size.width<<"x"<<size.height<<" (quarter size), up to "<<size.steps<<" steps"<<std::endl;
+        std::cout<<"[clouds] buffer "<<size.width<<"x"<<size.height<<" (1/"<<cloudPace.divisor<<" size), up to "<<size.steps<<" steps"<<std::endl;
     }
     const simd::float3 eye=camera.columns[3].xyz;
     simd::float3 sun=standardMeshLighting.sunDirection;sun=simd_length(sun)>1e-4f?simd_normalize(sun):simd::float3{0,1,0};
@@ -228,7 +230,7 @@ static void cloudRows(int count,const std::function<void(int)>& work){
     simd::float4 frame[17];
     frame[0]=camera.columns[0]/proj.columns[0].x;frame[1]=camera.columns[1]/proj.columns[1].y;
     if(!cloudPassMs)cloudPassMs=std::make_shared<std::atomic<float>>(-1.f);
-    cloudSteps=cloudSteps<=0?size.steps:bf::cloudStepsAfter(cloudSteps,cloudPassMs->exchange(-1.f),size.steps); // fewer while the pass is slow
+    cloudSteps=cloudSteps<=0?size.steps:bf::cloudStepsAfter(cloudSteps,lastMs,size.steps); // fewer while the pass is slow
     frame[2]=camera.columns[2];frame[2].w=float(cloudSteps);
     frame[3]={eye.x,eye.y,eye.z,surfaceState.x};
     frame[4]=cloudPrevBasis[0];frame[5]=cloudPrevBasis[1];frame[6]=cloudPrevBasis[2];
