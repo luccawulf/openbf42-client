@@ -1,0 +1,57 @@
+# Battle Royale (last one alive)
+
+Asked for by the user on 2026-12-17, with the BF1942 mod PUBF as the reference. Chosen: everyone for
+himself, against bots first, against real players later.
+
+## Why and what
+
+A match like PUBG's inside the original games' maps: everybody parachutes in with one life, finds weapons and
+vehicles, is pushed together by a shrinking circle, and the last one alive wins. PUBF showed the idea works in
+this game, but it is made of tricks in the object files (a parked object losing health as the clock, two teams
+with tickets), and none of its maps get through a bot match in OpenBF42. So the mode is part of the engine and needs
+no mod: it runs on the player's own maps that have co-op data, because bots need those maps' navigation.
+
+**Not now:** online play, new maps, armour or attachments, an inventory screen, squads (the code allows them).
+**Never:** PUBG's name, catchphrases, art or sounds.
+
+## Approaches
+
+1. Make PUBF run. Needs the engine to accept its broken parts, and stays two teams with tickets.
+2. Two teams, last one standing. Quick, but that is PUBF again.
+3. **Everyone for himself, native (chosen).** The original AI knows each bot's *side* and treats every other side
+   as the enemy. DICE made the number of sides a setting and stored two. Storing more gives every player a side of
+   his own, with the original seeing, hearing and aiming untouched. The *team* (1 or 2) stays what it was for
+   uniforms and level data.
+
+## Online later: what that asks of the code now
+
+- `src/royale.hpp` holds the whole match: phase, circle, who is alive, loot, placing. It knows nothing of drawing,
+  sound, menus or the local player, takes a seed and 30 steps a second, and gives the same match for the same seed
+  and events. One machine (the host) runs it.
+- What everyone else needs is one small plain struct, `RoyaleView` (phase, the two circles, time left, alive count,
+  own place, the winner). The screen draws from that struct only, so it cannot tell whether it came from the
+  match on the same device or over a network.
+- Players are numbered; the human is not a special case in the rules.
+- BF1942's own network protocol cannot carry this, so online needs our own host and messages. That is its own design.
+
+## The match
+
+| Stage | What happens |
+|---|---|
+| Drop | Everyone starts under a parachute, spread over the map, with a knife and pistol. |
+| Loot | Kits lie in and near houses and at the level's own spawn places. Taking one swaps yours, as in the original. The level's vehicles stand where they always do. |
+| Circle | Waits, then shrinks, in seven stages. The next circle lies inside the last one and is shown on the map. Being outside costs health, more each stage. |
+| Weather | If weather is set to Changing, it builds with the stages: clear at the drop, storm at the end. |
+| End | One life each. Dead players watch. When one player is left the round ends and shows your place. |
+
+Sizes follow the map: the first circle holds the playable area. A match lasts about 12 minutes on a 2 km map and
+8 on a 1 km one.
+
+Bots: seeing, aiming, cover and driving are the original's. New is only where they go: to loot while they have just
+a pistol, then to a place in the next circle, earlier the further away they are.
+
+## Checks
+
+Headless bot matches on every co-op map: bots of one team fight each other, the number alive only falls, exactly one
+is left or the circle has closed, the same seed gives the same match, and an ordinary co-op match is bit for bit what
+it was. Then the user plays it.
