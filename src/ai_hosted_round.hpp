@@ -55,9 +55,8 @@ public:
     // Fighting whoever he meets on the way, getting there first, nothing but running, or minding his own business.
     enum class Pace {Fight,Go,Run,Quiet};
     bool sendBot(size_t bot,simd::float3 place,float radius,Pace=Pace::Fight);
-    // Takes the nearest kit within reach, as pressing the pickup key would. The original's move order ends some five
-    // metres short of a place, its pickup key reaches one.
-    bool pickUpKit(size_t bot,float reach);
+    // Other weapons in his hands: he thinks again about which to use, and on whom.
+    void forgetWeapon(size_t bot);
     // Whether the level's own navigation lets a soldier stand here.
     bool walkable(float x,float z)const;
     struct SetupObservation {float botSkill;double cpuQuotient;int maximumPlayers;std::array<float,2> teamRatio;std::string levelScript;std::array<float,2> scriptedTicketLossPerMinute;};

@@ -5,9 +5,10 @@
 namespace bf {
 void WeaponSelection::setCount(int value) {
     demand(value>=0&&value<=10,"Weapon menu exceeds original ten icon bindings");
-    count=value;
+    count=value;items.clear();
 }
 void WeaponSelection::selectItem(int index) {
+    if(!items.empty()){const auto at=std::find(items.begin(),items.end(),index);if(at==items.end())return;index=int(at-items.begin())+1;}
     current=index;
     if(!visible){selected=index;visible=true;directSelection=true;elapsed=0;timeout=1.5f;}
     else {visible=false;directSelection=false;}
@@ -35,7 +36,10 @@ WeaponSelectionInput WeaponSelection::process(WeaponSelectionInput input) {
     if((input.fire||input.alternate)&&visible&&!directSelection) {
         input.fire=input.alternate=false;
         if(selected==current)stopSelecting();
-        else if(selected>=1&&selected<=6)input.number=input.number?std::min(input.number,selected):selected;
+        else{
+            const int item=selected>=1&&size_t(selected)<=items.size()?items[size_t(selected-1)]:selected;
+            if(item>=1&&item<=6)input.number=input.number?std::min(input.number,item):item;
+        }
     }
     return input;
 }

@@ -299,7 +299,10 @@ struct JeepLiveWorld::Weapons {
                 plan.directDamage=*damage;plan.giveDirectDamage=true;plan.blastExcludedArmor=armor;
             }
             if(plan.giveDirectDamage){
-                if(soldierHit)world.damageSoldier(*soldier,plan.directDamage,plan.damageOrigin,attribution);
+                if(soldierHit){
+                    world.hitHead=hit.targetMaterial==40; // "Soldier Head" in the games' own table of materials
+                    world.damageSoldier(*soldier,plan.directDamage,plan.damageOrigin,attribution);world.hitHead=false;
+                }
                 else if(armor)world.damageVehicle(*target,targetNode,plan.directDamage,plan.damageOrigin,attribution);
             }
             if(plan.blast){
@@ -313,7 +316,7 @@ struct JeepLiveWorld::Weapons {
         };
         for(size_t model=0;model<w.bodies.size();++model)registerVehicle(model);
     }
-    void createPlayerKit(SoldierPlayerOwner& owner,const std::string& name,const std::function<uint32_t()>& resetAnimationDefaults={},std::optional<double> pickupTime={}) {
+    void createPlayerKit(SoldierPlayerOwner& owner,const std::string& name,const std::function<uint32_t()>& resetAnimationDefaults={},std::optional<double> pickupTime={},const SoldierPack* pack=nullptr) {
         demand(inventoryCatalog,"Soldier inventory catalog is not configured");
         demand(bool(world.soldierItemCreated)==bool(world.soldierItemRemoving),"Incomplete actual soldier item lifecycle hooks");
         const bool observed=bool(world.soldierItemCreated)||bool(world.soldierKitChanged);
@@ -336,7 +339,7 @@ struct JeepLiveWorld::Weapons {
                 aiFireItems.erase(&item);
             });
         }
-        state.inventory->constructKitItems(name);
+        state.inventory->constructKitItems(name,pack);
         const auto& kit=*state.inventory->kit();demand(bool(kit.worldGeometry),"Kit lacks authored world geometry");
         const auto& geometry=*kit.worldGeometry;
         state.kitRoot=&world.scenery.addMeshRoot(state.kitOwner,geometry.mesh,geometry.geometry,geometry.scale,
@@ -346,6 +349,12 @@ struct JeepLiveWorld::Weapons {
             state.inventory->bindItemObjectOwner(soldier->state().object);
         }
         state.weaponIcons=kit.weaponIcons;state.selection.setCount(int(state.weaponIcons.size()));
+        if(pack){ // one picture for each thing, in the order of their keys
+            state.weaponIcons.clear();std::vector<int> shown;
+            for(int slot=1;slot<=8;++slot)for(const auto& item:pack->items)
+                if(item.slot==slot&&state.inventory->items().count(slot)){state.weaponIcons.push_back(item.icon);shown.push_back(slot);}
+            state.selection.setCount(int(shown.size()));state.selection.items=std::move(shown);
+        }
         for(const auto& [slot,item]:state.inventory->items()){
             item->bindZoom(&state.zoom);
             state.sounds[slot]=std::make_unique<VehicleWeaponSoundState>(item->firearms().definition().soundScripts,random);
@@ -530,6 +539,29 @@ struct JeepLiveWorld::Weapons {
         if(world.soldierKitChanged)world.soldierKitChanged(player,false);
         if(destroy)destroyDroppedKit(owner);
         else projectiles.scheduleObjectMessage(owner,lifetime,[this,owner]{destroyDroppedKit(owner);});
+    }
+    // Battle Royale: the same clothes with other things in them. Not while his hands are busy.
+    bool equipPack(SoldierPlayerOwner& player,const SoldierPack& pack,Weapons& presenter){
+        auto* soldier=player.soldier();auto& held=player.hand;
+        if(!soldier||soldier->seated()||soldier->dead()||!held.inventory||!held.inventory->kit())return false;
+        const auto* active=held.inventory->selectedItem();
+        if(held.recoil.remaining||(active&&!active->canChange(held.recoil.remaining)))return false;
+        const std::string clothes=held.inventory->kit()->name;auto& actor=*soldier;
+        dropKit(player,true,presenter);
+        const auto lower=[&]{return actor.lowerAnimation()?actor.lowerAnimation()->flags():0u;};
+        createPlayerKit(player,clothes,[&]{actor.resetDefaultAnimations();return lower();},simulationTime(),&pack);
+        if(player.bot)presenter.presentIndependentHandItem(player);else{presentedItem.clear();presentHandItem(lower());}
+        return true;
+    }
+    uint64_t layThing(const std::string& key,const M4& floor){
+        demand(bool(inventoryCatalog),"Things to find need the inventory catalog");
+        const auto name=std::string(SoldierInventoryCatalog::looseItem)+key;const auto found=inventoryCatalog->kits.find(canonical(name));
+        if(found==inventoryCatalog->kits.end())return 0;
+        placeKit(name,originalMatrixMultiply(found->second.rest,floor),true);return droppedKits.rbegin()->first;
+    }
+    void removeKit(uint64_t owner){
+        const auto i=droppedKits.find(owner);if(i==droppedKits.end())return;
+        projectiles.cancelObjectMessages(owner);i->second.root->updateFlags(1);destroyDroppedKit(owner);
     }
     void placeKit(const std::string& name,const M4& from,bool exactly){
         demand(inventoryCatalog&&inventoryCatalog->kits.count(canonical(name)),"A placed kit is not in the inventory catalog");
@@ -1383,6 +1415,16 @@ void JeepLiveWorld::placeSoldierKit(const std::string& kit,V3 place,float headin
     weapons->placeKit(kit,placementTransform(place,V3{heading,0,0}),exactly);
 }
 void JeepLiveWorld::dropSoldierKit(bool controlledObjectDiffers){if(weapons)weapons->dropKit(localPlayerOwner(),controlledObjectDiffers,*weapons);}
+bool JeepLiveWorld::equipSoldierPack(SoldierPlayerOwner& owner,const SoldierPack& pack){
+    demand(bool(weapons),"A pack needs the configured weapons");
+    auto& storage=owner.bot&&weapons->hostedKitWorld?*weapons->hostedKitWorld:*weapons;return storage.equipPack(owner,pack,*weapons);
+}
+uint64_t JeepLiveWorld::layThing(const std::string& key,V3 place,float heading){
+    demand(bool(weapons),"Things to find need the configured weapons");
+    return weapons->layThing(key,placementTransform(place,V3{heading,0,0}));
+}
+void JeepLiveWorld::removeSoldierKit(uint64_t identity){if(weapons)weapons->removeKit(identity);}
+const SoldierInventoryCatalog* JeepLiveWorld::soldierInventoryCatalog() const{return weapons?weapons->inventoryCatalog:nullptr;}
 size_t JeepLiveWorld::retainedSoldierKits() const{return weapons?weapons->droppedKits.size():0;}
 std::vector<SoldierDroppedKitVisual> JeepLiveWorld::droppedSoldierKits() const {
     std::vector<SoldierDroppedKitVisual> out;if(!weapons)return out;

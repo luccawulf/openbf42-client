@@ -44,7 +44,11 @@ template<class A>void input(A& a,AiPlayerInput& v){
 DEMO_FIELDS(SoldierPreviewInput,v.forward,v.strafe,v.mouseX,v.mouseY,v.walk,v.jump,v.crouch,v.prone,v.parachute,v.fire,v.alternateFire,v.recoilX,v.recoilY,v.equipmentActions,v.equipmentAcceleration,v.overrideAirMovement)
 DEMO_FIELDS(AircraftInput,v.throttle,v.yaw,v.pitch,v.roll)
 template<class A>void io(A& a,VehicleTurretInput& v){fields(a,v.throttle,v.yaw,v.pitch,v.roll,v.lookX,v.lookY,v.fire,v.alternateFire);input(a,v.packet);}
-DEMO_FIELDS(JeepLiveInput,v.soldier,v.use,v.freeLook,v.fire,v.altFire,v.reload,v.seat,v.aircraft,v.landSea,v.nextItem,v.previousItem,v.usePressed,v.cancelPilotUse,v.pickup)
+DEMO_FIELDS(RoyaleAsk,v.what,v.which,v.count,v.thing)
+template<class A>void io(A& a,JeepLiveInput& v){
+    fields(a,v.soldier,v.use,v.freeLook,v.fire,v.altFire,v.reload,v.seat,v.aircraft,v.landSea,v.nextItem,v.previousItem,v.usePressed,v.cancelPilotUse,v.pickup);
+    if(a.version>=9)io(a,v.royale);
+}
 using namespace bf::net;
 DEMO_FIELDS(SetLevelEvent,v.levelPath,v.gameStartup,v.timeAllowedOutsideWorld,v.maxNameTagDistance,v.maxNameTagDistanceScope,v.conFileCheckResult,v.team1Tickets,v.team2Tickets,v.minimumPlayers,v.timeLimit,v.gamePlayMode)
 DEMO_FIELDS(ServerGameRulesEvent,v.soldierFriendlyFireRatio,v.externalViews,v.allowNoseCam,v.ticketRatioOrRounds,v.timeLimit,v.worldTime,v.crosshairCenterPoint)
@@ -143,16 +147,16 @@ constexpr char magic[]="OBF42DEMO";
 Writer::Writer(const std::filesystem::path& path,Header h):file(path,std::ios::binary){
     demand(bool(file),"Cannot create match replay");file.write(magic,sizeof(magic)-1);
     const bool extended=h.settings.captureTheFlag||h.settings.cooperative||h.settings.soldierSplashRatio!=1||h.settings.vehicleSplashRatio!=1;
-    const uint8_t version=h.settings.royale?8:h.weather?5:extended?4:h.settings.eagleCaptureTheFlag?3:2;
+    const uint8_t version=h.settings.royale?9:h.weather?5:extended?4:h.settings.eagleCaptureTheFlag?3:2;
     file.put(version);write(file,h,version);file.flush();
 }
 void Writer::append(Frame& f){write(file,f);}
 Reader::Reader(const std::filesystem::path& p):file(p,std::ios::binary){
     char m[sizeof(magic)-1];file.read(m,sizeof(m));demand(file&&std::memcmp(m,magic,sizeof(m))==0,"Unrecognized match replay");
-    version=uint8_t(file.get());demand(version>=1&&version<=8,"Unsupported match replay version");
+    version=uint8_t(file.get());demand(version>=1&&version<=9,"Unsupported match replay version");
     demand(read(file,header,nullptr,version),"Missing replay header");
     // Since the plane (7), and since knives, cars and the longer zone (8), the same inputs make another match.
-    demand(!header.settings.royale||version>=8,"This Battle Royale was recorded by an older version of the app");
+    demand(!header.settings.royale||version>=9,"This Battle Royale was recorded by an older version of the app");
     auto validId=[](const std::string& id){return !id.empty()&&id.size()<=255&&id!="."&&id!=".."&&
         id.find_first_of("/\\:")==std::string::npos&&std::all_of(id.begin(),id.end(),[](unsigned char c){return c>=32&&c!=127;});};
     demand(validId(header.mod)&&validId(header.map),"Invalid replay map or mod");

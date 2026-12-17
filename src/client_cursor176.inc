@@ -4,7 +4,7 @@
 - (BOOL)menuCursorSurfaceActive { return self.renderer&&self.renderer->focused&&!self.window.attachedSheet; }
 - (void)updateCursorPresentation {
     if(!self.renderer)return;
-    const bool menu=frontMenu||self.renderer->spawnMenu.visible;
+    const bool menu=frontMenu||self.renderer->spawnMenu.visible||self.renderer->royalePack;
     const bool loading=frontMenu&&frontPage==bf::RetailFrontPage::Loading&&![self frontBriefingReady];
     const bool inside=CGRectContainsPoint(self.bounds,openbf42PointerLocation);
     self.renderer->menuPointerVisible=[self menuCursorSurfaceActive]&&inside&&menu&&!self.renderer->mouseCaptured&&!loading;
@@ -21,7 +21,7 @@
 }
 - (void)updateCursorPresentation {
     if(!self.renderer)return;
-    const bool menu=!replayReturn&&(frontMenu||self.renderer->spawnMenu.visible);
+    const bool menu=!replayReturn&&(frontMenu||self.renderer->spawnMenu.visible||self.renderer->royalePack);
     const bool loading=frontMenu&&frontPage==bf::RetailFrontPage::Loading&&![self frontBriefingReady];
     const bool active=[self menuCursorSurfaceActive];
     const NSPoint point=[self convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil];
@@ -42,7 +42,7 @@
 }
 - (void)resetCursorRects {
     [super resetCursorRects];
-    if(!replayReturn&&[self menuCursorSurfaceActive]&&(frontMenu||self.renderer->spawnMenu.visible))
+    if(!replayReturn&&[self menuCursorSurfaceActive]&&(frontMenu||self.renderer->spawnMenu.visible||self.renderer->royalePack))
         [self addCursorRect:self.bounds cursor:[self blankMenuCursor]];
 }
 - (void)updateTrackingAreas {

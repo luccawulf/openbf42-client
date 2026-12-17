@@ -54,6 +54,8 @@ jobs:
           ./build/sound_panning
           clang++ -std=c++17 -Wall -Wextra -Isrc tests/royale.cpp -o build/royale
           build/royale
+          clang++ -std=c++17 -Wall -Wextra -Isrc tests/royale_pack.cpp -o build/royale_pack
+          ./build/royale_pack
           clang++ -std=c++17 -Wall -Wextra -Isrc tests/stereo_view.cpp -o build/stereo_view
           ./build/stereo_view
           clang++ -std=c++17 -Wall -Wextra -Isrc tests/front_device_settings.cpp -o build/front_device_settings

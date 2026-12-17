@@ -580,6 +580,9 @@ void JeepLiveWorld::damageSoldier(SoldierPreview& soldier,float amount,V3 point,
     const auto* victim=damageVictim(soldier);
     if(victim&&attribution.delivery==DamageAttribution::Delivery::Direct)
         amount=applyFriendlyFire(amount,attribution.player,victim->player.side(),friendlyFire.direct);
+    // Only against weapons: no vest helps against a fall, the sea or the wrong side of the blue wall.
+    if(const auto& armour=soldierArmour||!hostedCollisionWorld?soldierArmour:hostedCollisionWorld->soldierArmour;
+       armour&&victim&&victim->player.alive&&attribution.weaponKnown&&!fromCollision)amount=armour(*victim,amount,hitHead);
     const auto* attacker=resolveDamagePlayer(*soldier.obstacleArmor(),attribution);
     if(victim&&!victim->player.alive)victim=nullptr;
     if(attacker&&victim&&victim->player.team&&requestHitMarker&&playerHitIndication)playerHitIndication(attacker->player.id);

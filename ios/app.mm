@@ -521,7 +521,7 @@ void openbf42ShowMatchReplays(){[gameController showMatchReplays];}
     GCVirtualController* touchPad; // on-screen touch controls (0.18.0)
     CMHeadphoneMotionManager* headMotion; // AirPods spatial audio (0.18.0)
 #endif
-    UIButton* touchMenu;bool touchShown,headFollowing;
+    UIButton* touchMenu;UIButton* touchPack;bool touchShown,headFollowing;
     UIButton* replaysButton;std::filesystem::path replayToOpen;CFTimeInterval replaysChecked;bool haveReplays; // recorded matches (0.23.0)
     bf::ios::TapKeeper taps;
     bf::ios::TapOrHold menuButton;
@@ -648,8 +648,18 @@ void openbf42ShowMatchReplays(){[gameController showMatchReplays];}
                 [touchMenu.widthAnchor constraintEqualToConstant:48],[touchMenu.heightAnchor constraintEqualToConstant:44]]];
             [touchMenu addTarget:self action:@selector(touchMenuPressed) forControlEvents:UIControlEventTouchUpInside];
         }
-        touchMenu.hidden=NO;
-    }else{[touchPad disconnect];touchMenu.hidden=YES;}
+        if(!touchPack){ // Battle Royale's inventory: the virtual controller has no button left for it
+            touchPack=[UIButton buttonWithType:UIButtonTypeSystem];[touchPack setTitle:@"Pack" forState:UIControlStateNormal];
+            touchPack.titleLabel.font=[UIFont systemFontOfSize:17 weight:UIFontWeightBold];touchPack.tintColor=UIColor.whiteColor;
+            touchPack.backgroundColor=[UIColor colorWithWhite:0 alpha:.35];touchPack.layer.cornerRadius=8;
+            touchPack.translatesAutoresizingMaskIntoConstraints=NO;[self.view addSubview:touchPack];
+            [NSLayoutConstraint activateConstraints:@[[touchPack.topAnchor constraintEqualToAnchor:touchMenu.topAnchor],
+                [touchPack.trailingAnchor constraintEqualToAnchor:touchMenu.leadingAnchor constant:-8],
+                [touchPack.widthAnchor constraintEqualToConstant:64],[touchPack.heightAnchor constraintEqualToConstant:44]]];
+            [touchPack addTarget:self action:@selector(touchPackPressed) forControlEvents:UIControlEventTouchUpInside];
+        }
+        touchMenu.hidden=NO;touchPack.hidden=!r->royale;
+    }else{[touchPad disconnect];touchMenu.hidden=touchPack.hidden=YES;}
     std::cout<<"[input] touch controls "<<(show?"on":"off")<<std::endl;
 #endif
 }
@@ -670,6 +680,10 @@ void openbf42ShowMatchReplays(){[gameController showMatchReplays];}
         std::cout<<"[audio] following the head (AirPods)"<<std::endl;
     }else{[headMotion stopDeviceMotionUpdates];bf::headTurnNow().store(0);}
 #endif
+}
+- (void)touchPackPressed {
+    __weak GameViewController* weakSelf=self;
+    pending.push_back([weakSelf]{[weakSelf tapKey:34];});
 }
 - (void)touchMenuPressed {
     __weak GameViewController* weakSelf=self;

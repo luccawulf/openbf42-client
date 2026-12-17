@@ -94,7 +94,7 @@ static void theStepsFollowTheCloudsCost(){
     CHECK(bf::cloudStepsAfter(31,3.f,32)==32);  // never above the full count
     CHECK(bf::cloudStepsAfter(28,-1.f,32)==28); // no new measurement: held
 }
-// 0.27.1: still slow at the fewest steps, they are drawn coarser, and finer again after three quick seconds.
+// 0.28.0: still slow at the fewest steps, they are drawn coarser, and finer again after three quick seconds.
 static void thePictureFollowsTheCloudsCost(){
     bf::CloudPace p;for(int i=0;i<7;++i)p.after(24,50.f,32);CHECK(p.divisor==4);p.after(24,50.f,32);CHECK(p.divisor==6);
     for(int i=0;i<8;++i)p.after(24,20.f,32);CHECK(p.divisor==8);for(int i=0;i<40;++i)p.after(24,20.f,32);CHECK(p.divisor==8);

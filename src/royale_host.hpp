@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "royale.hpp"
+#include "royale_pack.hpp"
 #include "royale_screen.hpp"
 #include "conquest.hpp"
 #include "soldier_lifecycle.hpp"
@@ -12,6 +13,7 @@ namespace bf {
 class JeepLiveWorld;
 class AiHostedRound;
 class SoldierPreview;
+class SoldierPlayerOwner;
 struct JeepLiveInput;
 struct CombatAreaSettings;
 struct Scene;
@@ -33,22 +35,54 @@ class RoyaleHost {
     struct Mind {
         simd::float2 goal={0,0},spot={0,0}; // where he is going, and where he last stood still
         float since=0,patience=0,eager=1,search=0,stood=0,push=0;
-        uint64_t kit=0;bool ordered=false;Pace pace=Pace::Fight;
+        uint32_t thing=0;float after=0;std::vector<uint32_t> given; // what he is after, for how long, and what he has given up
+        bool ordered=false;Pace pace=Pace::Fight;
     };
     std::vector<Mind> minds_;
-    struct Loot {uint64_t id;V3 at;simd::float2 from;float work=0;std::string kind;bool bots=true;}; // a kit, where a bot goes to take it, and the seconds that costs him
+    // Everything that lies about (royale_host_things.cpp): where, from where a bot gets at it, and the seconds that costs him.
+    struct Lying {
+        uint32_t number=0;uint64_t id=0;RoyaleThing thing;V3 at;simd::float2 from={0,0};float work=0;
+        bool indoors=false,bots=true;size_t by=SIZE_MAX; // who put it there: he won't pick it up again by walking over it
+    };
+    std::vector<Lying> things_;uint32_t nextThing_=1;
+    struct Carried {
+        RoyalePack pack;RoyaleHealing mending;
+        std::array<bool,RoyalePack::Places> inHands{}; // whether the world's weapon there is the pack's
+        std::array<int,4> shown{};                     // the rounds the world's weapons know of
+        bool changed=false,built=false,was=false;int select=-1;uint32_t shots=0;float hurt=99;V3 last={0,0,0};
+    };
+    std::vector<Carried> packs_; // by player
+    SoldierPreview* human_=nullptr;std::vector<RoyaleNear> near_;uint32_t nearest_=0;bool asked2_=false;
+    using Near=RoyaleNear;
+    const RoyaleArms& arms()const;
+    SoldierPlayerOwner& ownerOf(size_t player)const;
+    int slotOf(size_t player,RoyalePack::Place)const;
     float spacing_=8; // metres between the places looked at
     int side_=0;std::vector<uint8_t> main_; // the same ground as a grid
     std::optional<simd::float2> landNear(simd::float2,float reach)const;
-    std::vector<Loot> loot_;std::string kitNear_;
+    std::string kitNear_;
     struct Room {V3 at;size_t house=0;std::optional<simd::float2> from;float work=0;}; // indoors; from: the nearest a bot can walk to it
-    std::vector<Room> rooms_;size_t roomHouses_=0;std::map<uint64_t,size_t> laid_; // kits by the room they were laid in
+    std::vector<Room> rooms_;size_t roomHouses_=0;
+    bool lay(const RoyaleThing&,V3 floor,const Room* =nullptr,size_t by=SIZE_MAX);
+    void forget(size_t index);
+    bool take(size_t player,uint32_t number);
+    void put(size_t player,RoyaleThing);
+    void spread(const SoldierPreview&,std::vector<RoyaleThing>,size_t by);
+    V3 floorBy(const SoldierPreview&,V3 beside)const;
+    bool within(const SoldierPreview&,const Lying&,float across)const;
+    bool useful(size_t player,const RoyaleThing&)const;
+    bool mend(size_t player,RoyaleSupply);
+    void carry(size_t player);
+    void things(SoldierPreview& human,const JeepLiveInput&,float seconds);
+    float armour(const SoldierPlayerOwner& victim,float amount,bool head);
+    std::optional<float> wish(size_t player,const Lying&,bool looting)const;
+    void gatherUp(size_t player,V3 spot);
     std::vector<RoyalePlayer> players_;
     struct Watch {simd::float3 eye={0,0,0},at={0,0,0};};
     float uniform();
     void findLand(const CombatAreaSettings&);
     void findRooms(const Scene&);
-    void layLoot(size_t count);
+    void layLoot(size_t sites);
     // From the plane to the ground. Aboard nobody is in the world yet: each has a spawn point of his own, under the
     // plane at the moment he leaves it.
     struct Air {
@@ -86,7 +120,11 @@ public:
     // somebody else.
     std::optional<M4> shownCamera(float part)const; // between two steps, for drawing
     std::string watchedName()const;
-    // The kind of kit the player at this machine could take from where he stands; empty if none.
+    // What the player at this machine has, and what he could reach.
+    RoyaleMine mine()const;
+    size_t thingsLying()const{return things_.size();}
+    const RoyalePack& packOf(size_t player)const{return packs_.at(player).pack;} // for tests and logs
+    // What he could take from where he stands; empty if nothing.
     const std::string& kitNear()const{return kitNear_;}
     int myPlace()const{return match_->place(0);}
     // What the screen needs of the player here; kills come from the scores.

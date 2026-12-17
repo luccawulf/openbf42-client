@@ -31,7 +31,7 @@ struct RoyaleMe {
     }
 };
 struct RoyaleWords {std::string alive,notice,hint;bool danger=false;};
-inline RoyaleWords royaleWords(const RoyaleView& v,const RoyaleMe& me,const std::string& winner,bool won,const std::string& watching,const std::string& kit={}){
+inline RoyaleWords royaleWords(const RoyaleView& v,const RoyaleMe& me,const std::string& winner,bool won,const std::string& watching,const std::string& kit={},int around=0){
     RoyaleWords w;w.alive=std::to_string(v.alive)+(v.alive==1?" player left":" players left");
     if(v.aboard>0&&v.phase<RoyalePhase::Wait)w.alive+="     "+std::to_string(v.aboard)+" in the plane";
     if(me.kills>0)w.alive+="     "+std::to_string(me.kills)+(me.kills==1?" kill":" kills");
@@ -47,7 +47,7 @@ inline RoyaleWords royaleWords(const RoyaleView& v,const RoyaleMe& me,const std:
     }else if(v.phase==RoyalePhase::Shrink&&v.lasts-v.remaining<6)w.notice=v.last?"The last circle is closing!":"The wall is moving!  It stops in "+royaleClock(v.remaining);
     if(me.mayJump)w.hint="Use or Jump: leave the plane";
     else if(me.falling)w.hint="Look where you want to land.   Jump: open the parachute";
-    else if(v.phase!=RoyalePhase::Over&&!kit.empty())w.hint="Use: take the "+kit+" kit";
+    else if(v.phase!=RoyalePhase::Over&&!kit.empty())w.hint="Use: take "+kit+(around>1?"          Kit or Tab: all "+std::to_string(around)+" things here":"");
     return w;
 }
 // The zone's own clock, under the small map or beside the open one: what the wall does next, when and for how long, and

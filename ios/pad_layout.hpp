@@ -19,7 +19,7 @@ inline const char* padButtonName(PadButton b){
 }
 inline const char* padActionName(PadAction a){
     static const char* names[]={"Fire","Alternate fire (zoom)","Jump","Crouch","Prone","Reload","Use or enter","Next weapon",
-        "Previous weapon","Map","Camera","Parachute","Kit","Scoreboard","Spawn menu (tap), main menu (hold)"};
+        "Previous weapon","Map","Camera","Parachute","Kit (inventory in Battle Royale)","Scoreboard","Spawn menu (tap), main menu (hold)"};
     return size_t(a)<size_t(PadAction::Count)?names[size_t(a)]:"";
 }
 // Short names for saving.

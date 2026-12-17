@@ -153,6 +153,7 @@ static bf::SystemExactTime clientSystemClock(bf::nativeAiPerformanceCounter());
 #include "player_nametags.hpp"
 #include "royale_host.hpp"
 #include "royale_screen.hpp"
+#include "royale_inventory_screen.hpp"
 #include "royale_plane.hpp"
 #include "spawn_map.hpp"
 #include "ui_viewport.hpp"
@@ -1589,6 +1590,7 @@ struct StereoEyePass{bool active=false;simd::float4x4 headEye=matrix_identity_fl
     std::unique_ptr<bf::AiHostedRound> wakeRoster;
     std::unique_ptr<bf::RoyaleHost> royale; // Battle Royale: goes before the world and the bots it runs
     std::vector<bf::RoyalePlanePart> royalePlaneParts;
+    bool royalePack,royaleUsed;bf::RoyaleAsk royaleAsk; // the inventory is open; the use key has taken something; a button pressed in it
     std::map<uint32_t,RosterSoldierDraw> rosterDraws;
     size_t rosterDrawnBodies;
     std::unique_ptr<bf::NativeVehicleAudio> vehicleAudio;
@@ -1872,6 +1874,9 @@ struct StereoEyePass{bool active=false;simd::float4x4 headEye=matrix_identity_fl
 #endif
 - (void)menuClick:(bf::V2)point button:(int)button;
 - (void)menuEnter;
+- (bool)mayOpenRoyalePack;
+- (void)showRoyalePack:(bool)shown;
+- (void)royalePackClick:(bf::V2)point;
 - (void)syncMenuVisibility:(bool)previouslyVisible;
 - (void)encodeMenu:(id<MTLRenderCommandEncoder>)encoder width:(float)width height:(float)height forward:(bf::V3)forward;
 - (void)setFrontFrame:(bf::SpawnMenuFrame)frame;
@@ -2739,7 +2744,7 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
         }
     }
     handheldSoldier=nullptr;handheldLife=0;
-    for(const auto& [name,item]:soldierInventoryCatalog.items)try {
+    for(const auto& [name,item]:soldierInventoryCatalog.items)if(name.find('@')==std::string::npos)try { // not once more for a second place
         auto model=std::make_unique<bf::HandheldModel>(assets,
             bf::HandheldVisualDefinition::load(assets,item.name,item.source,soldierInventoryCatalog.geometryDeclarations),landAnimations.definitions);
         for(const auto& [node,mesh]:model->geometry){
@@ -4168,6 +4173,7 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     else spawnMenu.update(dt,p,jeepWorld->spawnMenuGroups());
     // Original BfMenu clears fullscreen map on the first alive-to-dead update.
     if(wasAlive&&!p.alive)gameplayMap.fullscreen=false;
+    if(royalePack&&![self mayOpenRoyalePack])[self showRoyalePack:false]; // dead, aboard something, or over
     if(const auto* game=jeepWorld->conquestState())if(!game->playing()){scoreboardHeld=false;spawnMenu.activate(true);}
     auto camera=jeepWorld->playerCamera(*physicsPreview);
     if(walker&&walker->occupied)camera=walker->camera(terrain);
@@ -4356,7 +4362,7 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     std::string winner;const int id=royale->winner();
     if(id>=0)if(const auto* record=personalScores.player(id))winner=record->name;
     return bf::royaleWords(royale->view(),[self royaleMe],winner,id>=0&&id==jeepWorld->playerState().id,
-        bf::menuByteStringUTF8(royale->watchedName()),royale->kitNear());
+        bf::menuByteStringUTF8(royale->watchedName()),royale->kitNear(),int(royale->mine().near.size()));
 }
 - (bf::RoyaleMe)royaleMe {
     const auto* record=personalScores.player(jeepWorld->playerState().id);
@@ -4364,7 +4370,11 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
 }
 - (void)addRoyaleWords:(bf::SpawnMenuFrame&)frame map:(const std::array<float,4>&)map {
     if(radioWheelFont.empty())return;
+    if(royalePack&&map[2]<=300){ // over everything else
+        const auto inventory=[self royaleInventoryFrame];frame.draws.insert(frame.draws.end(),inventory.draws.begin(),inventory.draws.end());return;
+    }
     for(auto& d:bf::royalePanel(royale->view(),[self royaleMe],map,radioWheelFont))frame.draws.push_back(std::move(d));
+    for(auto& d:bf::royaleWorn(royale->mine(),radioWheelFont,{12,470}))frame.draws.push_back(std::move(d));
     const auto words=[self royaleWords];
     auto line=[&](const std::string& text,float y,std::array<float,4> colour){
         if(text.empty())return;
@@ -4375,6 +4385,29 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     if(map[2]>300)return; // the open map has the rest
     line(words.hint,430,{1,1,1,1});
     line(words.notice,words.danger?150:120,words.danger?std::array<float,4>{1,.35f,.25f,1}:std::array<float,4>{1,.9f,.55f,1});
+}
+// Battle Royale's inventory (royale_inventory_screen.hpp). The match goes on while one looks into it.
+- (bf::SpawnMenuFrame)royaleInventoryFrame {
+    const auto* armor=physicsPreview?physicsPreview->obstacleArmor():nullptr;
+    return bf::royaleInventory(royale->mine(),{radioWheelFont,menuMouse,armor?armor->hitpoints/std::max(1.f,armor->maxHitpoints):0});
+}
+- (bool)mayOpenRoyalePack {
+    const auto* game=jeepWorld?jeepWorld->conquestState():nullptr;
+    return royale&&royale->mine().open&&physicsPreview&&!physicsPreview->dead()&&!jeepWorld->driving()&&game&&game->playing()&&!spawnMenu.visible&&!ingameChat.active()&&!demoReader;
+}
+- (void)showRoyalePack:(bool)shown {
+    if(shown==royalePack||(shown&&![self mayOpenRoyalePack]))return;
+    royalePack=shown;scoreboardHeld=false;if(shown&&gameplayMap.fullscreen)gameplayMap.toggleFullscreen();
+    keys.clear();pendingControls={};pendingSeat=0;pendingItemScroll=0;jumpRequested=false;primaryMouseHeld=alternateMouseHeld=false;pendingReload=false;
+    if(menuVisibilityChanged)menuVisibilityChanged(shown);
+}
+- (void)royalePackClick:(bf::V2)point {
+    menuMouse=point;
+    for(const auto& control:[self royaleInventoryFrame].buttons)if(control.contains(point.x,point.y)){
+        if(control.action==bf::royaleCloseAction){[self showRoyalePack:false];return;}
+        if(const auto ask=bf::royaleAskOf(control.action))royaleAsk=*ask;
+        return;
+    }
 }
 - (bf::SpawnMenuFrame)menuFrame {
     if(remoteLevel)return [self remoteMenuFrame];
@@ -5694,7 +5727,14 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
                     }
                 }
                 sample.use=!vehicleMusic.visible()&&keys.count(14)!=0;sample.pickup=keys.count(5)!=0;
-                if(royale&&sample.use&&!jeepWorld->driving()&&!royale->kitNear().empty()){sample.use=false;sample.pickup=true;} // one button for both
+                if(royale){ // one key for getting in and for taking things: what it took with one press it doesn't also get into
+                    sample.pickup=false;
+                    if(!sample.use)royaleUsed=false;
+                    else if(royaleUsed)sample.use=false;
+                    else if(!jeepWorld->driving()&&!royale->kitNear().empty()){sample.use=false;royaleUsed=true;sample.royale.what=bf::RoyaleAsk::What::TakeNear;}
+                    if(royaleAsk.what!=bf::RoyaleAsk::What::Nothing)sample.royale=std::exchange(royaleAsk,bf::RoyaleAsk{});
+                    if(royale->mine().mending.going()){sample.soldier.walk=true;sample.soldier.jump=false;} // one bandages oneself at a walk
+                }
                 sample.cancelPilotUse=spawnMenu.visible||ingameChat.active()||vehicleMusic.visible()||!mouseCaptured;
                 if(hardwareInputs&&driving&&!devicePresses.empty())
                     for(const auto& pressed:devicePresses)
@@ -7166,6 +7206,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         if(submitted)++encounterDrawnWeapons;
     }
     if(jeepWorld)for(const auto& kit:jeepWorld->droppedSoldierKits()) {
+        if(royale&&simd_distance_squared(kit.world.columns[3].xyz,cameraWorldPosition)>70*70)continue; // single things, and hundreds of them
         const auto& geometry=*kit.definition->worldGeometry;
         drawVehicle(geometry.mesh,geometry.scale,kit.world,255);
     }
@@ -8539,14 +8580,14 @@ static NSURL* onlineMovementDirectory(){
 #if TARGET_OS_IPHONE
 - (void)captureMouseIfRequested {
     if(replayReturn)return; // a replay is watched with the pointer, also after coming back to the app
-    if(frontMenu||!mouseCaptureRequested||self.renderer->mouseCaptured||![self isFirstPerson]||!self.renderer->focused)return;
+    if(frontMenu||!mouseCaptureRequested||self.renderer->royalePack||self.renderer->mouseCaptured||![self isFirstPerson]||!self.renderer->focused)return;
     [self clearHeldInput];self.renderer->mouseCaptured=true;ignoreAcquireMotion=NO;
     openbf42PointerCaptured=YES;if(openbf42PointerCaptureChanged)openbf42PointerCaptureChanged();
     [self updateCursorPresentation];[self.renderer updateStatus];
 }
 #else
 - (void)captureMouseIfRequested {
-    if(frontMenu||!mouseCaptureRequested||self.renderer->mouseCaptured||![self isFirstPerson]||
+    if(frontMenu||!mouseCaptureRequested||self.renderer->royalePack||self.renderer->mouseCaptured||![self isFirstPerson]||
        !self.window.isKeyWindow||!NSApp.isActive||!self.renderer->focused)return;
     if(![self centerMouse])return;
     // The native platform adapter keeps the cursor stationary and delivers
@@ -8627,6 +8668,7 @@ static NSURL* onlineMovementDirectory(){
         return;
     }
     if(self.renderer->infantryEncounter&&![self isFirstPerson])return;
+    if(self.renderer->royalePack){if(e.buttonNumber==0)[self.renderer royalePackClick:[self menuPoint:[self convertPoint:e.locationInWindow fromView:nil]]];return;}
     if(self.renderer->spawnMenu.visible){[self.renderer menuClick:[self menuPoint:[self convertPoint:e.locationInWindow fromView:nil]] button:int(e.buttonNumber)+1];return;}
     if(!self.renderer->infantryEncounter&&self.renderer->physicsPreview&&self.renderer->physicsPreview->dead())return;
     if([self isFirstPerson]){
@@ -8659,6 +8701,7 @@ static NSURL* onlineMovementDirectory(){
         const bf::UiViewport ui(self.bounds.size.width,self.bounds.size.height);
         self.renderer->radioWheel.move(bf::V2{float(e.deltaX),float(e.deltaY)}/ui.scale);return;
     }
+    if(self.renderer->royalePack){self.renderer->menuMouse=[self menuPoint:[self convertPoint:e.locationInWindow fromView:nil]];return;}
     if(self.renderer->spawnMenu.visible){
         self.renderer->menuMouse=[self menuPoint:[self convertPoint:e.locationInWindow fromView:nil]];
 #if TARGET_OS_IPHONE
@@ -8688,7 +8731,7 @@ static NSURL* onlineMovementDirectory(){
     if(replayReturn){[self dragReplayCamera:e];return;}
     if(frontMenu){[self dragFront:[self menuPoint:[self convertPoint:e.locationInWindow fromView:nil]]];return;}
     if(self.renderer->infantryEncounter){if([self isFirstPerson])[self mouseMoved:e];return;}
-    if(self.renderer->spawnMenu.visible){[self mouseMoved:e];return;}
+    if(self.renderer->spawnMenu.visible||self.renderer->royalePack){[self mouseMoved:e];return;}
     if([self isFirstPerson]){[self mouseMoved:e];return;}
 }
 - (void)mouseUp:(NSEvent*)e {
@@ -8876,6 +8919,12 @@ static NSURL* onlineMovementDirectory(){
         }
     }
     if(self.renderer->radioWheel.open&&e.keyCode==53){self.renderer->radioWheel.open=false;return;}
+    if(self.renderer->royale&&!self.renderer->ingameChat.active()&&!(e.modifierFlags&(NSEventModifierFlagCommand|NSEventModifierFlagControl|NSEventModifierFlagOption))){
+        // Tab, I and the pickup key G: the inventory. Escape closes it, and no other key reaches the game meanwhile.
+        auto* r=self.renderer;const bool key=e.keyCode==48||e.keyCode==34||e.keyCode==5;
+        if(r->royalePack){if(!e.isARepeat&&(key||e.keyCode==53))[r showRoyalePack:false];return;}
+        else if(key&&[r mayOpenRoyalePack]){if(!e.isARepeat)[r showRoyalePack:true];return;}
+    }
     if(!self.renderer->ingameChat.active()&&[self handleConsoleKey:e])return; // ~: the console, which then takes every key
     if(!self.renderer->ingameChat.active()&&[self handleVehicleMusicKey:e])return;
     if([self handleChatKey:e]){self.renderer->radioWheel.open=false;return;}

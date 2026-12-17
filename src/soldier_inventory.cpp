@@ -4,6 +4,8 @@
 #include "template_child_transform.hpp"
 #include "soldier_kit_world.hpp"
 #include "soldier_kit_geometry.hpp"
+#include "handheld_model.hpp"
+#include "vehicle_model.hpp"
 #include "level_object_scripts.hpp"
 #include <algorithm>
 #include <set>
@@ -58,7 +60,91 @@ SoldierInventoryCatalog SoldierInventoryCatalog::load(Vfs& assets,const std::vec
         if(const auto own=kit.items.find(1);own!=kit.items.end()&&!spare.empty()&&!plain(own->second))own->second=spare;
         if(!kit.priority.empty())out.kits.insert_or_assign(canonical(name),std::move(kit));
     }
+    if(!light.empty())out.addLooseThings(assets);
     return out;
+}
+void SoldierInventoryCatalog::addLooseThings(Vfs& assets) {
+    const std::string mark=lightKit;
+    const auto number=[](const HandWeaponDefinition& item,const char* key,int otherwise){
+        const auto i=item.properties.find(key);if(i==item.properties.end())return otherwise;
+        try{return std::stoi(i->second);}catch(const std::exception&){return otherwise;}
+    };
+    const auto has=[](const std::string& text,std::initializer_list<const char*> words){
+        return std::any_of(words.begin(),words.end(),[&](const char* w){return text.find(w)!=std::string::npos;});
+    };
+    const auto kitsNow=kits;
+    for(const auto& [key,kit]:kitsNow){
+        if(key.size()>mark.size()&&key.compare(key.size()-mark.size(),mark.size(),mark)==0)continue;
+        for(const auto& [slot,name]:kit.items){
+            const auto found=items.find(canonical(name));if(found==items.end()||arms.count(canonical(name)))continue;
+            const auto& item=found->second;const auto id=canonical(name);using U=RoyaleArm::Use;
+            RoyaleArm arm;arm.title=royaleArmTitle(item.name);arm.slot=slot;arm.magazine=std::max(1,number(item,"magsize",1));
+            arm.type=kit.type;arm.aiTemplate=kit.aiTemplate;
+            if(slot>=1&&size_t(slot)<=kit.weaponIcons.size())arm.icon=kit.weaponIcons[size_t(slot-1)];
+            const int kind=number(item,"ammotype",0),spare=number(item,"numofmag",1);std::string shot;
+            if(const auto i=item.properties.find("projectiletemplate");i!=item.properties.end())shot=canonical(i->second);
+            if(slot==1)arm.use=U::Knife;
+            else if(slot>8||number(item,"magsize",1)<0||has(id,{"sa7","mortar","wirecutter"}))arm.use=U::Other; // nothing up there to shoot at
+            else if(kind==1&&slot==2){arm.use=U::Pistol;arm.ammo=RoyaleAmmo::Light;arm.worth=.4f;}
+            else if(kind==1){
+                arm.use=U::Gun;
+                arm.ammo=has(shot,{"shotgun"})?RoyaleAmmo::Shells:has(id,{"thompson","mp18","mp40","sten","mat49","ppsh","mac10"})?RoyaleAmmo::Light:RoyaleAmmo::Rifle;
+            }
+            else if(kind==3||(kind==2&&arm.magazine==1&&spare>1)){arm.use=U::Gun;arm.ammo=RoyaleAmmo::Rockets;arm.worth=.25f;}
+            else if(kind==2){
+                arm.use=U::Throw;arm.magazine=std::min(arm.magazine,3);
+                for(const int other:{item.linkedItem,10,11})if(arm.partner.empty()&&other>8)if(const auto p=kit.items.find(other);p!=kit.items.end())arm.partner=canonical(p->second);
+            }
+            arms.emplace(id,std::move(arm));
+        }
+    }
+    // Once more for the places of a pack. The name stays, so it looks, sounds and moves as it does in its own.
+    for(const auto& [id,arm]:arms){
+        std::vector<int> places;using U=RoyaleArm::Use;
+        if(arm.use==U::Gun)places={RoyalePack::slots[RoyalePack::First],RoyalePack::slots[RoyalePack::Second]};
+        else if(arm.use==U::Throw)places={RoyalePack::slots[RoyalePack::Throw]};
+        for(const int slot:places)if(slot!=arm.slot){auto twin=items.at(id);twin.itemIndex=slot;twin.linkedItem=-1;items.insert_or_assign(inPlace(id,slot),std::move(twin));}
+    }
+    // What lies about is seen as the game's own model of it from afar, all in one piece.
+    const auto lay=[&](const std::string& key,const std::string& mesh,V3 scale,int up,bool over){
+        SoldierKitDefinition kit;kit.name=looseItem+key;kit.source=mesh;
+        auto geometry=std::make_shared<SoldierKitWorldGeometry>();geometry->mesh=mesh;geometry->source=mesh;geometry->scale=scale;geometry->geometry=loadVehicleMesh(assets,mesh);
+        V3 low{1e9f,1e9f,1e9f},high{-1e9f,-1e9f,-1e9f};
+        for(const auto& part:geometry->geometry.parts)for(const auto& v:part.vertices)for(int a=0;a<3;++a){
+            low[a]=std::min(low[a],v.position[a]*scale[a]);high[a]=std::max(high[a],v.position[a]*scale[a]);
+        }
+        // A pistol or a grenade has to be seen on the floor of a dark room: never smaller than a hand's length.
+        if(const float longest=std::max({high.x-low.x,high.y-low.y,high.z-low.z});longest>.001f&&longest<.28f){
+            const float more=std::min(.28f/longest,3.f);geometry->scale=scale*more;low*=more;high*=more;
+        }
+        const V3 size=high-low;if(up<0)up=size.x<=size.y&&size.x<=size.z?0:size.z<size.y?2:1;
+        M4 m=matrix_identity_float4x4;const float s=over?-1.f:1.f; // the thin side up
+        if(up==0){m.columns[0]={0,s,0,0};m.columns[1]={-s,0,0,0};}
+        else if(up==2){m.columns[2]={0,s,0,0};m.columns[1]={0,0,-s,0};}
+        else if(over){m.columns[0]={-1,0,0,0};m.columns[1]={0,-1,0,0};}
+        const V3 middle=(low+high)*.5f;V3 at{0,0,0};
+        for(int a=0;a<3;++a)at+=V3(m.columns[a].xyz)*middle[a];
+        m.columns[3]={-at.x,-at.y+size[up]*.5f+.012f,-at.z,1};
+        kit.rest=m;kit.worldGeometry=std::move(geometry);kits.insert_or_assign(canonical(kit.name),std::move(kit));
+    };
+    for(const auto& [id,arm]:arms){
+        if(arm.use==RoyaleArm::Use::Knife||arm.use==RoyaleArm::Use::Other)continue;
+        try{
+            const auto look=HandheldVisualDefinition::load(assets,items.at(id).name,items.at(id).source,geometryDeclarations);
+            const HandheldVisualNode* whole=nullptr;
+            for(const auto& n:look.nodes)if(!n.mesh.empty()&&n.boundBone.empty()&&(!whole||n.type=="simpleobject"))whole=&n;
+            if(whole)lay(id,whole->mesh,whole->scale,-1,false);
+        }catch(const std::exception& e){issues.push_back(id+" lying about: "+e.what());}
+    }
+    struct Look {RoyaleSupply what;const char* mesh;V3 scale;int up;bool over;};
+    for(const auto& l:std::initializer_list<Look>{
+        {RoyaleSupply::Light,"stecrate1_m1",{.17f,.1f,.13f},1,false},{RoyaleSupply::Rifle,"ammobox_m1",{.3f,.3f,.3f},1,false},
+        {RoyaleSupply::Shells,"stecrate1_m1",{.24f,.08f,.15f},1,false},{RoyaleSupply::Rockets,"stecrate1_m1",{.42f,.17f,.2f},1,false},
+        {RoyaleSupply::Bandage,"medkit_m1",{1.35f,1.35f,1.35f},1,false},{RoyaleSupply::FirstAid,"us_m_medicbacpac_m1",{1.35f,1.35f,1.35f},0,false},
+        {RoyaleSupply::Vest,"chestbag_brit_m1",{3.4f,2.1f,3.f},1,false},{RoyaleSupply::HeavyVest,"chestbag_brit_m1",{3.8f,3.4f,3.3f},1,false},
+        {RoyaleSupply::Helmet,"us_helmet_m1",{1.2f,1.2f,1.2f},0,true},{RoyaleSupply::HeavyHelmet,"germ_helmet_m1",{1.3f,1.3f,1.3f},0,true}})
+        try{lay(royaleSupplyKey(l.what),std::string("standardmesh/")+l.mesh+".sm",l.scale,l.up,l.over);}
+        catch(const std::exception& e){issues.push_back(std::string(royaleSupplyTitle(l.what))+" lying about: "+e.what());}
 }
 static SoldierInventoryCatalog loadAuthoredInventory(Vfs& assets,const std::vector<std::string>& names) {
     SoldierInventoryCatalog out;std::map<std::string,Template> templates;
@@ -283,7 +369,7 @@ static SoldierInventoryCatalog loadAuthoredInventory(Vfs& assets,const std::vect
 }
 VehicleModels SoldierInventoryCatalog::weaponProjection() const {
     VehicleModels out;
-    for(const auto& [key,item]:items){VehicleModel model;model.name=key;VehicleNode node;node.name=key;node.type="handfirearms";node.source=item.source;node.properties=item.properties;model.nodes.push_back(std::move(node));out.vehicles.push_back(std::move(model));}
+    for(const auto& [key,item]:items){if(key.find('@')!=std::string::npos)continue;VehicleModel model;model.name=key;VehicleNode node;node.name=key;node.type="handfirearms";node.source=item.source;node.properties=item.properties;model.nodes.push_back(std::move(node));out.vehicles.push_back(std::move(model));}
     return out;
 }
 SoldierInventory::SoldierInventory(const SoldierInventoryCatalog& d,const VehicleWeaponCatalog& w,unsigned* shared,ParticleRandom* random):definitions_(d),weapons_(w),sharedRandom_(random) {if(shared)bundleOrdinal_=shared;}
@@ -318,10 +404,21 @@ void SoldierInventory::putItemObjectsInKit(ObjectNode& kit){
     }
     objectOwner_=nullptr;
 }
-void SoldierInventory::constructKitItems(const std::string& name) {
+void SoldierInventory::constructKitItems(const std::string& name,const SoldierPack* pack) {
     shells_=definitions_.startingShells;
     if(definitions_.eagle){eagleAmmo_=definitions_.eagle->startingAmmo;eagleWeapons_=definitions_.eagle->startingWeapons;}
-    const auto& next=definitions_.kits.at(canonical(name));clearItems();selected_=-1;kit_=&next;
+    const auto& authored=definitions_.kits.at(canonical(name));clearItems();selected_=-1;packSelects_=-1;
+    if(pack){ // the same clothes, other things in them
+        auto kit=std::make_unique<SoldierKitDefinition>(authored);kit->items.clear();kit->itemRelative.clear();kit->priority.clear();kit->weaponVariants.clear();kit->weaponIcons.clear();
+        if(!pack->type.empty()){kit->type=pack->type;kit->aiTemplate=pack->aiTemplate;}
+        for(const auto& item:pack->items){
+            if(!definitions_.items.count(item.name)||!weapons_.weapons.count(SoldierInventoryCatalog::ofPlace(item.name)))continue;
+            kit->items[item.slot]=item.name;kit->itemRelative[item.slot]=matrix_identity_float4x4;kit->priority.push_back(item.slot);
+        }
+        for(auto& part:kit->kitParts)part.precedingItems=std::min(part.precedingItems,kit->priority.size());
+        own_=std::move(kit);packSelects_=pack->select;
+    }else own_.reset();
+    const auto& next=own_?*own_:authored;kit_=&next;
     // Bundle constructs each child in authored order. Item subtree variants and
     // worn variants consume the same world ordinal. Retained pickup reuses both.
     size_t part=0;
@@ -337,7 +434,7 @@ void SoldierInventory::constructKitItems(const std::string& name) {
         const int slot=next.priority[i];auto key=next.items.at(slot);
         if(auto variants=next.weaponVariants.find(slot);variants!=next.weaponVariants.end())
             key=originalBundleVariantName(variants->second.base,variants->second.count,*bundleOrdinal_);
-        if(auto weapon=weapons_.weapons.find(key);weapon!=weapons_.weapons.end()){
+        if(auto weapon=weapons_.weapons.find(own_?SoldierInventoryCatalog::ofPlace(key):key);weapon!=weapons_.weapons.end()){
             auto item=std::make_unique<HandWeaponState>(definitions_.items.at(key),weapon->second,sharedRandom_);
             if(definitions_.eagle){
                 auto type=definitions_.eagle->slotResource.find(slot);
@@ -346,6 +443,7 @@ void SoldierInventory::constructKitItems(const std::string& name) {
                     item->firearms().bindLooseAmmo(eagleAmmo_.at(type->second),cost==definitions_.eagle->roundCost.end()?1:cost->second);
                 }
             }
+            if(pack)for(const auto& p:pack->items)if(p.slot==slot&&p.loaded>=0)item->firearms().carryRounds(p.loaded,p.pocket);
             item->constructChildVariants(*bundleOrdinal_);auto* actual=item.get();items_[slot]=std::move(item);
             if(itemCreated_)itemCreated_(*actual);
         }
@@ -383,6 +481,13 @@ void SoldierInventory::pickupRetained(double time,uint32_t lowerFlags,const std:
     if(beforeEnable)beforeEnable();
     // pickupKit0xdc538..dc574 enables2, selects best loaded, then enables3.
     // Unsupported items retain authored slots in kit(), never shift positions.
+    if(packSelects_>=0){
+        select(packSelects_,lowerFlags,time);if(!selectedItem())selectBestLoaded(lowerFlags,time);
+        if(resetAnimationDefaults)(void)resetAnimationDefaults();packSelects_=-1;
+        if(objectKit_){objectKit_->setPhysicsPosition({0,0,0});objectKit_->updateFlags(1);}
+        for(auto& [slot,item]:items_)item->firearms().setFakeFire(false);
+        return;
+    }
     select(2,lowerFlags,time);
     for(int slot:kit_->priority)if((!definitions_.eagle||eagleWeapons_.count(slot))&&items_.count(slot)&&items_.at(slot)->firearms().totalAmmo()!=0){select(slot,lowerFlags,time);break;}
     // BFSoldier::pickupKit0xdc55c resets both body instances and FaceLook

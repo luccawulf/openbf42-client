@@ -3,6 +3,7 @@
 #include "hand_weapon.hpp"
 #include "active_kit_part.hpp"
 #include "bundle_child_variant.hpp"
+#include "royale_pack.hpp"
 #include <set>
 namespace bf {
 struct SoldierKitWorldGeometry;
@@ -30,6 +31,7 @@ struct SoldierKitDefinition {
     std::vector<int> priority;
     int itemType=-1; // ItemTemplate+0x1a0; matched against the soldier container.
     std::shared_ptr<const SoldierKitWorldGeometry> worldGeometry;
+    M4 rest=matrix_identity_float4x4; // how a single thing lies on the floor, its lowest point on it
     // Resolved from the same ordered declaration stream as the Kit.
     std::map<std::string,SoldierKitPartDefinition> kitPartDefinitions;
     // SimpleObjectTemplate::getAITemplate: case-sensitive KitTemplate lookup.
@@ -49,6 +51,13 @@ struct SoldierInventoryCatalog {
     // in Battle Royale. Its full kit is loaded along with it.
     static constexpr const char* lightKit="@light";
     static SoldierInventoryCatalog load(Vfs&,const std::vector<std::string>& kitNames);
+    // With light kits come single things to find: every weapon of these kits and the supplies, as kits of nothing that
+    // are seen lying about (looseItem and the thing's key), and each weapon once more for a place it is not made for.
+    static constexpr const char* looseItem="@item:";
+    static std::string inPlace(const std::string& item,int slot){return item+"@"+std::to_string(slot);}
+    static std::string ofPlace(const std::string& item){return item.substr(0,item.find('@'));} // the weapon itself
+    RoyaleArms arms;
+    void addLooseThings(Vfs&);
     VehicleModels weaponProjection() const;
     unsigned startingShells=0;
     struct EagleEquipment {
@@ -59,8 +68,16 @@ struct SoldierInventoryCatalog {
     };
     std::optional<EagleEquipment> eagle;
 };
+// What a soldier carries when it is put together from single things: instead of his kit's own items.
+struct SoldierPack {
+    struct Item {int slot=0;std::string name,icon;int loaded=-1,pocket=0;};
+    std::vector<Item> items; // in the order he reaches for them
+    std::string type,aiTemplate;
+    int select=-1;
+};
 class SoldierInventory {
     const SoldierInventoryCatalog& definitions_;
+    std::unique_ptr<SoldierKitDefinition> own_; // the kit of a pack, which is nobody else's
     const VehicleWeaponCatalog& weapons_;
     const SoldierKitDefinition* kit_=nullptr;
     std::map<int,std::unique_ptr<HandWeaponState>> items_;
@@ -90,7 +107,7 @@ public:
     void observeItems(std::function<void(HandWeaponState&)> created,std::function<void(HandWeaponState&)> removing);
     // Construct actual items without equipping them. World callers publish
     // Kit ownership and deliver the original AI update before pickupRetained.
-    void constructKitItems(const std::string& kit);
+    void constructKitItems(const std::string& kit,const SoldierPack* pack=nullptr);
     // The live Kit root must exist before original pickup removes its children.
     // This binds persistent poses without manufacturing geometry/grid objects.
     void constructItemObjectPoses(ObjectNode& actualKitRoot);
@@ -105,6 +122,7 @@ public:
     void pickupRetained(double worldTime,uint32_t lowerFlags=0,
         const std::function<uint32_t()>& resetAnimationDefaults={},
         const std::function<void()>& beforeEnable={});
+    int packSelects_=-1; // a pack knows what to hold first
     bool spendShells(unsigned count);
     bool spendEagleBullet();
     bool consumeEagleGas(unsigned count){

@@ -267,6 +267,10 @@ public:
     // a standalone mounted weapon sends that message to itself.
     unsigned reloadAmmo(unsigned,const std::function<void()>& forwardReloadMessage={},const std::function<void()>& refillSound={});
     size_t magazineCount() const{return magazines_.size();}
+    // Battle Royale: rounds are carried loose, for every gun that takes them. The magazines behind the one in the gun
+    // only show how many there are, and reloading tops up the one in the gun.
+    void carryRounds(int inGun,int inPocket);
+    int roundsBehind() const{int n=0;for(size_t i=1;i<magazines_.size();++i)n+=magazines_[i];return n;}
     const std::deque<int>& magazineAmmo() const{return magazines_;}
     float heat() const{return heat_;}
     float fireRemaining() const{return fireRemaining_;}

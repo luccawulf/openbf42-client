@@ -81,6 +81,7 @@ struct JeepLiveInput {
     bool nextItem=false,previousItem=false;
     bool usePressed=false,cancelPilotUse=false;
     bool pickup=false; // c_PIPickUp (channel25); held input keeps the player cooldown.
+    RoyaleAsk royale; // Battle Royale: what he wants of his pack, or of what lies before him
 };
 struct SoldierDroppedKitVisual {
     uint64_t identity=0;
@@ -175,6 +176,15 @@ public:
     float soldierKitReach=0; // more than the original's 1.1 m where a match lives by finding kits
     // Lays a fresh kit on the ground at this place, for anybody to take. It stays until the round ends.
     void placeSoldierKit(const std::string& kit,V3 place,float heading,bool exactly=false);
+    // Battle Royale. What a soldier carries is put together from single things, whole each time it changes; false while
+    // his hands are busy. Things lie on the floor where they are put, for whoever the match gives them to.
+    bool equipSoldierPack(SoldierPlayerOwner&,const SoldierPack&);
+    uint64_t layThing(const std::string& key,V3 place,float heading); // 0 if there is no such thing
+    void removeSoldierKit(uint64_t identity);
+    const SoldierInventoryCatalog* soldierInventoryCatalog() const;
+    // A hit on a soldier before it reaches him: what gets through. hitHead holds while a bullet to the head is dealt.
+    std::function<float(const SoldierPlayerOwner&,float amount,bool head)> soldierArmour;
+    bool hitHead=false;
     size_t retainedSoldierKits() const;
     std::vector<SoldierDroppedKitVisual> droppedSoldierKits() const;
     const std::vector<std::string>& soldierWeaponIcons() const;

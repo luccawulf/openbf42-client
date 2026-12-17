@@ -272,7 +272,7 @@ inline CloudBuffer cloudBuffer(int drawableWidth,int drawableHeight,int divisor=
     return {std::max(1,drawableWidth/divisor),std::max(1,drawableHeight/divisor),32};
 }
 // Just below the layer, as in Battle Royale's plane, nearly every ray runs through it for kilometres and even the
-// fewest steps took an iPad Pro 10.5 25 to 58 ms (0.27.1). While the pass stays over 12 ms at the fewest steps the
+// fewest steps took an iPad Pro 10.5 25 to 58 ms (0.28.0). While the pass stays over 12 ms at the fewest steps the
 // buffer goes to a sixth and then an eighth of the screen, and comes back once it has been quick for a while.
 struct CloudPace {
     int divisor=4,slow=0,quick=0;

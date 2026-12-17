@@ -750,6 +750,13 @@ int VehicleWeaponState::totalAmmo() const {
     if(definition_.magazines==-1||ammo()==-1)return -1;
     int total=0;for(int rounds:magazines_)total+=rounds;return total;
 }
+void VehicleWeaponState::carryRounds(int inGun,int inPocket){
+    if(sharedLooseAmmo_||definition_.magazineSize<=0)return;
+    const int size=definition_.magazineSize;definition_.topUpPartialMagazine=true;definition_.discardPartialMagazine=false;
+    magazines_.assign(1,std::max(0,inGun));
+    for(int rest=std::max(0,inPocket);rest>0;rest-=size)magazines_.push_back(std::min(rest,size));
+    refillSoundAmmo_=totalAmmo();
+}
 bool VehicleWeaponState::spendLooseRound(){
     if(magazines_.empty()||ammo()<=0)return false;
     --currentRounds();return true;

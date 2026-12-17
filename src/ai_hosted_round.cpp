@@ -247,17 +247,10 @@ float AiHostedRound::botRadioStrength(size_t i,unsigned message)const{
 }
 void AiHostedRound::applyControlEvent(const ConquestControlEvent& event){impl_->changeControl(event);}
 bool AiHostedRound::sendBot(size_t bot,simd::float3 place,float radius,Pace pace){return impl_->sendBot(bot,place,radius,int(pace));}
-bool AiHostedRound::pickUpKit(size_t bot,float reach){
-    auto& owner=*impl_->bots.at(bot)->nativeOwner();
-    if(!owner.player.alive||!owner.soldier()||owner.soldier()->seated())return false;
-    const auto* before=owner.hand.inventory.get();
-    impl_->serverWeapons->pickupIndependentItem(owner,reach);
-    if(owner.hand.inventory.get()==before)return false;
-    // His plan may still be to fire the weapon he just put down, which is gone in half a minute. As when the
-    // original's bots change vehicle: think again.
+void AiHostedRound::forgetWeapon(size_t bot){
+    // His plan may still be to fire the weapon he just put down. As when the original's bots change vehicle.
     auto& mind=impl_->controller(bot);mind.plan.invalid=true;
     mind.decisions().resetSelector();mind.decisions().memory.reset(); // nor which of them he would have used on whom
-    return true;
 }
 bool AiHostedRound::walkable(float x,float z)const{return impl_->walkable(x,z);}
 size_t AiHostedRound::botCount()const{return impl_->bots.size();}
