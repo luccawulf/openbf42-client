@@ -3,6 +3,7 @@
 #include "ai_unit_runtime.hpp"
 #include <cmath>
 namespace bf {
+namespace {constexpr int mostSides=256;} // one per player and then some
 struct AiKnownInformationWorld::Binding {
     struct Entry {
         uint32_t handle=0xffffffffu;
@@ -15,7 +16,7 @@ struct AiKnownInformationWorld::Binding {
     int ownSide=0,numberOfSides=0;
     AiTemplateDefinition definition;
     AiKnownInformationProviders providers;
-    std::array<Entry,3> sides;
+    std::vector<Entry> sides; // the original keeps three: neutral and two teams
 };
 AiKnownInformationWorld::AiKnownInformationWorld(AiLiveInformationWorld& live,std::function<int()> sides):live_(live),numberOfSides_(std::move(sides)){
     demand(bool(numberOfSides_),"Known ownership requires original AISettings number of sides");
@@ -37,10 +38,10 @@ void AiKnownInformationWorld::attach(ObjectNode& object,ObjectNode* primary,AiKn
     // Preserve the constructor's settings-read loop, guarding storage escape.
     int first=-1;
     for(int side=0;;++side){
-        const int count=numberOfSides_();demand(count>=0&&count<=2,"Native guard: original three-slot AI side storage exceeded");
+        const int count=numberOfSides_();demand(count>=0&&count<=mostSides,"Native guard: AI side storage exceeded");
         if(first<0)first=count;else demand(count==first,"Native guard: AISettings changed during side-cache construction");
         if(side>count)break;
-        b->sides[size_t(side)].handle=0xffffffffu;
+        b->sides.emplace_back();
     }
     b->numberOfSides=first;demand(b->ownSide<=first,"Native guard: source AI side exceeds configured sides");
     demand(p.time&&p.addToGrid&&p.removeFromGrid&&p.safeRemoveFromGrid&&p.addAndUpdateGrid,"Known ownership requires original timer and actual grid services");

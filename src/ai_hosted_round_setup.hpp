@@ -47,6 +47,7 @@
 #include "ai_hosted_lifetime.hpp"
 #include "ai_hosted_bot_lives.hpp"
 #include "front_skirmish.hpp"
+#include "ai_royale_orders.hpp"
 #include <coroutine>
 namespace bf {
 // The same bootstrap binds real owners for the client and isolated server
@@ -117,6 +118,7 @@ AiHostedLifetime openAiHostedRound(Setup& setup,Vfs& assets,const std::filesyste
     // Setup::startSetup sets AISettingsModifier's skill before AIDefault and
     // level scripts. Later authored setters retain their original precedence.
     if(match)actualSettings.turn.botSkill=match->botSkill;
+    if(match&&match->royale)aiWorld.gridSettings.setSquads(firstSquad+int(setup.requestedBots)); // the human has the first
     ParticleRandom random(setup.uniformSeed);unsigned cDraws=0,moralDraws=0;
     auto mainSources=aiWorld.bind(assets,prefix,actualSettings,playerShared,
         {[&]{if constexpr (Setup::audited) ++cDraws;return randomWord();},[&]{return random.uniform();}});
@@ -175,6 +177,8 @@ AiHostedLifetime openAiHostedRound(Setup& setup,Vfs& assets,const std::filesyste
 
     demand(mainConsole.associatedMain()&&mainConsole.associatedMain()->initialization().initializationReturned(),"Level did not initialize actual Main");
     auto& main=*mainConsole.associatedMain();auto& clock=main.clock();
+    const bool royale=match&&match->royale;
+    if(royale)main.actionState().strategicEnabled=0; // no flags to win: RoyaleOrders sends the bots
     if(match)main.actionState().setSystemQuotient(double(float(match->cpuPercent)/100.f));
     auto& runtime=main.bots().runtime();auto& pool=main.bots().pool();auto& paths=main.pathfinding().resources();
     if constexpr (Setup::audited) setup.checkNavigation(paths, cDraws, main, runtime, pool, aiWorld);
@@ -253,6 +257,10 @@ AiHostedLifetime openAiHostedRound(Setup& setup,Vfs& assets,const std::filesyste
         // Odd-sized bot rosters balance both teams including the human. The
         // smaller even presets continue to field equal bot squads on each side.
         if(match||setup.requestedBots%2)localTeam=setup.local.playerState().team;
+        if(royale){
+            auto& human=setup.local.localPlayerOwner().player;
+            human.squad=firstSquad;main.assignSquad(firstSquad,std::clamp(human.team,1,2));
+        }
     }
     const auto freePlayers=unsigned(std::max(0,server.maximumPlayers()-server.totalCount()-localSlots));
     const auto botCount=std::min({setup.requestedBots,unsigned(capacity.maximumBots()),unsigned(pool.size()),freePlayers});
@@ -296,10 +304,12 @@ AiHostedLifetime openAiHostedRound(Setup& setup,Vfs& assets,const std::filesyste
         demand(constructed&&constructed->nativeOwner()==&player,"Population lost original returned-ID owner");
         auto& identity=constructed->identity();demand(identity.name()==name,"Population changed authored name before activation");
         if constexpr (Setup::audited) setup.checkIdentity(constructed, player, respawn, names, identity, manager);
+        if(royale){player.player.squad=firstSquad+1+int(n);main.assignSquad(player.player.squad,team);}
         demand(registration.activate(&player,team,identity.name(),[&]{if constexpr (Setup::audited) ++activationSettingsReads;return &activationSettings;},
             behaviors.basicWeights(),[&]{if constexpr (Setup::audited) ++moralDraws;return random.uniform();}),
             "Original fresh activation unexpectedly rejected a player");
         auto* record=registration.owned().back().get();registered[n]=record;
+        record->bot().side=player.player.side();
         if constexpr (Setup::audited) setup.checkRegistered(record, n, player, playerShared, pool, identity, bindings, rosterForSide, team);
     };
     const bool aiLevel=true; // Shared with GameServer vehicle notifications.
@@ -348,7 +358,7 @@ AiHostedLifetime openAiHostedRound(Setup& setup,Vfs& assets,const std::filesyste
         }
     }
     auto aiTime=[&]{return clock.gameTime();};
-    AiServerSoldierWorldSources lifeSources{aiTime,[&]{return aiWorld.gridSettings.sides();},
+    AiServerSoldierWorldSources lifeSources{aiTime,[&]{return aiWorld.gridSettings.knowledgeSides();},
         [&]{return &aiWorld.environment.active->grids();},cameraWorld.portals.mobileServices(),{}};
     AiServerSoldiers actorWorld(assets,terrain,spawns,players,cameraWorld.identities,kits,
         aiWorld.informationWorld,main.pathfinding().setup(),random,randomWord,lifeSources,
@@ -502,7 +512,7 @@ AiHostedLifetime openAiHostedRound(Setup& setup,Vfs& assets,const std::filesyste
                 auto& graph=world.dynamics(*world.drivenModel()).graph;
                 auto& pco=graph.nodes.at(*world.occupiedControlNode())->object;
                 if(auto* vehicle=vehicleFor(pco);world.playerState().alive&&vehicle){
-                    const auto h=vehicle->informationForSide(pco,world.playerState().team);
+                    const auto h=vehicle->informationForSide(pco,world.playerState().side());
                     if(const auto* real=aiWorld.informationWorld.lookup(h)){
                         if(real->flags&4u)speed=vehicle->mobile().speedMagnitude(h);
                     }else if(const auto* known=liveSoldiers->knowledge().world().lookup(h);known&&(known->flags()&4u)){
@@ -599,6 +609,19 @@ AiHostedLifetime openAiHostedRound(Setup& setup,Vfs& assets,const std::filesyste
     strategicWorld.orders.soldierHandle=[&](AiBotMainOwner& bot,int side){
         auto* soldier=bot.player().getPlayer()->soldier();return soldier?
             liveSoldiers->knowledge().world().getInformation(soldier->state().object,side):UINT32_MAX;};
+    auto walkable=[&,type=-2](float x,float z)mutable{
+        const auto& paths=main.pathfinding().setup();
+        if(type==-2)for(const auto& [team,visual]:localTemplates){(void)team;
+            const auto* definition=liveSoldiers->primary().declarations().definition(visual.aiTemplate);
+            if(definition&&definition->plugins[2]&&definition->plugins[2]->mobile){type=definition->plugins[2]->mobile->vehicleNumber;break;}
+        }
+        return type>=0&&paths.isValidPosition(type,{x,z});
+    };
+    const auto sendBot=[&](size_t slot,V3 place,float radius){
+        auto& record=*registered.at(slot);
+        if(originalAiLiveBotIsDead(record.lifecycle().player())||record.lifecycle().player().aiLifecycle.inTransition)return false;
+        return royaleSendBot(record.bot(),strategicWorld.orders,place,radius,[&]{return random.uniform();});
+    };
     std::list<AiStrategicMembershipObject> membership;
     std::vector<AiStrategicMembershipObject*> areas;
     for(auto* area:hostLevel.strategicAreas().areas()){
@@ -680,7 +703,7 @@ AiHostedLifetime openAiHostedRound(Setup& setup,Vfs& assets,const std::filesyste
     // A forced SpawnPoint toggle chooses its nearest PCO before this hosted
     // admission. Keep the spawned infantry on deck if that seat cannot run.
     auto admitSpawnSeat=[&](SoldierPlayerOwner& player,ObjectNode& pco){
-        const char* missing=placed.missingBotStationProvider(pco,player.player.team);
+        const char* missing=placed.missingBotStationProvider(pco,player.player.side());
         auto* vehicle=vehicleFor(pco);
         if(!missing&&(!vehicle||!vehicle->position(pco).definition.plugins[3]||
                 !spawnBehaviors.supportsMountedChange(*vehicle,pco,behaviors)))
@@ -781,10 +804,12 @@ AiHostedLifetime openAiHostedRound(Setup& setup,Vfs& assets,const std::filesyste
         decltype(teamRatios)& teamRatios;
         decltype(levelScript)& levelScript;
         decltype(spawnBehaviors)& spawnBehaviors;
+        decltype(sendBot)& sendBot;
+        decltype(walkable)& walkable;
     } bound{
         registered, clock, frame, placed, liveSoldiers, vehicleFor, hostLevel, main, infantryPhases, poll,
         manager, aiWorld, terrain, actorWorld, rosterForSide, kits, selection, spawns, infantryFrame, runtime,
-        capacity, registration, pool, paths, updates, controls, cameraWorld, respawn, conquest, lives, enterRequestedStation, admitSpawnSeat, actualSettings, server, teamRatios, levelScript, spawnBehaviors};
+        capacity, registration, pool, paths, updates, controls, cameraWorld, respawn, conquest, lives, enterRequestedStation, admitSpawnSeat, actualSettings, server, teamRatios, levelScript, spawnBehaviors, sendBot, walkable};
     setup.ready(bound);
     if constexpr (!Setup::audited){
         auto& local=setup.local;

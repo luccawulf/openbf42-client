@@ -26,11 +26,15 @@ public:
 // Only the two AISettings fields consumed by BFEnvironment grid construction.
 // This does not stand in for the full settings singleton or ai.init.
 class AiEnvironmentGridSettings {
-    int32_t sides_=0,dimension_=32;
+    int32_t sides_=0,dimension_=32,squads_=0;
     std::optional<AiStartupSource> sidesSource_,dimensionSource_;
 public:
     int32_t sides()const{return sides_;}
     int32_t dimension()const{return dimension_;}
+    // How many sides can know things about each other. The same as sides() but for Battle Royale, where every
+    // squad is a side while the strategic layer (flags, two teams) keeps the level's own two.
+    int32_t knowledgeSides()const{return squads_>0?squads_:sides_;}
+    void setSquads(int32_t value){squads_=value;}
     void setSides(int32_t value){sides_=value;sidesSource_.reset();}
     void setDimension(int32_t value){dimension_=value;dimensionSource_.reset();}
     const auto& sidesSource()const{return sidesSource_;}

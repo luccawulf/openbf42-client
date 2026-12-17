@@ -46,12 +46,12 @@ void originalAiConfirmProjectileDamage(AiSpottedObject& seen,unsigned slot,const
 void originalAiObserveProjectile(AiIncomingFireMemory& incomingFire,SoldierPlayerOwner& owner,SoldierPlayerOwner& shooter,
         AiFireObservation kind,V3 projectile,ObjectNode* listener,ObjectNode* controlled,const AiProjectileObserverUnit& resolve,
         const std::function<double()>& time){
-    if(!owner.bot||!owner.player.alive||(kind!=AiFireObservation::DirectHit&&owner.player.team==shooter.player.team))return;
+    if(!owner.bot||!owner.player.alive||(kind!=AiFireObservation::DirectHit&&owner.player.side()==shooter.player.side()))return;
     if(!controlled||!listener)return;
     auto& source=controlled->root();
     const V3 first=kind==AiFireObservation::DirectHit?controlled->worldPosition():source.worldPosition();
     if(!originalAiFireWithinRange(kind,listener->worldPosition(),first,projectile))return;
-    auto unit=resolve(source,owner.player.team);if(!unit)return;
+    auto unit=resolve(source,owner.player.side());if(!unit)return;
     incomingFire.eventProjectile(originalAiProjectileFireObject(kind,first,projectile,unit->battle,float(time())),
         kind==AiFireObservation::DirectHit?unit->handle:UINT32_MAX);
 }

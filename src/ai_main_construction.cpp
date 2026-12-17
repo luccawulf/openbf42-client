@@ -96,7 +96,13 @@ bool AiMainConstruction::includesStrategicSide(int32_t side) const {
     const int32_t count = settings().environment.sides();
     return count != INT32_MAX && side <= count;
 }
+void AiMainConstruction::assignSquad(int squad,int team){
+    demand(squad>=firstSquad&&squad<firstSquad+256&&(team==1||team==2),"Invalid Battle Royale squad");
+    const auto slot=size_t(squad-firstSquad);if(slot>=squadTeams_.size())squadTeams_.resize(slot+1,0);
+    squadTeams_[slot]=team;
+}
 AiStrategicSide* AiMainConstruction::strategicSide(unsigned team) const {
+    if(team>=unsigned(firstSquad)&&team-unsigned(firstSquad)<squadTeams_.size())team=unsigned(squadTeams_[team-unsigned(firstSquad)]);
     demand(strategic_ && team < strategic_->size(), "AI Main strategic side slot is unavailable");
     return (*strategic_)[team];
 }
@@ -145,7 +151,7 @@ void AiMainConstruction::createStrategicSides() {
 std::string AiMainConstruction::initialize(int value){
     demand(complete_,"Main init requires its completed actual constructor");
     AiEnvironmentGridSources grids;
-    grids.sideCount=[this]{return settings().environment.sides();};
+    grids.sideCount=[this]{return settings().environment.knowledgeSides();};
     grids.captureInformationGridDimension=[this]{const auto* captured=&settings().environment;
         return std::function<int32_t()>([captured]{return captured->dimension();});};
     grids.worldSizeX=[this]{demand(sources_.world,"Environment reached absent WorldPref X");return sources_.world->x();};

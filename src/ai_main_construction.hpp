@@ -115,6 +115,7 @@ class AiMainConstruction {
     std::vector<std::unique_ptr<AiStrategicSide>> strategicAllocations_;
     int32_t strategicMapWidth_ = 32, strategicMapHeight_ = 32;
     bool interruptedStrategicCreation_ = false;
+    std::vector<int> squadTeams_;
     bool includesStrategicSide(int32_t side) const;
     AiMainSettingsView& settings()const;
 public:
@@ -140,6 +141,8 @@ public:
     int32_t strategicMapHeight() const { return strategicMapHeight_; }
     void setStrategicMapDimension(bool xAxis, int32_t value);
     void createStrategicSides();
+    // Battle Royale: the level's strategic layer still has two sides, so a squad is listed with its uniform's.
+    void assignSquad(int squad,int team);
     AiStrategicSide* strategicSide(unsigned team) const;
     AiStrategicRoster* strategicRoster(unsigned team) const;
     std::string initialize(int unused);

@@ -8,6 +8,7 @@
 #include <memory>
 #include <string>
 #include <vector>
+#include <simd/simd.h>
 
 namespace bf {
 class Vfs;
@@ -50,6 +51,12 @@ public:
     float botRadioStrength(size_t bot,unsigned message) const;
     void applyControlEvent(const ConquestControlEvent&);
     size_t botCount() const;
+    // Battle Royale: send a bot to a place. False while he is dead or between seats.
+    bool sendBot(size_t bot,simd::float3 place,float radius);
+    // Takes the nearest kit within the original's reach, as pressing the pickup key would.
+    bool pickUpKit(size_t bot);
+    // Whether the level's own navigation lets a soldier stand here.
+    bool walkable(float x,float z)const;
     struct SetupObservation {float botSkill;double cpuQuotient;int maximumPlayers;std::array<float,2> teamRatio;std::string levelScript;std::array<float,2> scriptedTicketLossPerMinute;};
     SetupObservation setupObservation() const; // Reads the effective server/AI owners.
     struct Observation {bool seenLocalSoldier;size_t incomingProjectiles;int planBehavior=-1;bool changingEquipment=false,seenLocalControlled=false,targetingLocalControlled=false;uint32_t fireTargetTypes=0;};

@@ -25,6 +25,7 @@ struct FrontMatchSettings {
     unsigned scoreLimit=10;
     bool cooperative=false,versusAI=true;
     bool captureTheFlag=false;
+    bool royale=false; // Battle Royale: the level's co-op data, every player a side of his own
     bool eagleCaptureTheFlag=false;
     std::string levelScript()const;
 };

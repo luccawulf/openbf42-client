@@ -16,6 +16,7 @@ namespace bf {
 std::string FrontMatchSettings::levelScript()const {
     // Setup::startSinglePlayerGame 0x5dac5c..0x5dacc0 chooses the original team script.
     // Multiplayer Create chooses its selected mode instead.
+    if(royale)return "Coop.con"; // bots need a co-op script's navigation
     if(captureTheFlag)return "Ctf.con";
     if(cooperative)return "Coop.con";
     if(versusAI)return team==1?"SinglePlayerAxis.con":"SinglePlayerAllied.con";

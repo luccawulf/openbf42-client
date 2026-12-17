@@ -210,7 +210,7 @@ bool AiLiveInformationWorld::setInitialSide(ObjectNode& object,int side,const Ai
     demand(i!=objects_.end()&&i->second->initialized,"Initial AI side assignment precedes object-plugin initialization");
     auto& b=*i->second;
     demand(!b.shared,"PrimaryReal initial-side path cannot replace Shared ownership");
-    demand(side>=0&&side<=2,"Native guard: original three-slot AI side storage exceeded");
+    demand(side>=0&&side<=256,"Native guard: AI side storage exceeded");
     if(side==b.info.side)return false;
     demand(p.hasSecondaryObjects&&!p.hasSecondaryObjects(),"Initial primary side adapter requires established empty secondary list");
     return setInitialRealSide(object,side,p.unitObject);
@@ -222,7 +222,7 @@ bool AiLiveInformationWorld::setInitialSideWithKnownOwner(ObjectNode& object,int
     auto it=objects_.find(&object);
     demand(it!=objects_.end()&&it->second->initialized&&!it->second->shared,"Real side assignment requires initialized Real plugins");
     auto& b=*it->second;
-    demand(side>=0&&side<=2,"Native guard: original three-slot AI side storage exceeded");
+    demand(side>=0&&side<=256,"Native guard: AI side storage exceeded");
     if(side==b.info.side)return false;
     demand(b.info.side==0&&b.info.handle==0xffffffffu&&!b.inGrid&&b.knownOwner==knownOwner,
         "Initial AI side adapter cannot migrate existing Real/Known records");
@@ -365,7 +365,7 @@ bool originalAiLiveBotSpawned(SoldierPlayerOwner& owner,ObjectNode* controlled,
     demand(owner.player.alive&&owner.soldier(),"Bot spawn notification precedes actual server soldier ownership");
     demand(controlled&&world.information(*controlled),"Bot spawn is missing its actual controlled object's initialized Information");
     const auto* current=world.information(*controlled);
-    demand(current->side==owner.player.team,"Bot current Information belongs to another side");
+    demand(current->side==owner.player.side(),"Bot current Information belongs to another side");
     auto p=provided;
     // Position is supplied here from the validated generation record and its
     // actual object. Preserve the remaining BotMain/SAI providers as required.

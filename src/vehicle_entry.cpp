@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "vehicle_entry.hpp"
 #include "soldier_preview.hpp"
+#include "soldier_lifecycle.hpp"
 #include <deque>
 #include <cmath>
 #include <set>
@@ -14,7 +15,8 @@ void applySoldierSeatAnimation(SoldierPreview& soldier,const VehicleCollisionGra
 }
 
 bool vehicleEntryTeamPermits(int playerTeam,int rootControlTeam) {
-    return playerTeam==rootControlTeam||rootControlTeam==0;
+    // In Battle Royale (sides from firstSquad up) a level's team owns nothing; only whoever sits inside does.
+    return playerTeam==rootControlTeam||rootControlTeam==0||(playerTeam>=firstSquad&&rootControlTeam<firstSquad);
 }
 std::vector<std::pair<int,size_t>> vehicleControlObjectIds(VehicleCollisionGraph& graph) {
     std::vector<size_t> owners;

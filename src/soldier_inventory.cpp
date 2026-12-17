@@ -23,7 +23,30 @@ struct Template {
 };
 
 }
+static SoldierInventoryCatalog loadAuthoredInventory(Vfs&,const std::vector<std::string>&);
 SoldierInventoryCatalog SoldierInventoryCatalog::load(Vfs& assets,const std::vector<std::string>& names) {
+    const std::string mark=lightKit;std::vector<std::string> authored,light;
+    const auto add=[&](const std::string& name){
+        if(std::none_of(authored.begin(),authored.end(),[&](const auto& o){return canonical(o)==canonical(name);}))authored.push_back(name);
+    };
+    for(const auto& name:names){
+        if(name.size()<=mark.size()||name.compare(name.size()-mark.size(),mark.size(),mark)!=0){authored.push_back(name);continue;}
+        light.push_back(name);
+    }
+    for(const auto& name:light)add(name.substr(0,name.size()-mark.size()));
+    auto out=loadAuthoredInventory(assets,authored);
+    for(const auto& name:light){
+        const auto found=out.kits.find(canonical(name.substr(0,name.size()-mark.size())));if(found==out.kits.end())continue;
+        auto kit=found->second;kit.name=name;
+        kit.priority.erase(std::remove_if(kit.priority.begin(),kit.priority.end(),[](int slot){return slot<1||slot>2;}),kit.priority.end());
+        for(auto i=kit.items.begin();i!=kit.items.end();)i=i->first<1||i->first>2?kit.items.erase(i):std::next(i);
+        for(auto& part:kit.kitParts)part.precedingItems=std::min(part.precedingItems,kit.priority.size());
+        if(kit.weaponIcons.size()>2)kit.weaponIcons.resize(2);
+        if(!kit.priority.empty())out.kits.insert_or_assign(canonical(name),std::move(kit));
+    }
+    return out;
+}
+static SoldierInventoryCatalog loadAuthoredInventory(Vfs& assets,const std::vector<std::string>& names) {
     SoldierInventoryCatalog out;std::map<std::string,Template> templates;
     std::string active;std::map<std::string,std::string> kitArguments;
     auto warning=[&](const AiStartupSource& source,const std::string& message){

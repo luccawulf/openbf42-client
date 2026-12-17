@@ -322,7 +322,7 @@ void AiServerPlacedSpawnWorld::setLocalSeat(VehicleCollisionGraph& graph,size_t 
     demand(player&&!player->bot&&(control.occupied!=occupied||fake),"Conflicting listen-server seat transition");
     if(occupied){
         control.player=player;control.occupied=true;
-        const int enteredSide=player->player.team;
+        const int enteredSide=player->player.side();
         if(vehicle.aiPositions){
             auto* primary=vehicle.aiPositions->find(graph.nodes.front()->object);
             const auto ready=[&](const auto* p){
@@ -360,7 +360,7 @@ void AiServerPlacedSpawnWorld::setLocalSeat(VehicleCollisionGraph& graph,size_t 
     graph.assignControlledPhysics(owner,occupied);
     // PCO::enter 154e70..154ed8 publishes AI side, wakes physics and removes
     // the old soldier's grid before the root PCO team reference is incremented.
-    if(occupied){vehicle.rootTeam=player->player.team;++vehicle.teamWrites;}
+    if(occupied){vehicle.rootTeam=player->player.side();++vehicle.teamWrites;}
 }
 void AiServerPlacedSpawnWorld::Impl::nestedNetworks(Vehicle& vehicle,const ObjectFreeCameraNetworkServices& services){
     auto& graph=vehicle.graph;
@@ -464,7 +464,7 @@ V3 AiServerPlacedSpawnWorld::pointVelocity(const SoldierSpawnPoint& point,V3 pos
 bool AiServerPlacedSpawnWorld::enterAtSpawn(SoldierPlayerOwner& owner,double worldTime,
         const EnterControl& enterControl,const AdmitSpawnStation& admit){
     return impl_->enterFromSoldier(owner,worldTime,[&]{
-        auto nearest=impl_->nearest(owner.controlledObject()->worldPosition(),owner.player.team,false);
+        auto nearest=impl_->nearest(owner.controlledObject()->worldPosition(),owner.player.side(),false);
         if(nearest&&admit&&!admit(owner,nearest->vehicle->graph.nodes[nearest->owner]->object))nearest.reset();
         return nearest;
     },enterControl,true);
@@ -534,7 +534,7 @@ bool AiServerPlacedSpawnWorld::Impl::enterFromSoldier(SoldierPlayerOwner& owner,
     auto selected=select();
     if(!selected)return false;
     auto& vehicle=*selected->vehicle;auto& graph=vehicle.graph;
-    if(!vehicleEntryTeamPermits(owner.player.team,vehicle.rootTeam))return false;
+    if(!vehicleEntryTeamPermits(owner.player.side(),vehicle.rootTeam))return false;
     const auto* found=vehicle.positionFor(selected->owner);
     demand(found,"Entry PCO has no original camera/seat definition");
     const auto& positions=vehicle.positions;
@@ -642,7 +642,7 @@ bool AiServerPlacedSpawnWorld::transferControl(PlayerConstruction& player,const 
         if(!vehicle.aiPositions)throw std::runtime_error("Placed vehicle requires its root AI side transition: "+root.name);
         auto* primary=vehicle.aiPositions->find(graph.nodes.front()->object);
         demand(primary&&primary->isPrimary(),"Vehicle entry lost root AI primary identity");
-        vehicle.aiPositions->setSide(*primary,player.team(),vehicle.realSides);
+        vehicle.aiPositions->setSide(*primary,control.player->player.side(),vehicle.realSides);
     }
     if(root.properties.count("aitemplate")&&graph.nodes.at(seat.position.owner)->mobile){
         demand(seat.position.owner==0&&vehicle.physical,"Mobile entry needs its actual dynamic root");
@@ -650,7 +650,7 @@ bool AiServerPlacedSpawnWorld::transferControl(PlayerConstruction& player,const 
     }
     demand(control.previous,"Vehicle entry lacks the previous controlled object");
     if(live.attached(*control.previous))live.removePrimaryFromGrid(*control.previous);
-    vehicle.rootTeam=player.team();++vehicle.teamWrites; // Root PCO::setTeam, even on equal team.
+    vehicle.rootTeam=control.player->player.side();++vehicle.teamWrites; // Root PCO::setTeam, even on equal team.
 
     // PCO template+2a8 defaults to zero. A true setter requires the PCO's
     // collected SoldierSpawnPoint array and its live active bytes (+144).

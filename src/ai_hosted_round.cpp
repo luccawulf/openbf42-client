@@ -31,6 +31,8 @@ struct AiHostedRound::Impl {
     std::function<AiBotMainOwner&(size_t)> controller;
     std::function<bool(size_t)> auditExit;
     std::function<void(size_t)> auditTransfer;
+    std::function<bool(size_t,V3,float)> sendBot;
+    std::function<bool(float,float)> walkable;
     std::function<void()> simulate;
     std::function<void(const ConquestControlEvent&)> changeControl;
     // Last member: the server services must be released while their host exists.
@@ -93,7 +95,7 @@ struct AiHostedRound::Impl {
         local.hostedVehicleRequest=[&s](SoldierPlayerOwner& requester,SoldierPlayerOwner& occupant){
             // BotManager 718c68..718d08: actual AI, equal teams, registered
             // player-to-bot mapping and BotMain::isDead before the request.
-            if(requester.bot||!occupant.bot||requester.player.team!=occupant.player.team)return;
+            if(requester.bot||!occupant.bot||requester.player.side()!=occupant.player.side())return;
             const auto& indices=s.pool.playerBotIds();
             if(occupant.player.id<0||size_t(occupant.player.id)>=indices.size())return;
             const int slot=indices[size_t(occupant.player.id)];
@@ -103,15 +105,17 @@ struct AiHostedRound::Impl {
             demand(object,"Bot vehicle request lost its controlled object");
             const auto* info=s.aiWorld.informationWorld.information(*object);
             demand(info,"Bot vehicle request lacks its actual current vehicle AI");
-            bot.requestPlayerControlObject(requester.player.team,*info,s.clock.gameTime());
+            bot.requestPlayerControlObject(requester.player.side(),*info,s.clock.gameTime());
         };
+        walkable=[&s](float x,float z){return s.walkable(x,z);};
+        sendBot=[&s](size_t i,V3 place,float radius){return s.sendBot(i,place,radius);};
         controller=[&s](size_t i)->AiBotMainOwner&{return s.registered.at(i)->bot();};
         auditTransfer=[&s](size_t index){s.spawnBehaviors.teleportBot(s.registered.at(index)->lifecycle().player());};
         auditExit=[this,&s](size_t i){return s.infantryFrame.exitVehicle(*bots.at(i));};
         auditEntry=[this,&s](size_t index,size_t model,size_t station){
             auto& record=*bots.at(index);auto& owner=*record.nativeOwner();
             auto& target=local.dynamics(model).graph.nodes.at(station)->object;
-            if(auto missing=s.placed.missingBotStationProvider(target,owner.player.team))throw std::runtime_error(missing);
+            if(auto missing=s.placed.missingBotStationProvider(target,owner.player.side()))throw std::runtime_error(missing);
             return s.admitSpawnSeat(owner,target)&&s.enterRequestedStation(record,[&]{return &target;});
         };
         observation=[this,&s](size_t index){
@@ -242,6 +246,15 @@ float AiHostedRound::botRadioStrength(size_t i,unsigned message)const{
     return impl_->radio->strength(message,unsigned(i));
 }
 void AiHostedRound::applyControlEvent(const ConquestControlEvent& event){impl_->changeControl(event);}
+bool AiHostedRound::sendBot(size_t bot,simd::float3 place,float radius){return impl_->sendBot(bot,place,radius);}
+bool AiHostedRound::pickUpKit(size_t bot){
+    auto& owner=*impl_->bots.at(bot)->nativeOwner();
+    if(!owner.player.alive||!owner.soldier()||owner.soldier()->seated())return false;
+    const auto* before=owner.hand.inventory.get();
+    impl_->serverWeapons->pickupIndependentItem(owner);
+    return owner.hand.inventory.get()!=before;
+}
+bool AiHostedRound::walkable(float x,float z)const{return impl_->walkable(x,z);}
 size_t AiHostedRound::botCount()const{return impl_->bots.size();}
 const std::string& AiHostedRound::botName(size_t i)const{return impl_->bots.at(i)->identity().name();}
 double AiHostedRound::botConnectedTime(size_t i)const{return impl_->bots.at(i)->connectedTime();}

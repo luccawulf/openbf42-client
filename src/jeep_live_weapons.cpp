@@ -81,6 +81,7 @@ struct JeepLiveWorld::Weapons {
     // Item identity survives transfers between players and dropped Kits.
     std::set<const HandWeaponState*> aiFireItems;
     std::map<uint64_t,DroppedKit> droppedKits;
+    GridSegmentSortState placedKitSort;
     // A placed Kit still occupies its ObjectSpawner slot while held or dropped.
     std::map<size_t,ObjectNode*> claimedMapKits;
     std::map<int,uint64_t>& handWeaponOwners;
@@ -482,7 +483,8 @@ struct JeepLiveWorld::Weapons {
             droppedKits.erase(i);
         });
     }
-    M4 kitDropWorld(SoldierPreview& soldier,GridSegmentSortState& sort) {
+    M4 kitDropWorld(SoldierPreview& soldier,GridSegmentSortState& sort) {return kitDropWorld(soldier.state().object.worldTransform(),sort);}
+    M4 kitDropWorld(const M4& from,GridSegmentSortState& sort) {
         KitDropQueries queries;
         queries.terrain=[&](float x,float z){auto sample=world.terrain.facetedCollisionSurfaceAt(x,z);return std::make_pair(sample.height,sample.normal);};
         queries.objects=[&](V3 start,V3 direction){
@@ -499,7 +501,7 @@ struct JeepLiveWorld::Weapons {
                 return resolved&&resolved->first&&resolved->first->graph.model.nodes[resolved->second].type=="playercontrolobject";
             });
         };
-        return originalKitDropPlacement(soldier.state().object.worldTransform(),queries);
+        return originalKitDropPlacement(from,queries);
     }
     void dropKit(SoldierPlayerOwner& player,bool destroy,Weapons& presenter) {
         auto& held=player.hand;
@@ -528,6 +530,34 @@ struct JeepLiveWorld::Weapons {
         if(world.soldierKitChanged)world.soldierKitChanged(player,false);
         if(destroy)destroyDroppedKit(owner);
         else projectiles.scheduleObjectMessage(owner,lifetime,[this,owner]{destroyDroppedKit(owner);});
+    }
+    void placeKit(const std::string& name,const M4& from){
+        demand(inventoryCatalog&&inventoryCatalog->kits.count(canonical(name)),"A placed kit is not in the inventory catalog");
+        DroppedKit laid;const auto owner=nextHandIdentity++;
+        laid.inventory=std::make_unique<SoldierInventory>(*inventoryCatalog,catalog,world.bundleVariantOrdinal,&effectRandom);
+        if(world.soldierItemCreated)laid.inventory->observeItems([this,guns=&laid.weaponOwners](HandWeaponState& item){
+            const auto identity=nextHandIdentity++;(*guns)[item.definition().itemIndex]=identity;
+            if(!item.firearms().definition().projectile.empty())projectiles.prepareWeaponPool(identity,item.firearms().definition());
+            if(world.soldierItemCreated(item))aiFireItems.insert(&item);
+        },[this](HandWeaponState& item){
+            if(world.soldierItemRemoving)world.soldierItemRemoving(item);
+            aiFireItems.erase(&item);
+        });
+        laid.inventory->constructKitItems(name);
+        const auto& kit=*laid.inventory->kit();demand(bool(kit.worldGeometry),"Kit lacks authored world geometry");
+        const auto& geometry=*kit.worldGeometry;
+        laid.root=&world.scenery.addMeshRoot(owner,geometry.mesh,geometry.geometry,geometry.scale,
+            0x02090c43u|(geometry.collisionPhysics?0x200u:0u),kitTemplateClass);
+        laid.inventory->constructItemObjectPoses(*laid.root);
+        for(const auto& [slot,item]:laid.inventory->items()){
+            laid.sounds[slot]=std::make_unique<VehicleWeaponSoundState>(item->firearms().definition().soundScripts,random);
+            if(laid.weaponOwners.count(slot))continue;
+            const uint64_t gun=nextHandIdentity++;laid.weaponOwners[slot]=gun;
+            if(!item->firearms().definition().projectile.empty())projectiles.prepareWeaponPool(gun,item->firearms().definition());
+        }
+        laid.root->updateFlags(0,1);laid.root->world=kitDropWorld(from,placedKitSort);
+        laid.root->updateCollisionFlags(ObjectNode::boundsDirty|ObjectNode::gridDirty);
+        droppedKits.emplace(owner,std::move(laid));
     }
     bool pickupKit(SoldierPlayerOwner& player,Weapons& presenter) {
         auto* soldier=player.soldier();
@@ -1347,6 +1377,10 @@ void JeepLiveWorld::clearRoundKits(){
         kit.root->updateFlags(1);kit.root->destroyed=true;
         weapons->destroyDroppedKit(owner);
     }
+}
+void JeepLiveWorld::placeSoldierKit(const std::string& kit,V3 place,float heading){
+    demand(bool(weapons),"Kits need the configured weapons");
+    weapons->placeKit(kit,placementTransform(place,V3{heading,0,0}));
 }
 void JeepLiveWorld::dropSoldierKit(bool controlledObjectDiffers){if(weapons)weapons->dropKit(localPlayerOwner(),controlledObjectDiffers,*weapons);}
 size_t JeepLiveWorld::retainedSoldierKits() const{return weapons?weapons->droppedKits.size():0;}

@@ -465,7 +465,7 @@ void JeepLiveWorld::blast(const ExplosionParameters& explosion,uint32_t material
             auto effect=originalExplosionOnObject(explosion,sample,damageMaterials->damageMod(material,40),[&](float v){
                 if(friendlyFire.soldierSplash==1||attribution.player<0)return v;
                 const auto* owner=damageVictim(soldier);
-                return applyFriendlyFire(v,attribution.player,owner?owner->player.team:0,friendlyFire.soldierSplash);},
+                return applyFriendlyFire(v,attribution.player,owner?owner->player.side():0,friendlyFire.soldierSplash);},
                 [&](V3 pos){return terrain.facetedCollisionSurfaceAt(pos.x,pos.z).normal;});
             if(effect.applyAcceleration)soldier.addExplosionAcceleration(effect.acceleration,double(ticks)/30);
             if(effect.queueDamage)blastQueue.enqueue({reinterpret_cast<uintptr_t>(&soldier.state().object),effect.damage,effect.point,attribution.player,-1,-1,attribution.weaponKnown,attribution.weaponTemplate});
@@ -538,9 +538,9 @@ float JeepLiveWorld::applyFriendlyFire(float amount,int playerId,int targetTeam,
     // GameServer::calcDamage 0x3f172c..0x3f19d4 compares the supplied
     // attacker's team with the target PCO. A remembered killer does not turn
     // environmental damage into a team hit. Splash is scaled before queuing.
-    if(ratio==1||playerId<0||(targetTeam!=1&&targetTeam!=2))return amount;
+    if(ratio==1||playerId<0||targetTeam<1)return amount;
     const auto* source=damagePlayer(playerId);
-    return source&&source->player.team==targetTeam?amount*ratio:amount;
+    return source&&source->player.side()==targetTeam?amount*ratio:amount;
 }
 const SoldierPlayerOwner* JeepLiveWorld::resolveDamagePlayer(ArmorState& armor,DamageAttribution& hit)const{
     // GameServer::giveDamage (0x3f13a0) substitutes exactly the player and
@@ -563,7 +563,7 @@ const SoldierPlayerOwner* JeepLiveWorld::damageVictim(const SoldierPreview& acto
 }
 void JeepLiveWorld::creditKill(SoldierPreview& soldier,const RespawnPlayer& attacker,const RespawnPlayer& victim,
         const DamageAttribution& attribution){
-    const bool friendly=attacker.team==victim.team;
+    const bool friendly=attacker.side()==victim.side();
     if(friendly&&!attribution.canTeamKill)return;
     if(playerScored)playerScored(attacker.id,attacker.team,
         unsigned(friendly?PlayerScoreEvent::TeamKill:PlayerScoreEvent::Kill));
@@ -579,7 +579,7 @@ void JeepLiveWorld::damageSoldier(SoldierPreview& soldier,float amount,V3 point,
     const bool requestHitMarker=attribution.delivery==DamageAttribution::Delivery::Direct&&attribution.player!=-1&&attribution.weaponKnown;
     const auto* victim=damageVictim(soldier);
     if(victim&&attribution.delivery==DamageAttribution::Delivery::Direct)
-        amount=applyFriendlyFire(amount,attribution.player,victim->player.team,friendlyFire.direct);
+        amount=applyFriendlyFire(amount,attribution.player,victim->player.side(),friendlyFire.direct);
     const auto* attacker=resolveDamagePlayer(*soldier.obstacleArmor(),attribution);
     if(victim&&!victim->player.alive)victim=nullptr;
     if(attacker&&victim&&victim->player.team&&requestHitMarker&&playerHitIndication)playerHitIndication(attacker->player.id);
@@ -598,7 +598,7 @@ void JeepLiveWorld::bindSoldierDamageFeedback(SoldierPreview& soldier){
             if(!actor)return false;
             auto& world=hostedCollisionWorld?*hostedCollisionWorld:*this;
             const auto* victim=world.damageVictim(*actor);
-            world.damageSoldier(*actor,impact.amount,impact.place,world.collisionAttacker(impact,victim?victim->player.team:0),true);
+            world.damageSoldier(*actor,impact.amount,impact.place,world.collisionAttacker(impact,victim?victim->player.side():0),true);
             return true;
         };
         armor->giveEnvironmentalDamage=[this,lifetime,armor,identity](float amount,V3 place){
@@ -632,7 +632,7 @@ DamageAttribution JeepLiveWorld::collisionAttacker(const CollisionDamage& impact
         if(auto* owner=damageVictim(*impact.source.soldier))id=owner->player.id;
     }
     const auto* attacker=damagePlayer(id);
-    if(attacker&&attacker->player.team==victimTeam&&impact.source.speed&&impact.victimSpeed&&
+    if(attacker&&attacker->player.side()==victimTeam&&impact.source.speed&&impact.victimSpeed&&
         !collisionDriverResponsible(impact.relativeSpeed,*impact.source.speed,*impact.victimSpeed))id=-1;
     return {id,false,true,{}};
 }
@@ -641,7 +641,7 @@ int JeepLiveWorld::vehicleRootTeam(const VehicleDynamics& body)const{
     const auto& graph=body.graph;
     if(graph.model.nodes.front().type!="playercontrolobject")return 0;
     if(hostedPlacements)return hostedPlacements->rootTeam(graph);
-    if(driving()&&&occupiedDynamics()==&body)return player.team;
+    if(driving()&&&occupiedDynamics()==&body)return player.side();
     const auto& spawn=graph.model.spawnPlacement;
     return spawn&&spawn->teamOnVehicle?int(graph.model.team):0;
 }
@@ -1026,7 +1026,7 @@ bool JeepLiveWorld::toggle(SoldierPreview& soldier) {
             auto distance=vehicleEntryDistance(position,graph.nodes[n]->object.worldPosition(),graph.model.nodes[n].scalar("setentryradius"));
             const int rootTeam=hostedPlacements?hostedPlacements->rootTeam(graph):
                 graph.model.spawnPlacement&&graph.model.spawnPlacement->teamOnVehicle?int(graph.model.team):0;
-            if(distance&&*distance<nearest&&vehicleEntryTeamPermits(player.team,rootTeam)){nearest=*distance;chosen=i;chosenOwner=*owner;chosenKind=kind;}
+            if(distance&&*distance<nearest&&vehicleEntryTeamPermits(player.side(),rootTeam)){nearest=*distance;chosen=i;chosenOwner=*owner;chosenKind=kind;}
         }
     }};
     examine(jeeps,0);examine(planes,1);examine(mounts,2);

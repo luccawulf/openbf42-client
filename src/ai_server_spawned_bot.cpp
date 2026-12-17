@@ -46,7 +46,7 @@ void AiServerSoldierWorld::entered(SoldierPlayerOwner& owner){
     demand(soldier,"Server soldier entry lacks BFPlayer's attached soldier");
     auto& root=soldier->state().object;
     if(!primary_.identity(root))return;
-    if(primary_.enter(root,owner.player.team))knowledge_.attachEntered(root);
+    if(primary_.enter(root,owner.player.side()))knowledge_.attachEntered(root);
 }
 void AiServerSoldierWorld::initializeKit(ObjectNode& root,int type){
     if(primary_.identity(root))primary_.initializeKit(root,type);

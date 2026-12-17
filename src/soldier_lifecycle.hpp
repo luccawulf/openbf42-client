@@ -5,6 +5,8 @@
 #include <optional>
 
 namespace bf {
+// Sides 1 and 2 are the level's teams; squads come after them.
+inline constexpr int firstSquad=3;
 struct RespawnPlayer {
     int team=-1,requestedGroup=0;
     bool alive=false;
@@ -15,6 +17,10 @@ struct RespawnPlayer {
     int id=0;
     float lastVehicleToggle=-99999.f; // BFPlayer +a8, including spawn reset and toggle cooldown.
     uint32_t returnVehicleId=UINT32_MAX; // BFPlayer+7c; guided FireArms launch/exit return root.
+    // Whom he fights for. In every original mode that is his team. In Battle Royale each squad (one player,
+    // so far) has a side of its own, while team 1 or 2 still picks his uniform and the level's own data.
+    int squad=0;
+    int side()const{return squad>0?squad:team;}
 };
 // GameServer::init and gameStatusPlaying. One instance belongs to the world,
 // not to a soldier or a particular life. Menu selection is separate state.
