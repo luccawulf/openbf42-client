@@ -70,6 +70,9 @@ public:
     SoldierBodyPose body;
     std::vector<SoldierSkinnedPart> parts;
     std::unique_ptr<AnimatedBundleModel> face;
+    // Whoever paints says whether he can be seen. The skeleton, which bullets meet, moves either way; only the skin
+    // over it, two thirds of the work with 63 bots, waits until it is looked at.
+    mutable bool drawn=true;
     SoldierBodyVisualModel(Vfs&,SoldierVisualDefinition,const AnimationStates&,unsigned& globalVariantOrdinal);
     void setFaceState(const std::string&,const AnimationRandom&);
     void updateBody(const AnimationInstance&,const AnimationInstance&,

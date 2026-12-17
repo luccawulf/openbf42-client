@@ -27,7 +27,7 @@ struct RoyaleMe {
     bool outside(const RoyaleView& v)const{return alive&&v.hurt>0&&v.phase>=RoyalePhase::Wait&&v.phase!=RoyalePhase::Over&&!v.circle.holds(at);}
     // Metres he still has to go to be where the next circle will be.
     float toSafety(const RoyaleView& v)const{
-        const auto& c=v.announced?v.next:v.circle;return v.phase<RoyalePhase::Wait?0:std::max(0.f,simd::distance(at,c.centre)-c.radius);
+        const auto& c=v.announced&&!v.last?v.next:v.circle;return v.phase<RoyalePhase::Wait?0:std::max(0.f,simd::distance(at,c.centre)-c.radius);
     }
 };
 struct RoyaleWords {std::string alive,notice,hint;bool danger=false;};
@@ -42,9 +42,9 @@ inline RoyaleWords royaleWords(const RoyaleView& v,const RoyaleMe& me,const std:
     else if(me.falling)w.notice="";
     else if(v.phase<RoyalePhase::Wait){if(v.phase==RoyalePhase::Flight||v.lasts-v.remaining<8)w.notice="Look for weapons inside the buildings.  No circle yet";}
     else if(v.phase==RoyalePhase::Wait){ // for a moment when it is news, and again when it gets urgent
-        if(v.lasts-v.remaining<7)w.notice="The white circle on the map is safe.  The wall moves in "+royaleClock(v.remaining);
+        if(v.lasts-v.remaining<7)w.notice=(v.last?"This is the last circle.  It closes completely in ":"The white circle on the map is safe.  The wall moves in ")+royaleClock(v.remaining);
         else if(v.remaining<=10)w.notice="The wall moves in "+std::to_string(int(std::ceil(v.remaining)));
-    }else if(v.phase==RoyalePhase::Shrink&&v.lasts-v.remaining<6)w.notice="The wall is moving!  It stops in "+royaleClock(v.remaining);
+    }else if(v.phase==RoyalePhase::Shrink&&v.lasts-v.remaining<6)w.notice=v.last?"The last circle is closing!":"The wall is moving!  It stops in "+royaleClock(v.remaining);
     if(me.mayJump)w.hint="Use or Jump: leave the plane";
     else if(me.falling)w.hint="Look where you want to land.   Jump: open the parachute";
     else if(v.phase!=RoyalePhase::Over&&!kit.empty())w.hint="Use: take the "+kit+" kit";
@@ -69,14 +69,14 @@ inline std::vector<SpawnMenuDraw> royalePanel(const RoyaleView& v,const RoyaleMe
     const std::array<float,4> white{1,1,1,1},grey{.8f,.85f,.9f,1},blue{.45f,.75f,1,1};
     const bool flight=v.phase==RoyalePhase::Flight,loot=v.phase==RoyalePhase::Loot;
     box(x,y,width,closed?21:flight||loot?50:67,{.03f,.05f,.07f,.72f});
-    if(closed){row(y+2,"No safe ground left","",{1,.35f,.25f,1});return out;}
-    row(y+2,flight?"Last jump in":loot?"First circle in":moving?"Wall is moving":"Wall moves in",royaleClock(v.remaining),moving?blue:white);
+    if(closed){row(y+2,"The zone has closed","",{1,.35f,.25f,1});return out;}
+    row(y+2,flight?"Last jump in":loot?"First circle in":v.last?moving?"Last circle closing":"Last circle closes":moving?"Wall is moving":"Wall moves in",royaleClock(v.remaining),moving?blue:white);
     // Waiting, the time left runs out; moving, the wall comes in from the side.
     const float part=std::clamp(v.remaining/std::max(.01f,v.lasts),0.f,1.f);
     box(x+6,y+21,width-12,5,{1,1,1,.22f});
     box(x+6,y+21,(width-12)*(moving?1-part:part),5,moving?std::array<float,4>{.25f,.6f,1,1}:white);
     // The first stage is for the weapons, each circle is one more.
-    const std::string stages=" of "+std::to_string(v.stages+1);
+    const std::string stages="/"+std::to_string(v.stages+1);
     if(flight||loot){row(y+31,"Stage 1"+stages,flight?"jump":"loot",grey);return out;}
     row(y+31,"Stage "+std::to_string(v.stage+1)+stages,moving?"":"takes "+royaleClock(v.shrink),grey);
     if(!me.alive)return out;
@@ -131,7 +131,15 @@ inline void royaleMapZone(GameplayMapFrame& frame,const SpawnMenuMap& map,const 
         for(int i=0;i<pieces;++i)quad(place(v.circle,v.circle.radius,i),place(v.circle,v.circle.radius,i+1),
             place(v.circle,v.circle.radius+world*2,i+1),place(v.circle,v.circle.radius+world*2,i),{.15f,.4f,1,.3f});
         ring(v.circle,full?3.2f:2.4f,{.3f,.62f,1,1});
-        if(v.announced){
+        if(v.last){ // where it ends: to be found on the map also when there is no circle any more
+            const V2 at=royaleMapPoint(map,state,full,v.circle.centre);const float k=full?1.f:.8f;
+            for(const float s:{1.f,-1.f})line(at-V2{5*k,5*k*s},at+V2{5*k,5*k*s},2.2f*k,{1,1,1,1});
+            for(int i=0;i<12;++i){
+                const auto dot=[&](int n){const float a=float(n)*6.2831853f/12;return at+V2{std::cos(a),std::sin(a)}*(9*k);};
+                if(v.circle.radius<12)line(dot(i),dot(i+1),2.f*k,{.3f,.62f,1,1});
+            }
+        }
+        if(v.announced&&!v.last){
             ring(v.next,full?2.4f:2.f,{1,1,1,1});
             if(me.alive&&me.toSafety(v)>0&&v.next.radius>=0){
                 const auto away=me.at-v.next.centre;const float far=simd::length(away);
@@ -141,25 +149,30 @@ inline void royaleMapZone(GameplayMapFrame& frame,const SpawnMenuMap& map,const 
     }
     frame.draws.insert(frame.draws.begin()+std::ptrdiff_t(under),zone.begin(),zone.end());
 }
-// The wall round the safe ground: a see-through curtain, brightest at its foot, that stands on the land. Only the
-// part within sight of the eye, in world coordinates, as triangles for the caller's own vertices.
+// The wall round the safe ground: a see-through curtain as high as a hill, brightest at its foot, that stands on the
+// land. One sees it from anywhere on the map, through any fog: what is further than reach (where the picture ends) is
+// drawn at that distance instead, in the same direction, so that nothing in the picture stands behind it.
+// World coordinates, as triangles for the caller's own vertices.
 struct RoyaleWallPoint {simd::float3 at;float strength;};
-inline std::vector<RoyaleWallPoint> royaleWall(const RoyaleCircle& c,simd::float3 eye,float sight,double clock,
+inline std::vector<RoyaleWallPoint> royaleWall(const RoyaleCircle& c,simd::float3 eye,float reach,double clock,
         const std::function<float(float,float)>& ground){
     std::vector<RoyaleWallPoint> out;if(c.radius<.5f)return out;
+    constexpr float high=420;
     const int pieces=std::clamp(int(c.radius*6.2831853f/10),24,256);
-    struct Column {simd::float3 foot;float height;bool seen;};std::vector<Column> columns(size_t(pieces)+1);
+    const std::array<std::pair<float,float>,6> bands{{{0.f,.6f},{.015f,.36f},{.1f,.26f},{.3f,.17f},{.65f,.08f},{1.f,0.f}}};
+    const auto seen=[&](simd::float3 p){const auto way=p-eye;const float far=simd::length(way);return far>reach?eye+way*(reach/far):p;};
+    std::vector<std::array<simd::float3,6>> columns(size_t(pieces)+1);
+    // Low walls look right for small circles: never much higher than they are wide.
+    const float height=std::min(high,60+c.radius*1.5f);
     for(int i=0;i<=pieces;++i){
         const float a=float(i%pieces)*6.2831853f/float(pieces);const float x=c.centre.x+std::cos(a)*c.radius,z=c.centre.y+std::sin(a)*c.radius;
-        const float dx=x-eye.x,dz=z-eye.z;const bool seen=dx*dx+dz*dz<sight*sight;
-        columns[size_t(i)]={simd::float3{x,seen?ground(x,z)-1:0,z},90+6*std::sin(float(clock)*.8f+a*9),seen};
+        const simd::float3 foot{x,ground(x,z)-1,z};const float up=height*(1+.05f*std::sin(float(clock)*.8f+a*9));
+        for(size_t b=0;b<bands.size();++b)columns[size_t(i)][b]=seen(foot+simd::float3{0,up*bands[b].first,0});
     }
-    const std::array<std::pair<float,float>,4> bands{{{0.f,.62f},{.06f,.34f},{.4f,.2f},{1.f,0.f}}};
     for(int i=0;i<pieces;++i){
-        const auto& l=columns[size_t(i)];const auto& r=columns[size_t(i)+1];if(!l.seen||!r.seen)continue;
+        const auto& l=columns[size_t(i)];const auto& r=columns[size_t(i)+1];
         for(size_t b=0;b+1<bands.size();++b){
-            const auto point=[&](const Column& side,size_t n){return RoyaleWallPoint{side.foot+simd::float3{0,side.height*bands[n].first,0},bands[n].second};};
-            const auto lb=point(l,b),rb=point(r,b),lt=point(l,b+1),rt=point(r,b+1);
+            const RoyaleWallPoint lb{l[b],bands[b].second},rb{r[b],bands[b].second},lt{l[b+1],bands[b+1].second},rt{r[b+1],bands[b+1].second};
             out.insert(out.end(),{lb,rb,rt,lb,rt,lt});
         }
     }

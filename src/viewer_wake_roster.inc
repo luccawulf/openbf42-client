@@ -104,8 +104,10 @@
         }
         if(!changed&&draw.visualFrame==actor->visualFrames())continue;
         draw.visualFrame=actor->visualFrames();
-        for(size_t p=0;p<draw.parts.size();++p)[self updateSoldierBuffers:draw.parts[p] mesh:body->parts[p].geometry.mesh];
-        if(body->face)[self updateSoldierBuffers:draw.face mesh:body->face->geometry.mesh];
+        if(body->drawn){ // his weapon below moves either way: his shots start from it
+            for(size_t p=0;p<draw.parts.size();++p)[self updateSoldierBuffers:draw.parts[p] mesh:body->parts[p].geometry.mesh];
+            if(body->face)[self updateSoldierBuffers:draw.face mesh:body->face->geometry.mesh];
+        }
         if(const auto* animation=actor->parachuteAnimation();animation&&actor->parachuteOpen()){
             if(!draw.canopy){
                 const auto& parts=body->definition.parts;
@@ -116,7 +118,7 @@
                     draw.canopyBuffers=[self soldierBuffers:draw.canopy->geometry.mesh name:part.mesh];
                 }
             }
-            if(draw.canopy){
+            if(draw.canopy&&body->drawn){
                 draw.canopy->update(*animation);
                 [self updateSoldierBuffers:draw.canopyBuffers mesh:draw.canopy->geometry.mesh];
             }

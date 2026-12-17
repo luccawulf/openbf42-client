@@ -143,16 +143,16 @@ constexpr char magic[]="OBF42DEMO";
 Writer::Writer(const std::filesystem::path& path,Header h):file(path,std::ios::binary){
     demand(bool(file),"Cannot create match replay");file.write(magic,sizeof(magic)-1);
     const bool extended=h.settings.captureTheFlag||h.settings.cooperative||h.settings.soldierSplashRatio!=1||h.settings.vehicleSplashRatio!=1;
-    const uint8_t version=h.settings.royale?7:h.weather?5:extended?4:h.settings.eagleCaptureTheFlag?3:2;
+    const uint8_t version=h.settings.royale?8:h.weather?5:extended?4:h.settings.eagleCaptureTheFlag?3:2;
     file.put(version);write(file,h,version);file.flush();
 }
 void Writer::append(Frame& f){write(file,f);}
 Reader::Reader(const std::filesystem::path& p):file(p,std::ios::binary){
     char m[sizeof(magic)-1];file.read(m,sizeof(m));demand(file&&std::memcmp(m,magic,sizeof(m))==0,"Unrecognized match replay");
-    version=uint8_t(file.get());demand(version>=1&&version<=7,"Unsupported match replay version");
+    version=uint8_t(file.get());demand(version>=1&&version<=8,"Unsupported match replay version");
     demand(read(file,header,nullptr,version),"Missing replay header");
-    // Since the plane (7) the same inputs make another match.
-    demand(!header.settings.royale||version>=7,"This Battle Royale was recorded by an older version of the app");
+    // Since the plane (7), and since knives, cars and the longer zone (8), the same inputs make another match.
+    demand(!header.settings.royale||version>=8,"This Battle Royale was recorded by an older version of the app");
     auto validId=[](const std::string& id){return !id.empty()&&id.size()<=255&&id!="."&&id!=".."&&
         id.find_first_of("/\\:")==std::string::npos&&std::all_of(id.begin(),id.end(),[](unsigned char c){return c>=32&&c!=127;});};
     demand(validId(header.mod)&&validId(header.map),"Invalid replay map or mod");

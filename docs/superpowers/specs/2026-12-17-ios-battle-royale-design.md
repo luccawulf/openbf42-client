@@ -62,3 +62,4 @@ it was. Then the user plays it.
 - **First stage.** After the flight two to four minutes for loot, with no circle on the map and no wall. Then the seven circles.
 - **Loot** lies only in rooms that can be reached on foot, by stairs or by ladder (`royale_rooms`), 1.25 weapons a player.
 - **Bots** jump when they are abreast of the weapon they want, keep out of each other's way while everybody loots, and hunt once the circles begin.
+- **0.27.0.** Everybody jumps with a knife and nothing else. The level's vehicles are its cars only, with a car where an armoured vehicle would stand. Eight circles and a last closing in place, after PUBG's published table: each stage shorter and deadlier, the wall itself slower. The wall is 420 m high and seen from everywhere.

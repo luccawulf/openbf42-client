@@ -1224,6 +1224,42 @@ VehicleModels VehicleModels::load(Vfs& assets,const std::string& prefix,const st
         auto children=model.spawnChildren;out.vehicles.push_back(std::move(model));
         for(size_t n=0;n<nested.size();++n)spawn(children[n],nested[n].pose,depth+1,{},"",0);
     };
+    if(assets.levelScriptMode.royale){
+        // Battle Royale leaves nothing on the map but cars. Where a tank or another armoured vehicle would stand there
+        // is the team's car instead, so that a level without any has some; planes, ships, guns and loose kits go.
+        const auto typeOf=[&](const std::string& name){
+            const auto o=catalog.objects.find(name);if(o==catalog.objects.end())return std::string{};
+            if(o->second.type=="kit")return std::string("kit");if(o->second.type!="playercontrolobject")return std::string{};
+            const auto type=o->second.properties.find("setvehicletype");return type==o->second.properties.end()?std::string("?"):canonical(type->second);
+        };
+        // Vietnam's scout cars include an armoured one with a heavy gun and a jeep with guided missiles.
+        const auto car=[&](const std::string& name){return typeOf(name)=="vtscoutcar"&&name!="brdm"&&name!="mutt2";};
+        static const std::set<std::string> armour{"vtlighttank","vtheavytank","vtapc","vtartillery","vttankhunter","vtarmoredcar","vtscoutcar"};
+        std::map<uint32_t,std::map<std::string,int>> own;
+        for(const auto& s:placements)if(const auto o=catalog.objects.find(s.pose.name);o!=catalog.objects.end()&&o->second.spawner)
+            for(const auto& [team,target]:o->second.spawner->templates)if(car(target))++own[team][target];
+        const auto teamsCar=[&](uint32_t team)->std::string{
+            if(const auto known=own.find(team);known!=own.end())
+                return std::max_element(known->second.begin(),known->second.end(),[](const auto& a,const auto& b){return a.second<b.second;})->first;
+            for(const char* name:team==1?std::array<const char*,2>{"uaz","kubelwagen"}:std::array<const char*,2>{"mutt","willy"})if(car(name))return name;
+            return {};
+        };
+        std::set<std::string> done;
+        for(const auto& s:placements){
+            const auto o=catalog.objects.find(s.pose.name);if(o==catalog.objects.end()||!o->second.spawner||!done.insert(s.pose.name).second)continue;
+            auto& templates=o->second.spawner->templates;
+            for(auto t=templates.begin();t!=templates.end();){
+                const auto type=typeOf(t->second);
+                if(type.empty()||car(t->second)){++t;continue;} // crates and such stay
+                const auto instead=armour.count(type)?teamsCar(t->first):std::string{};
+                if(instead.empty())t=templates.erase(t);else{t->second=instead;++t;}
+            }
+        }
+        placements.erase(std::remove_if(placements.begin(),placements.end(),[&](const Spawn& s){
+            const auto o=catalog.objects.find(s.pose.name);if(o==catalog.objects.end())return false;
+            return o->second.spawner?o->second.spawner->templates.empty():!typeOf(s.pose.name).empty()&&!car(s.pose.name);
+        }),placements.end());
+    }
     for(const auto& s:placements){
         auto pose=placementTransform(s.pose.position,s.pose.rotation,s.pose.scale);
         const auto placed=catalog.objects.find(s.pose.name);

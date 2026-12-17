@@ -6,10 +6,12 @@
 #include <set>
 namespace bf {
 const std::vector<RoyaleStage>& RoyaleMatch::usualStages(){
-    // For ground two kilometres across. A man runs four metres a second, so the first two closings can be walked.
+    // For ground two kilometres across. The way such matches go: eight circles, each wait and each closing shorter than
+    // the last and the ground outside deadlier, while the wall itself slows down. The eighth still has room for a
+    // fight; after a longer pause it closes as well, where it is.
     static const std::vector<RoyaleStage> stages{
-        {75,100,.62f,.010f},{55,75,.40f,.015f},{45,55,.25f,.025f},{35,40,.14f,.040f},
-        {28,30,.07f,.060f},{20,25,.03f,.090f},{15,25,.0f,.140f}};
+        {80,110,.60f,.006f},{65,60,.40f,.009f},{55,50,.26f,.014f},{45,42,.16f,.022f},{35,32,.095f,.035f},
+        {30,26,.055f,.055f},{25,22,.032f,.075f},{20,20,.018f,.095f},{50,30,0,.12f}};
     return stages;
 }
 float RoyaleMatch::uniform(){ // splitmix, so a seed means the same on every machine
@@ -40,11 +42,12 @@ RoyaleMatch::RoyaleMatch(RoyaleGround ground,uint32_t seed,size_t players,std::v
     for(const auto p:land_)all.radius=std::max(all.radius,simd::distance(p,all.centre));
     all.radius+=40;
     // Sizes are shares of the ground's half width, and smaller ground is crossed sooner.
-    const float half=std::max(60.f,std::max(high.x-low.x,high.y-low.y)/2),pace=std::clamp(half/1024,.55f,1.5f);
+    const float half=std::max(60.f,std::max(high.x-low.x,high.y-low.y)/2),pace=std::clamp(half/1024,.55f,1.3f);
     for(auto& stage:stages_){stage.wait*=pace;stage.shrink*=pace;}
     circles_.push_back(all);
     for(const auto& stage:stages_){
-        const float radius=std::min(circles_.back().radius*.8f,stage.size*half);
+        if(stage.size<=0){circles_.push_back({circles_.back().centre,0});continue;}
+        const float radius=std::min(circles_.back().radius*.8f,std::max(12.f,stage.size*half)); // never too small to fight in
         circles_.push_back({placeInside(circles_.back(),radius),radius});
     }
     view_.players=view_.alive=view_.aboard=uint16_t(players);view_.stages=uint8_t(stages_.size());view_.circle=all;
@@ -57,6 +60,7 @@ void RoyaleMatch::enter(RoyalePhase phase,float seconds){
     view_.hurt=view_.stage?stages_[std::min<size_t>(view_.stage,stages_.size())-1].hurt:0;
     view_.announced=phase==RoyalePhase::Wait||phase==RoyalePhase::Shrink;
     view_.next=view_.announced?circles_[view_.stage]:RoyaleCircle{};
+    view_.last=view_.stage>0&&circles_[view_.stage].radius<=0;
 }
 void RoyaleMatch::step(float seconds,const std::vector<RoyalePlayer>& players){
     demand(players.size()==placing_.size(),"A Battle Royale match keeps its players");

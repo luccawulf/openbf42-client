@@ -38,10 +38,10 @@ SoldierInventoryCatalog SoldierInventoryCatalog::load(Vfs& assets,const std::vec
     for(const auto& name:light){
         const auto found=out.kits.find(canonical(name.substr(0,name.size()-mark.size())));if(found==out.kits.end())continue;
         auto kit=found->second;kit.name=name;
-        kit.priority.erase(std::remove_if(kit.priority.begin(),kit.priority.end(),[](int slot){return slot<1||slot>2;}),kit.priority.end());
-        for(auto i=kit.items.begin();i!=kit.items.end();)i=i->first<1||i->first>2?kit.items.erase(i):std::next(i);
+        kit.priority.erase(std::remove_if(kit.priority.begin(),kit.priority.end(),[](int slot){return slot!=1;}),kit.priority.end());
+        for(auto i=kit.items.begin();i!=kit.items.end();)i=i->first!=1?kit.items.erase(i):std::next(i);
         for(auto& part:kit.kitParts)part.precedingItems=std::min(part.precedingItems,kit.priority.size());
-        if(kit.weaponIcons.size()>2)kit.weaponIcons.resize(2);
+        if(kit.weaponIcons.size()>1)kit.weaponIcons.resize(1);
         if(!kit.priority.empty())out.kits.insert_or_assign(canonical(name),std::move(kit));
     }
     return out;

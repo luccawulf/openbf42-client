@@ -1544,6 +1544,7 @@ struct StereoEyePass{bool active=false;simd::float4x4 headEye=matrix_identity_fl
     std::string modHudTextFont,radioWheelFont;
     std::shared_ptr<bf::FrameMonitor> frameMonitor;
     bool hudHidden; // openbf42.hud 0 (0.18.0)
+    float soldierSight,soldierSightCosine; // how far and how wide the last frame looked
     bf::PhotoMode photo;double photoClock;bool photoPaused;bf::M4 lastCamera; // photo mode (0.18.0), and the camera the last frame had, in map space
     id<MTLTexture> groundSlopes; // the terrain's slopes for the wet look (0.16.0), made once a map
     id<MTLRenderPipelineState> groundPipeline; // the terrain's draw without sun shadows, reading them
@@ -3267,7 +3268,7 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     };
     const bool hosted=frontMatchSettings&&(frontMatchSettings->cooperative||!frontMatchSettings->versusAI);
     const std::optional<float> startDelay=hosted&&!spawnCatalog.teamDeployment?
-        std::optional<float>(frontMatchSettings->startDelay):std::nullopt;
+        std::optional<float>(frontMatchSettings->royale?0.f:frontMatchSettings->startDelay):std::nullopt; // Battle Royale waits in the air, not on the ground
     jeepWorld->configureConquest(conquestCatalog,hosted,startDelay);
     [self configureCollectibles];
     [self configureCaptureTheFlag];
@@ -6326,6 +6327,8 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
     }
     if(eyePass)projection=bf::stereo::withReverseDepthRange(bf::stereo::leftHandedProjection(stereoEye.projection),worldNear,worldFar);
     else stereoFar=worldFar;
+    soldierSight=worldFar;
+    soldierSightCosine=eyePass?-1:std::cos(std::atan(std::hypot(1/projection.columns[0].x,1/projection.columns[1].y))+.25f);
     float4x4 mvp=projection*view;
     modHudWorldToClip=mvp;
     std::vector<NightGlowDraw> nightGlows;
@@ -7094,7 +7097,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
     if(wakeRoster)for(auto& [id,draw]:rosterDraws){
         draw.submitted=false;
         const auto* actor=draw.life.actor;
-        if(actor->state().object.flags&1)continue;
+        if(actor->state().object.flags&1||!draw.life.body->drawn)continue;
         moveWith=actor->seated()?seatedShift(actor->state().object):nullptr;
         const auto world=actor->state().object.worldTransform();
         const uint8_t opacity=actor->obstacleArmor()?actor->obstacleArmor()->opacity:255;
@@ -7745,11 +7748,20 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
 - (void)prepareWorldFrame {
     nameTagElapsed+=remoteWorld?remoteFrameSeconds:float(cameraFrameSeconds);
     if(cameraFrameSeconds>0){[self updateSoldierModels];[self updateRetainedSoldiers:cameraFrameSeconds];[self updateConquestFlags:cameraFrameSeconds];}
-    if(wakeRoster){wakeRoster->updateDisplayFrame(cameraFrameSeconds);[self updateWakeRosterVisuals];}
+    if(wakeRoster){[self markSoldiersInSight];wakeRoster->updateDisplayFrame(cameraFrameSeconds);[self updateWakeRosterVisuals];}
     if(infantryEncounter&&infantryEncounter->objectiveGame()&&encounterFrameSeconds>0)[self updateConquestFlags:encounterFrameSeconds];
     if(!gamePaused)[self updateVehicleTracks]; // tracks move once per call
     [self updateCanopyModels];
     [self updateArtilleryPresentation];
+}
+// Who can be seen from where the last frame looked: not beyond the fog nor behind the camera, but everybody close by,
+// whose shadow may fall into the picture. The rest keep the skin they had (SoldierBodyVisualModel::drawn).
+- (void)markSoldiersInSight {
+    const bf::V3 eye=lastCamera.columns[3].xyz,ahead=simd_normalize(bf::V3(lastCamera.columns[2].xyz));
+    for(const auto& life:wakeRoster->soldierLives()){
+        const bf::V3 to=life.actor->state().object.worldPosition()-eye;const float far=simd_length(to);
+        life.body->drawn=soldierSight<=0||far<70||(far<soldierSight+30&&simd_dot(to,ahead)>far*soldierSightCosine);
+    }
 }
 - (void)finishWorldFrame {
     if(demoWriter&&!(gamePaused&&jeepWorld&&!remoteWorld)){ // a paused round (P, photo mode) adds no frames

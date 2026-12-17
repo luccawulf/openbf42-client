@@ -45,8 +45,8 @@ struct SoldierInventoryCatalog {
     // Original manager rejections continue without replacing a declaration.
     std::vector<std::string> consoleWarnings;
     std::shared_ptr<const SoldierKitGeometryCatalog> geometryDeclarations;
-    // A name ending in lightKit is the same kit with only its first two weapons, knife and pistol: what everybody
-    // drops with in Battle Royale. Its full kit is loaded along with it.
+    // A name ending in lightKit is the same kit with only its first weapon, the knife: what everybody jumps with
+    // in Battle Royale. Its full kit is loaded along with it.
     static constexpr const char* lightKit="@light";
     static SoldierInventoryCatalog load(Vfs&,const std::vector<std::string>& kitNames);
     VehicleModels weaponProjection() const;

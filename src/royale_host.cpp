@@ -436,6 +436,8 @@ std::string RoyaleHost::mindOf(size_t bot)const{
 }
 void RoyaleHost::step(SoldierPreview& human,const JeepLiveInput& in,float seconds){
     gather(human);
+    // While the round counts down nobody can be let into the world, so the plane waits too.
+    if(world_.serverGameStatus()!=1&&match_->view().flown<=0)return lookOut(in.soldier.mouseX*3,-in.soldier.mouseY*2.5f);
     const bool playing=match_->view().phase!=RoyalePhase::Over;
     match_->step(seconds,players_);fly(human,in);
     if(match_->view().phase==RoyalePhase::Over){

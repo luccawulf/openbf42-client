@@ -38,6 +38,7 @@ struct RoyaleView {
     uint8_t stage=0,stages=0;
     RoyaleCircle circle,next; // next has no radius until it is announced
     bool announced=false;
+    bool last=false;          // this closing leaves nothing
     float remaining=0;        // seconds left in this phase
     float lasts=0;            // and that it takes in all
     float shrink=0;           // seconds the coming closing will take, or this one does
