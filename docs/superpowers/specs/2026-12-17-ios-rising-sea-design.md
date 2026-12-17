@@ -48,3 +48,22 @@ together and approved ("Build it all").
 
 From WeatherSphere as published on 8 December 2026 (MIT or Apache 2.0). Its versions since 13 December are all rights
 reserved, for Battlefield 1943 Reborn only: nothing here is from them.
+
+## 0.24.1: after the first test on the iPad Pro 10.5
+
+The log (0.24.0, Wake in a storm, 2224x1668): 10 ms a frame for the clouds wherever the player looked, and for the rest
+11 ms on land but 40 to 60 with the sea in view; the same storm at sea took 18 in 0.13.0. The user: "the storm but more
+specifically the water caused the lag". Each sine, exponent and division for every pixel of a sea that fills the view
+costs that GPU about a millisecond, and 0.24.0 had added a dozen.
+
+- The swell's slope and crests and the ground mist over the sea are worked out at the water's corners and drawn between
+  them; the rain's rings only within the few metres where they can be seen.
+- The sea bed 3 m or more under the surface is drawn plainly: no shadows, wet shine, snow or mist.
+- A full storm has one shade under its closed deck: no cloud or shadow lookups, and no shadow maps drawn.
+- **Hold 60 fps** (`steady_rate.hpp`; on at first only on the older GPUs, the iPad Pro 10.5's among them): when the GPU
+  is busy over 15.8 ms a frame for two seconds the picture is drawn at 90, 80, 70 or 60% and the display scales it up;
+  back up once the next size has fitted with room for five seconds. From the GPU's own busy time, which the `[frame]`
+  line now gives ("busy"), so a slow processor never lowers it.
+- `openbf42.profile` in the console: each effect off in turn for three seconds, and what it costs in the log.
+- Battlefield Vietnam's `minGeneratedParticles` (its server's `Emitter::handleUpdate`): 18 of its effects, most
+  explosions among them, came out with about half their smoke and dirt.

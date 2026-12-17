@@ -11,6 +11,7 @@ void openbf42UseAutomaticGraphics(bool automatic);
 // And the HD textures: docs/superpowers/specs/2026-12-03-ios-hd-textures-design.md
 int openbf42LargestTextureSize();
 bool openbf42RayTracedReflectionsAvailable(); // the Reflections row only where the GPU traces rays in hardware (0.19.0)
+bool openbf42SteadyByDefault();
 void openbf42TextureSets(bool* original,bool* hd);
 void openbf42ApplyTextureSet();
 

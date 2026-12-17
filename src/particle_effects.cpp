@@ -74,6 +74,9 @@ V3 meshParticleScale(const MeshParticleDefinition& d,float size,float age){
 struct EmitterDefinition {
     std::string target;ParticleDistribution delay,lifetime,intensity,startRotation;std::array<ParticleDistribution,3> position,speed,angularSpeed;
     ParticleCurve intensityCurve;float emitterSpeedScale=1,intensityAtSpeed=0,startProbability=1,lodDistance=300;bool looping=false,inheritSpeed=false,overDamage=false,addChild=false,showInFirstPerson=false,showInThirdPerson=false,moveToWaterSurface=false;
+    // Battlefield Vietnam's minGeneratedParticles (EmitterTemplate+0x3c8): Emitter::handleUpdate 0x8264670 in its
+    // server emits this many at once, whatever the intensity (0x8264d51, 0x8265ba9). BF1942 has no such setting.
+    int minimum=0;
 };
 struct BundleDefinition {std::vector<int> workOnMaterials;bool startsAtCreation=false;std::vector<Placement> children;ParticleDistribution lifetime;float minimumDepth=-1,maximumDepth=-1;};
 }
@@ -226,7 +229,7 @@ ParticleEffects ParticleEffects::load(Vfs& v,const VehicleModels& models,const s
 b.lifetime=dist(p,"timetolive",1);b.minimumDepth=value(p,"mindistanceunderwatersurface",-1);b.maximumDepth=value(p,"maxdistanceunderwatersurface",-1);if(b.minimumDepth>=0&&b.maximumDepth<b.minimumDepth)out.issues.push_back(name+": original underwater interval is empty (missing maximum retains -1)");
             if(b.minimumDepth>=0)for(const auto& child:b.children)if(underwater(child.name))throw std::runtime_error("Nested underwater EffectBundle lifecycle is not recovered");
             if(value(p,"mindistancefromterrain",-1)>=0)throw std::runtime_error("terrain-height start gate");out.data->bundles[name]=b;for(auto& child:b.children)visit(child.name);}
-            else if(object.type=="emitter") {requireProperties(p,"template inertiamodifier delay timetolive intensity intensityovertime looping addemitterspeed emitterspeedscale intensityatspeed startprobability loddistance hasoverdamage startrotation relativepositionindof relativepositioninup relativepositioninright positionalspeedindof positionalspeedinup positionalspeedinright rotationalspeedindof rotationalspeedinup rotationalspeedinright addchild nophysics startatcreation showinfirstperson showinthirdperson movetowatersurface",name,out.issues);EmitterDefinition e;auto target=p.find("template");demand(target!=p.end(),"Emitter lacks original target");e.target=canonical(target->second);e.delay=dist(p,"delay");e.lifetime=dist(p,"timetolive",10);e.intensity=dist(p,"intensity",1);e.intensityCurve=curve(p,"intensityovertime");e.looping=value(p,"looping")!=0;e.inheritSpeed=value(p,"addemitterspeed")!=0;e.emitterSpeedScale=value(p,"emitterspeedscale",1);e.intensityAtSpeed=value(p,"intensityatspeed");e.startProbability=value(p,"startprobability",1);e.lodDistance=value(p,"loddistance",300);e.overDamage=value(p,"hasoverdamage")!=0;e.addChild=value(p,"addchild")!=0;e.startRotation=dist(p,"startrotation");e.showInFirstPerson=value(p,"showinfirstperson")!=0;e.showInThirdPerson=value(p,"showinthirdperson")!=0;e.moveToWaterSurface=value(p,"movetowatersurface")!=0;
+            else if(object.type=="emitter") {requireProperties(p,"template inertiamodifier delay timetolive intensity intensityovertime looping addemitterspeed emitterspeedscale intensityatspeed startprobability loddistance hasoverdamage startrotation relativepositionindof relativepositioninup relativepositioninright positionalspeedindof positionalspeedinup positionalspeedinright rotationalspeedindof rotationalspeedinup rotationalspeedinright addchild nophysics startatcreation showinfirstperson showinthirdperson movetowatersurface mingeneratedparticles",name,out.issues);EmitterDefinition e;auto target=p.find("template");demand(target!=p.end(),"Emitter lacks original target");e.target=canonical(target->second);e.delay=dist(p,"delay");e.lifetime=dist(p,"timetolive",10);e.intensity=dist(p,"intensity",1);e.intensityCurve=curve(p,"intensityovertime");e.looping=value(p,"looping")!=0;e.inheritSpeed=value(p,"addemitterspeed")!=0;e.emitterSpeedScale=value(p,"emitterspeedscale",1);e.intensityAtSpeed=value(p,"intensityatspeed");e.startProbability=value(p,"startprobability",1);e.lodDistance=value(p,"loddistance",300);e.overDamage=value(p,"hasoverdamage")!=0;e.addChild=value(p,"addchild")!=0;e.startRotation=dist(p,"startrotation");e.showInFirstPerson=value(p,"showinfirstperson")!=0;e.showInThirdPerson=value(p,"showinthirdperson")!=0;e.moveToWaterSurface=value(p,"movetowatersurface")!=0;e.minimum=std::clamp(int(value(p,"mingeneratedparticles")),0,64);
                 const std::array<std::string,3> axes={"dof","up","right"};for(size_t axis=0;axis<3;++axis){e.position[axis]=dist(p,"relativepositionin"+axes[axis]);e.speed[axis]=dist(p,"positionalspeedin"+axes[axis]);e.angularSpeed[axis]=dist(p,"rotationalspeedin"+axes[axis]);}
                 for(const char* unsupported:{"emitfromterrain","emitfromcamera","addtoobject","hasrelativeposition","hastarget"})if(value(p,unsupported)!=0)throw std::runtime_error(std::string("emitter ")+unsupported);
                 visit(e.target);
@@ -326,7 +329,7 @@ struct ParticleScene::State {
     };
     struct RigidSource { M4 pose;V3 root,linear,angular; };
     std::unordered_map<uint64_t,RigidSource> rigidSources;
-    struct Emitter {Owner owner;const EmitterDefinition* definition;M4 relative,pose;V3 velocity,previous;float damage=0,delay=0,lifetime=0,elapsed=-1,next=0,bundleLife=-1,firstPersonFov=-1;bool active=true;uint64_t gate=0;bool renderTracked=false;uint64_t visibleUntil=0;};
+    struct Emitter {Owner owner;const EmitterDefinition* definition;M4 relative,pose;V3 velocity,previous;float damage=0,delay=0,lifetime=0,elapsed=-1,next=0,bundleLife=-1,firstPersonFov=-1;int generated=0;bool active=true;uint64_t gate=0;bool renderTracked=false;uint64_t visibleUntil=0;};
     struct Particle {const SpriteDefinition* definition;V3 position,velocity;double age=0;float lifetime=0,gravity=0,drag=0,size=1,aspect=1,rotation=0,rotationSpeed=0,frame=0,animationSpeed=0,damage=0,colorOffset=0,renderStep=0;uint64_t bornGeneration=0;};
     struct MeshAttachment {Owner owner;M4 relative;};
     struct GeometryParticle {const MeshParticleDefinition* definition=nullptr;M4 world=matrix_identity_float4x4;PositionalPhysics body;V3 scale={1,1,1};float age=0,lifetime=0,size=1,gravity=1,drag=0,stepGravity=1,stepDrag=0,pointRadius=0;uint8_t alpha=255;uint64_t bornGeneration=0;std::optional<MeshAttachment> attachment;float firstPersonFov=-1;bool floats=false;};
@@ -523,7 +526,7 @@ void ParticleScene::update(float dt,float worldGravity,V3 wind){demand(std::isfi
         if(rigid){
             e.velocity=rootTangentSpeed(transform.columns[3].xyz,rigid->root,rigid->linear,rigid->angular);
         }
-        auto& d=*e.definition;if(e.lifetime<=e.elapsed||e.lifetime==0){if(!d.looping){e.active=false;continue;}e.delay=state->random.sample(d.delay);e.lifetime=std::max(state->random.sample(d.lifetime),.01f);e.elapsed=0;e.next=state->interval(e);}
+        auto& d=*e.definition;if(e.lifetime<=e.elapsed||e.lifetime==0){if(!d.looping){e.active=false;continue;}e.delay=state->random.sample(d.delay);e.lifetime=std::max(state->random.sample(d.lifetime),.01f);e.elapsed=0;e.generated=0;e.next=state->interval(e);}
         if(!rigid&&state->velocityAt)e.velocity=state->velocityAt(e.owner.id,transform.columns[3].xyz);
         // Original visibility gate follows lifetime advancement. Suppressed
         // looping emitters discard overdue emissions only after a 1.5s lag.
@@ -532,7 +535,7 @@ void ParticleScene::update(float dt,float worldGravity,V3 wind){demand(std::isfi
             if(d.looping&&e.next+1.5f<e.elapsed)while(e.next<e.elapsed)e.next+=state->interval(e);
             continue;
         }
-        float within=0;while(e.next<=e.elapsed){state->emit(e,transform,within,seconds,worldGravity,rigid);float interval=state->interval(e);within+=interval;e.next+=interval;}
+        float within=0;while(e.generated<d.minimum||e.next<=e.elapsed){state->emit(e,transform,within,seconds,worldGravity,rigid);++e.generated;float interval=state->interval(e);within+=interval;e.next+=interval;}
         e.previous=transform.columns[3].xyz;
     }
     for(auto& p:state->particles){if(p.bornGeneration!=state->renderGeneration)p.age+=dt;if(p.age>=p.lifetime)continue;const auto& s=*p.definition;float age=float(p.age/p.lifetime);V3 drag=(p.velocity-wind)*p.drag;drag*=s.dragCurve.at(age);V3 accel=-drag;accel.y+=-9.819999694824219f*p.gravity*s.gravityCurve.at(age);V3 delta=accel*dt;V3 mid=p.velocity+delta*.5f;p.position+=mid*dt;p.velocity+=delta;p.renderStep=dt;}
