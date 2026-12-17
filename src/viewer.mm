@@ -153,6 +153,7 @@ static bf::SystemExactTime clientSystemClock(bf::nativeAiPerformanceCounter());
 #include "player_nametags.hpp"
 #include "royale_host.hpp"
 #include "royale_screen.hpp"
+#include "royale_plane.hpp"
 #include "spawn_map.hpp"
 #include "ui_viewport.hpp"
 #include "gameplay_hud_layout.hpp"
@@ -1586,6 +1587,7 @@ struct StereoEyePass{bool active=false;simd::float4x4 headEye=matrix_identity_fl
     std::unique_ptr<bf::JeepLiveWorld> jeepWorld;
     std::unique_ptr<bf::AiHostedRound> wakeRoster;
     std::unique_ptr<bf::RoyaleHost> royale; // Battle Royale: goes before the world and the bots it runs
+    std::vector<bf::RoyalePlanePart> royalePlaneParts;
     std::map<uint32_t,RosterSoldierDraw> rosterDraws;
     size_t rosterDrawnBodies;
     std::unique_ptr<bf::NativeVehicleAudio> vehicleAudio;
@@ -2373,6 +2375,7 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     if(hosted)std::stable_partition(vehicleModels.vehicles.begin(),vehicleModels.vehicles.end(),
         [](const auto& model){return !model.spawnPlacement||!model.spawnPlacement->parent;});
     for(const auto& model:vehicleModels.vehicles)vehicleModelIndices.emplace_back(model);
+    royalePlaneParts=vehicleModels.carrier?bf::royalePlane(*vehicleModels.carrier):std::vector<bf::RoyalePlanePart>{};
     auto presentationModels=vehicleModels;
     for(const auto& entry:vehicleModels.spawnTemplates)
         if(std::none_of(vehicleModels.vehicles.begin(),vehicleModels.vehicles.end(),[&](const auto& original){return original.name==entry.first;}))
@@ -2539,6 +2542,7 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
         for(const auto& note:bank.missingIncludes)std::cerr<<"Sound script: "<<note<<'\n';
         lockFeedback.configure(modExtensions.get(),assets,bank);
         vehicleAudio->configureGameplay(std::move(bank),random);
+        if(vehicleModels.carrier)vehicleAudio->configureCarrier(assets,*vehicleModels.carrier);
         vehicleAudio->configureFlags(std::move(flags));
         vehicleAudio->configureAmbient(std::move(ambient),scene);
         if(const char* log=std::getenv("BF1942_AUDIO_SOURCE_LOG"))if(*log)try{vehicleAudio->enableSourceDiagnostics(log);}
@@ -3404,7 +3408,10 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     };
     jeepWorld->enginesUpdated=[renderer=(__bridge void*)self]{
         auto* r=(__bridge Renderer*)renderer;if(!r->vehicleAudio)return;
-        try{r->vehicleAudio->sampleEngines(*r->jeepWorld);}
+        try{
+            r->vehicleAudio->sampleEngines(*r->jeepWorld);
+            if(r->royale)r->vehicleAudio->sampleCarrier(r->royale->plane(1),r->royale->planeVelocity());
+        }
         catch(const std::exception& e){r->audioProblem=e.what();r->vehicleAudio.reset();}
     };
     jeepWorld->projectileEnginesUpdated=[renderer=(__bridge void*)self]{
@@ -6276,7 +6283,10 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         auto pose=bf::originalRigidInverse(view);pose.columns[3].xyz=cameraWorldPosition;
         camera->setRootAbsoluteTransformation(demoReader&&demoHaveCamera?demoOriginalCamera:pose);
     }
-    const auto displayFog=modSky.displayFog(fog);
+    const auto displayFog=[&]{
+        const auto level=modSky.displayFog(fog);if(!royale||!gameplay)return level;
+        const auto at=cameraWorldPosition;return bf::royaleSight(level,at.y-std::max(terrain.facetedCollisionSurfaceAt(at.x,at.z).height,terrain.waterLevel));
+    }();
     constexpr float worldNear=.05f;
     const float worldFar=gameplay?displayFog.viewDistance:30000.f;
     const float waterFar=gameplay&&!terrain.finiteWater&&!eyePass?std::max(worldFar,200.f):worldFar; // a headset eye keeps its own viewport
@@ -7154,6 +7164,10 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
     if(jeepWorld)for(const auto& kit:jeepWorld->droppedSoldierKits()) {
         const auto& geometry=*kit.definition->worldGeometry;
         drawVehicle(geometry.mesh,geometry.scale,kit.world,255);
+    }
+    if(royale)if(const auto plane=royale->plane(jeepWorld->stepPart())){ // everybody's way in
+        const float turned=float(std::fmod((jeepWorld->frames()+jeepWorld->stepPart())*.9f,6.2831853f));
+        for(const auto& part:royalePlaneParts)drawVehicle(part.mesh,part.scale,bf::originalMatrixMultiply(part.pose(turned),*plane),255);
     }
     for(auto& [team,canopy]:canopyModels) {
         if(!canopy.active||!physicsPreview||!jeepWorld||soldierVisualTeam!=team)continue;

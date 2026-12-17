@@ -49,6 +49,10 @@ void NativeVehicleAudio::refill(void* context,AudioQueueRef q,AudioQueueBufferRe
         (void)key;engine.scene->render(rotationSamples,1024,44100);
         for(size_t i=0;i<2048;++i)static_cast<float*>(buffer->mAudioData)[i]+=rotationSamples[i];
     }
+    if(self.carrier){
+        self.carrier->render(rotationSamples,1024,44100);
+        for(size_t i=0;i<2048;++i)static_cast<float*>(buffer->mAudioData)[i]+=rotationSamples[i];
+    }
     self.imported.mix(static_cast<float*>(buffer->mAudioData),1024,44100);
     if(self.gameplay)self.gameplay->mix(static_cast<float*>(buffer->mAudioData),1024,44100);
     if(self.orderedObjects)self.orderedObjects->mix(static_cast<float*>(buffer->mAudioData),1024,44100);
@@ -133,6 +137,7 @@ void NativeVehicleAudio::update(float seconds,const JeepLiveWorld& world,M4 list
             imported.place(listener.columns[3].xyz,listener.columns[0].xyz,velocity);
         }
         scene.updateAudio(seconds,engineInputs,listener);rotationScene.updateAudio(seconds,rotationInputs,listener);
+        if(carrier)carrier->updateAudio(seconds,std::vector<EngineSoundInput>(carrierEngines,carrierInput),listener);
         std::set<std::pair<uint64_t,size_t>> present;
         for(const auto& input:projectileInputs) {
             const auto key=std::make_pair(input.owner,input.node);present.insert(key);
@@ -188,6 +193,17 @@ void NativeVehicleAudio::sampleProjectileEngines(const JeepLiveWorld& world) {
     }
     for(auto it=projectileEngines.begin();it!=projectileEngines.end();)
         if(!present.count(it->first))it=projectileEngines.erase(it);else ++it;
+}
+void NativeVehicleAudio::configureCarrier(Vfs& assets,const VehicleModel& model){
+    VehicleModels one;one.vehicles.push_back(model);one.vehicles.back().variantTrees.reset();GameplaySoundBank bank;
+    const auto found=VehicleEngineSounds::load(assets,one,bank);auto scripts=found.definitions();
+    std::lock_guard<std::mutex> lock(sceneMutex);carrier.reset();carrierEngines=scripts.size();
+    if(carrierEngines)carrier=std::make_unique<VehicleSoundScene>(std::move(scripts),soundRandom);
+}
+void NativeVehicleAudio::sampleCarrier(const std::optional<M4>& pose,V3 velocity){
+    std::lock_guard<std::mutex> lock(sceneMutex);if(!carrier)return;
+    EngineSoundInput in;if(pose){in.running=true;in.rpm=.85f;in.position=pose->columns[3].xyz;in.velocity=velocity;in.pose=*pose;}
+    carrierInput=in;carrier->sampleEngines(std::vector<EngineSoundInput>(carrierEngines,in));
 }
 std::vector<std::string> NativeVehicleAudio::addVehicle(Vfs& assets,const VehicleModel& model,size_t index) {
     VehicleModels one;one.vehicles.push_back(model);GameplaySoundBank bank;

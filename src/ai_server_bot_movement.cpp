@@ -97,6 +97,7 @@ AiServerBotMovement::AiServerBotMovement(AiRegisteredBot& registered,AiServerSol
         return int(originalAiObjectSoldierPose(true,int(bot_.player().getBFPlayer()->soldier()->pose())));
     };
     auto& medium=s.medium;
+    medium.aloft=[this]{const auto* soldier=bot_.player().getBFPlayer()->soldier();return soldier&&soldier->jumping();};
     medium.disablePhysics=[this](const auto& i){
         auto* source=world_.information().attached(*i.object);
         demand(source,"Medium movement lost its AI object");

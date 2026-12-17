@@ -35,7 +35,11 @@
         std::string init;
         for(const char* file:{"/init.con","/init/terrain.con","/init/skyandsun.con","/init/physics.con"})
             try{if(assets.contains(prefix+file))init+=assets.text(prefix+file)+"\n";}catch(const std::exception&){}
-        const float ceiling=bf::mapFlightCeiling(init);
+        float ceiling=bf::mapFlightCeiling(init);
+        if(assets.levelScriptMode.royale){ // the plane flies under them, or there is no ground to choose from
+            float highest=0;for(const float h:terrain.heights)highest=std::max(highest,h);
+            ceiling=std::max(ceiling,(highest+bf::RoyaleHost::planeHeight+120)/bf::VolumetricCloudLook::ceilingBase);
+        }
         bf::CloudAmount amount;
         if(openbf42CleanCloudSky())amount=[self readCleanSky:assets level:level];
         if(weatherLook.cloudCover>=0)amount=bf::cloudAmount(weatherLook.cloudCover); // the weather's cover

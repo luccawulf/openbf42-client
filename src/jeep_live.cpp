@@ -893,7 +893,7 @@ bool JeepLiveWorld::closedSeat() const {
     return !seat.seatless&&(occupiedDynamics().graph.model.nodes.at(seat.seat).seatFlags&8)==0;
 }
 M4 JeepLiveWorld::playerCamera(SoldierPreview& soldier) {
-    if(deathCamera.active&&watchCamera)if(const auto view=watchCamera(deathCamera.elapsed))return *view;
+    if((deathCamera.active||!player.alive)&&watchCamera)if(const auto view=watchCamera(deathCamera.elapsed))return *view;
     if(deathCamera.active)return deathCamera.transformation(terrain.waterLevel,[&](float x,float z){return terrain.facetedCollisionSurfaceAt(x,z).height;});
     return driving()?cameraWorld():soldier.cameraWorld();
 }

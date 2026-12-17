@@ -258,6 +258,16 @@ public:
     // Same original parachute action also used when reSpawnPlayer moves a living soldier.
     void enterParatrooperSpawn();
     void beginSeatLaunch(float acceleration,float burnSeconds,float openBy);
+    // Battle Royale's way out of the plane: the paratrooper spawn without its canopy, falling with the plane's own speed.
+    // Until somebody says he has landed, a bot keeps his hands off the canopy and is not walked along the ground.
+    void jumpOut(V3 velocity);
+    void landed();
+    void lookUp(float degrees); // or down, below nothing
+    bool jumping()const;
+    bool falling()const; // through the air with the canopy still packed
+    V3 fallVelocity()const;
+    // Turns the way he drifts towards a wish (metres a second over the ground), so much of the difference each step.
+    void steerFall(simd::float2 wish,float share);
     void relocateLiving(const M4&);
     void restoreReplayRootPosition(V3);
     void respawn(M4 world,V3 inheritedVelocity);

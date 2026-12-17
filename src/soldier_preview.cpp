@@ -55,6 +55,7 @@ struct SoldierPreview::Impl {
     RootSoldierFrame frame{soldier,1,100};
     struct SeatLaunch {float acceleration,burnSeconds,openBy,elapsed=0;};
     std::optional<SeatLaunch> seatLaunch;
+    bool jumping=false; // from jumpOut to landed
     SoldierCollisionPoints body;
     Vfs* projectileAssets=nullptr;
     std::optional<SoldierVisualDefinition> projectileDefinition;
@@ -930,8 +931,10 @@ void SoldierPreview::stepInput(const SoldierPreviewInput& input,const std::funct
     try{stepInput(input);}catch(...){impl->worldStep={};impl->vehicleContacts={};throw;}
     impl->worldStep={};impl->vehicleContacts={};
 }
-bool SoldierPreview::beginPlayerSimulation(const SoldierPreviewInput& input){
-    auto& i=*impl;
+bool SoldierPreview::beginPlayerSimulation(const SoldierPreviewInput& wanted){
+    auto& i=*impl;auto input=wanted;
+    if(i.jumping&&falling()){ // the game's bots would open their canopy at once
+        input.forward=input.strafe=0;input.jump=input.crouch=input.prone=input.parachute=false;}
     demand(i.playerPhase==Impl::PlayerPhase::Idle&&!i.worldStep&&!i.vehicleContacts,"Independent player phase already active");
     demand(!seated()&&!i.waitingForFirstSpawn,"Independent root phase requires an actual spawned root soldier");
     demand(i.lookLimits.has_value()&&i.fixedHeading.has_value(),"Independent input lacks original look configuration");
@@ -1412,6 +1415,23 @@ void SoldierPreview::beginSeatLaunch(float acceleration,float burnSeconds,float 
     auto& i=*impl;demand(!dead()&&!seated()&&i.parachute,"Ejection requires a live pilot with a parachute");
     i.seatLaunch=Impl::SeatLaunch{acceleration,burnSeconds,openBy};
     setPhysicsAwake();
+}
+void SoldierPreview::jumpOut(V3 velocity){
+    auto& i=*impl;demand(!dead()&&!seated()&&i.parachute&&simd::all(simd::isfinite(velocity)),"A jump needs a living soldier with a parachute");
+    i.frame.support.flags&=~0x10u;i.canopy.reset();i.parameters.drag=i.parachute->normalDrag;i.parameters.eagleCanopyTicks=0;
+    i.lower->setCurrent(i.definitions.find("Lb_ParachuteFall"));i.setUpperState(i.definitions.find("Ub_ParachuteFall"));
+    i.frame.physics.velocity=velocity;i.jumping=true;setPhysicsAwake();
+}
+void SoldierPreview::landed(){impl->jumping=false;}
+void SoldierPreview::lookUp(float degrees){
+    auto& i=*impl;if(i.lookLimits)i.look.pitch=std::clamp(degrees/2.5f,-std::fabs(i.lookLimits->down),std::fabs(i.lookLimits->up)); // its own units
+}
+bool SoldierPreview::jumping()const{return impl->jumping;}
+bool SoldierPreview::falling()const{return impl->lower&&impl->lower->name()=="Lb_ParachuteFall"&&!parachuteOpen();}
+V3 SoldierPreview::fallVelocity()const{return impl->frame.physics.velocity;}
+void SoldierPreview::steerFall(simd::float2 wish,float share){
+    auto& v=impl->frame.physics.velocity;if(dead()||seated()||(!falling()&&!parachuteOpen()))return;
+    v.x+=(wish.x-v.x)*share;v.z+=(wish.y-v.z)*share;
 }
 void SoldierPreview::enterParatrooperSpawn(){
     auto& i=*impl;

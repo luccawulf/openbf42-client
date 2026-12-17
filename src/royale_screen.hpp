@@ -23,25 +23,31 @@ struct RoyaleMe {
     bool alive=true;
     simd::float2 at={0,0};
     int kills=0;
-    bool outside(const RoyaleView& v)const{return alive&&v.hurt>0&&v.phase!=RoyalePhase::Drop&&v.phase!=RoyalePhase::Over&&!v.circle.holds(at);}
+    bool aboard=false,mayJump=false,falling=false; // still in the plane, its door open, through the air
+    bool outside(const RoyaleView& v)const{return alive&&v.hurt>0&&v.phase>=RoyalePhase::Wait&&v.phase!=RoyalePhase::Over&&!v.circle.holds(at);}
     // Metres he still has to go to be where the next circle will be.
     float toSafety(const RoyaleView& v)const{
-        const auto& c=v.announced?v.next:v.circle;return v.phase==RoyalePhase::Drop?0:std::max(0.f,simd::distance(at,c.centre)-c.radius);
+        const auto& c=v.announced?v.next:v.circle;return v.phase<RoyalePhase::Wait?0:std::max(0.f,simd::distance(at,c.centre)-c.radius);
     }
 };
 struct RoyaleWords {std::string alive,notice,hint;bool danger=false;};
 inline RoyaleWords royaleWords(const RoyaleView& v,const RoyaleMe& me,const std::string& winner,bool won,const std::string& watching,const std::string& kit={}){
     RoyaleWords w;w.alive=std::to_string(v.alive)+(v.alive==1?" player left":" players left");
+    if(v.aboard>0&&v.phase<RoyalePhase::Wait)w.alive+="     "+std::to_string(v.aboard)+" in the plane";
     if(me.kills>0)w.alive+="     "+std::to_string(me.kills)+(me.kills==1?" kill":" kills");
     if(v.phase==RoyalePhase::Over)w.notice=won?"You are the last one standing!":winner.empty()?"Nobody is left standing":winner+" is the last one standing";
     else if(me.place>0)w.notice="You came "+royalePlace(me.place)+" of "+std::to_string(v.players)+(watching.empty()?"":".  Watching "+watching);
     else if(me.outside(v)){w.notice="You are outside the blue wall!  Safe ground: "+std::to_string(int(std::ceil(me.toSafety(v))))+" m";w.danger=true;}
-    else if(v.phase==RoyalePhase::Drop)w.notice="Look for a weapon inside the buildings";
+    else if(me.aboard)w.notice=me.mayJump?"":"You can jump in a moment";
+    else if(me.falling)w.notice="";
+    else if(v.phase<RoyalePhase::Wait){if(v.phase==RoyalePhase::Flight||v.lasts-v.remaining<8)w.notice="Look for weapons inside the buildings.  No circle yet";}
     else if(v.phase==RoyalePhase::Wait){ // for a moment when it is news, and again when it gets urgent
         if(v.lasts-v.remaining<7)w.notice="The white circle on the map is safe.  The wall moves in "+royaleClock(v.remaining);
         else if(v.remaining<=10)w.notice="The wall moves in "+std::to_string(int(std::ceil(v.remaining)));
     }else if(v.phase==RoyalePhase::Shrink&&v.lasts-v.remaining<6)w.notice="The wall is moving!  It stops in "+royaleClock(v.remaining);
-    if(v.phase!=RoyalePhase::Over&&!kit.empty())w.hint="Use: take the "+kit+" kit";
+    if(me.mayJump)w.hint="Use or Jump: leave the plane";
+    else if(me.falling)w.hint="Look where you want to land.   Jump: open the parachute";
+    else if(v.phase!=RoyalePhase::Over&&!kit.empty())w.hint="Use: take the "+kit+" kit";
     return w;
 }
 // The zone's own clock, under the small map or beside the open one: what the wall does next, when and for how long, and
@@ -61,15 +67,18 @@ inline std::vector<SpawnMenuDraw> royalePanel(const RoyaleView& v,const RoyaleMe
         }
     };
     const std::array<float,4> white{1,1,1,1},grey{.8f,.85f,.9f,1},blue{.45f,.75f,1,1};
-    box(x,y,width,v.phase==RoyalePhase::Drop?31:closed?21:67,{.03f,.05f,.07f,.72f});
+    const bool flight=v.phase==RoyalePhase::Flight,loot=v.phase==RoyalePhase::Loot;
+    box(x,y,width,closed?21:flight||loot?50:67,{.03f,.05f,.07f,.72f});
     if(closed){row(y+2,"No safe ground left","",{1,.35f,.25f,1});return out;}
-    row(y+2,v.phase==RoyalePhase::Drop?"First circle in":moving?"Wall is moving":"Wall moves in",royaleClock(v.remaining),moving?blue:white);
+    row(y+2,flight?"Last jump in":loot?"First circle in":moving?"Wall is moving":"Wall moves in",royaleClock(v.remaining),moving?blue:white);
     // Waiting, the time left runs out; moving, the wall comes in from the side.
     const float part=std::clamp(v.remaining/std::max(.01f,v.lasts),0.f,1.f);
     box(x+6,y+21,width-12,5,{1,1,1,.22f});
     box(x+6,y+21,(width-12)*(moving?1-part:part),5,moving?std::array<float,4>{.25f,.6f,1,1}:white);
-    if(v.phase==RoyalePhase::Drop)return out;
-    row(y+31,"Zone "+std::to_string(v.stage)+" of "+std::to_string(v.stages),moving?"":"takes "+royaleClock(v.shrink),grey);
+    // The first stage is for the weapons, each circle is one more.
+    const std::string stages=" of "+std::to_string(v.stages+1);
+    if(flight||loot){row(y+31,"Stage 1"+stages,flight?"jump":"loot",grey);return out;}
+    row(y+31,"Stage "+std::to_string(v.stage+1)+stages,moving?"":"takes "+royaleClock(v.shrink),grey);
     if(!me.alive)return out;
     const float far=me.toSafety(v);
     if(far>0)row(y+48,"Safe zone",std::to_string(int(std::ceil(far)))+" m",me.outside(v)?std::array<float,4>{1,.35f,.25f,1}:std::array<float,4>{1,.72f,.3f,1});
@@ -86,7 +95,7 @@ inline V2 royaleMapPoint(const SpawnMenuMap& map,const GameplayMapState& state,b
 // The zone on the map: blue over the ground that is lost, the wall itself, the circle to come in white, and a line to it
 // for whoever is not inside it yet.
 inline void royaleMapZone(GameplayMapFrame& frame,const SpawnMenuMap& map,const GameplayMapState& state,bool full,const RoyaleView& v,const RoyaleMe& me){
-    if(v.phase==RoyalePhase::Drop||v.phase==RoyalePhase::Over||(map.expansion>.03f&&map.expansion<.97f))return; // not while it opens
+    if(v.phase==RoyalePhase::Over||(map.expansion>.03f&&map.expansion<.97f))return; // not while it opens
     const float left=frame.clip[0],top=frame.clip[1],right=left+frame.clip[2],bottom=top+frame.clip[3];
     const size_t under=map.expansion<.1f&&!frame.draws.empty()?frame.draws.size()-1:frame.draws.size(); // the frame goes last
     std::vector<GameplayMapDraw> zone;
@@ -107,15 +116,27 @@ inline void royaleMapZone(GameplayMapFrame& frame,const SpawnMenuMap& map,const 
     const auto ring=[&](const RoyaleCircle& c,float width,std::array<float,4> colour){
         if(c.radius>.5f)for(int i=0;i<pieces;++i)line(place(c,c.radius,i),place(c,c.radius,i+1),width,colour);
     };
-    const float world=float(map.mapSize);
-    for(int i=0;i<pieces;++i)quad(place(v.circle,v.circle.radius,i),place(v.circle,v.circle.radius,i+1),
-        place(v.circle,v.circle.radius+world*2,i+1),place(v.circle,v.circle.radius+world*2,i),{.15f,.4f,1,.3f});
-    ring(v.circle,full?3.2f:2.4f,{.3f,.62f,1,1});
-    if(v.announced){
-        ring(v.next,full?2.4f:2.f,{1,1,1,1});
-        if(me.alive&&me.toSafety(v)>0&&v.next.radius>=0){
-            const auto away=me.at-v.next.centre;const float far=simd::length(away);
-            if(far>.1f)line(royaleMapPoint(map,state,full,me.at),royaleMapPoint(map,state,full,v.next.centre+away*(v.next.radius/far)),full?1.6f:1.3f,{1,1,1,.85f});
+    if(v.phase==RoyalePhase::Flight){ // the way behind the plane thin, the way ahead bright, and the plane on it
+        const auto at=v.flight.at(v.flown),way=simd::normalize(v.flight.velocity());
+        const auto spot=[&](simd::float2 p){return royaleMapPoint(map,state,full,p);};
+        const float k=full?1.f:.8f;const V2 here=spot(at),ahead=spot(at+way*100)-here;
+        line(spot(v.flight.from),here,1.2f*k,{1,1,1,.35f});line(here,spot(v.flight.at(v.flight.closes)),2.4f*k,{1,.85f,.35f,1});
+        const float size=std::sqrt(ahead.x*ahead.x+ahead.y*ahead.y);
+        if(size>.01f){const V2 nose=ahead*(1/size),wing={-nose.y,nose.x};
+            line(here-nose*(9*k),here+nose*(9*k),3.2f*k,{1,1,1,1});line(here-wing*(10*k)+nose*(2*k),here+wing*(10*k)+nose*(2*k),3.2f*k,{1,1,1,1});
+            line(here-wing*(4*k)-nose*(8*k),here+wing*(4*k)-nose*(8*k),2.4f*k,{1,1,1,1});}
+    }
+    if(v.phase>=RoyalePhase::Wait){
+        const float world=float(map.mapSize);
+        for(int i=0;i<pieces;++i)quad(place(v.circle,v.circle.radius,i),place(v.circle,v.circle.radius,i+1),
+            place(v.circle,v.circle.radius+world*2,i+1),place(v.circle,v.circle.radius+world*2,i),{.15f,.4f,1,.3f});
+        ring(v.circle,full?3.2f:2.4f,{.3f,.62f,1,1});
+        if(v.announced){
+            ring(v.next,full?2.4f:2.f,{1,1,1,1});
+            if(me.alive&&me.toSafety(v)>0&&v.next.radius>=0){
+                const auto away=me.at-v.next.centre;const float far=simd::length(away);
+                if(far>.1f)line(royaleMapPoint(map,state,full,me.at),royaleMapPoint(map,state,full,v.next.centre+away*(v.next.radius/far)),full?1.6f:1.3f,{1,1,1,.85f});
+            }
         }
     }
     frame.draws.insert(frame.draws.begin()+std::ptrdiff_t(under),zone.begin(),zone.end());

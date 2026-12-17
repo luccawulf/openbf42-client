@@ -65,6 +65,7 @@ bool movePoint(AiPlanContext& context,AiPlanFlow& flow,const AiMoveToServices& s
     const auto* info=required(s.information);
     if(!info){flow.done=true;flow.proceed=false;return true;}
     const auto& m=s.medium;
+    if(m.aloft&&m.aloft()){originalAiInfantryResetControls(context.input,true,false,false);flow.proceed=true;return true;}
     if(required(s.physicsEnabled,*info))required(m.disablePhysics,*info);
     originalAiInfantryResetControls(context.input,true,false,false);
     auto p=required(m.objectPosition,*info);
@@ -119,6 +120,7 @@ bool AiMoveToObjectFindingPlan::mediumEntry(AiPlanContext& context,AiPlanFlow& f
     if(!own){flow={false,true};return true;}
     const auto& m=s.medium;
     const auto& mobile=required(m.mobileProperty,*own);
+    if(m.aloft&&m.aloft()){originalAiInfantryResetControls(context.input,true,false,false);flow.proceed=true;return true;}
     if(required(s.physicsEnabled,*own))required(m.disablePhysics,*own);
     originalAiInfantryResetControls(context.input,true,false,false);
     auto target=required(services_.target,arguments_.target);

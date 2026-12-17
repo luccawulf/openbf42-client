@@ -52,7 +52,8 @@ public:
     void applyControlEvent(const ConquestControlEvent&);
     size_t botCount() const;
     // Battle Royale: send a bot to a place. False while he is dead or between seats.
-    enum class Pace {Fight,Go,Run}; // fighting whoever he meets on the way, getting there first, or nothing but running
+    // Fighting whoever he meets on the way, getting there first, nothing but running, or minding his own business.
+    enum class Pace {Fight,Go,Run,Quiet};
     bool sendBot(size_t bot,simd::float3 place,float radius,Pace=Pace::Fight);
     // Takes the nearest kit within reach, as pressing the pickup key would. The original's move order ends some five
     // metres short of a place, its pickup key reaches one.

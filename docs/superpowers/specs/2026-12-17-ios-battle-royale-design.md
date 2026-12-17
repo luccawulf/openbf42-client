@@ -55,3 +55,10 @@ a pistol, then to a place in the next circle, earlier the further away they are.
 Headless bot matches on every co-op map: bots of one team fight each other, the number alive only falls, exactly one
 is left or the circle has closed, the same seed gives the same match, and an ordinary co-op match is bit for bit what
 it was. Then the user plays it.
+
+## After the first tests (0.25.1 and 0.26.0)
+
+- **Plane.** Everybody starts aboard one of the game's own aircraft (AC-47, C-47 or B-17) that crosses the map in a straight line, 450 m over the ground. Aboard nobody is in the world: `RoyaleFlight` in `RoyaleView` is all anyone needs to show it. Who jumps comes in at his own spawn point and is put under the plane; the fall, the glide and the parachute are the original's.
+- **First stage.** After the flight two to four minutes for loot, with no circle on the map and no wall. Then the seven circles.
+- **Loot** lies only in rooms that can be reached on foot, by stairs or by ladder (`royale_rooms`), 1.25 weapons a player.
+- **Bots** jump when they are abreast of the weapon they want, keep out of each other's way while everybody loots, and hunt once the circles begin.

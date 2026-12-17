@@ -47,8 +47,9 @@ RoyaleMatch::RoyaleMatch(RoyaleGround ground,uint32_t seed,size_t players,std::v
         const float radius=std::min(circles_.back().radius*.8f,stage.size*half);
         circles_.push_back({placeInside(circles_.back(),radius),radius});
     }
-    view_.players=view_.alive=uint16_t(players);view_.stages=uint8_t(stages_.size());view_.circle=all;
-    enter(RoyalePhase::Drop,dropSeconds_);
+    view_.players=view_.alive=view_.aboard=uint16_t(players);view_.stages=uint8_t(stages_.size());view_.circle=all;
+    lootSeconds_=std::clamp(180*pace,120.f,240.f);
+    chart();enter(RoyalePhase::Flight,view_.flight.closes);
 }
 void RoyaleMatch::enter(RoyalePhase phase,float seconds){
     view_.phase=phase;view_.remaining=view_.lasts=seconds;
@@ -61,15 +62,16 @@ void RoyaleMatch::step(float seconds,const std::vector<RoyalePlayer>& players){
     demand(players.size()==placing_.size(),"A Battle Royale match keeps its players");
     if(view_.phase==RoyalePhase::Over)return;
     // Who fell since the last step. Those who fall together share the better place.
-    std::set<int> standing;size_t alive=0;bool dropping=false;
+    view_.flown=std::min(view_.flown+seconds,view_.flight.seconds);
+    std::set<int> standing;size_t alive=0,aboard=0;
     for(size_t i=0;i<players.size();++i){
         if(players[i].alive)seen_[i]=true;
-        if(!seen_[i])dropping=true;
+        aboard+=!seen_[i];
         if(players[i].alive||!seen_[i]){++alive;standing.insert(players[i].side);}
     }
     for(size_t i=0;i<players.size();++i)if(seen_[i]&&!players[i].alive&&!placing_[i])placing_[i]=int(alive)+1;
-    view_.alive=uint16_t(alive);
-    if(!dropping&&standing.size()<=1&&players.size()>1){
+    view_.alive=uint16_t(alive);view_.aboard=uint16_t(aboard);
+    if(!aboard&&standing.size()<=1&&players.size()>1){
         for(size_t i=0;i<players.size();++i)if(players[i].alive)placing_[i]=1;
         view_.winner=standing.empty()?0:*standing.begin();view_.phase=RoyalePhase::Over;view_.remaining=0;view_.announced=false;
         return;
@@ -82,36 +84,43 @@ void RoyaleMatch::step(float seconds,const std::vector<RoyalePlayer>& players){
         view_.circle={from.centre+(to.centre-from.centre)*done,from.radius+(to.radius-from.radius)*done};
     }
     if(view_.remaining>0)return;
-    if(view_.phase==RoyalePhase::Wait)enter(RoyalePhase::Shrink,stages_[view_.stage-1].shrink);
+    if(view_.phase==RoyalePhase::Flight)enter(RoyalePhase::Loot,lootSeconds_);
+    else if(view_.phase==RoyalePhase::Wait)enter(RoyalePhase::Shrink,stages_[view_.stage-1].shrink);
     else if(view_.stage<stages_.size()){
         view_.circle=circles_[view_.stage];++view_.stage;
         enter(RoyalePhase::Wait,stages_[view_.stage-1].wait);
     }else{view_.circle=circles_.back();enter(RoyalePhase::Closed,0);}
 }
 float RoyaleMatch::hurtAt(simd::float2 place)const{
-    return view_.phase==RoyalePhase::Drop||view_.phase==RoyalePhase::Over||view_.circle.holds(place)?0:view_.hurt;
+    return view_.phase<RoyalePhase::Wait||view_.phase==RoyalePhase::Over||view_.circle.holds(place)?0:view_.hurt;
 }
 float RoyaleMatch::secondsToGoal()const{
     if(view_.phase==RoyalePhase::Wait)return view_.remaining+stages_[view_.stage-1].shrink;
     return view_.phase==RoyalePhase::Shrink?view_.remaining:0;
 }
 float RoyaleMatch::storm()const{
-    if(view_.phase==RoyalePhase::Drop)return 0;
+    if(view_.phase<RoyalePhase::Wait)return 0;
     return std::clamp((float(view_.stage)-(view_.phase==RoyalePhase::Wait?1.f:.5f))/float(stages_.size()-1),0.f,1.f);
 }
-std::vector<simd::float2> RoyaleMatch::drops(size_t count){return drops(count,land_);}
-std::vector<simd::float2> RoyaleMatch::drops(size_t count,const std::vector<simd::float2>& from){
-    demand(!from.empty(),"Battle Royale needs somewhere to come down");
-    std::vector<simd::float2> out;out.reserve(count);
-    while(out.size()<count){ // of a few random places, the one furthest from everybody else
-        simd::float2 best=from[0];float bestRoom=-1;
-        for(int i=0;i<12;++i){
-            const auto at=from[size_t(uniform()*float(from.size()))%from.size()];float room=1e30f;
-            for(const auto other:out)room=std::min(room,simd::distance_squared(at,other));
-            if(room>bestRoom){bestRoom=room;best=at;}
-        }
-        out.push_back(best);
+void RoyaleMatch::chart(){
+    // Over the middle or not far from it, in any direction: of a few ways the one with the most ground under it.
+    constexpr float tile=64;const auto& all=circles_.front();const auto origin=all.centre-all.radius-tile;const int side=int((all.radius+tile)*2/tile)+1;
+    std::vector<uint8_t> ground(size_t(side)*size_t(side),0);
+    for(const auto p:land_){const auto at=(p-origin)/tile;ground[size_t(std::clamp(int(at.y),0,side-1)*side+std::clamp(int(at.x),0,side-1))]=1;}
+    const auto over=[&](simd::float2 p){
+        const auto at=(p-origin)/tile;return at.x>=0&&at.y>=0&&at.x<float(side)&&at.y<float(side)&&ground[size_t(int(at.y)*side+int(at.x))];
+    };
+    auto& f=view_.flight;float best=-1;constexpr int samples=160;
+    for(int tries=0;tries<10;++tries){
+        const float angle=uniform()*6.2831853f;const simd::float2 along{std::cos(angle),std::sin(angle)},across{-along.y,along.x};
+        const auto middle=all.centre+across*((uniform()*2-1)*all.radius*.3f);const float reach=all.radius*1.15f+60;
+        const auto from=middle-along*reach,to=middle+along*reach;int first=-1,last=-1,count=0;
+        for(int i=0;i<=samples;++i)if(over(from+(to-from)*(float(i)/samples))){if(first<0)first=i;last=i;++count;}
+        if(float(count)<=best)continue;
+        best=float(count);f.from=from;f.to=to;f.seconds=std::clamp(reach*2/52,32.f,64.f);
+        // A moment to look round before the first jump; the last one is over the last of the ground.
+        f.opens=std::max(4.f,first<0?0:f.seconds*float(first)/samples);f.closes=std::max(f.opens+6,last<0?f.seconds:f.seconds*float(last)/samples);
+        f.closes=std::min(f.closes,f.seconds-1);
     }
-    return out;
 }
 }

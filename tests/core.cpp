@@ -2743,10 +2743,19 @@ v.lasts=75;v.shrink=100;v.stage=2;v.stages=7;v.hurt=.01f;v.announced=true;v.circ
             bf::RoyaleMe me;me.at={1000,1100};
             auto w=bf::royaleWords(v,me,"",false,"");check(w.alive=="12 players left"&&w.notice.empty()&&!w.danger);
             const auto said=[&](const bf::RoyaleMe& who){std::string all;for(const auto& d:bf::royalePanel(v,who,{620,30,175,175},"f"))all+=d.text+"|";return all;};
-            check(said(me)=="|Wall moves in|1:05|||Zone 2 of 7|takes 1:40|You are in the safe zone|","when the wall moves, for how long, and no need to go");
+            check(said(me)=="|Wall moves in|1:05|||Stage 3 of 8|takes 1:40|You are in the safe zone|","when the wall moves, for how long, and no need to go");
             me.at={1000,1300};me.kills=1;check(said(me).find("Safe zone|100 m")!=std::string::npos&&bf::royaleWords(v,me,"",false,"").alive=="12 players left     1 kill");
             me.at={1000,1800};w=bf::royaleWords(v,me,"",false,"");check(w.danger&&w.notice.find("600 m")!=std::string::npos,"outside, and how far it is");
             v.remaining=74;me.at={1000,1000};check(bf::royaleWords(v,me,"",false,"").notice.find("1:14")!=std::string::npos,"a new circle is news");
+{ // before the circles: the plane, the fall, and time for loot
+                bf::RoyaleView early;early.players=early.alive=32;early.aboard=20;early.stages=7;early.phase=bf::RoyalePhase::Flight;early.lasts=50;early.remaining=20;
+                bf::RoyaleMe up;up.alive=false;up.aboard=true;const auto show=[&]{std::string all;for(const auto& d:bf::royalePanel(early,up,{620,30,175,175},"f"))all+=d.text+"|";return all;};
+                check(bf::royaleWords(early,up,"",false,"").hint.empty()&&show()=="|Last jump in|0:20|||Stage 1 of 8|jump|");
+                up.mayJump=true;w=bf::royaleWords(early,up,"",false,"");check(w.alive=="32 players left     20 in the plane"&&w.hint.find("leave the plane")!=std::string::npos);
+                up.alive=true;up.aboard=up.mayJump=false;up.falling=true;check(bf::royaleWords(early,up,"",false,"").hint.find("open the parachute")!=std::string::npos);
+                early.phase=bf::RoyalePhase::Loot;early.lasts=180;early.remaining=161;up.falling=false;
+                check(show()=="|First circle in|2:41|||Stage 1 of 8|loot|"&&!up.outside(early)&&up.toSafety(early)==0&&bf::royaleWords(early,up,"",false,"").notice.empty());
+            }
             v.phase=bf::RoyalePhase::Shrink;v.lasts=100;v.remaining=42;check(said(me).find("Wall is moving|0:42")!=std::string::npos);
             for(const auto& map:{std::array<float,4>{620,30,175,175},std::array<float,4>{280,30,512,512}})for(const auto& d:bf::royalePanel(v,me,map,"f"))
                 check(d.rectangle[0]>=0&&d.rectangle[0]+d.rectangle[2]<=800&&d.rectangle[1]+d.rectangle[3]<=600,"the panel stays on the screen");
@@ -2772,6 +2781,9 @@ v.lasts=75;v.shrink=100;v.stage=2;v.stages=7;v.hurt=.01f;v.announced=true;v.circ
                 for(const auto& d:frame.draws)for(const auto& p:d.corners)check(std::isfinite(p.x)&&std::isfinite(p.y));
                 check(std::count_if(frame.draws.begin(),frame.draws.end(),[](const auto& d){return !d.solid;})==2,"the viewer paints what has no picture only when told");
                 check(full||!frame.draws.back().solid,"the small map's frame stays on top");
+                v.phase=bf::RoyalePhase::Flight;v.announced=false;v.flight.from={0,1000};v.flight.to={2000,1200};v.flight.seconds=50;v.flight.opens=5;v.flight.closes=45;v.flown=23;
+                bf::GameplayMapFrame way;way.clip=frame.clip;bf::royaleMapZone(way,map,state,full,v,who);check(way.draws.size()>=4&&way.draws.size()<8,"the plane and its way, and no circle");
+                v.phase=bf::RoyalePhase::Loot;way.draws.clear();bf::royaleMapZone(way,map,state,full,v,who);check(way.draws.empty(),"nothing on the map while everybody looks for weapons");
             }
         });
         test("loot lies in rooms one can walk to, upstairs too",[&] {

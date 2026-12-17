@@ -151,7 +151,7 @@
 }
 // Battle Royale's wall (royale_screen.hpp), drawn as the splashes are.
 - (void)drawRoyaleWall:(id<MTLRenderCommandEncoder>)enc view:(const float4x4&)view projection:(const float4x4&)projection eye:(simd::float3)eye {
-    if(!royale||royale->view().phase==bf::RoyalePhase::Drop)return;
+    if(!royale||royale->view().phase<bf::RoyalePhase::Wait)return;
     const simd::float3 half={extent/2,0,extent/2};const float4x4 viewProjection=projection*view;
     const auto wall=bf::royaleWall(royale->view().circle,eye+half,fog.viewDistance,CACurrentMediaTime()-weatherStart,
         [&](float x,float z){return x<0||z<0||x>=terrain.worldSize||z>=terrain.worldSize?terrain.waterLevel:std::max(terrain.heightAt(x,z),terrain.waterLevel);});

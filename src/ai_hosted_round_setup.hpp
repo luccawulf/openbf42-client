@@ -617,15 +617,16 @@ AiHostedLifetime openAiHostedRound(Setup& setup,Vfs& assets,const std::filesyste
         }
         return type>=0&&paths.isValidPosition(type,{x,z});
     };
-    // Battle Royale's three ways to go somewhere: fighting whoever he meets, going first, and running. Made from the
+    // Battle Royale's ways to go somewhere: fighting whoever he meets, going first, running, and keeping quiet. Made from the
     // strategic layer's own orders to move there but fire first and to move there. None of them lets him look for a
     // vehicle: alone he only sits in it.
-    std::array<AiBotOrder,3> royaleOrders;
-    if(royale)for(size_t i=0;i<3;++i){
+    std::array<AiBotOrder,4> royaleOrders;
+    if(royale)for(size_t i=0;i<4;++i){
         const auto& order=main.strategicSide(1)->orders()[i?1:3];
         auto weights=std::make_shared<std::vector<float>>(*order.modifiers);
         const auto weigh=[&](const char* name,float by){const int id=behaviors.behavior(name);if(id>=0&&size_t(id)<weights->size())(*weights)[size_t(id)]*=by;};
         weigh("Change",0);if(i==2){weigh("Fire",.1f);weigh("TakeCover",.2f);weigh("Scout",.2f);}
+        if(i==3)weigh("Fire",.12f);
         royaleOrders[i]={std::move(weights),order.behavior};
     }
     const auto sendBot=[&](size_t slot,V3 place,float radius,int pace){

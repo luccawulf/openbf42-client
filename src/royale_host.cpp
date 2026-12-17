@@ -15,6 +15,8 @@ namespace {
 constexpr float arm=8;          // how near a bot comes to the place he was sent to
 constexpr float kitReach=1.95f; // from where the player takes a kit: not through the ceiling
 constexpr float onFoot=3.6f;    // metres a second a bot makes good, with the way round things
+// How the game's own soldier falls: so fast down, and at most so fast over the ground; then under his canopy.
+constexpr float fallDown=44,fallAcross=42,canopyDown=9.5f,canopyAcross=8.5f;
 bool light(const std::string& kit){
     const std::string mark=SoldierInventoryCatalog::lightKit;
     return kit.size()>mark.size()&&kit.compare(kit.size()-mark.size(),mark.size(),mark)==0;
@@ -43,9 +45,9 @@ RoyaleHost::RoyaleHost(JeepLiveWorld& world,AiHostedRound& bots,const Terrain& t
     for(auto& mind:minds_)mind.eager=1.f+uniform()*1.1f;
     players_.resize(bots.botCount()+1);
     layLoot(std::min<size_t>(90,size_t(std::lround(float(bots.botCount()+1)*1.25f)))); // a weapon for each, and a few over
-    drop();
-    world.roundRules=[this](SoldierPreview& human,const JeepLiveInput& in){step(human,1/30.f);watch(in.fire);};
-    world.watchCamera=[this](float)->std::optional<M4>{if(!watching_)return {};return view(watch_);};
+    boardPlane();
+    world.roundRules=[this](SoldierPreview& human,const JeepLiveInput& in){step(human,in,1/30.f);watch(in.fire);};
+    world.watchCamera=[this](float)->std::optional<M4>{if(flying())return view(ride_);if(!watching_)return {};return view(watch_);};
 }
 RoyaleHost::~RoyaleHost(){world_.roundRules={};world_.watchCamera={};world_.soldierKitReach=0;}
 M4 RoyaleHost::view(const Watch& w){
@@ -54,8 +56,16 @@ M4 RoyaleHost::view(const Watch& w){
     m.columns[2].xyz=forward;m.columns[3].xyz=w.eye;return m;
 }
 std::optional<M4> RoyaleHost::shownCamera(float part)const{
-    if(!watching_)return {};
-    return view({watchBefore_.eye+(watch_.eye-watchBefore_.eye)*part,watchBefore_.at+(watch_.at-watchBefore_.at)*part});
+    if(!flying()&&!watching_)return {};
+    const auto& a=flying()?rideBefore_:watchBefore_;const auto& b=flying()?ride_:watch_;
+    return view({a.eye+(b.eye-a.eye)*part,a.at+(b.at-a.at)*part});
+}
+std::optional<M4> RoyaleHost::plane(float part)const{
+    const auto& v=match_->view();if(v.flown>=v.flight.seconds-.1f||v.phase==RoyalePhase::Over)return {};
+    const float flown=v.flown+(part-1)/30;const auto at=v.flight.at(std::max(0.f,flown)),way=v.flight.velocity();
+    // A heavy aircraft is never quite still.
+    const float sway=std::sin(flown*.7f)*1.2f,nod=std::sin(flown*.43f+1)*.5f;
+    return placementTransform(V3{at.x,v.flight.height+std::sin(flown*.5f)*.6f,at.y},V3{std::atan2(way.x,way.y)*57.29578f,nod,sway});
 }
 void RoyaleHost::next(){
     for(size_t i=0;i<minds_.size();++i){
@@ -197,31 +207,120 @@ void RoyaleHost::layLoot(size_t count){
         lay(at,false);laid.push_back(at);
     }
 }
-void RoyaleHost::drop(){
+void RoyaleHost::boardPlane(){
+    double sum=0;float highest=-1e9f;
+    for(const auto& p:land_){const float h=terrain_.facetedCollisionSurfaceAt(p.x,p.y).height;sum+=h;highest=std::max(highest,h);}
+    match_->flyAt(std::max(float(sum/double(land_.size()))+planeHeight,highest+200));
     auto& spawns=world_.spawnCatalog();
-    // The level's own places are closed; each player gets one of his own, high over the ground.
+    // The level's own places are closed; each player gets one of his own.
     for(auto& [id,group]:spawns.groups){(void)id;group.active=false;group.disableBots=group.disableHumans=true;group.teamCanChange=false;}
     auto& clock=world_.spawnClock();clock.waves=false;clock.fixedDelay=0;
-    // Within reach of the houses, where the weapons are, if there is room enough for everybody there.
-    std::vector<simd::float2> near;
-    for(const auto& p:land_)for(const auto& [id,room]:laid_)if((void)id,simd::distance_squared(p,simd::float2{rooms_[room].at.x,rooms_[room].at.z})<170*170){near.push_back(p);break;}
-    const auto places=match_->drops(players_.size(),near.size()>players_.size()*12?near:land_);
+    air_.resize(players_.size());
     for(size_t i=0;i<players_.size();++i){
         auto& owner=i?bots_.bot(i-1):world_.localPlayerOwner();
         SoldierSpawnPoint point;point.name="royale";point.group=firstDropGroup+int(i);point.parachute=true;
-        const float ground=terrain_.facetedCollisionSurfaceAt(places[i].x,places[i].y).height;
-        point.authoredWorld=placementTransform(V3{places[i].x,ground+dropHeight+uniform()*30,places[i].y},V3{uniform()*360-180,0,0});
         SoldierSpawnGroup group;group.id=point.group;group.team=owner.player.team;group.teamCanChange=false;
         group.points.push_back(spawns.points.size());spawns.points.push_back(point);spawns.groups.emplace(group.id,group);
         owner.player.remaining=0;
-        int kit=0;for(const auto& [key,name]:spawns.kits){(void)name;if(key.first==owner.player.team){kit=key.second;break;}}
-        if(i){owner.requestSpawn(group.id,kit);owner.aiLifecycle.inTransition=true;} // as the strategic layer does
-        else demand(world_.chooseSpawnGroup(group.id),"The player at this machine could not be dropped");
+    }
+    // Every bot picks a weapon within reach of the plane's way, not the one everybody else has picked, and goes when he
+    // is abreast of it.
+    const auto& f=match_->view().flight;const auto way=f.velocity();const float speed=std::max(1.f,simd::length(way));const auto along=way/speed;
+    std::vector<std::pair<simd::float2,int>> wishes;
+    for(const auto& [id,room]:laid_){(void)id;if(rooms_[room].from)wishes.push_back({*rooms_[room].from,0});}
+    yaw_=std::atan2(way.x,way.y)*57.29578f;
+    for(size_t i=1;i<air_.size();++i){
+        auto& a=air_[i];a.open=45+uniform()*60;float best=1e9f;std::pair<simd::float2,int>* pick=nullptr;
+        for(auto& w:wishes){
+            const auto off=w.first-f.from;const float when=std::clamp(simd::dot(off,along)/speed,f.opens,f.closes);
+            const float far=simd::distance(w.first,f.at(when)),worth=uniform()*260+float(w.second)*150+std::max(0.f,far-330)*3;
+            if(worth<best){best=worth;pick=&w;a.leave=when;}
+        }
+        if(pick){++pick->second;a.goal=pick->first+simd::float2{uniform()-.5f,uniform()-.5f}*24;a.leave=std::clamp(a.leave-uniform()*4,f.opens+.3f,f.closes-.2f);}
+        else{a.goal=land_[size_t(uniform()*float(land_.size()))%land_.size()];a.leave=f.opens+uniform()*(f.closes-f.opens);}
+    }
+    lookOut(0,0);rideBefore_=ride_;
+}
+void RoyaleHost::lookOut(float turned,float tilted){
+    yaw_+=turned;pitch_=std::clamp(pitch_+tilted,-80.f,35.f);const auto& v=match_->view();
+    const float turn=yaw_/57.29578f,tilt=pitch_/57.29578f;const V3 look{std::sin(turn)*std::cos(tilt),std::sin(tilt),std::cos(turn)*std::cos(tilt)};
+    const auto at=v.flight.at(v.flown);rideBefore_=ride_;ride_.at={at.x,v.flight.height+2,at.y};ride_.eye=ride_.at-look*36;
+}
+void RoyaleHost::leavePlane(size_t i){
+    auto& spawns=world_.spawnCatalog();auto& owner=i?bots_.bot(i-1):world_.localPlayerOwner();auto& group=spawns.groups.at(firstDropGroup+int(i));
+    // The game lets nobody in over ground that kills, and the plane may be over some: he comes in over good ground, and
+    // is put under the plane in the same moment.
+    const auto& good=land_[size_t(uniform()*float(land_.size()))%land_.size()];
+    spawns.points[group.points.front()].authoredWorld=placementTransform(V3{good.x,match_->view().flight.height,good.y},V3{0,0,0});
+    owner.player.remaining=0;
+    int kit=0;for(const auto& [key,name]:spawns.kits){(void)name;if(key.first==owner.player.team){kit=key.second;break;}}
+    if(i){owner.requestSpawn(group.id,kit);owner.aiLifecycle.inTransition=true;} // as the strategic layer does
+    else demand(world_.chooseSpawnGroup(group.id),"The player at this machine could not leave the plane");
+    air_[i].state=Air::State::Out;air_[i].waited=0;
+}
+void RoyaleHost::glide(size_t i,SoldierPreview& soldier){
+    auto& a=air_[i];const V3 at=soldier.state().object.worldPosition();
+    const float height=at.y-std::max(terrain_.facetedCollisionSurfaceAt(at.x,at.z).height,terrain_.waterLevelAt(at));
+    soldier.setPhysicsAwake(); // six seconds without a touch, and the game would let him hang there asleep
+    if(!soldier.falling()&&!soldier.parachuteOpen()){
+        // Two who touch on the way down take each other for the ground, and would stand there. No roof is that high.
+        if(height>45){
+            const auto v=soldier.fallVelocity();const float turn=uniform()*6.2831853f;
+            soldier.jumpOut(V3{v.x+std::cos(turn)*14,-12-uniform()*14,v.z+std::sin(turn)*14});a.state=Air::State::Falling;
+        }
+        else{a.state=Air::State::Down;a.waited=0;soldier.landed();return;}
+    }
+    if(a.state==Air::State::Falling){
+        if(height<a.open)(void)soldier.openCarriedParachute();
+        if(soldier.parachuteOpen())a.state=Air::State::Canopy;
+    }
+    if(!i)return; // the player steers with his eyes, as in the original
+    // Most of the way he makes before the canopy opens: under it he is slow.
+    const bool canopy=a.state==Air::State::Canopy;const float drift=canopyAcross*.85f*a.open/canopyDown;
+    const auto way=a.goal-flat(at);const float far=simd::length(way);if(far<1)return soldier.steerFall({0,0},.3f);
+    const float speed=canopy?std::min(canopyAcross,far/std::max(.5f,height/canopyDown)):
+        std::min(fallAcross,std::max(0.f,far-drift)/std::max(.5f,(height-a.open)/fallDown));
+    auto wish=way/far*speed;
+    for(size_t o=0;o<air_.size();++o){ // clear of the others
+        const auto& other=air_[o];if(o==i||other.state<Air::State::Falling||other.state==Air::State::Down)continue;
+        auto* body=o?bots_.bot(o-1).soldier():nullptr;if(!body)continue;
+        const V3 apart=at-body->state().object.worldPosition();const float near=simd::length(flat(apart));
+        if(near<14&&std::fabs(apart.y)<14)wish+=(near>.1f?flat(apart)/near:simd::float2{o<i?1.f:-1.f,0})*(14-near);
+    }
+    soldier.steerFall(wish,canopy?.12f:.3f);
+}
+void RoyaleHost::fly(SoldierPreview& human,const JeepLiveInput& in){
+    const auto& v=match_->view();
+    if(flying())lookOut(in.soldier.mouseX*3,-in.soldier.mouseY*2.5f); // degrees, as a soldier's head turns
+    const bool asks=in.use||in.soldier.jump||in.soldier.parachute,asked=asks&&!asked_;asked_=asks;
+    for(size_t i=0;i<air_.size();++i){
+        auto& a=air_[i];
+        auto& owner=i?bots_.bot(i-1):world_.localPlayerOwner();auto* soldier=i?owner.soldier():&human;
+        if(a.state==Air::State::Down){ // who came down on a roof or on somebody's head may have some way to go yet
+            if(a.waited<120&&++a.waited&&owner.player.alive&&soldier&&!soldier->dead()&&!soldier->seated()&&soldier->falling())
+                if(soldier->openCarriedParachute())a.state=Air::State::Canopy;
+            continue;
+        }
+        if(a.state==Air::State::Aboard){if(match_->mustJump()||(match_->mayJump()&&(i?v.flown>=a.leave:asked)))leavePlane(i);continue;}
+        if(a.state==Air::State::Out){
+            if(!owner.player.alive||!soldier){if(++a.waited>90)leavePlane(i);continue;}
+            const auto way=v.flight.velocity(),along=simd::normalize(way),at=v.flight.at(v.flown);const float side=(i%2?1.f:-1.f)*(2+uniform()*14);
+            soldier->relocateLiving(placementTransform(V3{at.x-along.x*9+along.y*side,v.flight.height-6-uniform()*9,at.y-along.y*9-along.x*side},
+                V3{i?std::atan2(way.x,way.y)*57.29578f:yaw_,0,0}));
+            if(!i)soldier->lookUp(pitch_); // he goes on looking where he looked
+            soldier->jumpOut(V3{way.x*.8f,-4,way.y*.8f});a.state=Air::State::Falling;continue;
+        }
+        if(!owner.player.alive||!soldier||soldier->dead()||soldier->seated()){a.state=Air::State::Down;if(soldier)soldier->landed();continue;}
+        if(!i&&asked&&a.state==Air::State::Falling)(void)soldier->openCarriedParachute();
+        glide(i,*soldier);
+    }
+    if(!landed_&&std::none_of(air_.begin(),air_.end(),[](const Air& a){return a.state<=Air::State::Out;})){
+        landed_=true;for(auto& [id,group]:world_.spawnCatalog().groups)if(id>=firstDropGroup)group.active=false;
     }
 }
 void RoyaleHost::gather(SoldierPreview& human){
     const auto& me=world_.playerState();
-    players_[0]={me.side(),me.alive&&!human.dead(),flat(world_.controlledObjectWorld(human).columns[3].xyz)};
+    players_[0]={me.side(),me.alive&&!human.dead(),flying()?match_->view().flight.at(match_->view().flown):flat(world_.controlledObjectWorld(human).columns[3].xyz)};
     for(size_t i=0;i<minds_.size();++i){
         const auto& owner=bots_.bot(i);auto* object=owner.controlledObject();
         players_[i+1].side=owner.player.side();players_[i+1].alive=owner.player.alive&&owner.soldier()&&!owner.soldier()->dead();
@@ -265,16 +364,16 @@ void RoyaleHost::think(size_t bot){
     auto& mind=minds_[bot];const auto& owner=bots_.bot(bot);const auto& me=players_[bot+1];
     mind.since+=.5f;
     if(!me.alive)return;
-    if(owner.soldier()->parachuteOpen()){ // one order for the way down, or he lands with the game's own ideas
+    if(air_[bot+1].state!=Air::State::Down){ // one order for the way down, or he lands with the game's own ideas
         if(!mind.ordered)if(const auto p=landIn(match_->view().circle,me.place))send(bot,*p,Pace::Run);
         return;
     }
-    const bool seated=owner.soldier()->seated(),dropping=match_->view().phase==RoyalePhase::Drop;
+    const bool seated=owner.soldier()->seated(),looting=match_->view().phase<RoyalePhase::Wait;
     const auto* kit=owner.hand.inventory?owner.hand.inventory->kit():nullptr;
     const auto& goal=match_->goal();
     const RoyalePlayer* prey=nullptr;float hunt=190; // the nearest of all the others
     for(const auto& o:players_)if(&o!=&me&&o.alive)if(const float far=simd::distance(o.place,me.place);far<hunt&&match_->hurtAt(o.place)<=0){hunt=far;prey=&o;}
-    const bool close=prey&&hunt<18;
+    const bool close=prey&&hunt<(looting?9:18);
     if(simd::distance_squared(mind.spot,me.place)>3*3){mind.spot=me.place;mind.stood=0;}else mind.stood+=.5f;
     if(mind.push>0&&(mind.push-=.5f)>0)return;
     // First a real weapon, if there is one this side of the circle. With a pistol he doesn't stand and shoot at whoever
@@ -306,7 +405,7 @@ void RoyaleHost::think(size_t bot){
     const bool going=mind.ordered&&simd::distance(mind.goal,goal.centre)<=goal.radius;
     if(away>0){ // later for the near, sooner for the far
         const float need=(away+goal.radius*.3f)/(seated?9.f:onFoot);const bool hurting=match_->hurtAt(me.place)>0;
-        const bool late=!dropping&&(need*mind.eager*1.4f+8>match_->secondsToGoal()||hurting);
+        const bool late=!looting&&(need*mind.eager*1.4f+8>match_->secondsToGoal()||hurting);
         if(late){
             const Pace pace=close?Pace::Fight:hurting||need*1.2f>match_->secondsToGoal()?Pace::Run:Pace::Go;
             if(!going||mind.since>25||mind.pace!=pace)if(const auto p=going?std::optional(mind.goal):landIn(goal))send(bot,*p,pace);
@@ -314,24 +413,31 @@ void RoyaleHost::think(size_t bot){
         }
     }
     // A shooting match that leads nowhere: up and at him, or round him.
-    if(mind.stood>7+mind.eager*3&&prey&&!seated&&!dropping){
+    if(mind.stood>7+mind.eager*3&&prey&&!seated&&!looting){
         if(const auto p=about(*prey,6,std::max(10.f,hunt*.45f))){send(bot,*p,hunt>35?Pace::Run:Pace::Go);mind.push=3+uniform()*3;mind.stood=0;return;}
     }
     const bool there=simd::distance(me.place,mind.goal)<7;
-    if(mind.ordered&&mind.pace==Pace::Fight&&mind.since<=mind.patience*(there?1.f:4.f))return;
+    // While everybody looks for weapons he leaves the others alone unless they come too near.
+    const Pace pace=looting&&hunt>13?Pace::Quiet:Pace::Fight;
+    if(mind.ordered&&mind.pace==pace&&mind.since<=mind.patience*(there?1.f:4.f))return;
+    if(mind.ordered&&(mind.pace==Pace::Quiet||mind.pace==Pace::Fight)&&mind.pace!=pace&&mind.since<=mind.patience*(there?1.f:4.f)){
+        const float since=mind.since,patience=mind.patience;send(bot,mind.goal,pace);mind.since=since;mind.patience=patience;return;
+    }
     // Mostly he goes after somebody he could have heard, not to where the man is but to somewhere about him.
-    if(!dropping&&prey&&uniform()<.5f)if(const auto p=about(*prey,8,30)){send(bot,*p);mind.patience=4+uniform()*6;return;}
-    if(const auto p=landIn(away>0?match_->view().circle:goal,me.place))send(bot,*p);
+    if(!looting&&prey&&uniform()<.5f)if(const auto p=about(*prey,8,30)){send(bot,*p);mind.patience=4+uniform()*6;return;}
+    if(const auto p=landIn(away>0?match_->view().circle:goal,me.place)){send(bot,*p,pace);if(looting)mind.patience*=1.6f;}
 }
 std::string RoyaleHost::mindOf(size_t bot)const{
     const auto& mind=minds_.at(bot);const auto& me=players_[bot+1];
+    if(const auto state=air_[bot+1].state;state!=Air::State::Down)
+        return state<=Air::State::Out?"in the plane":(state==Air::State::Falling?"falling, ":"under his canopy, ")+std::to_string(int(simd::distance(me.place,air_[bot+1].goal)))+" m to go";
     return std::string(mind.kit?"for a kit ":"to a place ")+std::to_string(int(simd::distance(me.place,mind.goal)))+" m away, "+
         std::to_string(int(mind.since))+" s ago"+(mind.search>0?", looking for "+std::to_string(int(mind.search))+" s":"")+(mind.ordered?"":", not ordered")+(match_->hurtAt(me.place)>0?", outside":"");
 }
-void RoyaleHost::step(SoldierPreview& human,float seconds){
+void RoyaleHost::step(SoldierPreview& human,const JeepLiveInput& in,float seconds){
     gather(human);
     const bool playing=match_->view().phase!=RoyalePhase::Over;
-    match_->step(seconds,players_);
+    match_->step(seconds,players_);fly(human,in);
     if(match_->view().phase==RoyalePhase::Over){
         // A moment with the winner before the level is put away.
         if(playing)after_=8;
@@ -340,10 +446,6 @@ void RoyaleHost::step(SoldierPreview& human,float seconds){
             world_.conquestState()->finishExternalObjective(std::clamp(team,0,2));
         }
         return;
-    }
-    if(!dropped_&&match_->view().phase!=RoyalePhase::Drop){
-        dropped_=true;
-        for(auto& [id,group]:world_.spawnCatalog().groups)if(id>=firstDropGroup)group.active=false;
     }
     if(tick_%15==0){
         loot_.clear();const V3 here=world_.controlledObjectWorld(human).columns[3].xyz;
@@ -359,7 +461,7 @@ void RoyaleHost::step(SoldierPreview& human,float seconds){
         }
     }
     kitNear_.clear();
-    if(players_[0].alive&&!human.seated()&&!human.parachuteOpen()){
+    if(players_[0].alive&&!human.seated()&&air_[0].state==Air::State::Down){
         float best=kitReach*kitReach;const V3 here=world_.controlledObjectWorld(human).columns[3].xyz;
         for(const auto& laid:loot_)if(const float away=simd::distance_squared(laid.at,here);away<best){best=away;kitNear_=laid.kind;}
     }

@@ -1286,6 +1286,14 @@ VehicleModels VehicleModels::load(Vfs& assets,const std::string& prefix,const st
         auto target=*pendingWeaponTargets.begin();pendingWeaponTargets.erase(pendingWeaponTargets.begin());
         if(!out.weaponTargets.count(target))spawn({},matrix_identity_float4x4,0,target,"",0);
     }
+    if(assets.levelScriptMode.royale)for(const char* plane:{"ac-47","c47","b17"}){ // Vietnam's, Secret Weapons', everybody's
+        const auto found=catalog.objects.find(plane);if(found==catalog.objects.end()||found->second.type!="playercontrolobject")continue;
+        try{
+            const bool known=out.weaponTargets.count(plane);if(!known)spawn({},matrix_identity_float4x4,0,plane,"",0);
+            out.carrier=out.weaponTargets.at(plane);if(!known)out.weaponTargets.erase(plane);
+            break;
+        }catch(const std::exception& e){out.weaponTargets.erase(plane);++out.omitted["Battle Royale's plane "+std::string(plane)+": "+e.what()];}
+    }
     // FlagBase constructs a separately movable Flag through its template name.
     // Only follow references from the executed host branch. Some archives
     // contain legacy FlagBase declarations whose Flag is specific to a map.

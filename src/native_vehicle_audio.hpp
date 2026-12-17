@@ -41,6 +41,7 @@ class NativeVehicleAudio {
         size_t scripts=0;
     };
     std::map<std::pair<uint64_t,size_t>,ProjectileEngine> projectileEngines;
+    std::unique_ptr<VehicleSoundScene> carrier;EngineSoundInput carrierInput; size_t carrierEngines=0; // Battle Royale's plane, which is no vehicle of the world
     AnimationRandom soundRandom;
     std::mutex sceneMutex;
     std::mutex outputMutex;
@@ -67,6 +68,8 @@ public:
     void eagleHullSound(size_t,unsigned,V3);
     std::vector<std::string> addVehicle(Vfs&,const VehicleModel&,size_t modelIndex);
     void sampleProjectileEngines(const JeepLiveWorld&);
+    void configureCarrier(Vfs&,const VehicleModel&);
+    void sampleCarrier(const std::optional<M4>& pose,V3 velocity);
     void bindObjectSounds(std::shared_ptr<ObjectGameplaySound>);
     void configureGameplay(GameplaySoundBank,const AnimationRandom&);
     void reloadTeamSounds(Vfs&,const ObjectSoundRuntimeDirectories&);

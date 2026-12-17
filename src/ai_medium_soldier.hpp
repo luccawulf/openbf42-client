@@ -15,6 +15,8 @@ struct AiMediumSoldierGround {
 // The selected AIObjectReal may obtain its position separately from Information.
 struct AiMediumSoldierServices {
     std::function<void(const AiLiveInformation&)> disablePhysics;
+    // Battle Royale's jumpers are far over the ground this entry would walk them along: not before they are down.
+    std::function<bool()> aloft;
     std::function<V3(const AiLiveInformation&)> objectPosition;
     std::function<M4(const AiLiveInformation&)> objectTransform;
     std::function<const AiMobileProperty&(const AiLiveInformation&)> mobileProperty;

@@ -174,6 +174,8 @@ struct VehicleModels {
     // Reachable FireArms targets whose actual class is PlayerControlObject.
     // Built by the same vehicle graph factory, without spawning an instance.
     std::map<std::string,VehicleModel> weaponTargets;
+    // Battle Royale's plane: the game's own transport or bomber, only to be looked at (royale_plane.hpp).
+    std::optional<VehicleModel> carrier;
     // Flat destroyed templates from the already loaded ordered catalogue; geometry
     // stays lazy until an authored Emitter references it. No additional CON scan.
     std::map<std::string,VehicleModel> emittedObjects;
