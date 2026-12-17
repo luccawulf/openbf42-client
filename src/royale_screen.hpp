@@ -2,6 +2,7 @@
 #pragma once
 #include "gameplay_map.hpp"
 #include "royale.hpp"
+#include "spawn_menu.hpp"
 #include <cmath>
 #include <functional>
 #include <string>
@@ -16,41 +17,108 @@ inline std::string royalePlace(int place){
     const char* end=place%100>=11&&place%100<=13?"th":place%10==1?"st":place%10==2?"nd":place%10==3?"rd":"th";
     return std::to_string(place)+end;
 }
-struct RoyaleWords {std::string alive,circle,notice,hint;bool danger=false;};
-// place: the local player's, 0 while he lives; outside: he is past the circle and it hurts.
-inline RoyaleWords royaleWords(const RoyaleView& v,int place,bool outside,const std::string& winner,bool won,const std::string& watching,const std::string& kit={}){
-    RoyaleWords w;w.alive=std::to_string(v.alive)+(v.alive==1?" player left":" players left");
-    switch(v.phase){
-        case RoyalePhase::Drop:w.circle="Find a weapon";break;
-        case RoyalePhase::Wait:w.circle="The circle closes in "+royaleClock(v.remaining);break;
-        case RoyalePhase::Shrink:w.circle="The circle is closing  "+royaleClock(v.remaining);break;
-        case RoyalePhase::Closed:w.circle="No more safe ground";break;
-        case RoyalePhase::Over:w.circle.clear();break;
+// What the screen has to know of the player at this machine.
+struct RoyaleMe {
+    int place=0;                  // the place he finished in, 0 while he lives
+    bool alive=true;
+    simd::float2 at={0,0};
+    int kills=0;
+    bool outside(const RoyaleView& v)const{return alive&&v.hurt>0&&v.phase!=RoyalePhase::Drop&&v.phase!=RoyalePhase::Over&&!v.circle.holds(at);}
+    // Metres he still has to go to be where the next circle will be.
+    float toSafety(const RoyaleView& v)const{
+        const auto& c=v.announced?v.next:v.circle;return v.phase==RoyalePhase::Drop?0:std::max(0.f,simd::distance(at,c.centre)-c.radius);
     }
+};
+struct RoyaleWords {std::string alive,notice,hint;bool danger=false;};
+inline RoyaleWords royaleWords(const RoyaleView& v,const RoyaleMe& me,const std::string& winner,bool won,const std::string& watching,const std::string& kit={}){
+    RoyaleWords w;w.alive=std::to_string(v.alive)+(v.alive==1?" player left":" players left");
+    if(me.kills>0)w.alive+="     "+std::to_string(me.kills)+(me.kills==1?" kill":" kills");
     if(v.phase==RoyalePhase::Over)w.notice=won?"You are the last one standing!":winner.empty()?"Nobody is left standing":winner+" is the last one standing";
-    else if(place>0)w.notice="You came "+royalePlace(place)+" of "+std::to_string(v.players)+(watching.empty()?"":".  Watching "+watching);
-    else if(outside){w.notice="You are outside the circle!";w.danger=true;}
+    else if(me.place>0)w.notice="You came "+royalePlace(me.place)+" of "+std::to_string(v.players)+(watching.empty()?"":".  Watching "+watching);
+    else if(me.outside(v)){w.notice="You are outside the blue wall!  Safe ground: "+std::to_string(int(std::ceil(me.toSafety(v))))+" m";w.danger=true;}
+    else if(v.phase==RoyalePhase::Drop)w.notice="Look for a weapon inside the buildings";
+    else if(v.phase==RoyalePhase::Wait){ // for a moment when it is news, and again when it gets urgent
+        if(v.lasts-v.remaining<7)w.notice="The white circle on the map is safe.  The wall moves in "+royaleClock(v.remaining);
+        else if(v.remaining<=10)w.notice="The wall moves in "+std::to_string(int(std::ceil(v.remaining)));
+    }else if(v.phase==RoyalePhase::Shrink&&v.lasts-v.remaining<6)w.notice="The wall is moving!  It stops in "+royaleClock(v.remaining);
     if(v.phase!=RoyalePhase::Over&&!kit.empty())w.hint="Use: take the "+kit+" kit";
     return w;
 }
-// A circle on the map: a ring of short bars, cut off at the map's edge by the map's own clip.
-inline void royaleMapRing(GameplayMapFrame& frame,const SpawnMenuMap& map,const GameplayMapState& state,bool full,
-        const RoyaleCircle& c,std::array<float,4> colour,float width){
-    if(c.radius<=0)return;
-    constexpr int pieces=72;std::array<V2,pieces> at;
-    for(int i=0;i<pieces;++i){
-        const float a=float(i)*6.2831853f/pieces;
-        at[size_t(i)]=originalGameplayMapMarker(map,state,V3{c.centre.x+std::cos(a)*c.radius,0,c.centre.y+std::sin(a)*c.radius},full);
+// The zone's own clock, under the small map or beside the open one: what the wall does next, when and for how long, and
+// how far it is to safe ground. 800 by 600 units like every other part of the game's HUD.
+inline std::vector<SpawnMenuDraw> royalePanel(const RoyaleView& v,const RoyaleMe& me,const std::array<float,4>& map,const std::string& font){
+    std::vector<SpawnMenuDraw> out;if(v.phase==RoyalePhase::Over)return out;
+    const bool open=map[2]>300,closed=v.phase==RoyalePhase::Closed,moving=v.phase==RoyalePhase::Shrink;
+    const float width=175,x=open?map[0]-width-4:map[0]+map[2]-width,y=open?map[1]:map[1]+map[3]+3;
+    const auto box=[&](float l,float t,float w,float h,std::array<float,4> colour){
+        SpawnMenuDraw d;d.rectangle={l,t,w,h};d.rgba=colour;out.push_back(std::move(d));
+    };
+    const auto row=[&](float t,const std::string& first,const std::string& last,std::array<float,4> colour){
+        for(const auto* words:{&first,&last}){
+            if(words->empty())continue;
+            SpawnMenuDraw d;d.kind=SpawnMenuDraw::Kind::Text;d.rectangle={x+6,t,width-12,16};d.style=words==&first?"Style":"RightAlignedStyle";
+            d.font=font;d.textOutline=true;d.rgba=colour;d.text=*words;out.push_back(std::move(d));
+        }
+    };
+    const std::array<float,4> white{1,1,1,1},grey{.8f,.85f,.9f,1},blue{.45f,.75f,1,1};
+    box(x,y,width,v.phase==RoyalePhase::Drop?31:closed?21:67,{.03f,.05f,.07f,.72f});
+    if(closed){row(y+2,"No safe ground left","",{1,.35f,.25f,1});return out;}
+    row(y+2,v.phase==RoyalePhase::Drop?"First circle in":moving?"Wall is moving":"Wall moves in",royaleClock(v.remaining),moving?blue:white);
+    // Waiting, the time left runs out; moving, the wall comes in from the side.
+    const float part=std::clamp(v.remaining/std::max(.01f,v.lasts),0.f,1.f);
+    box(x+6,y+21,width-12,5,{1,1,1,.22f});
+    box(x+6,y+21,(width-12)*(moving?1-part:part),5,moving?std::array<float,4>{.25f,.6f,1,1}:white);
+    if(v.phase==RoyalePhase::Drop)return out;
+    row(y+31,"Zone "+std::to_string(v.stage)+" of "+std::to_string(v.stages),moving?"":"takes "+royaleClock(v.shrink),grey);
+    if(!me.alive)return out;
+    const float far=me.toSafety(v);
+    if(far>0)row(y+48,"Safe zone",std::to_string(int(std::ceil(far)))+" m",me.outside(v)?std::array<float,4>{1,.35f,.25f,1}:std::array<float,4>{1,.72f,.3f,1});
+    else row(y+48,"You are in the safe zone","",{.6f,.95f,.55f,1});
+    return out;
+}
+// Where a place in the world is on the map as it is drawn now, also past its edge (the game's own markers stop there).
+inline V2 royaleMapPoint(const SpawnMenuMap& map,const GameplayMapState& state,bool full,simd::float2 p){
+    float x=p.x/float(map.mapSize),z=p.y/float(map.mapSize);
+    if(map.battleArea){x=(p.x-map.areaMinimum.x)/map.areaSize.x;z=(p.y-map.areaMinimum.y)/map.areaSize.y;}
+    const V2 now={map.mapCenter.x*(1-map.expansion)+.5f*map.expansion,map.mapCenter.y*(1-map.expansion)+.5f*map.expansion};
+    return map.mapToScreen(V2{x,full?1-z:-z}-(originalGameplayMapCenter(map,state,full)-now));
+}
+// The zone on the map: blue over the ground that is lost, the wall itself, the circle to come in white, and a line to it
+// for whoever is not inside it yet.
+inline void royaleMapZone(GameplayMapFrame& frame,const SpawnMenuMap& map,const GameplayMapState& state,bool full,const RoyaleView& v,const RoyaleMe& me){
+    if(v.phase==RoyalePhase::Drop||v.phase==RoyalePhase::Over||(map.expansion>.03f&&map.expansion<.97f))return; // not while it opens
+    const float left=frame.clip[0],top=frame.clip[1],right=left+frame.clip[2],bottom=top+frame.clip[3];
+    const size_t under=map.expansion<.1f&&!frame.draws.empty()?frame.draws.size()-1:frame.draws.size(); // the frame goes last
+    std::vector<GameplayMapDraw> zone;
+    const auto quad=[&](V2 a,V2 b,V2 c,V2 d,std::array<float,4> colour){
+        if(std::max({a.x,b.x,c.x,d.x})<left||std::min({a.x,b.x,c.x,d.x})>right||std::max({a.y,b.y,c.y,d.y})<top||std::min({a.y,b.y,c.y,d.y})>bottom)return;
+        GameplayMapDraw q;q.corners={a,b,c,d};q.uv={V2{0,0},V2{1,0},V2{1,1},V2{0,1}};q.rgba=colour;q.solid=true;zone.push_back(std::move(q));
+    };
+    const auto line=[&](V2 a,V2 b,float width,std::array<float,4> colour){
+        const V2 along=b-a;const float length=std::sqrt(along.x*along.x+along.y*along.y);if(length<.01f)return;
+        const V2 side=V2{-along.y,along.x}*(width*.5f/length),more=along*(std::min(.3f*width,length)/length);
+        quad(a-side-more,b-side+more,b+side+more,a+side-more,colour);
+    };
+    constexpr int pieces=96;
+    const auto place=[&](const RoyaleCircle& c,float radius,int i){
+        const float a=float(i%pieces)*6.2831853f/pieces;
+        return royaleMapPoint(map,state,full,c.centre+simd::float2{std::cos(a),std::sin(a)}*radius);
+    };
+    const auto ring=[&](const RoyaleCircle& c,float width,std::array<float,4> colour){
+        if(c.radius>.5f)for(int i=0;i<pieces;++i)line(place(c,c.radius,i),place(c,c.radius,i+1),width,colour);
+    };
+    const float world=float(map.mapSize);
+    for(int i=0;i<pieces;++i)quad(place(v.circle,v.circle.radius,i),place(v.circle,v.circle.radius,i+1),
+        place(v.circle,v.circle.radius+world*2,i+1),place(v.circle,v.circle.radius+world*2,i),{.15f,.4f,1,.3f});
+    ring(v.circle,full?3.2f:2.4f,{.3f,.62f,1,1});
+    if(v.announced){
+        ring(v.next,full?2.4f:2.f,{1,1,1,1});
+        if(me.alive&&me.toSafety(v)>0&&v.next.radius>=0){
+            const auto away=me.at-v.next.centre;const float far=simd::length(away);
+            if(far>.1f)line(royaleMapPoint(map,state,full,me.at),royaleMapPoint(map,state,full,v.next.centre+away*(v.next.radius/far)),full?1.6f:1.3f,{1,1,1,.85f});
+        }
     }
-    const float left=frame.clip[0]-8,top=frame.clip[1]-8,right=left+frame.clip[2]+16,bottom=top+frame.clip[3]+16;
-    for(int i=0;i<pieces;++i){
-        const V2 a=at[size_t(i)],b=at[size_t((i+1)%pieces)];
-        if((a.x<left&&b.x<left)||(a.x>right&&b.x>right)||(a.y<top&&b.y<top)||(a.y>bottom&&b.y>bottom))continue;
-        const V2 along=b-a;const float length=std::sqrt(along.x*along.x+along.y*along.y);if(length<.01f)continue;
-        const V2 side=V2{-along.y,along.x}*(width*.5f/length);
-        GameplayMapDraw d;d.corners={a-side,b-side,b+side,a+side};d.uv={V2{0,0},V2{1,0},V2{1,1},V2{0,1}};d.rgba=colour;
-        frame.draws.push_back(std::move(d));
-    }
+    frame.draws.insert(frame.draws.begin()+std::ptrdiff_t(under),zone.begin(),zone.end());
 }
 // The wall round the safe ground: a see-through curtain, brightest at its foot, that stands on the land. Only the
 // part within sight of the eye, in world coordinates, as triangles for the caller's own vertices.

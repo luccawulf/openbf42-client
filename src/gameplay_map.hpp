@@ -36,6 +36,7 @@ struct GameplayMapDraw {
     std::array<float,4> rgba={1,1,1,1};
     std::string texture;
     bool repeat=false;
+    bool solid=false; // no picture, just the colour
 };
 struct GameplayMapFrame {
     std::array<float,4> clip={0,0,0,0};

@@ -4053,7 +4053,7 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     if(rosterMode)[self configureWakeRoster];
     if(modelAssets->levelScriptMode.royale&&wakeRoster){
         royale=std::make_unique<bf::RoyaleHost>(*jeepWorld,*wakeRoster,terrain,scene,combatAreaSettings,hostedSpawnRandomState);
-        std::cout<<"[royale] "<<terrain.name<<": "<<wakeRoster->botCount()+1<<" players, "<<royale->landPlaces()<<" places to stand, "<<royale->housePlaces()<<" by houses, "<<jeepWorld->retainedSoldierKits()<<" kits laid"<<std::endl;
+        std::cout<<"[royale] "<<terrain.name<<": "<<wakeRoster->botCount()+1<<" players, "<<royale->landPlaces()<<" places to stand, "<<royale->housePlaces()<<" in "<<royale->houses()<<" buildings, "<<jeepWorld->retainedSoldierKits()<<" kits laid"<<std::endl;
 #if TARGET_OS_IPHONE
         if(weatherPlan.changing)weatherPlan.held=0; // it builds with the circle
 #endif
@@ -4346,18 +4346,24 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
 - (bf::RoyaleWords)royaleWords {
     std::string winner;const int id=royale->winner();
     if(id>=0)if(const auto* record=personalScores.player(id))winner=record->name;
-    return bf::royaleWords(royale->view(),royale->myPlace(),royale->outside(),winner,id>=0&&id==jeepWorld->playerState().id,
+    return bf::royaleWords(royale->view(),[self royaleMe],winner,id>=0&&id==jeepWorld->playerState().id,
         bf::menuByteStringUTF8(royale->watchedName()),royale->kitNear());
 }
-- (void)addRoyaleWords:(bf::SpawnMenuFrame&)frame {
+- (bf::RoyaleMe)royaleMe {
+    const auto* record=personalScores.player(jeepWorld->playerState().id);
+    return royale->me(record?record->current.count[bf::PlayerScoreTotals::Kills]:0);
+}
+- (void)addRoyaleWords:(bf::SpawnMenuFrame&)frame map:(const std::array<float,4>&)map {
     if(radioWheelFont.empty())return;
+    for(auto& d:bf::royalePanel(royale->view(),[self royaleMe],map,radioWheelFont))frame.draws.push_back(std::move(d));
     const auto words=[self royaleWords];
     auto line=[&](const std::string& text,float y,std::array<float,4> colour){
         if(text.empty())return;
-        bf::SpawnMenuDraw d;d.kind=bf::SpawnMenuDraw::Kind::Text;d.rectangle={150,y,500,20};d.style="CenterAlignedStyle";
+        bf::SpawnMenuDraw d;d.kind=bf::SpawnMenuDraw::Kind::Text;d.rectangle={100,y,600,20};d.style="CenterAlignedStyle";
         d.font=radioWheelFont;d.textOutline=true;d.rgba=colour;d.text=text;frame.draws.push_back(std::move(d));
     };
-    line(words.alive,10,{1,1,1,1});line(words.circle,28,{.72f,.86f,1,1});
+    line(words.alive,10,{1,1,1,1});
+    if(map[2]>300)return; // the open map has the rest
     line(words.hint,430,{1,1,1,1});
     line(words.notice,words.danger?150:120,words.danger?std::array<float,4>{1,.35f,.25f,1}:std::array<float,4>{1,.9f,.55f,1});
 }
@@ -4663,7 +4669,7 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
         NSUInteger left=NSUInteger(std::clamp(std::floor(a.x),0.f,width)),top=NSUInteger(std::clamp(std::floor(a.y),0.f,height));
         NSUInteger right=NSUInteger(std::clamp(std::ceil(b.x),0.f,width)),bottom=NSUInteger(std::clamp(std::ceil(b.y),0.f,height));
         if(right>left&&bottom>top){[enc setScissorRect:MTLScissorRect{left,top,right-left,bottom-top}];
-            for(const auto& draw:mapFrame.draws)quadPaint(draw.corners,draw.rgba,draw.uv,[self ensureMenuTexture:draw.texture],false,draw.repeat);}
+            for(const auto& draw:mapFrame.draws)quadPaint(draw.corners,draw.rgba,draw.uv,draw.solid?whiteTexture:[self ensureMenuTexture:draw.texture],false,draw.repeat);}
         [enc setScissorRect:MTLScissorRect{0,0,NSUInteger(width),NSUInteger(height)}];
     };
     auto shroudOutside=[&](const bf::SpawnMenuFrame& mask){
@@ -4890,9 +4896,7 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
     auto mapFrame=bf::paintGameplayMap(gameplayMapProfile,currentMap,displayMap,gameplayMap,local,spawnMenu.visible,
         jeepWorld->spawnMenuGroups(),spawnMenu.chosenGroup,mapVehicles,scoutMapIcons,otherInfantry,radarMapFrame);
     if(royale){ // the circles, over the map and under nothing
-        const bool full=gameplayMap.expanded(spawnMenu.visible);const auto& v=royale->view();
-        if(v.announced)bf::royaleMapRing(mapFrame,displayMap,gameplayMap,full,v.next,{1,1,1,.95f},full?2.2f:1.6f);
-        if(v.phase!=bf::RoyalePhase::Drop)bf::royaleMapRing(mapFrame,displayMap,gameplayMap,full,v.circle,{.25f,.55f,1,.95f},full?3.f:2.2f);
+        bf::royaleMapZone(mapFrame,displayMap,gameplayMap,gameplayMap.expanded(spawnMenu.visible),royale->view(),[self royaleMe]);
     }
     paintMap(mapFrame);
     auto health=[self healthHudWithForward:forward];
@@ -4953,7 +4957,7 @@ static void openbf42SurroundFrame(Renderer* world,id<MTLCommandBuffer> command);
         auto radioFrame=bf::moveHudPanel(radioMenuProfile.paint([self radioMenuView]),-ui.rightGutter());
         frame.draws.insert(frame.draws.end(),radioFrame.draws.begin(),radioFrame.draws.end());
     }
-    if(royale&&(!game||game->playing()))[self addRoyaleWords:frame];
+    if(royale&&(!game||game->playing()))[self addRoyaleWords:frame map:mapFrame.clip];
     if(const auto* game=jeepWorld->conquestState())if(!game->playing())frame=[self menuFrame];
     if(scoreboardHeld&&game&&game->playing()){
         auto board=[self scoreboardFrame];frame.draws.insert(frame.draws.end(),board.draws.begin(),board.draws.end());

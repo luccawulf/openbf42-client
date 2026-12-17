@@ -3,6 +3,7 @@
 #include "ai_hosted_round.hpp"
 #include "combat_area.hpp"
 #include "jeep_live.hpp"
+#include "royale_house_shapes.hpp"
 #include "scene.hpp"
 #include "soldier_inventory.hpp"
 #include "soldier_preview.hpp"
@@ -11,8 +12,8 @@
 #include <cmath>
 namespace bf {
 namespace {
-constexpr float arm=8;          // where a bot stops for a kit, and so from where he takes it
-constexpr float kitReach=2.6f;  // and from where the player does
+constexpr float arm=8;          // how near a bot comes to the place he was sent to
+constexpr float kitReach=1.95f; // from where the player takes a kit: not through the ceiling
 constexpr float onFoot=3.6f;    // metres a second a bot makes good, with the way round things
 bool light(const std::string& kit){
     const std::string mark=SoldierInventoryCatalog::lightKit;
@@ -35,13 +36,13 @@ RoyaleHost::RoyaleHost(JeepLiveWorld& world,AiHostedRound& bots,const Terrain& t
         const CombatAreaSettings& area,uint32_t seed):world_(world),bots_(bots),terrain_(terrain),random_(seed^0x5bd1e995u){
     demand(world.conquestState(),"Battle Royale needs the level's round");
     world.conquestState()->useExternalObjective(true);world.soldierKitReach=kitReach;
-    findLand(scene,area);
+    findLand(area);findRooms(scene);
     RoyaleGround ground;ground.land=land_;ground.world=terrain.worldSize;
     match_=std::make_unique<RoyaleMatch>(std::move(ground),seed,bots.botCount()+1);
     minds_.resize(bots.botCount());
     for(auto& mind:minds_)mind.eager=1.f+uniform()*1.1f;
     players_.resize(bots.botCount()+1);
-    layLoot(std::min<size_t>(160,(bots.botCount()+1)*3));
+    layLoot(std::min<size_t>(90,size_t(std::lround(float(bots.botCount()+1)*1.25f)))); // a weapon for each, and a few over
     drop();
     world.roundRules=[this](SoldierPreview& human,const JeepLiveInput& in){step(human,1/30.f);watch(in.fire);};
     world.watchCamera=[this](float)->std::optional<M4>{if(!watching_)return {};return view(watch_);};
@@ -85,74 +86,111 @@ int RoyaleHost::winner()const{
     for(size_t i=0;i<players_.size();++i)if(players_[i].side==v.winner)return i?bots_.bot(i-1).player.id:world_.playerState().id;
     return -1;
 }
-void RoyaleHost::findLand(const Scene& scene,const CombatAreaSettings& area){
-    const float spacing=spacing_=std::clamp(terrain_.worldSize/400,2.5f,8.f); // towns are narrow
-    const int side=std::max(1,int(terrain_.worldSize/spacing));
-    std::vector<uint8_t> dry(size_t(side)*size_t(side),0),roof=dry;
+void RoyaleHost::findLand(const CombatAreaSettings& area){
+    spacing_=std::clamp(terrain_.worldSize/400,2.5f,8.f); // towns are narrow
+    side_=std::max(1,int(terrain_.worldSize/spacing_));
     const simd::float2 whole{terrain_.worldSize,terrain_.worldSize};
-    const auto at=[&](int x,int z){return simd::float2{(float(x)+.5f)*spacing,(float(z)+.5f)*spacing};};
-    for(int z=0;z<side;++z)for(int x=0;x<side;++x){
-        const auto p=at(x,z);const float height=terrain_.facetedCollisionSurfaceAt(p.x,p.y).height;
+    const auto allowed=[&](simd::float2 p,float height){
         const V3 stand{p.x,height,p.y};const auto material=terrain_.materialAt(p.x,p.y);
-        dry[size_t(z*side+x)]=height>terrain_.waterLevelAt(stand)+.3f&&material!=area.deadlyMaterial&&
-            !area.outside(stand,material,whole)&&bots_.walkable(p.x,p.y);
+        return material!=area.deadlyMaterial&&!area.outside(stand,material,whole)&&bots_.walkable(p.x,p.y);
+    };
+    // What one can walk through, looked at closely enough to find a bridge: that has water under it, not land.
+    const int finer=std::max(1,int(std::ceil(spacing_/3))),side=side_*finer;const float step=spacing_/float(finer);
+    std::vector<uint8_t> way(size_t(side)*size_t(side),0);
+    for(int z=0;z<side;++z)for(int x=0;x<side;++x){
+        const simd::float2 p{(float(x)+.5f)*step,(float(z)+.5f)*step};
+        way[size_t(z)*size_t(side)+size_t(x)]=allowed(p,terrain_.facetedCollisionSurfaceAt(p.x,p.y).height);
     }
-    // The largest piece of it one can walk through: no islets, no plateaus.
-    std::vector<int> piece(dry.size(),-1);std::vector<size_t> queue,best;
-    for(size_t start=0;start<dry.size();++start){
-        if(!dry[start]||piece[start]>=0)continue;
-        queue.assign(1,start);piece[start]=int(start);
+    std::vector<int> piece(way.size(),-1);std::vector<size_t> queue;int pieces=0;
+    for(size_t start=0;start<way.size();++start){
+        if(!way[start]||piece[start]>=0)continue;
+        queue.assign(1,start);piece[start]=pieces;
         for(size_t n=0;n<queue.size();++n){
-            const int x=int(queue[n])%side,z=int(queue[n])/side;
+            const int x=int(queue[n]%size_t(side)),z=int(queue[n]/size_t(side));
             for(const auto& [dx,dz]:{std::pair{1,0},{-1,0},{0,1},{0,-1}}){
                 const int nx=x+dx,nz=z+dz;if(nx<0||nz<0||nx>=side||nz>=side)continue;
-                const auto next=size_t(nz*side+nx);if(!dry[next]||piece[next]>=0)continue;
-                const auto a=at(x,z),b=at(nx,nz);const auto half=(a+b)/2;
-                if(!bots_.walkable(half.x,half.y))continue;
-                piece[next]=int(start);queue.push_back(next);
+                const auto next=size_t(nz)*size_t(side)+size_t(nx);if(!way[next]||piece[next]>=0)continue;
+                piece[next]=pieces;queue.push_back(next);
             }
         }
-        if(queue.size()>best.size())best=queue;
+        ++pieces;
     }
-    demand(best.size()>=200,"This map has too little connected ground for Battle Royale");
-    for(const auto& c:scene.colliders){ // houses: something to stand under, well over the ground
-        if(c.sceneInstance<scene.instances.size()){
-            const auto& i=scene.instances[c.sceneInstance];if(i.moving||i.treeSway||i.bfvForest)continue;
-        }
-        for(const auto& t:c.triangles){
-            const V3 middle=(t.a+t.b+t.c)/3.f;const V3 up=simd::cross(t.b-t.a,t.c-t.a);
-            if(std::fabs(up.y)<.5f*simd::length(up))continue;
-            const int x=int(middle.x/spacing),z=int(middle.z/spacing);if(x<0||z<0||x>=side||z>=side||middle.x<0||middle.z<0)continue;
-            const float over=middle.y-terrain_.facetedCollisionSurfaceAt(middle.x,middle.z).height;
-            if(over>2.2f&&over<25)roof[size_t(z*side+x)]=1;
-        }
+    // The match is played on the piece with the most dry ground: no islets, no plateaus.
+    const auto at=[&](int x,int z){return simd::float2{(float(x)+.5f)*spacing_,(float(z)+.5f)*spacing_};};
+    std::vector<int> owner(size_t(side_)*size_t(side_),-1);std::vector<size_t> size(size_t(std::max(1,pieces)),0);
+    for(int z=0;z<side_;++z)for(int x=0;x<side_;++x){
+        const auto p=at(x,z);const float height=terrain_.facetedCollisionSurfaceAt(p.x,p.y).height;
+        if(height<=terrain_.waterLevelAt(V3{p.x,height,p.y})+.3f||!allowed(p,height))continue;
+        const int here=piece[size_t(z*finer+finer/2)*size_t(side)+size_t(x*finer+finer/2)];if(here<0)continue;
+        owner[size_t(z)*size_t(side_)+size_t(x)]=here;++size[size_t(here)];
     }
-    for(const auto n:best){
-        const int x=int(n)%side,z=int(n)/side;land_.push_back(at(x,z));bool by=false;const int near=std::max(1,int(std::lround(8/spacing)));
-        for(int dz=-near;dz<=near&&!by;++dz)for(int dx=-near;dx<=near;++dx){
-            const int nx=x+dx,nz=z+dz;if(nx>=0&&nz>=0&&nx<side&&nz<side&&roof[size_t(nz*side+nx)]){by=true;break;}
+    const int best=int(std::max_element(size.begin(),size.end())-size.begin());
+    demand(size[size_t(best)]>=200,"This map has too little connected ground for Battle Royale");
+    main_.assign(owner.size(),0);
+    for(size_t n=0;n<owner.size();++n)if(owner[n]==best){main_[n]=1;land_.push_back(at(int(n%size_t(side_)),int(n/size_t(side_))));}
+}
+std::optional<simd::float2> RoyaleHost::landNear(simd::float2 p,float reach)const{
+    const int x=int(p.x/spacing_),z=int(p.y/spacing_),far=int(std::ceil(reach/spacing_));float best=reach*reach;std::optional<simd::float2> found;
+    for(int cz=std::max(0,z-far);cz<=std::min(side_-1,z+far);++cz)for(int cx=std::max(0,x-far);cx<=std::min(side_-1,x+far);++cx){
+        if(!main_[size_t(cz)*size_t(side_)+size_t(cx)])continue;
+        const simd::float2 at{(float(cx)+.5f)*spacing_,(float(cz)+.5f)*spacing_};
+        if(const float away=simd::distance_squared(at,p);away<best){best=away;found=at;}
+    }
+    return found;
+}
+void RoyaleHost::findRooms(const Scene& scene){
+    const auto ground=[this](float x,float z){return terrain_.facetedCollisionSurfaceAt(x,z).height;};
+    for(const auto& [name,house]:royaleHouses(scene)){
+        (void)name;size_t found=0;
+        for(const auto& room:royaleRooms(house,ground)){
+            const simd::float2 p{room.at.x,room.at.z};
+            if(std::any_of(rooms_.begin(),rooms_.end(),[&](const Room& o){return simd::distance_squared(o.at,room.at)<2;}))continue; // two objects, one room
+            // The nearest place of the ground everybody walks on. A room far from all of it is nobody's.
+            auto from=landNear(p,30);if(!from)continue;
+            if(bots_.walkable(p.x,p.y)&&std::fabs(room.up)<1)from=p; // they can go in here
+            Room r;r.at=room.at;r.house=roomHouses_;const float through=simd::distance(*from,p);
+            if(through<14){r.from=from;r.work=1.5f+through*.35f+std::fabs(room.up)*.9f;} // looking for the door and the stairs
+            rooms_.push_back(r);++found;
         }
-        if(by&&!roof[n])houses_.push_back(land_.back());
+        roomHouses_+=found>0;
     }
 }
 void RoyaleHost::layLoot(size_t count){
-    std::vector<std::string> kits; // the level's own, whole
+    std::vector<std::string> kits; // the level's own, whole; what stops tanks only, half as often
     const std::string mark=SoldierInventoryCatalog::lightKit;
     for(const auto& [key,name]:world_.spawnCatalog().kits){
         (void)key;const auto whole=light(name)?name.substr(0,name.size()-mark.size()):name;
         if(std::find(kits.begin(),kits.end(),whole)==kits.end())kits.push_back(whole);
     }
     demand(!kits.empty(),"Battle Royale needs the level's kits");
-    std::vector<simd::float2> laid;
-    for(size_t tries=0;laid.size()<count&&tries<count*40;++tries){
-        const auto& from=!houses_.empty()&&uniform()<.75f?houses_:land_;
-        auto p=from[size_t(uniform()*float(from.size()))%from.size()];
-        p+=simd::float2{uniform()-.5f,uniform()-.5f}*(spacing_*.6f);
-        if(!bots_.walkable(p.x,p.y))continue;
-        if(std::any_of(laid.begin(),laid.end(),[&](const auto& o){return simd::distance_squared(o,p)<15*15;}))continue;
-        const float ground=terrain_.facetedCollisionSurfaceAt(p.x,p.y).height;
-        world_.placeSoldierKit(kits[size_t(uniform()*float(kits.size()))%kits.size()],V3{p.x,ground+1,p.y},uniform()*360);
-        laid.push_back(p);
+    const auto lay=[&](V3 floor,bool exactly){
+        const auto& kit=kits[size_t(uniform()*float(kits.size()))%kits.size()];
+        // Indoors just where the floor was found: the game's own search for one looks at a rougher shape of the house.
+        world_.placeSoldierKit(kit,exactly?floor:floor+V3{0,1,0},uniform()*360,exactly);
+        const auto all=world_.droppedSoldierKits();return all.empty()?uint64_t(0):all.back().identity;
+    };
+    // House by house, in a new order each round, so that none has a second weapon before every other has one.
+    std::vector<std::vector<size_t>> houses(roomHouses_);
+    for(size_t i=0;i<rooms_.size();++i)houses[rooms_[i].house].push_back(i);
+    std::vector<size_t> order(houses.size()),taken(houses.size(),0);for(size_t i=0;i<order.size();++i)order[i]=i;
+    std::vector<V3> laid;
+    for(size_t round=0;round<8&&laid.size()<count;++round){
+        for(size_t i=order.size();i>1;--i)std::swap(order[i-1],order[size_t(uniform()*float(i))%i]);
+        for(const size_t h:order){
+            if(laid.size()>=count)break;
+            if(taken[h]>=std::max<size_t>(1,houses[h].size()/4))continue; // a shed holds one
+            for(int tries=0;tries<12;++tries){
+                const size_t r=houses[h][size_t(uniform()*float(houses[h].size()))%houses[h].size()];
+                if(std::any_of(laid.begin(),laid.end(),[&](V3 o){return simd::distance_squared(o,rooms_[r].at)<4.5f*4.5f;}))continue;
+                laid_[lay(rooms_[r].at,true)]=r;laid.push_back(rooms_[r].at);++taken[h];break;
+            }
+        }
+    }
+    // A map with next to no buildings: the rest in the open, or half the players would never find one.
+    for(size_t tries=0;laid.size()<count/2&&tries<count*40;++tries){
+        const auto p=land_[size_t(uniform()*float(land_.size()))%land_.size()];const V3 at{p.x,terrain_.facetedCollisionSurfaceAt(p.x,p.y).height,p.y};
+        if(std::any_of(laid.begin(),laid.end(),[&](V3 o){return simd::distance_squared(o,at)<25*25;}))continue;
+        lay(at,false);laid.push_back(at);
     }
 }
 void RoyaleHost::drop(){
@@ -160,7 +198,10 @@ void RoyaleHost::drop(){
     // The level's own places are closed; each player gets one of his own, high over the ground.
     for(auto& [id,group]:spawns.groups){(void)id;group.active=false;group.disableBots=group.disableHumans=true;group.teamCanChange=false;}
     auto& clock=world_.spawnClock();clock.waves=false;clock.fixedDelay=0;
-    const auto places=match_->drops(players_.size());
+    // Within reach of the houses, where the weapons are, if there is room enough for everybody there.
+    std::vector<simd::float2> near;
+    for(const auto& p:land_)for(const auto& [id,room]:laid_)if((void)id,simd::distance_squared(p,simd::float2{rooms_[room].at.x,rooms_[room].at.z})<170*170){near.push_back(p);break;}
+    const auto places=match_->drops(players_.size(),near.size()>players_.size()*12?near:land_);
     for(size_t i=0;i<players_.size();++i){
         auto& owner=i?bots_.bot(i-1):world_.localPlayerOwner();
         SoldierSpawnPoint point;point.name="royale";point.group=firstDropGroup+int(i);point.parachute=true;
@@ -202,32 +243,57 @@ std::optional<simd::float2> RoyaleHost::landIn(const RoyaleCircle& circle,std::o
     }
     return {};
 }
-void RoyaleHost::send(size_t bot,simd::float2 place,bool hurry){
+void RoyaleHost::send(size_t bot,simd::float2 place,Pace pace){
     auto& mind=minds_[bot];
     const float ground=terrain_.facetedCollisionSurfaceAt(place.x,place.y).height;
-    mind.ordered=bots_.sendBot(bot,V3{place.x,ground,place.y},1,hurry);
-    mind.goal=place;mind.since=0;mind.patience=15+uniform()*25;
+    mind.ordered=bots_.sendBot(bot,V3{place.x,ground,place.y},1,AiHostedRound::Pace(pace));
+    mind.goal=place;mind.pace=pace;mind.since=0;mind.patience=15+uniform()*25;
+}
+std::optional<simd::float2> RoyaleHost::about(const RoyalePlayer& prey,float nearest,float furthest){
+    for(int tries=0;tries<60;++tries){
+        const float angle=uniform()*6.2831853f,out=nearest+uniform()*(furthest-nearest);
+        const auto p=prey.place+simd::float2{std::cos(angle),std::sin(angle)}*out;
+        if(bots_.walkable(p.x,p.y)&&match_->hurtAt(p)<=0)return p;
+    }
+    return {};
 }
 void RoyaleHost::think(size_t bot){
     auto& mind=minds_[bot];const auto& owner=bots_.bot(bot);const auto& me=players_[bot+1];
     mind.since+=.5f;
-    if(!me.alive||owner.soldier()->parachuteOpen())return;
-    const bool seated=owner.soldier()->seated();
+    if(!me.alive)return;
+    if(owner.soldier()->parachuteOpen()){ // one order for the way down, or he lands with the game's own ideas
+        if(!mind.ordered)if(const auto p=landIn(match_->view().circle,me.place))send(bot,*p,Pace::Run);
+        return;
+    }
+    const bool seated=owner.soldier()->seated(),dropping=match_->view().phase==RoyalePhase::Drop;
     const auto* kit=owner.hand.inventory?owner.hand.inventory->kit():nullptr;
     const auto& goal=match_->goal();
-    // First a real weapon, if there is one this side of the circle.
+    const RoyalePlayer* prey=nullptr;float hunt=190; // the nearest of all the others
+    for(const auto& o:players_)if(&o!=&me&&o.alive)if(const float far=simd::distance(o.place,me.place);far<hunt&&match_->hurtAt(o.place)<=0){hunt=far;prey=&o;}
+    const bool close=prey&&hunt<18;
+    if(simd::distance_squared(mind.spot,me.place)>3*3){mind.spot=me.place;mind.stood=0;}else mind.stood+=.5f;
+    if(mind.push>0&&(mind.push-=.5f)>0)return;
+    // First a real weapon, if there is one this side of the circle. With a pistol he doesn't stand and shoot at whoever
+    // he sees far off, as the game's own bots would: he runs, unless somebody is upon him.
     if(!seated&&(!kit||light(kit->name))&&match_->hurtAt(me.place)<=0){
-        const Loot* nearest=nullptr;float best=220;
+        const Loot* nearest=nullptr;float best=300;
         for(const auto& laid:loot_){
-            if(canonical(laid.kind)=="rocketpack")continue; // they can't fly one
-            const float away=simd::distance(laid.place,me.place);if(away>=best)continue;
+            if(!laid.bots)continue;
+            // A bazooka is no use against men: only if there is nothing else about.
+            const float away=simd::distance(laid.from,me.place),worth=away+(canonical(laid.kind)=="at"?120:0);if(worth>=best)continue;
             if(std::any_of(minds_.begin(),minds_.end(),[&](const Mind& o){ // somebody nearer is on his way
-                return &o!=&mind&&o.kit==laid.id&&simd::distance(players_[size_t(&o-minds_.data())+1].place,laid.place)<away;}))continue;
-            best=away;nearest=&laid;
+                return &o!=&mind&&o.kit==laid.id&&simd::distance(players_[size_t(&o-minds_.data())+1].place,laid.from)<away;}))continue;
+            best=worth;nearest=&laid;
         }
         if(nearest){
-            if(best<arm&&bots_.pickUpKit(bot,arm)){mind.kit=0;mind.ordered=false;return;}
-            if(mind.kit!=nearest->id||!mind.ordered||mind.since>6){mind.kit=nearest->id;send(bot,nearest->place,true);}
+            if(mind.kit!=nearest->id)mind.search=0;
+            if(simd::distance(nearest->from,me.place)<arm){
+                mind.search+=.5f; // the way in and up, for one who can't take it
+                const V3 here=owner.controlledObject()->worldPosition();
+                if(mind.search>=nearest->work&&bots_.pickUpKit(bot,simd::distance(here,nearest->at)+.5f)){mind.kit=0;mind.search=0;mind.ordered=false;return;}
+            }
+            const Pace pace=close?Pace::Go:Pace::Run;
+            if(mind.kit!=nearest->id||!mind.ordered||mind.since>6||mind.pace!=pace){mind.kit=nearest->id;send(bot,nearest->from,pace);}
             return;
         }
     }
@@ -235,20 +301,28 @@ void RoyaleHost::think(size_t bot){
     const float away=simd::distance(me.place,goal.centre)-goal.radius*.85f;
     const bool going=mind.ordered&&simd::distance(mind.goal,goal.centre)<=goal.radius;
     if(away>0){ // later for the near, sooner for the far
-        const float need=(away+goal.radius*.3f)/(seated?9.f:onFoot);
-        const bool late=match_->view().phase!=RoyalePhase::Drop&&(need*mind.eager*1.4f+8>match_->secondsToGoal()||match_->hurtAt(me.place)>0);
+        const float need=(away+goal.radius*.3f)/(seated?9.f:onFoot);const bool hurting=match_->hurtAt(me.place)>0;
+        const bool late=!dropping&&(need*mind.eager*1.4f+8>match_->secondsToGoal()||hurting);
         if(late){
-            if(!going||mind.since>25)if(const auto p=landIn(goal))send(bot,*p,true);
+            const Pace pace=close?Pace::Fight:hurting||need*1.2f>match_->secondsToGoal()?Pace::Run:Pace::Go;
+            if(!going||mind.since>25||mind.pace!=pace)if(const auto p=going?std::optional(mind.goal):landIn(goal))send(bot,*p,pace);
             return;
         }
     }
+    // A shooting match that leads nowhere: up and at him, or round him.
+    if(mind.stood>7+mind.eager*3&&prey&&!seated&&!dropping){
+        if(const auto p=about(*prey,6,std::max(10.f,hunt*.45f))){send(bot,*p,hunt>35?Pace::Run:Pace::Go);mind.push=3+uniform()*3;mind.stood=0;return;}
+    }
     const bool there=simd::distance(me.place,mind.goal)<7;
-    if(!mind.ordered||mind.since>mind.patience*(there?1.f:4.f))if(const auto p=landIn(away>0?match_->view().circle:goal,me.place))send(bot,*p);
+    if(mind.ordered&&mind.pace==Pace::Fight&&mind.since<=mind.patience*(there?1.f:4.f))return;
+    // Mostly he goes after somebody he could have heard, not to where the man is but to somewhere about him.
+    if(!dropping&&prey&&uniform()<.5f)if(const auto p=about(*prey,8,30)){send(bot,*p);mind.patience=4+uniform()*6;return;}
+    if(const auto p=landIn(away>0?match_->view().circle:goal,me.place))send(bot,*p);
 }
 std::string RoyaleHost::mindOf(size_t bot)const{
     const auto& mind=minds_.at(bot);const auto& me=players_[bot+1];
     return std::string(mind.kit?"for a kit ":"to a place ")+std::to_string(int(simd::distance(me.place,mind.goal)))+" m away, "+
-        std::to_string(int(mind.since))+" s ago"+(mind.ordered?"":", not ordered")+(match_->hurtAt(me.place)>0?", outside":"");
+        std::to_string(int(mind.since))+" s ago"+(mind.search>0?", looking for "+std::to_string(int(mind.search))+" s":"")+(mind.ordered?"":", not ordered")+(match_->hurtAt(me.place)>0?", outside":"");
 }
 void RoyaleHost::step(SoldierPreview& human,float seconds){
     gather(human);
@@ -268,14 +342,22 @@ void RoyaleHost::step(SoldierPreview& human,float seconds){
         for(auto& [id,group]:world_.spawnCatalog().groups)if(id>=firstDropGroup)group.active=false;
     }
     if(tick_%15==0){
-        loot_.clear();
-        for(const auto& laid:world_.droppedSoldierKits())if(laid.definition&&!light(laid.definition->name))
-            loot_.push_back({laid.identity,flat(laid.world.columns[3].xyz),laid.definition->type});
+        loot_.clear();const V3 here=world_.controlledObjectWorld(human).columns[3].xyz;
+        for(const auto& laid:world_.droppedSoldierKits()){
+            if(!laid.definition||light(laid.definition->name))continue;
+            Loot l;l.id=laid.identity;l.at=laid.world.columns[3].xyz;l.from=flat(l.at);l.kind=laid.definition->type;
+            l.bots=canonical(l.kind)!="rocketpack"; // they can't fly one
+            if(const auto room=laid_.find(l.id);room!=laid_.end()){
+                const auto& r=rooms_[room->second];l.work=r.work;if(r.from)l.from=*r.from;else l.bots=false;
+                if(players_[0].alive&&simd::distance_squared(l.at,here)<12*12)l.bots=false; // never out of somebody's sight
+            }
+            loot_.push_back(std::move(l));
+        }
     }
     kitNear_.clear();
     if(players_[0].alive&&!human.seated()&&!human.parachuteOpen()){
-        float best=kitReach*kitReach;
-        for(const auto& laid:loot_)if(const float away=simd::distance_squared(laid.place,players_[0].place);away<best){best=away;kitNear_=laid.kind;}
+        float best=kitReach*kitReach;const V3 here=world_.controlledObjectWorld(human).columns[3].xyz;
+        for(const auto& laid:loot_)if(const float away=simd::distance_squared(laid.at,here);away<best){best=away;kitNear_=laid.kind;}
     }
     hurt(human);
     for(size_t i=0;i<minds_.size();++i)if((tick_+i)%15==0)think(i);

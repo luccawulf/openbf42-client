@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../src/royale_screen.hpp"
+#include "../src/royale_rooms.hpp"
 #include "../src/weather.hpp"
 #include "../src/vehicle_entry.hpp"
 #include "../src/ai_object_declarations.hpp"
@@ -2738,19 +2739,60 @@ int main() {
         });
         test("Battle Royale's words, ring and wall come from its view alone",[&] {
             bf::RoyaleView v;v.players=32;v.alive=12;v.phase=bf::RoyalePhase::Wait;v.remaining=64.2f;
-            auto w=bf::royaleWords(v,0,false,"",false,"");check(w.alive=="12 players left"&&w.circle=="The circle closes in 1:05"&&w.notice.empty());
-            check(bf::royaleWords(v,0,true,"",false,"").danger);
-            check(bf::royaleWords(v,22,false,"",false,"Otto").notice=="You came 22nd of 32.  Watching Otto"&&bf::royalePlace(11)=="11th"&&bf::royalePlace(3)=="3rd");
-            v.phase=bf::RoyalePhase::Over;v.alive=1;check(bf::royaleWords(v,0,false,"Otto",false,"").notice=="Otto is the last one standing");
-            check(bf::royaleWords(v,1,false,"Me",true,"").alive=="1 player left"&&bf::royaleWords(v,1,false,"Me",true,"").notice=="You are the last one standing!");
+v.lasts=75;v.shrink=100;v.stage=2;v.stages=7;v.hurt=.01f;v.announced=true;v.circle={{1000,1000},500};v.next={{1000,1000},200};
+            bf::RoyaleMe me;me.at={1000,1100};
+            auto w=bf::royaleWords(v,me,"",false,"");check(w.alive=="12 players left"&&w.notice.empty()&&!w.danger);
+            const auto said=[&](const bf::RoyaleMe& who){std::string all;for(const auto& d:bf::royalePanel(v,who,{620,30,175,175},"f"))all+=d.text+"|";return all;};
+            check(said(me)=="|Wall moves in|1:05|||Zone 2 of 7|takes 1:40|You are in the safe zone|","when the wall moves, for how long, and no need to go");
+            me.at={1000,1300};me.kills=1;check(said(me).find("Safe zone|100 m")!=std::string::npos&&bf::royaleWords(v,me,"",false,"").alive=="12 players left     1 kill");
+            me.at={1000,1800};w=bf::royaleWords(v,me,"",false,"");check(w.danger&&w.notice.find("600 m")!=std::string::npos,"outside, and how far it is");
+            v.remaining=74;me.at={1000,1000};check(bf::royaleWords(v,me,"",false,"").notice.find("1:14")!=std::string::npos,"a new circle is news");
+            v.phase=bf::RoyalePhase::Shrink;v.lasts=100;v.remaining=42;check(said(me).find("Wall is moving|0:42")!=std::string::npos);
+            for(const auto& map:{std::array<float,4>{620,30,175,175},std::array<float,4>{280,30,512,512}})for(const auto& d:bf::royalePanel(v,me,map,"f"))
+                check(d.rectangle[0]>=0&&d.rectangle[0]+d.rectangle[2]<=800&&d.rectangle[1]+d.rectangle[3]<=600,"the panel stays on the screen");
+            me.place=22;me.alive=false;check(bf::royaleWords(v,me,"",false,"Otto").notice=="You came 22nd of 32.  Watching Otto"&&bf::royalePlace(11)=="11th"&&bf::royalePlace(3)=="3rd");
+            v.phase=bf::RoyalePhase::Over;v.alive=1;check(bf::royaleWords(v,me,"Otto",false,"").notice=="Otto is the last one standing"&&said(me).empty());
+            check(bf::royaleWords(v,me,"Me",true,"").alive.rfind("1 player left",0)==0&&bf::royaleWords(v,me,"Me",true,"").notice=="You are the last one standing!");
             const bf::RoyaleCircle c{{500,500},100};
             const auto wall=bf::royaleWall(c,{500,10,500},1000,0,[](float,float){return 5.f;});
             check(!wall.empty()&&wall.size()%3==0);
             for(const auto& p:wall){check(std::fabs(std::hypot(p.at.x-500,p.at.z-500)-100)<.1f&&p.at.y>=3.9f&&p.strength>=0&&p.strength<1);}
             check(bf::royaleWall(c,{3000,0,3000},200,0,[](float,float){return 0.f;}).empty(),"nothing out of sight");
-            bf::SpawnMenuMap map;map.configureWorld(2048,{});bf::GameplayMapState state;bf::GameplayMapFrame frame;frame.clip={0,0,800,600};
-            bf::royaleMapRing(frame,map,state,true,{{1024,1024},300},{1,1,1,1},2);check(frame.draws.size()>30);
-            for(const auto& d:frame.draws)for(const auto& p:d.corners)check(std::isfinite(p.x)&&std::isfinite(p.y));
+// On the map: a place lies where the game's own marker for it does, and every piece has a colour of its own.
+            for(const bool full:{false,true}){
+                bf::SpawnMenuMap map;map.configureWorld(2048,{});bf::GameplayMapState state;state.fullscreen=full;map.expansion=full?1:0;
+                for(int i=0;i<300;++i)state.update(map,1/30.f,{900,0,1100},{0,0,1},true,false);
+                for(const auto p:{simd::float2{900,1100},simd::float2{930,1140},simd::float2{880,1060}}){
+                    const auto mine=bf::royaleMapPoint(map,state,full,p),game=bf::originalGameplayMapMarker(map,state,{p.x,0,p.y},full);
+                    check(std::fabs(mine.x-game.x)<1.1f&&std::fabs(mine.y-game.y)<1.1f,"a place on the map");
+                }
+                bf::GameplayMapFrame frame;const auto at=map.position(),size=map.size();frame.clip={at.x,at.y,size.x,size.y};frame.draws.resize(2);
+                v.phase=bf::RoyalePhase::Wait;v.announced=true;v.circle={{1000,1000},900};v.next={{1300,1100},300};bf::RoyaleMe who;who.at={900,1100};
+                bf::royaleMapZone(frame,map,state,full,v,who);check(frame.draws.size()>2+(full?90:1));
+                for(const auto& d:frame.draws)for(const auto& p:d.corners)check(std::isfinite(p.x)&&std::isfinite(p.y));
+                check(std::count_if(frame.draws.begin(),frame.draws.end(),[](const auto& d){return !d.solid;})==2,"the viewer paints what has no picture only when told");
+                check(full||!frame.draws.back().solid,"the small map's frame stays on top");
+            }
+        });
+        test("loot lies in rooms one can walk to, upstairs too",[&] {
+            using P=simd::float3;bf::RoyaleHouse house;house.box={P{10,0,10},P{22,6.4f,20}};
+            const auto quad=[&](bf::RoyaleHouse& h,P a,P b,P c,P d){h.triangles.push_back({a,b,c});h.triangles.push_back({a,c,d});};
+            const auto wallX=[&](bf::RoyaleHouse& h,float x,float z0,float z1,float y0,float y1){quad(h,P{x,y0,z0},P{x,y0,z1},P{x,y1,z1},P{x,y1,z0});};
+            const auto wallZ=[&](bf::RoyaleHouse& h,float z,float x0,float x1,float y0,float y1){quad(h,P{x0,y0,z},P{x1,y0,z},P{x1,y1,z},P{x0,y1,z});};
+            const auto floor=[&](bf::RoyaleHouse& h,float y,float x0,float x1,float z0,float z1){quad(h,P{x0,y,z0},P{x1,y,z0},P{x1,y,z1},P{x0,y,z1});};
+            const auto shell=[&](bf::RoyaleHouse& h,bool door){
+                wallX(h,10,10,20,0,6.4f);wallX(h,22,10,20,0,6.4f);wallZ(h,20,10,22,0,6.4f);floor(h,6.4f,10,22,10,20);
+                if(door){wallZ(h,10,10,15,0,6.4f);wallZ(h,10,16.5f,22,0,6.4f);wallZ(h,10,15,16.5f,2.2f,6.4f);}else wallZ(h,10,10,22,0,6.4f);
+            };
+            const auto land=[](float,float){return 0.f;};
+            const auto count=[&](const bf::RoyaleHouse& h,bool up){size_t n=0;for(const auto& r:bf::royaleRooms(h,land)){
+                n+=(r.up>2)==up;check(r.at.x>10&&r.at.x<22&&r.at.z>10&&r.at.z<20&&std::fabs(r.up-(r.up>2?3.2f:0.f))<.05f,"a place inside, on a floor");}return n;};
+            shell(house,false);check(count(house,false)==0,"no way in, no loot");
+            house.triangles.clear();shell(house,true);const size_t below=count(house,false);check(below>5&&count(house,true)==0,"through the door");
+            auto loft=house;floor(loft,3.2f,10,18,10,20);check(count(loft,false)>3&&count(loft,true)==0,"a floor nobody can climb to holds nothing");
+            auto stairs=loft;quad(stairs,P{18,3.2f,17},P{18,3.2f,19},P{22,0,19},P{22,0,17});check(count(stairs,true)>2,"up the stairs");
+            auto ladder=loft;ladder.ladders.push_back({P{18.1f,0,14},P{18.4f,3.3f,14.6f}});check(count(ladder,true)>2,"up a ladder");
+            bf::RoyaleHouse shed;shed.box={P{10,0,10},P{22,3,20}};floor(shed,3,10,22,10,20);check(count(shed,false)==0,"a roof on posts is no room");
         });
         test("bots' weapon data is found where each game keeps it",[&] {
             check(bf::isAiDeclarationFile("objects/handweapons/k98/ai/weapons.con")&&bf::isAiDeclarationFile("objects/handweapons/common/aitemplates.con"));

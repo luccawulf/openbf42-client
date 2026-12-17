@@ -531,7 +531,7 @@ struct JeepLiveWorld::Weapons {
         if(destroy)destroyDroppedKit(owner);
         else projectiles.scheduleObjectMessage(owner,lifetime,[this,owner]{destroyDroppedKit(owner);});
     }
-    void placeKit(const std::string& name,const M4& from){
+    void placeKit(const std::string& name,const M4& from,bool exactly){
         demand(inventoryCatalog&&inventoryCatalog->kits.count(canonical(name)),"A placed kit is not in the inventory catalog");
         DroppedKit laid;const auto owner=nextHandIdentity++;
         laid.inventory=std::make_unique<SoldierInventory>(*inventoryCatalog,catalog,world.bundleVariantOrdinal,&effectRandom);
@@ -555,7 +555,7 @@ struct JeepLiveWorld::Weapons {
             const uint64_t gun=nextHandIdentity++;laid.weaponOwners[slot]=gun;
             if(!item->firearms().definition().projectile.empty())projectiles.prepareWeaponPool(gun,item->firearms().definition());
         }
-        laid.root->updateFlags(0,1);laid.root->world=kitDropWorld(from,placedKitSort);
+        laid.root->updateFlags(0,1);laid.root->world=exactly?from:kitDropWorld(from,placedKitSort);
         laid.root->updateCollisionFlags(ObjectNode::boundsDirty|ObjectNode::gridDirty);
         droppedKits.emplace(owner,std::move(laid));
     }
@@ -1378,9 +1378,9 @@ void JeepLiveWorld::clearRoundKits(){
         weapons->destroyDroppedKit(owner);
     }
 }
-void JeepLiveWorld::placeSoldierKit(const std::string& kit,V3 place,float heading){
+void JeepLiveWorld::placeSoldierKit(const std::string& kit,V3 place,float heading,bool exactly){
     demand(bool(weapons),"Kits need the configured weapons");
-    weapons->placeKit(kit,placementTransform(place,V3{heading,0,0}));
+    weapons->placeKit(kit,placementTransform(place,V3{heading,0,0}),exactly);
 }
 void JeepLiveWorld::dropSoldierKit(bool controlledObjectDiffers){if(weapons)weapons->dropKit(localPlayerOwner(),controlledObjectDiffers,*weapons);}
 size_t JeepLiveWorld::retainedSoldierKits() const{return weapons?weapons->droppedKits.size():0;}

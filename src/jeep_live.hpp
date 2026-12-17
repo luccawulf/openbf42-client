@@ -174,7 +174,7 @@ public:
     void clearRoundKits();
     float soldierKitReach=0; // more than the original's 1.1 m where a match lives by finding kits
     // Lays a fresh kit on the ground at this place, for anybody to take. It stays until the round ends.
-    void placeSoldierKit(const std::string& kit,V3 place,float heading);
+    void placeSoldierKit(const std::string& kit,V3 place,float heading,bool exactly=false);
     size_t retainedSoldierKits() const;
     std::vector<SoldierDroppedKitVisual> droppedSoldierKits() const;
     const std::vector<std::string>& soldierWeaponIcons() const;

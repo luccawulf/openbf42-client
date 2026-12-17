@@ -20,6 +20,7 @@ int main(){
             check(v.circle.radius<=before.radius+.01f,"the circle never grows");
             check(v.circle.centre.x==same.view().circle.centre.x&&v.circle.radius==same.view().circle.radius,"one seed, one match");
             differs|=v.circle.centre.x!=other.view().circle.centre.x;
+            check(v.remaining<=v.lasts+.01f&&(v.phase!=RoyalePhase::Shrink||v.lasts==v.shrink)&&(v.phase!=RoyalePhase::Wait||v.shrink>0),"how long this phase and the next closing take");
             if(v.stage!=stage){stage=v.stage;check(v.announced&&v.next.radius<=v.circle.radius,"the next circle is announced while waiting");
                 check(simd::distance(v.next.centre,v.circle.centre)+v.next.radius<=v.circle.radius+.5f,"the next circle lies inside this one");}
             before=v.circle;if(failed>5)break;
@@ -63,6 +64,7 @@ int main(){
         bf::RoyaleMatch m(g,5,64);auto d=m.drops(64);float nearest=1e9f;
         for(size_t i=0;i<d.size();++i)for(size_t j=0;j<i;++j)nearest=std::min(nearest,simd::distance(d[i],d[j]));
         check(d.size()==64&&nearest>5,"nobody lands on another");
+        for(const auto p:m.drops(10,{simd::float2{300,1040},simd::float2{320,1040}}))check(p.x<330,"and where he is told to");
     }
     if(!failed)std::cout<<"royale tests passed\n";
     return failed?1:0;

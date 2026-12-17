@@ -51,7 +51,8 @@ RoyaleMatch::RoyaleMatch(RoyaleGround ground,uint32_t seed,size_t players,std::v
     enter(RoyalePhase::Drop,dropSeconds_);
 }
 void RoyaleMatch::enter(RoyalePhase phase,float seconds){
-    view_.phase=phase;view_.remaining=seconds;
+    view_.phase=phase;view_.remaining=view_.lasts=seconds;
+    view_.shrink=view_.stage&&phase!=RoyalePhase::Closed?stages_[std::min<size_t>(view_.stage,stages_.size())-1].shrink:0;
     view_.hurt=view_.stage?stages_[std::min<size_t>(view_.stage,stages_.size())-1].hurt:0;
     view_.announced=phase==RoyalePhase::Wait||phase==RoyalePhase::Shrink;
     view_.next=view_.announced?circles_[view_.stage]:RoyaleCircle{};
@@ -98,12 +99,14 @@ float RoyaleMatch::storm()const{
     if(view_.phase==RoyalePhase::Drop)return 0;
     return std::clamp((float(view_.stage)-(view_.phase==RoyalePhase::Wait?1.f:.5f))/float(stages_.size()-1),0.f,1.f);
 }
-std::vector<simd::float2> RoyaleMatch::drops(size_t count){
+std::vector<simd::float2> RoyaleMatch::drops(size_t count){return drops(count,land_);}
+std::vector<simd::float2> RoyaleMatch::drops(size_t count,const std::vector<simd::float2>& from){
+    demand(!from.empty(),"Battle Royale needs somewhere to come down");
     std::vector<simd::float2> out;out.reserve(count);
     while(out.size()<count){ // of a few random places, the one furthest from everybody else
-        simd::float2 best=land_[0];float bestRoom=-1;
+        simd::float2 best=from[0];float bestRoom=-1;
         for(int i=0;i<12;++i){
-            const auto at=land_[size_t(uniform()*float(land_.size()))%land_.size()];float room=1e30f;
+            const auto at=from[size_t(uniform()*float(from.size()))%from.size()];float room=1e30f;
             for(const auto other:out)room=std::min(room,simd::distance_squared(at,other));
             if(room>bestRoom){bestRoom=room;best=at;}
         }

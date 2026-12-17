@@ -25,6 +25,8 @@ struct RoyaleView {
     RoyaleCircle circle,next; // next has no radius until it is announced
     bool announced=false;
     float remaining=0;        // seconds left in this phase
+    float lasts=0;            // and that it takes in all
+    float shrink=0;           // seconds the coming closing will take, or this one does
     float hurt=0;
     uint16_t alive=0,players=0;
     int32_t winner=-1;        // a side, once the match is over; 0 when the last ones died together
@@ -63,6 +65,7 @@ public:
     float secondsToGoal()const;
     // Places to start from, as far apart as the ground allows.
     std::vector<simd::float2> drops(size_t count);
+    std::vector<simd::float2> drops(size_t count,const std::vector<simd::float2>& from); // of these places only
     int place(size_t player)const{return placing_.at(player);}
     // 0 (a clear day) to 1 (the storm of the last circle), for the weather.
     float storm()const;

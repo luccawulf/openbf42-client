@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "royale.hpp"
+#include "royale_screen.hpp"
 #include "conquest.hpp"
 #include "soldier_lifecycle.hpp"
 #include <functional>
 #include <map>
+#include <optional>
 #include <string>
 namespace bf {
 class JeepLiveWorld;
@@ -20,25 +22,36 @@ class RoyaleHost {
     JeepLiveWorld& world_;
     AiHostedRound& bots_;
     const Terrain& terrain_;
-    std::vector<simd::float2> land_,houses_; // where one can stand, and which of that lies by a house
+    std::vector<simd::float2> land_; // where one can stand
     std::unique_ptr<RoyaleMatch> match_;
     uint32_t random_;
     unsigned tick_=0;
     bool dropped_=false;
     float after_=0;
-    struct Mind {simd::float2 goal={0,0};float since=0,patience=0,eager=1;uint64_t kit=0;bool ordered=false;};
+    enum class Pace:uint8_t {Fight,Go,Run};
+    struct Mind {
+        simd::float2 goal={0,0},spot={0,0}; // where he is going, and where he last stood still
+        float since=0,patience=0,eager=1,search=0,stood=0,push=0;
+        uint64_t kit=0;bool ordered=false;Pace pace=Pace::Fight;
+    };
     std::vector<Mind> minds_;
-    struct Loot {uint64_t id;simd::float2 place;std::string kind;}; // what bots may take: they can't fly a rocket pack
+    struct Loot {uint64_t id;V3 at;simd::float2 from;float work=0;std::string kind;bool bots=true;}; // a kit, where a bot goes to take it, and the seconds that costs him
     float spacing_=8; // metres between the places looked at
+    int side_=0;std::vector<uint8_t> main_; // the same ground as a grid
+    std::optional<simd::float2> landNear(simd::float2,float reach)const;
     std::vector<Loot> loot_;std::string kitNear_;
+    struct Room {V3 at;size_t house=0;std::optional<simd::float2> from;float work=0;}; // indoors; from: the nearest a bot can walk to it
+    std::vector<Room> rooms_;size_t roomHouses_=0;std::map<uint64_t,size_t> laid_; // kits by the room they were laid in
     std::vector<RoyalePlayer> players_;
     float uniform();
-    void findLand(const Scene&,const CombatAreaSettings&);
+    void findLand(const CombatAreaSettings&);
+    void findRooms(const Scene&);
     void layLoot(size_t count);
     void drop();
     void hurt(SoldierPreview& human);
     void think(size_t bot);
-    void send(size_t bot,simd::float2 place,bool hurry=false);
+    void send(size_t bot,simd::float2 place,Pace=Pace::Fight);
+    std::optional<simd::float2> about(const RoyalePlayer& prey,float nearest,float furthest);
     std::optional<simd::float2> landIn(const RoyaleCircle&,std::optional<simd::float2> near={});
     void gather(SoldierPreview& human);
     void step(SoldierPreview& human,float seconds);
@@ -60,13 +73,17 @@ public:
     // The kind of kit the player at this machine could take from where he stands; empty if none.
     const std::string& kitNear()const{return kitNear_;}
     int myPlace()const{return match_->place(0);}
-    bool outside()const{return players_[0].alive&&match_->hurtAt(players_[0].place)>0;}
+    // What the screen needs of the player here; kills come from the scores.
+    RoyaleMe me(int kills=0)const{return {match_->place(0),players_[0].alive,players_[0].place,kills};}
     int winner()const; // a player id, -1 if none
     const RoyaleView& view()const{return match_->view();}
     const RoyaleMatch& match()const{return *match_;}
     std::string mindOf(size_t bot)const; // for tests and logs
     size_t landPlaces()const{return land_.size();}
-    size_t housePlaces()const{return houses_.size();}
+    size_t housePlaces()const{return rooms_.size();}
+    size_t houses()const{return roomHouses_;}
+    std::vector<V3> roomPlaces()const{std::vector<V3> all;for(const auto& r:rooms_)all.push_back(r.at);return all;}
+    size_t botPlaces()const{size_t n=0;for(const auto& r:rooms_)n+=r.from.has_value();return n;}
     static constexpr float dropHeight=150;
     static constexpr int firstDropGroup=20000;
 };

@@ -31,7 +31,7 @@ struct AiHostedRound::Impl {
     std::function<AiBotMainOwner&(size_t)> controller;
     std::function<bool(size_t)> auditExit;
     std::function<void(size_t)> auditTransfer;
-    std::function<bool(size_t,V3,float,bool)> sendBot;
+    std::function<bool(size_t,V3,float,int)> sendBot;
     std::function<bool(float,float)> walkable;
     std::function<void()> simulate;
     std::function<void(const ConquestControlEvent&)> changeControl;
@@ -108,7 +108,7 @@ struct AiHostedRound::Impl {
             bot.requestPlayerControlObject(requester.player.side(),*info,s.clock.gameTime());
         };
         walkable=[&s](float x,float z){return s.walkable(x,z);};
-        sendBot=[&s](size_t i,V3 place,float radius,bool hurry){return s.sendBot(i,place,radius,hurry);};
+        sendBot=[&s](size_t i,V3 place,float radius,int pace){return s.sendBot(i,place,radius,pace);};
         controller=[&s](size_t i)->AiBotMainOwner&{return s.registered.at(i)->bot();};
         auditTransfer=[&s](size_t index){s.spawnBehaviors.teleportBot(s.registered.at(index)->lifecycle().player());};
         auditExit=[this,&s](size_t i){return s.infantryFrame.exitVehicle(*bots.at(i));};
@@ -246,7 +246,7 @@ float AiHostedRound::botRadioStrength(size_t i,unsigned message)const{
     return impl_->radio->strength(message,unsigned(i));
 }
 void AiHostedRound::applyControlEvent(const ConquestControlEvent& event){impl_->changeControl(event);}
-bool AiHostedRound::sendBot(size_t bot,simd::float3 place,float radius,bool hurry){return impl_->sendBot(bot,place,radius,hurry);}
+bool AiHostedRound::sendBot(size_t bot,simd::float3 place,float radius,Pace pace){return impl_->sendBot(bot,place,radius,int(pace));}
 bool AiHostedRound::pickUpKit(size_t bot,float reach){
     auto& owner=*impl_->bots.at(bot)->nativeOwner();
     if(!owner.player.alive||!owner.soldier()||owner.soldier()->seated())return false;

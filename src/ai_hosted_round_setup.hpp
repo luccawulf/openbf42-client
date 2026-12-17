@@ -117,7 +117,7 @@ AiHostedLifetime openAiHostedRound(Setup& setup,Vfs& assets,const std::filesyste
     AiMainSettingsView actualSettings{interpreters,behaviors,aiWorld.navigation,capacity,aiWorld.gridSettings,&setupRenderer};
     // Setup::startSetup sets AISettingsModifier's skill before AIDefault and
     // level scripts. Later authored setters retain their original precedence.
-    if(match)actualSettings.turn.botSkill=match->botSkill;
+    if(match)actualSettings.turn.botSkill=match->royale?1-(1-match->botSkill)*.35f:match->botSkill; // alone against all, they need it
     if(match&&match->royale)aiWorld.gridSettings.setSquads(firstSquad+int(setup.requestedBots)); // the human has the first
     ParticleRandom random(setup.uniformSeed);unsigned cDraws=0,moralDraws=0;
     auto mainSources=aiWorld.bind(assets,prefix,actualSettings,playerShared,
@@ -617,12 +617,22 @@ AiHostedLifetime openAiHostedRound(Setup& setup,Vfs& assets,const std::filesyste
         }
         return type>=0&&paths.isValidPosition(type,{x,z});
     };
-    const auto sendBot=[&](size_t slot,V3 place,float radius,bool hurry){
+    // Battle Royale's three ways to go somewhere: fighting whoever he meets, going first, and running. Made from the
+    // strategic layer's own orders to move there but fire first and to move there. None of them lets him look for a
+    // vehicle: alone he only sits in it.
+    std::array<AiBotOrder,3> royaleOrders;
+    if(royale)for(size_t i=0;i<3;++i){
+        const auto& order=main.strategicSide(1)->orders()[i?1:3];
+        auto weights=std::make_shared<std::vector<float>>(*order.modifiers);
+        const auto weigh=[&](const char* name,float by){const int id=behaviors.behavior(name);if(id>=0&&size_t(id)<weights->size())(*weights)[size_t(id)]*=by;};
+        weigh("Change",0);if(i==2){weigh("Fire",.1f);weigh("TakeCover",.2f);weigh("Scout",.2f);}
+        royaleOrders[i]={std::move(weights),order.behavior};
+    }
+    const auto sendBot=[&](size_t slot,V3 place,float radius,int pace){
         auto& record=*registered.at(slot);
         if(originalAiLiveBotIsDead(record.lifecycle().player())||record.lifecycle().player().aiLifecycle.inTransition)return false;
         if(!royaleSendBot(record.bot(),strategicWorld.orders,place,radius,[&]{return random.uniform();}))return false;
-        // The strategic layer's own four orders: idle, move there, fire, and move there but fire first.
-        (void)record.bot().orders().receive(main.strategicSide(1)->orders()[hurry?1:3]);
+        (void)record.bot().orders().receive(royaleOrders.at(size_t(pace)));
         return true;
     };
     std::list<AiStrategicMembershipObject> membership;
