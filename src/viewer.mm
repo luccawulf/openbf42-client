@@ -7825,6 +7825,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
     std::vector<bf::SoldierBodyVisualModel*> waiting;
     for(const auto& life:wakeRoster->soldierLives())
         if(life.body->skinPending)waiting.push_back(const_cast<bf::SoldierBodyVisualModel*>(life.body));
+    std::sort(waiting.begin(),waiting.end());waiting.erase(std::unique(waiting.begin(),waiting.end()),waiting.end()); // never one body twice at once
     soldiersBent=unsigned(waiting.size());
     if(waiting.size()<3){for(auto* body:waiting)body->finishSkin();return;}
     bf::SoldierBodyVisualModel* const* list=waiting.data();
