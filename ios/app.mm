@@ -87,6 +87,8 @@ static std::atomic<int> cloudFewestSteps{1<<20}; // the fewest steps the clouds 
 void openbf42CloudGpu(double start,double end,int steps){const double seconds=end-start;countGpu(start,end);cloudMicroseconds+=uint64_t(std::max(0.,seconds)*1e6);++cloudFrames;
     for(int seen=cloudFewestSteps.load();steps<seen&&!cloudFewestSteps.compare_exchange_weak(seen,steps););}
 static std::atomic<uint64_t> reflectionMicroseconds{0},reflectionFrames{0}; // the ray-traced water reflections' pass (0.19.0)
+static uint64_t scenePictures=0,sceneSoldiers=0,sceneBent=0,sceneTrees=0,sceneGround=0; // the main thread's (0.28.1)
+void openbf42SceneCounts(unsigned soldiers,unsigned bent,unsigned trees,unsigned ground){++scenePictures;sceneSoldiers+=soldiers;sceneBent+=bent;sceneTrees+=trees;sceneGround+=ground;}
 void openbf42ReflectionGpu(double start,double end){const double seconds=end-start;countGpu(start,end);reflectionMicroseconds+=uint64_t(std::max(0.,seconds)*1e6);++reflectionFrames;}
 static double megabytes(uint64_t bytes){return double(bytes)/(1024*1024);}
 static uint64_t footprintBytes(){
@@ -1522,6 +1524,10 @@ static GCController* gyroController(){
         line=[line stringByAppendingFormat:@"  clouds %.1f ms (%d steps)",cloudTime/1000./passes,cloudFewestSteps.exchange(1<<20)];
     if(const uint64_t passes=reflectionFrames.exchange(0),reflectTime=reflectionMicroseconds.exchange(0);passes)
         line=[line stringByAppendingFormat:@"  reflect %.1f ms",reflectTime/1000./passes];
+    if(scenePictures)
+        line=[line stringByAppendingFormat:@"  soldiers %.0f (bent %.0f)  trees %.0f  ground %.0fk",double(sceneSoldiers)/scenePictures,double(sceneBent)/scenePictures,
+            double(sceneTrees)/scenePictures,double(sceneGround)/scenePictures/1000];
+    scenePictures=sceneSoldiers=sceneBent=sceneTrees=sceneGround=0;
     NSString* devices=[NSString stringWithFormat:@"keyboard %@  mouse %@  controller %@  pointer %@  mouse %.0f moves/s  hover %.0f/s  touches %.0f/s  stick %.2f,%.2f  at %.0f,%.0f",input.keyboardConnected?@"yes":@"no",
         input.mouseConnected?@"yes":@"no",[self controllerConnected]?@"yes":@"no",[self pointerLocked]?@"locked":@"free",windowMoves/elapsed,windowHovers/elapsed,windowTouches/elapsed,lastStickX,lastStickY,openbf42PointerLocation.x,openbf42PointerLocation.y];
     const std::string problem=gameView.renderer->previewProblem;

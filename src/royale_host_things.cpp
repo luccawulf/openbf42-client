@@ -57,9 +57,9 @@ void RoyaleHost::layLoot(size_t sites){
         if(u<.8f){
             const auto id=u<.7f||sidearms.empty()?pick(guns):pick(sidearms);const auto& arm=arms().at(id);
             all.push_back({id,RoyaleSupply::None,arm.magazine,1});all.push_back(some(RoyaleSupply(int(arm.ammo))));
-            if(uniform()<.3f)all.push_back(some(RoyaleSupply(int(arm.ammo))));
+            if(uniform()<.25f)all.push_back(some(RoyaleSupply(int(arm.ammo))));
         }else all.push_back(supply());
-        if(uniform()<.55f)all.push_back(supply());
+        if(uniform()<.4f)all.push_back(supply());
         return all;
     };
     std::vector<std::vector<size_t>> houses(roomHouses_);
@@ -95,7 +95,7 @@ void RoyaleHost::layLoot(size_t sites){
             }
         }
     };
-    fill(sites,4,4.5f);
+    fill(sites,5,4.5f); // one find for every five places of a house
     fill(sites*5/8,2,2.4f); // few buildings: fuller ones, so that every second player at least finds a weapon
     // Only where there are next to no buildings at all does anything lie in the open.
     for(size_t tries=0;laid.size()<std::min<size_t>(sites/2,8)&&tries<sites*40;++tries){

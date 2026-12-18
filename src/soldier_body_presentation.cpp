@@ -150,13 +150,14 @@ SoldierBodyVisualModel::SoldierBodyVisualModel(Vfs& v,SoldierVisualDefinition d,
 }
 void SoldierBodyVisualModel::advanceFace(float dt,const AnimationRandom& next) {
     if(!face)return;
-    if(!faceAnimation){if(drawn)face->update(nullptr);return;}
+    const bool shape=drawn&&(skinNow||!faceShaped);
+    if(!faceAnimation){if(shape){face->update(nullptr);faceShaped=true;}return;}
     faceAnimation->checkTransitions(next);
     const bool reset=faceAnimation->current!=faceAnimation->previousState&&
         states->states.at(faceAnimation->current).resetSkeleton;
     faceAnimation->update(dt,0,next,face->definition.name);
     if(reset)face->restoreLocalBindPose();
-    if(drawn)face->update(*faceAnimation);
+    if(shape){face->update(*faceAnimation);faceShaped=true;}
 }
 void SoldierBodyVisualModel::setFaceState(const std::string& name,const AnimationRandom& next) {
     if(!face)return;const auto id=states->find(name);if(id<0)return;
@@ -171,7 +172,12 @@ void SoldierBodyVisualModel::update(const AnimationInstance& lower,const Animati
 void SoldierBodyVisualModel::updateBody(const AnimationInstance& lower,const AnimationInstance& upper,
     const SoldierBodyPoseInput& input,const AnimationInstance* overlay) {
     body.update(lower,upper,input,overlay);
-    if(drawn)for(auto& p:parts)p.geometry.update(body.skeleton());
+    if(!drawn||(!skinNow&&bends))return; // the skin he had
+    skinPending=true;if(!deferSkin)finishSkin();
+}
+void SoldierBodyVisualModel::finishSkin() {
+    if(!skinPending)return;
+    skinPending=false;for(auto& p:parts)p.geometry.update(body.skeleton());++bends;
 }
 void SoldierBodyVisualModel::updateBound(float dt,float lodMetric,bool parented,const AnimationRandom& next) {
     if(face&&soldierVisualPartVisible(face->definition,false,parented,lodMetric)) {

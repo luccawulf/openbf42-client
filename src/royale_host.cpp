@@ -43,7 +43,7 @@ RoyaleHost::RoyaleHost(JeepLiveWorld& world,AiHostedRound& bots,const Terrain& t
     minds_.resize(bots.botCount());
     for(auto& mind:minds_)mind.eager=1.f+uniform()*1.1f;
     players_.resize(bots.botCount()+1);packs_.resize(players_.size());
-    layLoot(std::min<size_t>(115,size_t(std::lround(float(bots.botCount()+1)*1.75f)))); // a gun for each, and a few over
+    layLoot(std::min<size_t>(92,size_t(std::lround(float(bots.botCount()+1)*1.4f)))); // a gun for most, and the dead leave theirs (0.28.1: a quarter fewer)
     world.soldierArmour=[this](const SoldierPlayerOwner& victim,float amount,bool head){return armour(victim,amount,head);};
     boardPlane();
     world.roundRules=[this](SoldierPreview& human,const JeepLiveInput& in){step(human,in,1/30.f);watch(in.fire);};

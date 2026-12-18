@@ -104,7 +104,8 @@
         }
         if(!changed&&draw.visualFrame==actor->visualFrames())continue;
         draw.visualFrame=actor->visualFrames();
-        if(body->drawn){ // his weapon below moves either way: his shots start from it
+        if(body->drawn&&draw.bends!=body->bends){ // his weapon below moves either way: his shots start from it
+            draw.bends=body->bends; // 0.28.1: only a skin bent since (soldierSkinInterval)
             for(size_t p=0;p<draw.parts.size();++p)[self updateSoldierBuffers:draw.parts[p] mesh:body->parts[p].geometry.mesh];
             if(body->face)[self updateSoldierBuffers:draw.face mesh:body->face->geometry.mesh];
         }

@@ -190,6 +190,7 @@ static bf::SystemExactTime clientSystemClock(bf::nativeAiPerformanceCounter());
 #include <sstream>
 #include <tuple>
 #include <atomic>
+#include <mutex>
 #include <memory>
 
 using namespace simd;
@@ -202,6 +203,7 @@ static std::optional<bf::demo::WeatherStart> replayWeather; // and the weather i
 #endif
 struct Vertex { float4 position, color, uv, sprite; };
 #include "bfv_undergrowth_render.inc"
+#include "soldier_skin_pace.hpp"
 // What the Enhanced water reads (iOS): the map's sun, light, sky and water colours.
 // depths: colour depth, alpha depth, alpha above dry ground. wind: direction, wave strength.
 // reflect: x 1 with the sky's picture, y 1 with the 3D clouds' last picture, z the sky picture's width,
@@ -403,6 +405,7 @@ struct EncounterSoldierDraw {
 struct RosterSoldierDraw : EncounterSoldierDraw {
     bf::AiHostedRound::SoldierLife life{};
     bool submitted=false;
+    unsigned bends=~0u; // the body's bends last copied to the GPU (0.28.1)
     std::string itemName;
     std::unique_ptr<bf::HandheldModel> weapon;
     std::unique_ptr<bf::AnimatedBundleModel> canopy;
@@ -1546,6 +1549,7 @@ struct StereoEyePass{bool active=false;simd::float4x4 headEye=matrix_identity_fl
     std::shared_ptr<bf::FrameMonitor> frameMonitor;
     bool hudHidden; // openbf42.hud 0 (0.18.0)
     float soldierSight,soldierSightCosine; // how far and how wide the last frame looked
+    float soldierHeightShare;uint64_t skinFrame;unsigned soldiersBent; // a soldier's share of the picture one metre away (0.28.1)
     bf::PhotoMode photo;double photoClock;bool photoPaused;bf::M4 lastCamera; // photo mode (0.18.0), and the camera the last frame had, in map space
     id<MTLTexture> groundSlopes; // the terrain's slopes for the wet look (0.16.0), made once a map
     id<MTLRenderPipelineState> groundPipeline; // the terrain's draw without sun shadows, reading them
@@ -6370,6 +6374,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
     else stereoFar=worldFar;
     soldierSight=worldFar;
     soldierSightCosine=eyePass?-1:std::cos(std::atan(std::hypot(1/projection.columns[0].x,1/projection.columns[1].y))+.25f);
+    soldierHeightShare=eyePass?0:.9f*projection.columns[1].y; // 1.8 m tall, in a picture two units high
     float4x4 mvp=projection*view;
     modHudWorldToClip=mvp;
     std::vector<NightGlowDraw> nightGlows;
@@ -7135,6 +7140,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         else drawSoldierBody(model,draw->parts,draw->face,corpse,opacity,drawVehicle);
     }
     rosterDrawnBodies=0;
+    const auto countScene=[&]{openbf42SceneCounts(unsigned(rosterDrawnBodies),wakeRoster?soldiersBent:0,unsigned(forestDraw.nearCount+forestDraw.farCount),unsigned(terrainTrianglesDrawn));};
     if(wakeRoster)for(auto& [id,draw]:rosterDraws){
         draw.submitted=false;
         const auto* actor=draw.life.actor;
@@ -7161,6 +7167,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
             drawVehicle(definition.mesh,definition.scale,bf::originalMatrixMultiply(draw.weapon->transforms[node],world),opacity);
         }
     }
+    countScene();
     moveWith=nullptr;
     [self updateEncounterVisuals];
     encounterDrawnBodies=encounterDrawnWeapons=encounterDrawnHands=0;
@@ -7790,7 +7797,7 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
 - (void)prepareWorldFrame {
     nameTagElapsed+=remoteWorld?remoteFrameSeconds:float(cameraFrameSeconds);
     if(cameraFrameSeconds>0){[self updateSoldierModels];[self updateRetainedSoldiers:cameraFrameSeconds];[self updateConquestFlags:cameraFrameSeconds];}
-    if(wakeRoster){[self markSoldiersInSight];wakeRoster->updateDisplayFrame(cameraFrameSeconds);[self updateWakeRosterVisuals];}
+    if(wakeRoster){[self markSoldiersInSight];wakeRoster->updateDisplayFrame(cameraFrameSeconds);[self finishSoldierSkins];[self updateWakeRosterVisuals];}
     if(infantryEncounter&&infantryEncounter->objectiveGame()&&encounterFrameSeconds>0)[self updateConquestFlags:encounterFrameSeconds];
     if(!gamePaused)[self updateVehicleTracks]; // tracks move once per call
     [self updateCanopyModels];
@@ -7800,10 +7807,33 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
 // whose shadow may fall into the picture. The rest keep the skin they had (SoldierBodyVisualModel::drawn).
 - (void)markSoldiersInSight {
     const bf::V3 eye=lastCamera.columns[3].xyz,ahead=simd_normalize(bf::V3(lastCamera.columns[2].xyz));
+    ++skinFrame;size_t who=0;
     for(const auto& life:wakeRoster->soldierLives()){
         const bf::V3 to=life.actor->state().object.worldPosition()-eye;const float far=simd_length(to);
+        const bool was=life.body->drawn;
         life.body->drawn=soldierSight<=0||far<70||(far<soldierSight+30&&simd_dot(to,ahead)>far*soldierSightCosine);
+        // 0.28.1: the skin of one small on the screen follows his skeleton every few frames, each soldier on his own
+        // frame; one just come into sight at once. All are bent after every skeleton has moved (finishSoldierSkins).
+        const unsigned every=soldierHeightShare>0?bf::soldierSkinInterval(soldierHeightShare/std::max(far,1.f)):1;
+        life.body->skinNow=!was||bf::soldierSkinDue(every,skinFrame,who);++who;
+        life.body->deferSkin=true;
     }
+}
+// The skins waiting for their skeletons (markSoldiersInSight), bent side by side on the processor's cores (0.28.1):
+// each touches only its own soldier's vertices.
+- (void)finishSoldierSkins {
+    std::vector<bf::SoldierBodyVisualModel*> waiting;
+    for(const auto& life:wakeRoster->soldierLives())
+        if(life.body->skinPending)waiting.push_back(const_cast<bf::SoldierBodyVisualModel*>(life.body));
+    soldiersBent=unsigned(waiting.size());
+    if(waiting.size()<3){for(auto* body:waiting)body->finishSkin();return;}
+    bf::SoldierBodyVisualModel* const* list=waiting.data();
+    std::string problem;std::mutex guard;std::string* problemOut=&problem;std::mutex* guardOut=&guard;
+    dispatch_apply(waiting.size(),dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE,0),^(size_t i){
+        try{list[i]->finishSkin();}
+        catch(const std::exception& e){std::lock_guard<std::mutex> lock(*guardOut);if(problemOut->empty())*problemOut=e.what();}
+    });
+    if(!problem.empty())throw std::runtime_error(problem);
 }
 - (void)finishWorldFrame {
     if(demoWriter&&!(gamePaused&&jeepWorld&&!remoteWorld)){ // a paused round (P, photo mode) adds no frames

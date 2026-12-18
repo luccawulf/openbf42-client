@@ -16,6 +16,8 @@ extern std::array<uint32_t,2> openbf42DisplayPixels;
 void openbf42GpuFrame(double start,double end); // each pass's times on the GPU's clock: they overlap, and are counted once
 void openbf42CloudGpu(double start,double end,int steps); // the volumetric clouds' pass and its steps (0.19.1), in the [frame] line
 void openbf42ReflectionGpu(double start,double end); // the ray-traced water reflections' pass (0.19.0), in the [frame] line
+// Each picture's soldiers drawn, skins bent, trees and ground triangles drawn (0.28.1), on the main thread, in the [frame] line.
+void openbf42SceneCounts(unsigned soldiers,unsigned bent,unsigned trees,unsigned ground);
 
 // The original menu's Video page. A display mode is a resolution and a frame rate.
 std::vector<std::string> openbf42DisplayModes();

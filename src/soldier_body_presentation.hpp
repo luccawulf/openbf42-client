@@ -64,6 +64,7 @@ std::string soldierVariantName(const SoldierVisualPart&,unsigned& globalOrdinal)
 class SoldierBodyVisualModel {
     const AnimationStates* states;
     std::optional<AnimationInstance> faceAnimation;
+    bool faceShaped=false;
     void advanceFace(float,const AnimationRandom&);
 public:
     SoldierVisualDefinition definition;
@@ -73,6 +74,13 @@ public:
     // Whoever paints says whether he can be seen. The skeleton, which bullets meet, moves either way; only the skin
     // over it, two thirds of the work with 63 bots, waits until it is looked at.
     mutable bool drawn=true;
+    // 0.28.1: and when the skin is bent: smaller on the screen, every second, fourth or eighth frame
+    // (soldier_skin_pace.hpp); and whether by finishSkin, maybe on another core, after every soldier's skeleton has moved.
+    // A skin never bent yet is bent at once. `bends` counts the bendings, for whoever copies the skin to the GPU.
+    mutable bool skinNow=true,deferSkin=false;
+    bool skinPending=false;
+    unsigned bends=0;
+    void finishSkin();
     SoldierBodyVisualModel(Vfs&,SoldierVisualDefinition,const AnimationStates&,unsigned& globalVariantOrdinal);
     void setFaceState(const std::string&,const AnimationRandom&);
     void updateBody(const AnimationInstance&,const AnimationInstance&,
