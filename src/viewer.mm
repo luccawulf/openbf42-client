@@ -7140,7 +7140,11 @@ static bf::ViewPose unscaledPose(bf::M4 m,float3& scale){
         else drawSoldierBody(model,draw->parts,draw->face,corpse,opacity,drawVehicle);
     }
     rosterDrawnBodies=0;
-    const auto countScene=[&]{openbf42SceneCounts(unsigned(rosterDrawnBodies),wakeRoster?soldiersBent:0,unsigned(forestDraw.nearCount+forestDraw.farCount),unsigned(terrainTrianglesDrawn));};
+    const auto countScene=[&]{ // the [frame] line's counts (iOS)
+#if TARGET_OS_IPHONE
+        openbf42SceneCounts(unsigned(rosterDrawnBodies),wakeRoster?soldiersBent:0,unsigned(forestDraw.nearCount+forestDraw.farCount),unsigned(terrainTrianglesDrawn));
+#endif
+    };
     if(wakeRoster)for(auto& [id,draw]:rosterDraws){
         draw.submitted=false;
         const auto* actor=draw.life.actor;
